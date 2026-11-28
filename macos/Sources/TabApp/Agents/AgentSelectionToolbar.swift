@@ -207,6 +207,21 @@ extension AgentPaneView: AgentTextSelectionHost {
         return citation
     }
 
+    /// Inserts a citation targeting an assistant response into the composer and focuses it.
+    @discardableResult
+    func replyToResponse(_ item: AgentChatItem) -> Bool {
+        guard composer.isEditable, item.kind == .assistant,
+              let environment = citationEnvironmentId, let thread = citationThreadId else { return false }
+        let normalized = AgentConversationSelectionSelector.normalize(item.text)
+        guard !normalized.isEmpty else { return false }
+        let length = min((normalized as NSString).length, 160)
+        guard let citation = AgentConversationSelectionSelector.citation(
+            in: normalized, range: NSRange(location: 0, length: length),
+            environmentId: environment, threadId: thread, messageId: item.id
+        ), citation.isValid else { return false }
+        return insertCitation(citation)
+    }
+
     private func canCite(_ selection: AgentTranscriptSelection) -> Bool {
         composer.isEditable && citation(for: selection) != nil
     }

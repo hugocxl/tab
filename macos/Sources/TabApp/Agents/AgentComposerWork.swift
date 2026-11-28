@@ -408,12 +408,15 @@ extension AgentPaneController {
                     choice = await ask(restored.entry)
                     guard choice != .cancel, !self.disposed else { return }
                 }
-                if choice == .replace, !self.captureDraft().isEmpty {
-                    _ = try await stash.stash(self.captureDraft(), settings: self.stashSettings)
+                let swapped = choice == .replace && !self.captureDraft().isEmpty
+                if swapped {
+                    _ = try await stash.swap(replacing: id, with: self.captureDraft(), settings: self.stashSettings)
                 }
                 guard !self.disposed else { return }
                 try self.apply(restored, merge: choice == .merge)
-                try await stash.remove(id)
+                if !swapped {
+                    try await stash.remove(id)
+                }
             } catch {
                 self.showComposerError("Couldn't restore the stashed draft: " + error.localizedDescription)
             }

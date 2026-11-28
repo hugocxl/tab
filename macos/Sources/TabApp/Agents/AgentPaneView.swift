@@ -154,6 +154,7 @@ final class AgentPaneView: ThemedView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         actions.surface = self
+        transcript.onReplyResponse = { [weak self] item in _ = self?.replyToResponse(item) }
         configureLinkServices()
         transcriptScroll.drawsBackground = false
         transcriptScroll.hasVerticalScroller = true

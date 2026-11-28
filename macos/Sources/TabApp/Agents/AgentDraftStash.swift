@@ -86,6 +86,30 @@ actor AgentDraftStash {
         return entry
     }
 
+    /// Atomically replaces a stashed entry with `draft`, so restoring with Replace still works
+    /// when the stash is at `maximumEntries`.
+    func swap(replacing id: String, with draft: AgentSavedDraft, settings: AgentStashedDraft.Settings?) throws -> AgentStashedDraft {
+        var entries = try list()
+        guard let index = entries.firstIndex(where: { $0.id == id }) else {
+            return try stash(draft, settings: settings)
+        }
+        let entry = AgentStashedDraft(id: UUID().uuidString, savedAt: Date(),
+                                      draft: AgentSavedDraft(copying: draft, attachments: []),
+                                      attachments: draft.attachments.map(\.descriptor), settings: settings)
+        try FileManager.default.createDirectory(at: directory.appendingPathComponent(entry.id, isDirectory: true),
+                                                withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        for attachment in draft.attachments {
+            let url = blobURL(entry: entry.id, attachment: attachment.id)
+            try attachment.data.write(to: url, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        }
+        entries.remove(at: index)
+        entries.append(entry)
+        try save(entries)
+        try? FileManager.default.removeItem(at: directory.appendingPathComponent(id, isDirectory: true))
+        return entry
+    }
+
     /// The entry with the attachments whose bytes are still intact; the entry stays
     /// stashed until `remove`.
     func read(_ id: String) throws -> AgentRestoredStash {

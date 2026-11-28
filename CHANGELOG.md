@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.151.2 - 2026-11-28
+
+### Changed
+
+- Agent panes now support one-click response replies, Finder attachment drags, and full-stash swaps.
+
 ## 0.151.1 - 2026-11-28
 
 ### Changed
