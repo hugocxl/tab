@@ -151,6 +151,11 @@ enum UsageMath {
         elapsedShare(window, now: now).map { Int(((1 - $0) * 100).rounded()) }
     }
 
+    /// Where even spending would fill the bar to, 0–1, matching `figure`.
+    static func paceMarker(_ window: AgentUsageWindow, figure: UsageConfig.Figure, now: Date) -> Double? {
+        paceRemainingPercent(window, now: now).map { Double(figure == .left ? $0 : 100 - $0) / 100 }
+    }
+
     static func pace(_ window: AgentUsageWindow, now: Date) -> UsagePace? {
         guard let elapsed = elapsedShare(window, now: now) else { return nil }
         let gap = window.usedPercent - elapsed * 100

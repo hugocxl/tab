@@ -347,6 +347,8 @@ final class UsageCompactRow: UsageClickable {
     let bar: UsageBarView?
     /// The session and other limit shown side by side, when the account has both.
     let columns: [AgentUsageWindow]
+    /// The bars for `columns`, in the same order.
+    let columnBars: [UsageBarView]
     private(set) var compactHeight: CGFloat = 0
 
     init(
@@ -371,10 +373,12 @@ final class UsageCompactRow: UsageClickable {
             UsageBarView(
                 fraction: Double(UsageMath.figure(window, figure)) / 100,
                 color: UsageLimitRow.color(UsageMath.tone(window, lowThreshold: lowThreshold), theme: theme),
+                marker: UsageMath.paceMarker(window, figure: figure, now: now),
                 theme: theme
             )
         }
         let columnBars = columns.map(makeBar)
+        self.columnBars = columnBars
         if !columns.isEmpty, let headline {
             bar = columns.firstIndex(of: headline).map { columnBars[$0] } ?? columnBars.first
         } else {

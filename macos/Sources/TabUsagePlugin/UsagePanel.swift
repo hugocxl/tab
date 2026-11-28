@@ -503,7 +503,7 @@ final class UsageLimitRow: NSView {
         tone = UsageMath.tone(window, lowThreshold: lowThreshold)
         let color = Self.color(tone, theme: theme)
         // Even spending leaves as much of the bar as there is time left in the window.
-        let marker = UsageMath.paceRemainingPercent(window, now: now).map { Double(figure == .left ? $0 : 100 - $0) / 100 }
+        let marker = UsageMath.paceMarker(window, figure: figure, now: now)
         bar = UsageBarView(fraction: Double(UsageMath.figure(window, figure)) / 100, color: color, marker: marker, theme: theme)
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false

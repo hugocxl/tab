@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.149.0 - 2026-11-28
+
+### Added
+
+- The left-sidebar AI usage card now shows the same pace indicator on its bars as the right-sidebar panel.
+
 ## 0.148.4 - 2026-11-28
 
 ### Changed

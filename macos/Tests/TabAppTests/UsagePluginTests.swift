@@ -99,6 +99,8 @@ final class UsagePluginTests: XCTestCase {
         XCTAssertEqual(card.rows.map { $0.limits.providerId }, ["claude-side", "codex", "claude", "grok"])
         XCTAssertEqual(card.rows.first?.tone, .low)
         XCTAssertEqual(card.rows.first?.bar?.fraction, 0.86)
+        XCTAssertEqual(card.rows.first?.columnBars.map(\.marker), [0.6, 0.5])
+        XCTAssertEqual(card.rows[1].bar?.marker, 0.69)
         XCTAssertNil(card.rows.last?.bar)
         // Accounts with a session limit show it beside their other limit.
         XCTAssertEqual(card.rows.map { $0.columns.map(\.kind) }, [[.session, .weekly], [], [.session, .weekly], []])
@@ -107,6 +109,8 @@ final class UsagePluginTests: XCTestCase {
         card.apply(UsageConfig(order: .provider, figure: .left))
         XCTAssertEqual(card.rows.map { $0.limits.providerId }, ["claude", "claude-side", "codex", "grok"])
         XCTAssertEqual(card.rows[1].bar?.fraction, 0.14)
+        XCTAssertEqual(card.rows[1].columnBars.map(\.marker), [0.4, 0.5])
+        XCTAssertEqual(card.rows[2].bar?.marker, 0.31)
 
         // Opening the right-sidebar panel with the same store sees the cached reading immediately.
         let panel = UsagePanelController(theme: theme, store: store) { _ in (server, nil) }
