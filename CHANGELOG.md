@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.151.1 - 2026-11-28
+
+### Changed
+
+- Voice dictation now uses macOS 26 Apple Speech SpeechAnalyzer on-device when available.
+
 ## 0.151.0 - 2026-11-28
 
 ### Added
