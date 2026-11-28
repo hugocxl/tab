@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.152.1 - 2026-11-28
+
+### Fixed
+
+- Tab's server never starts from an ssh login, so agents stay signed in after an update.
+
 ## 0.152.0 - 2026-11-28
 
 ### Changed

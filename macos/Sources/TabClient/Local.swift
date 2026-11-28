@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Security
 import TabCore
 import TabProtocol
 
@@ -22,6 +23,8 @@ public struct LocalServer: Sendable {
     public var hostApp: URL?
     /// How long a started server has to listen.
     public var startTimeout: TimeInterval = 10
+    /// Whether this process may start the server; see `DesktopSession`.
+    public var canLaunch: Bool = DesktopSession.canStartServer()
 
     public init(dirs: TabDirs, executable: URL? = nil) {
         self.dirs = dirs
@@ -69,7 +72,10 @@ public struct LocalServer: Sendable {
     /// A connected socket, starting the server when nothing listens, such as
     /// when its socket is missing or left behind by a crash. Blocks until it
     /// listens or `startTimeout` passes. One process starts it at a time.
+    /// Outside the desktop session, such as over ssh, it only waits for the
+    /// app to start it, since a server started there can't use the keychain.
     public func listeningStream() throws -> FileDescriptorStream {
+        guard canLaunch else { return try awaitedStream() }
         let lock = try StartupLock(dirs.root.appendingPathComponent("server.startup-lock"), wait: startTimeout)
         defer { lock.release() }
         if let stream = try connectIfListening() { return stream }
@@ -80,6 +86,17 @@ public struct LocalServer: Sendable {
             usleep(25_000)
         }
         throw LocalServerError.didNotStart(log: dirs.serverLog.path)
+    }
+
+    /// A running server's socket, waiting up to `startTimeout` for one, such as
+    /// while the app restarts it after an update.
+    private func awaitedStream() throws -> FileDescriptorStream {
+        let deadline = Date().addingTimeInterval(startTimeout)
+        repeat {
+            if let stream = try connectIfListening() { return stream }
+            usleep(100_000)
+        } while Date() < deadline
+        throw LocalServerError.needsDesktop
     }
 
     private func connectIfListening() throws -> FileDescriptorStream? {
@@ -94,6 +111,7 @@ public struct LocalServer: Sendable {
 
     /// Starts the server detached, with its output appended to `server.log`.
     public func launch() throws {
+        guard canLaunch else { throw LocalServerError.needsDesktop }
         let server = try executable ?? Executable.serverURL()
         guard Executable.isExecutableFile(server) else { throw ExecutableError.notFound(server.path) }
         var environment = ProcessInfo.processInfo.environment
@@ -123,18 +141,46 @@ public enum LocalServerError: Error, Hashable, Sendable, CustomStringConvertible
     case notRunning
     case didNotStart(log: String)
     case busy
+    /// Nothing listens, and this process is outside the desktop session.
+    case needsDesktop
 
     public var description: String {
         switch self {
         case .notRunning: "the server isn't running"
         case .didNotStart(let log): "the server didn't start; see \(log)"
         case .busy: "another program is starting the server"
+        case .needsDesktop:
+            "the server isn't running, and it only starts from this Mac's desktop, where it can use the keychain "
+                + "that agents sign in with; open Tab on this Mac"
         }
     }
 }
 
 extension LocalServerError: LocalizedError {
     public var errorDescription: String? { description }
+}
+
+/// Where the server may start: only a process in the desktop (Aqua) session, the
+/// one the user logged in to at the screen. A server started from an ssh login
+/// or a daemon inherits a session without the login keychain, so every agent CLI
+/// that keeps its sign-in there, such as Claude Code, looks signed out, and so do
+/// the terminals it runs.
+public enum DesktopSession {
+    /// Set to 1 to start the server from any session, such as on a headless Mac.
+    public static let anySessionVariable = "TAB_SERVER_ANY_SESSION"
+
+    public static func canStartServer(environment: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
+        environment[anySessionVariable] == "1" || hasGraphicAccess()
+    }
+
+    /// Whether this process's security session reaches the window server, which
+    /// a login at the screen has and an ssh login doesn't.
+    public static func hasGraphicAccess() -> Bool {
+        var session = SecuritySessionId()
+        var attributes = SessionAttributeBits()
+        guard SessionGetInfo(callerSecuritySession, &session, &attributes) == errSecSuccess else { return true }
+        return attributes.contains(.sessionHasGraphicAccess)
+    }
 }
 
 /// An exclusive `flock` on a file, so only one process starts the server.

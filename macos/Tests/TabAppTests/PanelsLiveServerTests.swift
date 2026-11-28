@@ -68,6 +68,8 @@ class LiveServerTestCase: XCTestCase {
         guard Executable.isExecutableFile(server) else { throw XCTSkip("tabd isn't built at \(server.path)") }
         var local = LocalServer(dirs: TabDirs(root: root.appendingPathComponent("p")), executable: server)
         local.startTimeout = 10
+        // A throwaway server, so it may start outside the desktop session.
+        local.canLaunch = true
         client = try await local.connect(kind: .desktop)
         let descriptor = ProjectDescriptor.new(directory: ServerPath(repo.path))
         _ = try await client.mutateProject(ProjectIntent(mutation: .create(descriptor)))

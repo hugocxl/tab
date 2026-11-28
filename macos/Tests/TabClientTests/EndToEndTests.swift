@@ -67,6 +67,8 @@ final class EndToEndTests: XCTestCase {
     private func startServer() async throws -> ServerClient {
         var server = LocalServer(dirs: TabDirs(root: root), executable: try product(Executable.server))
         server.startTimeout = 10
+        // A throwaway server, so it may start outside the desktop session.
+        server.canLaunch = true
         do {
             let client = try await server.connect(kind: .desktop)
             self.client = client
@@ -190,6 +192,7 @@ final class EndToEndTests: XCTestCase {
             var environment = ProcessInfo.processInfo.environment
             environment["TAB_DIR"] = root.path
             environment["TAB_SERVER_BIN"] = products.appendingPathComponent(Executable.server).path
+            environment[DesktopSession.anySessionVariable] = "1"
             environment.removeValue(forKey: "TAB_SESSION_ID")
             process.environment = environment
             let output = Pipe()
