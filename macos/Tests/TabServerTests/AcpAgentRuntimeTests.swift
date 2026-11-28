@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 import TabProtocol
 import XCTest
 @testable import TabServer
@@ -400,6 +401,34 @@ extension AcpAgentRuntimeTests {
         let firstBlocks = try XCTUnwrap((prompts[0]["params"] as? [String: Any])?["prompt"] as? [[String: Any]])
         XCTAssertTrue(firstBlocks.contains { $0["type"] as? String == "audio" && $0["mimeType"] as? String == "audio/wav" })
         XCTAssertTrue(recorder.transcript.values.contains { $0.kind == .assistant && $0.text == "Steered!" })
+    }
+
+    func testAntigravityDetectsSilentUpstreamApiErrorFromSessionDatabase() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("agy-db-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let dbURL = dir.appendingPathComponent("agy-sess-1.db")
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(dbURL.path, &db), SQLITE_OK)
+        defer { sqlite3_close(db) }
+        XCTAssertEqual(sqlite3_exec(db, "CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload BLOB)", nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(db, "INSERT INTO steps VALUES (1, 15, X'6f6b')", nil, nil, nil), SQLITE_OK)
+
+        let before = AntigravityTurnOutcome.lastStepIndex(sessionID: "agy-sess-1", in: dir)
+        XCTAssertEqual(before, 1)
+
+        let payload = "RESOURCE_EXHAUSTED (code 429): Quota exceeded. Resets in 4m42s."
+        let escaped = payload.replacingOccurrences(of: "'", with: "''")
+        XCTAssertEqual(sqlite3_exec(db, "INSERT INTO steps VALUES (2, 17, '\(escaped)')", nil, nil, nil), SQLITE_OK)
+
+        let failure = try XCTUnwrap(AntigravityTurnOutcome.detectError(sessionID: "agy-sess-1", after: 1, in: dir))
+        XCTAssertTrue(failure.isRateLimit)
+        XCTAssertTrue(failure.message.contains("Quota exceeded"))
+
+        let verify = AntigravityTurnOutcome.parseErrorPayload(#"{"error":{"code":403,"status":"PERMISSION_DENIED","details":[{"reason":"VALIDATION_REQUIRED","metadata":{"validation_url":"https://accounts.google.com/verify"}}]}}"#)
+        XCTAssertEqual(verify.verificationURL, "https://accounts.google.com/verify")
+        XCTAssertTrue(verify.message.contains("account verification"))
     }
 }
 

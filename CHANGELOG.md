@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.150.2 - 2026-11-28
+
+### Fixed
+
+- Antigravity now surfaces silent upstream API errors, rate limits, and verification links when a turn ends.
+
 ## 0.150.1 - 2026-11-28
 
 ### Changed

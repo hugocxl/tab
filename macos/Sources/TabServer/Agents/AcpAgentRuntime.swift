@@ -157,6 +157,10 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
     private var busy = false
     /// Incremented on every `session/prompt` so a superseded prompt's reply doesn't close a steered turn.
     private var promptGeneration = 0
+    /// For Antigravity: highest SQLite step index before the current prompt, to detect silent API errors.
+    private var antigravityStepBeforePrompt: Int?
+    /// Test seam for Antigravity's native conversation database directory.
+    var antigravityConversationsDirectory: URL = AntigravityTurnOutcome.defaultConversationsDirectory
     /// The turn's prompt has answered, but work it started goes on, such as a command the agent
     /// waits on or a scheduled wake, and the agent will reply by itself. Also set for a turn the
     /// agent began on its own. Such a turn ends after a quiet spell.
@@ -290,6 +294,10 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         blocks.append(["type": "text", "text": AgentAttachments.prompt(text: text, attachments: paths)])
         blocks += content
         if beginTurn { updates.beginTurn() }
+        if provider == .antigravity {
+            antigravityStepBeforePrompt = AntigravityTurnOutcome.lastStepIndex(
+                sessionID: sessionID, in: antigravityConversationsDirectory)
+        }
         promptGeneration += 1
         let generation = promptGeneration
         try request("session/prompt", params: ["sessionId": sessionID, "prompt": blocks], timeout: nil) { [weak self] result in
@@ -319,8 +327,15 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
             case "refusal": onEvent(.item(AgentChatItem(kind: .notice, text: "\(name) refused to continue this request.")))
             case "max_tokens": onEvent(.item(AgentChatItem(kind: .notice, text: "\(name) stopped at its output limit.")))
             case "max_turn_requests": onEvent(.item(AgentChatItem(kind: .notice, text: "\(name) stopped after its most model requests in one turn.")))
+            case "end_turn" where !cancelled && provider == .antigravity:
+                if let sessionID, let previous = antigravityStepBeforePrompt,
+                   let detected = AntigravityTurnOutcome.detectError(
+                       sessionID: sessionID, after: previous, in: antigravityConversationsDirectory) {
+                    onEvent(.item(AgentChatItem(kind: .notice, text: detected.message)))
+                }
             default: break
             }
+            antigravityStepBeforePrompt = nil
             completeTurn()
         case .failure(let error):
             if interruptRequested {
