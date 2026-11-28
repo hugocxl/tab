@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.150.0 - 2026-11-28
+
+### Added
+
+- ACP agents now support question forms, Antigravity native Auto mode, and security warnings on always-allow approvals.
+
 ## 0.149.0 - 2026-11-28
 
 ### Added

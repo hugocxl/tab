@@ -95,6 +95,12 @@ struct AcpSessionOptions: Equatable {
         return modeChoices.first { choice in names.contains { choice.id.lowercased().contains($0) || choice.name.lowercased().contains($0) } }?.id
     }
 
+    /// The agent's native auto-review mode (such as Antigravity's `auto`), which approves
+    /// routine steps itself and escalates only when it needs the user.
+    var autoMode: String? {
+        modeChoices.first { $0.id.lowercased() == "auto" }?.id
+    }
+
     /// The descriptors the model menu lists, each with the reasoning levels the agent offers.
     /// The reasoning option lists only the current model's levels; where the model list also
     /// names each family's variants, such as Antigravity's `gemini-4-neon-xhigh`, those say
@@ -172,7 +178,13 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         var row: AgentChatItem
         var request: AgentApprovalRequest
     }
+    private struct Elicitation {
+        var wireID: Any
+        var row: AgentChatItem
+        var presentation: AgentProviderRequests.Presented
+    }
     private var permissions: [String: Permission] = [:]
+    private var elicitations: [String: Elicitation] = [:]
     private var settledRequests: Set<String> = []
 
     private var name: String { (launch.provider ?? .builtIn(provider)).title }
@@ -399,7 +411,11 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
             try startProcess()
             try request("initialize", params: [
                 "protocolVersion": 1,
-                "clientCapabilities": ["fs": ["readTextFile": false, "writeTextFile": false], "terminal": false],
+                "clientCapabilities": [
+                    "fs": ["readTextFile": false, "writeTextFile": false],
+                    "terminal": false,
+                    "elicitation": ["form": [String: Any](), "url": [String: Any]()],
+                ],
                 "clientInfo": ["name": "tab", "title": "Tab", "version": Release.version],
             ]) { result in
                 do {
@@ -480,8 +496,10 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
                     self.options = AcpSessionOptions(response)
                     self.initialModel = self.options.model
                     self.initialEffort = self.options.option("thought_level")?.current
-                    self.initialMode = self.options.mode.flatMap { $0 == self.options.planMode || $0 == self.options.fullAccessMode ? nil : $0 }
-                        ?? self.options.modeChoices.first { $0.id != self.options.planMode && $0.id != self.options.fullAccessMode }?.id
+                    let specialModes = Set([self.options.planMode, self.options.fullAccessMode,
+                                            self.provider == .antigravity ? self.options.autoMode : nil].compactMap { $0 })
+                    self.initialMode = self.options.mode.flatMap { specialModes.contains($0) ? nil : $0 }
+                        ?? self.options.modeChoices.first { !specialModes.contains($0.id) }?.id
                     self.onEvent(.providerSession(id))
                     if let model = self.options.model { self.onEvent(.resolvedModel(model)) }
                     completion(.success(()))
@@ -567,6 +585,8 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
             mode = plan
         } else if accessMode == .fullAccess, let full = options.fullAccessMode {
             mode = full
+        } else if provider == .antigravity, accessMode == .standard, let auto = options.autoMode {
+            mode = auto
         } else {
             mode = initialMode
         }
@@ -634,10 +654,24 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
 
     private func allowsAutomatically(_ toolKind: String?) -> Bool {
         switch accessMode {
-        case .fullAccess: true
-        case .ask: false
-        case .standard: ["read", "search", "fetch", "think"].contains(toolKind ?? "")
+        case .fullAccess: return true
+        case .ask: return false
+        case .standard:
+            if provider == .antigravity, let auto = options.autoMode, options.mode == auto {
+                // Antigravity's native Auto mode already reviewed what it escalates; let the user decide.
+                return false
+            }
+            return ["read", "search", "fetch", "think"].contains(toolKind ?? "")
         }
+    }
+
+    private static func securityWarning(_ option: [String: Any]) -> String? {
+        guard let meta = option["_meta"] as? [String: Any],
+              let warning = meta["agy.security.warning"] as? [String: Any] else { return nil }
+        let message = (warning["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = (warning["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let text = (message?.isEmpty == false ? message : title), !text.isEmpty else { return nil }
+        return text.count > 512 ? String(text.prefix(509)) + "..." : text
     }
 
     private func presentPermission(wireID: Any, params: [String: Any]) throws {
@@ -665,8 +699,10 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
             case "allow_once":
                 decisions.append(.init(id: id, kind: .allowOnce, title: label ?? "Allow once", consequence: "\(name) runs this tool this time."))
             case "allow_always":
+                let base = "\(name) runs matching tools without asking again."
+                let consequence = Self.securityWarning(option).map { "\(base) Warning: \($0)" } ?? base
                 decisions.append(.init(id: id, kind: .allowForSession, title: label ?? "Always allow",
-                                       consequence: "\(name) runs matching tools without asking again."))
+                                       consequence: consequence))
             case "reject_once":
                 decisions.append(.init(id: id, kind: .decline, title: label ?? "Decline", consequence: "\(name) skips this tool and carries on."))
             case "reject_always":
@@ -717,9 +753,24 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         }
     }
 
+    func answer(request id: String, answers: [String: [String]], cancelled: Bool) async throws {
+        try await perform {
+            if self.settledRequests.contains(id), self.elicitations[id] == nil { return }
+            guard self.elicitations[id] != nil else { throw AgentRuntimeError("This question is no longer pending.") }
+            try self.resolveElicitation(id, decision: cancelled ? "cancel" : "accept", answers: cancelled ? nil : answers)
+        }
+    }
+
     func decide(request id: String, decision: String, answers: [String: [String]]?) async throws {
         try await perform {
-            if self.settledRequests.contains(id), self.permissions[id] == nil { return }
+            if self.settledRequests.contains(id), self.permissions[id] == nil, self.elicitations[id] == nil { return }
+            if let elicitation = self.elicitations[id] {
+                guard elicitation.presentation.request.decision(decision) != nil else {
+                    throw AgentRuntimeError("That option isn't offered for this request.")
+                }
+                try self.resolveElicitation(id, decision: decision, answers: answers)
+                return
+            }
             guard self.permissions[id]?.request.decision(decision) != nil else {
                 throw AgentRuntimeError(self.permissions[id] == nil ? "This request is no longer pending." : "That option isn't offered for this request.")
             }
@@ -729,6 +780,62 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
 
     func setAlwaysAllowed(_ tools: Set<String>) async throws {}
 
+    private func presentElicitation(wireID: Any, params: [String: Any]) throws {
+        let key = "acp-elicitation:" + agentRuntimeID(wireID)
+        let origin = AgentRequestOrigin(providerRequestID: agentRuntimeID(wireID),
+                                        numericID: wireID is NSNumber ? true : nil, threadID: sessionID)
+        let presentation: AgentProviderRequests.Presented
+        do {
+            presentation = try AgentProviderRequests.acpElicitation(params, providerName: name, origin: origin)
+        } catch {
+            try write(["jsonrpc": "2.0", "id": wireID, "result": ["action": "cancel"]])
+            onEvent(.item(AgentChatItem(kind: .notice, text: "\(name) sent a prompt Tab can't show (\(error.localizedDescription)), so it was dismissed.")))
+            return
+        }
+        let row: AgentChatItem
+        if let form = presentation.form {
+            let summary = presentation.request.summary ?? "Questions for you"
+            row = AgentChatItem(id: key, kind: .approval, text: summary, isComplete: false,
+                                workContext: .init(providerTurnID: updates.turnID, requestKind: "elicitation"),
+                                questionnaire: form, approval: presentation.request)
+        } else {
+            let summary = presentation.request.summary ?? "Respond to \(name)"
+            row = AgentChatItem(id: key, kind: .approval, text: summary, isComplete: false,
+                                workContext: .init(providerTurnID: updates.turnID, requestKind: "elicitation"),
+                                approval: presentation.request)
+        }
+        elicitations[key] = Elicitation(wireID: wireID, row: row, presentation: presentation)
+        onEvent(.item(row))
+        onEvent(.status(.waiting))
+    }
+
+    private func resolveElicitation(_ id: String, decision: String, answers: [String: [String]]?) throws {
+        guard let elicitation = elicitations[id],
+              let choice = elicitation.presentation.request.decision(decision),
+              let action = elicitation.presentation.offered[decision] else {
+            throw AgentRuntimeError("That option isn't offered for this request.")
+        }
+        var result: [String: Any] = ["action": action]
+        if choice.kind == .submit {
+            guard let form = elicitation.presentation.form else { throw AgentRuntimeError("This request has no form.") }
+            let submitted = answers ?? [:]
+            do { try form.validate(answers: submitted, cancelled: false) } catch {
+                throw AgentRuntimeError("Answer each required question first.")
+            }
+            result["content"] = try AgentProviderRequests.elicitationContent(submitted, fields: elicitation.presentation.fields)
+        }
+        elicitations.removeValue(forKey: id)
+        try write(["jsonrpc": "2.0", "id": elicitation.wireID, "result": result])
+        var row = elicitation.row
+        row.text = AgentProviderRequests.outcomeText(choice.kind, title: choice.title)
+        row.isComplete = true
+        row.approval?.outcome = .init(decision: choice.id, kind: choice.kind, title: choice.title, source: .user)
+        if settledRequests.count > 512 { settledRequests.removeAll() }
+        settledRequests.insert(row.id)
+        onEvent(.item(row))
+        onEvent(.status(permissions.isEmpty && elicitations.isEmpty ? (busy ? .working : .idle) : .waiting))
+    }
+
     private func resolve(_ id: String, decision: String, automatic: Bool = false) throws {
         guard let permission = permissions.removeValue(forKey: id), let choice = permission.request.decision(decision) else {
             throw AgentRuntimeError("That option isn't offered for this request.")
@@ -737,7 +844,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         let text = automatic ? "Automatically approved" : AgentProviderRequests.outcomeText(choice.kind, title: choice.title)
         settle(permission, text: text, outcome: .init(decision: choice.id, kind: choice.kind, title: choice.title,
                                                        source: automatic ? .automatic : .user))
-        onEvent(.status(permissions.isEmpty ? (busy ? .working : .idle) : .waiting))
+        onEvent(.status(permissions.isEmpty && elicitations.isEmpty ? (busy ? .working : .idle) : .waiting))
     }
 
     /// Answers every pending request `cancelled`, as the protocol asks when a turn ends or stops.
@@ -746,6 +853,17 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
             guard let permission = permissions.removeValue(forKey: id) else { continue }
             try? write(["jsonrpc": "2.0", "id": permission.wireID, "result": ["outcome": ["outcome": "cancelled"]]])
             settle(permission, text: "No longer pending", outcome: .init(title: reason, source: .expired))
+        }
+        for id in elicitations.keys.sorted() {
+            guard let elicitation = elicitations.removeValue(forKey: id) else { continue }
+            try? write(["jsonrpc": "2.0", "id": elicitation.wireID, "result": ["action": "cancel"]])
+            var row = elicitation.row
+            row.text = "No longer pending"
+            row.isComplete = true
+            row.approval?.outcome = .init(title: reason, source: .expired)
+            if settledRequests.count > 512 { settledRequests.removeAll() }
+            settledRequests.insert(row.id)
+            onEvent(.item(row))
         }
     }
 
@@ -789,6 +907,8 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
                 switch method {
                 case "session/request_permission":
                     try presentPermission(wireID: wireID, params: params)
+                case "session/elicitation":
+                    try presentElicitation(wireID: wireID, params: params)
                 default:
                     try write(["jsonrpc": "2.0", "id": wireID, "error": ["code": -32601, "message": "Tab does not support \(method)."]])
                 }

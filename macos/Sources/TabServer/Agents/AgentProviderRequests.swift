@@ -206,6 +206,17 @@ enum AgentProviderRequests {
         }
     }
 
+    /// An ACP `session/elicitation` request (e.g. Antigravity's `ask_question` or an MCP server's
+    /// form/URL prompt), normalized into the same approval/questionnaire model as Codex elicitation.
+    static func acpElicitation(_ params: [String: Any], providerName: String,
+                               origin: AgentRequestOrigin) throws -> Presented {
+        var normalized = params
+        if (normalized["serverName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true {
+            normalized["serverName"] = providerName
+        }
+        return try codexElicitation(normalized, origin: origin)
+    }
+
     /// The MCP form schema as questions; anything but flat strings, numbers, booleans and
     /// enums is refused rather than half shown.
     static func elicitationForm(_ schema: [String: Any], message: String) throws -> (AgentQuestionnaire, [String: ElicitationField]) {
