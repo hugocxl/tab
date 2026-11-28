@@ -1,4 +1,5 @@
 import Foundation
+import TabCommon
 import TabProtocol
 
 /// What a card's tab is doing, in the desktop sidebar's order of precedence.
@@ -72,12 +73,52 @@ public struct CardPane: Hashable, Sendable {
         }
     }
 
+    /// A pane's mark, as the desktop sidebar's rows choose it.
+    public enum Icon: Hashable, Sendable {
+        /// The kind's own glyph, such as a browser's or a simulator's.
+        case kind(PaneKind)
+        /// The agent's logo.
+        case agent(AgentProvider)
+        /// A terminal's foreground command: a brand's mark or a tool's glyph.
+        case command(AppIcon)
+        /// An editor's or diff's file, drawn with its file type's icon.
+        case file(String)
+
+        /// The icon drawn.
+        public var mark: AppIcon {
+            switch self {
+            case .kind(let kind): kind.glyph
+            case .agent(let provider): provider.mark
+            case .command(let icon): icon
+            case .file(let name): FileTypeIcon.resolve(name).icon
+            }
+        }
+
+        /// The mark's color; a command's tool glyph takes the terminal's green.
+        public var hue: IconHue {
+            switch self {
+            case .command(let icon): icon.signatureHue ?? .green
+            case .file(let name): FileTypeIcon.resolve(name).hue
+            case .kind, .agent: mark.signatureHue ?? .gray
+            }
+        }
+
+        /// Where the artwork comes from: logos and file types from
+        /// @hugocxl/icons, every other glyph from SF Symbols.
+        public var artwork: AppIcon.Artwork {
+            switch self {
+            case .agent, .file: .mark
+            case .kind, .command: .stroke
+            }
+        }
+    }
+
     public var id: PaneId
     /// The pane's mark: its kind's, its agent's, its terminal's command's
     /// or its file's.
-    public var icon: TabIcon
-    /// The mark's color; a command's tool glyph takes the terminal's green.
-    public var hue: TabIcon.Hue
+    public var icon: Icon
+    /// The mark's color.
+    public var hue: IconHue { icon.hue }
     public var title: String
     /// The muted text after the title: an idle shell's folder, as `~/repos/tab`.
     public var detail: String?
@@ -253,16 +294,14 @@ extension ServerModel {
     private func row(_ pane: Pane) -> CardPane {
         let session = pane.content.activitySession
         let agent = session.flatMap(agentActivity)
-        var icon = TabIcon.bash
-        // A command's tool glyph takes the terminal's green, a file's the gray.
-        var plainHue = TabIcon.Hue.green
+        var icon = CardPane.Icon.kind(.terminal)
         var title: String
         var detail: String?
         var topic: CardPane.Topic?
         switch pane.content {
         case .agent(let session, let seed):
             // As on the desktop: the agent this pane chose for its next message, else the one it started with.
-            let provider: AgentProvider = (agentController(session)?.selection.provider ?? seed) == .claude ? .claude : .codex
+            let provider = (agentController(session)?.selection.provider ?? seed).activityProvider
             icon = .agent(provider)
             // A chat's task is its opening message, so tidy it into a title.
             let task = agent?.title.flatMap { $0 == "Agent" ? nil : Self.chatTopic($0) }
@@ -271,21 +310,20 @@ extension ServerModel {
         case .editor(let path), .diff(let path, _):
             let file = Self.basename(path)
             icon = .file(file)
-            plainHue = .gray
             title = pane.content.nativeTitle ?? file
             topic = .file(title)
         case .browser:
-            icon = .browser
+            icon = .kind(.browser)
             title = pane.content.defaultTitle
         case .simulator:
-            icon = .simulator
+            icon = .kind(.simulator)
             title = pane.content.defaultTitle
             topic = .simulator(title)
         case .terminal(let session):
             let value = session.flatMap { metadata[$0] }
             let text = value?.title.trimmingCharacters(in: .whitespaces) ?? ""
             let shell = value?.process.flatMap { $0.isShell ? $0.name : nil } ?? "shell"
-            icon = .command(value?.process)
+            icon = .command(TerminalCommandIcon.icon(for: value?.process))
             if let agent {
                 icon = .agent(agent.provider)
                 // A terminal agent titles its terminal with a summary of its task.
@@ -310,7 +348,7 @@ extension ServerModel {
         default: nil
         }
         let since = started.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) }
-        return CardPane(id: pane.id, icon: icon, hue: icon.signatureHue ?? plainHue, title: title, detail: detail, status: status, workingSince: since, topic: topic)
+        return CardPane(id: pane.id, icon: icon, title: title, detail: detail, status: status, workingSince: since, topic: topic)
     }
 
     /// What a tab is about, the same whichever pane is focused: its custom

@@ -1,6 +1,7 @@
 import AppKit
 import XCTest
 @testable import TabApp
+import TabCore
 
 /// Checks the package artwork keeps the square drawing contract used by Tab.
 @MainActor

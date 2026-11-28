@@ -1,5 +1,6 @@
 import AppKit
 import TabProtocol
+import TabCore
 
 /// A parsed Mermaid fence: the diagram family's document, or why it can't be drawn.
 enum AgentDiagramParse {

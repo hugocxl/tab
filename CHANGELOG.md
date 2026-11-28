@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.152.0 - 2026-11-28
+
+### Changed
+
+- Tab for iPhone and iPad now uses the Mac app's icons and theme colors, shared between both apps.
+
 ## 0.151.2 - 2026-11-28
 
 ### Changed

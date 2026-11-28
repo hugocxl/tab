@@ -1,4 +1,5 @@
 import AppKit
+import TabCore
 
 /// The sidebar footer's filter: the filter glyph alone at rest, a pill with
 /// a Filter field while the glyph is hovered, the field is focused or it

@@ -2,6 +2,7 @@ import AppKit
 import ImageIO
 import TabProtocol
 import UniformTypeIdentifiers
+import TabCore
 
 /// A draft owns bytes, never a client filesystem path, and survives failed sends.
 struct AgentDraftAttachment: Identifiable, @unchecked Sendable {

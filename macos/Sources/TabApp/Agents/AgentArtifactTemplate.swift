@@ -1,4 +1,5 @@
 import AppKit
+import TabCore
 
 /// A Codex artifact template offered in an assistant message, written as the leaf
 /// directive `::artifact-template{artifact_kind="presentation" display_name="…"

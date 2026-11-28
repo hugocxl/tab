@@ -1,3 +1,4 @@
+import TabCommon
 import TabMobileKit
 import TabProtocol
 import UIKit
@@ -696,7 +697,7 @@ private final class QuestionBlock: UIStackView {
         for (button, option) in zip(choices, question.options) {
             let on = chosen.contains(option.label)
             let symbol = question.multiple
-                ? (on ? "checkmark.square.fill" : "square")
+                ? (on ? AppIcon.checkbox.symbolName : AppIcon.square.symbolName)
                 : (on ? "largecircle.fill.circle" : "circle")
             button.configuration?.image = UIImage(systemName: symbol)
             button.configuration?.imageColorTransformer = UIConfigurationColorTransformer { _ in

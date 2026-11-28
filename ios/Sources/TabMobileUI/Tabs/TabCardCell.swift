@@ -1,3 +1,4 @@
+import TabCommon
 import TabMobileKit
 import TabProtocol
 import UIKit
@@ -68,20 +69,21 @@ final class PaneStatusView: UIImageView {
 
     private func apply() {
         removeAllSymbolEffects()
-        let (icon, color): (TabIcon?, UIColor) = switch status {
-        case .working, .progress, .running: (nil, .secondaryLabel)
-        case .background: (nil, .tertiaryLabel)
-        case .blocked: (.exclamationCircleFill, .tintColor)
-        case .done: (.circleCheckFill, .systemGreen)
-        case .error: (.circleXFill, .systemRed)
-        case .paused: (.pauseCircleFill, .systemOrange)
-        case .idle: (showsIdle ? .circle : nil, .tertiaryLabel)
+        // The desktop sidebar's outline status glyphs and colors.
+        let (icon, color): (AppIcon?, UIColor) = switch status {
+        case .working, .progress, .running: (nil, TabTheme.fgMuted)
+        case .background: (nil, TabTheme.fgDim)
+        case .blocked: (.circleAlert, TabTheme.accent)
+        case .done: (.circleCheck, TabTheme.success)
+        case .error: (.circleX, TabTheme.danger)
+        case .paused: (.pauseCircle, TabTheme.warning)
+        case .idle: (showsIdle ? .circle : nil, TabTheme.fgDim)
         }
         tintColor = color
         if let icon {
             contentMode = .scaleAspectFit
             preferredSymbolConfiguration = nil
-            image = icon.template
+            image = icon.image(side: side)
             return
         }
         guard status != .idle else {
@@ -188,9 +190,8 @@ final class PaneRowView: UIView {
 
         let side = isTitle ? CardStyle.titleIconSide : CardStyle.iconSide
         icon.isHidden = !showsIcon
-        icon.image = row.icon.template
         // Each mark carries its hue: a kind's, an agent's, a command's or a file's.
-        icon.tintColor = row.hue.color
+        icon.image = row.icon.mark.image(side: side, artwork: row.icon.artwork, hue: row.hue)
         icon.layer.cornerRadius = side * 3 / 14
         status.side = side
         status.showsIdle = idleCircle
@@ -311,8 +312,8 @@ final class TabCardCell: UICollectionViewListCell {
     private func show(_ card: TabCard, icon: UIImage?, showsProject: Bool) {
         project.setShown(showsProject && card.projectName != nil)
         project.label.text = card.projectName
-        project.icon.image = icon ?? TabIcon.folder.template
-        project.icon.tintColor = TabIcon.folder.color()
+        project.icon.image = icon ?? AppIcon.folder.systemImage
+        project.icon.tintColor = AppIcon.folder.color()
 
         let lead = card.lead
         titleLabel.text = card.title
@@ -344,8 +345,8 @@ final class TabCardCell: UICollectionViewListCell {
         location.label.attributedText = parts
         // A plain branch line, else the Home tab's folder.
         let git = card.branch != nil || card.base != nil || card.primary
-        location.icon.image = (git ? TabIcon.gitBranch : .folder).template
-        location.icon.tintColor = git ? .tertiaryLabel : TabIcon.folder.color()
+        location.icon.image = (git ? AppIcon.gitBranch : .folder).systemImage
+        location.icon.tintColor = git ? TabTheme.fgDim : AppIcon.folder.color()
 
         // The panes follow the title after a gap, and the location the panes;
         // without panes the location follows the title directly.

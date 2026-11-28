@@ -1,3 +1,4 @@
+import TabCommon
 import TabMobileKit
 import TabProtocol
 import UIKit
@@ -243,8 +244,8 @@ final class TabListViewController: UICollectionViewController {
         let count = hidden.map { $0 == 1 ? "1 tab" : "\($0) tabs" }
         content.secondaryText = [mac, count].compactMap { $0 }.joined(separator: " · ")
         let icon = self.icon(id, on: server)
-        content.image = icon ?? TabIcon.folder.template
-        content.imageProperties.tintColor = icon == nil ? TabIcon.folder.color() : nil
+        content.image = icon ?? AppIcon.folder.systemImage
+        content.imageProperties.tintColor = icon == nil ? AppIcon.folder.color() : nil
         content.imageProperties.maximumSize = CGSize(width: 18, height: 18)
         content.imageProperties.cornerRadius = 4
         header.contentConfiguration = content
@@ -261,16 +262,16 @@ final class TabListViewController: UICollectionViewController {
     private func projectMenu(_ project: ProjectDescriptor, on server: ServerModel) -> UIMenu {
         var children: [UIMenuElement] = [
             UIMenu(title: "New Pane", image: UIImage(systemName: "plus.square.on.square"), children: [
-                UIAction(title: "Terminal", image: UIImage(systemName: "apple.terminal")) { [weak self] _ in
+                UIAction(title: "Terminal", image: AppIcon.terminal.systemImage) { [weak self] _ in
                     self?.newPane(.terminal, in: project.id, on: server)
                 },
-                UIAction(title: "Agent", image: UIImage(systemName: "sparkles")) { [weak self] _ in
+                UIAction(title: "Agent", image: AppIcon.codeBlock.systemImage) { [weak self] _ in
                     self?.newPane(.agent(.claude), in: project.id, on: server)
                 },
             ]),
         ]
         if (server.gitSummaries[project.id] ?? nil) != nil {
-            children.append(UIAction(title: "New Worktree…", image: TabIcon.gitBranch.template) { [weak self] _ in
+            children.append(UIAction(title: "New Worktree…", image: AppIcon.gitBranch.systemImage) { [weak self] _ in
                 self?.showNewTab(kind: nil, on: server, location: project.id, checkout: .worktree)
             })
         }
@@ -621,10 +622,10 @@ final class TabListViewController: UICollectionViewController {
             let anchor = card.tab.panes.last?.id
             let size = Size(cols: 80, rows: 24)
             let newPane = UIMenu(title: "New Pane", image: UIImage(systemName: "plus.square.on.square"), children: [
-                UIAction(title: "Terminal", image: UIImage(systemName: "apple.terminal")) { _ in
+                UIAction(title: "Terminal", image: AppIcon.terminal.systemImage) { _ in
                     _ = try? server.newPane(.terminal, project: card.project.id, beside: anchor, size: size)
                 },
-                UIAction(title: "Agent", image: UIImage(systemName: "sparkles")) { _ in
+                UIAction(title: "Agent", image: AppIcon.codeBlock.systemImage) { _ in
                     _ = try? server.newPane(.agent(.claude), project: card.project.id, beside: anchor, size: size)
                 },
             ])

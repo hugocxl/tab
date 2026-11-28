@@ -1,6 +1,7 @@
 import AppKit
 import XCTest
 @testable import TabApp
+import TabCore
 
 @MainActor
 final class ChromeButtonTests: XCTestCase {

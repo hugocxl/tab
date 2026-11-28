@@ -1,4 +1,5 @@
 import AppKit
+import TabCore
 
 /// Like the source renderer's ContextWindowMeter, measures the latest prompt, not lifetime billed tokens.
 @MainActor

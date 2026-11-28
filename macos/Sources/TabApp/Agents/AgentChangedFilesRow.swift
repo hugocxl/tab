@@ -1,5 +1,6 @@
 import AppKit
 import TabProtocol
+import TabCore
 
 @MainActor
 final class AgentChangedFilesRow: AgentTimelineRow {

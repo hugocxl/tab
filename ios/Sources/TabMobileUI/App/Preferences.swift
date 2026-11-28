@@ -95,17 +95,9 @@ final class Preferences {
         let name = dark ? darkTheme : lightTheme
         if let cached = schemes[name] { return cached }
         let fallback = dark ? ThemeCatalog.defaultDark : ThemeCatalog.defaultLight
-        let scheme = [name, fallback].lazy.compactMap(Self.read).first ?? ColorScheme()
+        let scheme = [name, fallback].lazy.compactMap(TabTheme.scheme(named:)).first ?? ColorScheme()
         schemes[name] = scheme
         return scheme
-    }
-
-    private static func read(_ name: String) -> ColorScheme? {
-        guard let directory = ThemeCatalog.bundledDirectory,
-              let source = try? String(contentsOf: directory.appendingPathComponent(name), encoding: .utf8) else {
-            return nil
-        }
-        return ColorScheme.parse(source)
     }
 
     /// Every bundled theme name, for Settings.

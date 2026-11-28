@@ -2,19 +2,10 @@ import AppKit
 import TabProtocol
 import XCTest
 @testable import TabApp
+import TabCore
 
 @MainActor
 final class SignatureIconTests: XCTestCase {
-    func testEveryFileResolverIconHasASignatureHue() {
-        let rules = [FileIcon.fileNames, FileIcon.extensions, FileIcon.overrideNames,
-                     FileIcon.overrideExtensions, FileIcon.languages]
-        let icons = Set(rules.flatMap { $0.values }).union([.file, .folder, .folderOpen])
-        for icon in icons {
-            XCTAssertNotNil(icon.signatureHue, icon.rawValue)
-            XCTAssertEqual(FileIcon.hues[icon], icon.signatureHue, icon.rawValue)
-        }
-    }
-
     func testEveryProviderAndHostMarkHasASignatureHue() throws {
         for provider in AgentProvider.knownCases + [.unknown("future-provider")] {
             let icon = AgentLogo.mark(provider)

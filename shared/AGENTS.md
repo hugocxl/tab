@@ -17,7 +17,7 @@ A change is finished only when the root `scripts/validate.sh shared macos ios` p
 | Module          | What                                                                           | Mac re-export |
 | --------------- | ------------------------------------------------------------------------------ | ------------- |
 | `TabProtocol`   | Messages, framing, screen rows and their binary codec. No dependencies.        | `TabCore`     |
-| `TabCommon`     | Release versions, loggers, terminal themes and the tab reducer.                 | `TabCore`     |
+| `TabCommon`     | Release versions, loggers, terminal themes, chrome tokens, icons (`AppIcon`, file-type and command rules) and the tab reducer. | `TabCore`     |
 | `TabConnection` | The `tabd` client over any `ByteStream`: requests, grids, reconnects, tunnels. | `TabClient`   |
 
 ## Why & Invariants

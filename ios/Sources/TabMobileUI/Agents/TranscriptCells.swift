@@ -1,3 +1,4 @@
+import TabCommon
 import TabMobileKit
 import TabProtocol
 import UIKit
@@ -307,7 +308,7 @@ final class ToolCell: UICollectionViewCell {
         case .failed:
             spinner.stopAnimating()
             status.isHidden = false
-            status.image = UIImage(systemName: "exclamationmark.circle.fill")
+            status.image = AppIcon.circleAlert.systemImage
             status.tintColor = .systemRed
         case .denied, .interrupted:
             spinner.stopAnimating()
@@ -338,13 +339,13 @@ final class ToolCell: UICollectionViewCell {
 
     static func symbol(_ category: AgentToolActivity.Category?) -> String {
         switch category {
-        case .command: "terminal"
-        case .read: "doc.text"
-        case .search: "magnifyingglass"
-        case .edit: "pencil"
-        case .web: "globe"
-        case .subagent: "person.2"
-        default: "wrench.and.screwdriver"
+        case .command: AppIcon.terminal.symbolName
+        case .read: AppIcon.eye.symbolName
+        case .search: AppIcon.search.symbolName
+        case .edit: AppIcon.pencil.symbolName
+        case .web: AppIcon.globe.symbolName
+        case .subagent: AppIcon.cpu.symbolName
+        default: AppIcon.wrench.symbolName
         }
     }
 
@@ -448,7 +449,7 @@ final class ApprovalCell: UICollectionViewCell {
         let buttons = UIStackView(arrangedSubviews: [deny, allow])
         buttons.distribution = .fillEqually
         buttons.spacing = 10
-        let icon = UIImageView(image: UIImage(systemName: "hand.raised.fill"))
+        let icon = UIImageView(image: AppIcon.hand.systemImage)
         icon.tintColor = .systemOrange
         icon.setContentHuggingPriority(.required, for: .horizontal)
         let header = UIStackView(arrangedSubviews: [icon, title])

@@ -1,6 +1,7 @@
 import AppKit
 import QuartzCore
 import TabProtocol
+import TabCore
 
 /// A small floating pill with Cite and Copy, shown above a finished selection in an
 /// assistant message. Its buttons never take focus, so the selection stays active.

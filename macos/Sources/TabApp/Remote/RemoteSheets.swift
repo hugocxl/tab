@@ -1,4 +1,5 @@
 import AppKit
+import TabCore
 
 /// Builds menus of `ClosureMenuItem`s with separators between sections.
 struct MenuBuilder {

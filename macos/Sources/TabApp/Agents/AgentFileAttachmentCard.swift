@@ -1,5 +1,6 @@
 import AppKit
 import TabProtocol
+import TabCore
 import UniformTypeIdentifiers
 
 /// A file sent with a message, drawn like the composer's chip: an icon box, the name,

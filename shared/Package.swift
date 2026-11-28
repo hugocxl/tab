@@ -18,7 +18,8 @@ let package = Package(
         // Messages, framing, screen rows and their binary codec. No dependencies.
         .target(name: "TabProtocol", swiftSettings: swift5),
 
-        // Release versions, loggers, terminal themes and the tab reducer.
+        // Release versions, loggers, terminal themes, chrome tokens, icon rules
+        // and the tab reducer.
         // Foundation only; TabCore re-exports it on the Mac.
         .target(
             name: "TabCommon",

@@ -32,8 +32,14 @@ public final class RootViewController: UIViewController {
 
     public override func updateProperties() {
         super.updateProperties()
-        let style = Preferences.shared.appearance.style
-        if view.window?.overrideUserInterfaceStyle != style { view.window?.overrideUserInterfaceStyle = style }
+        let preferences = Preferences.shared
+        if let window = view.window {
+            if window.overrideUserInterfaceStyle != preferences.appearance.style {
+                window.overrideUserInterfaceStyle = preferences.appearance.style
+            }
+            // The chrome's colors and the tint follow the chosen terminal themes, as on the Mac.
+            TabTheme.apply(darkTheme: preferences.darkTheme, lightTheme: preferences.lightTheme, to: window)
+        }
         if app.servers.isEmpty {
             showWelcome()
         } else {

@@ -1,4 +1,5 @@
 import AppKit
+import TabCore
 
 /// An image-only paragraph of an assistant message: one bounded tile, or a collage of
 /// several. Media load through the conversation's `AgentMediaLoader` only while the

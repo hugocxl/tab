@@ -1,6 +1,7 @@
 import AppKit
 import TabClient
 import TabProtocol
+import TabCore
 
 @MainActor
 final class AgentAttachmentCache {

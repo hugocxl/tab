@@ -277,6 +277,86 @@ public struct ChromePalette: Equatable, Sendable {
 
     /// A surface drawn opaque over the background, for raised cards.
     public var raised: ChromeColor { surface.blended(over: bg, amount: surface.alpha) }
+
+    /// The tokens the app chrome draws with, derived from this palette.
+    public var tokens: ChromeTokens { ChromeTokens(self) }
+}
+
+/// The colors both apps draw their chrome with, derived from a `ChromePalette`
+/// the same way on the Mac and on iPhone and iPad. Glass and transparency
+/// settings are the apps' own and apply on top.
+public struct ChromeTokens: Equatable, Sendable {
+    public let palette: ChromePalette
+
+    public init(_ palette: ChromePalette) {
+        self.palette = palette
+    }
+
+    /// Whether the theme is light: its background is lighter than its text.
+    /// Light themes darken the window behind lighter pane cards; dark ones
+    /// lighten the cards instead.
+    public var isLight: Bool { palette.bg.lightness > palette.fg.lightness }
+
+    public var bg: ChromeColor { palette.bg }
+    public var fg: ChromeColor { palette.fg }
+    /// Secondary text: 65% foreground.
+    public var fgMuted: ChromeColor { palette.fgMuted }
+    /// Tertiary text and placeholders: 40% foreground.
+    public var fgDim: ChromeColor { palette.fgDim }
+    /// Pills, chips and selected cards: 8% foreground.
+    public var surface: ChromeColor { palette.surface }
+    public var border: ChromeColor { palette.border }
+    /// Controls under the pointer: 6% foreground.
+    public var hover: ChromeColor { palette.hover }
+    /// The theme's blue (ANSI 4).
+    public var accent: ChromeColor { palette.accent }
+    public var accentSoft: ChromeColor { palette.accentSoft }
+    /// Text on the accent: black or white by the accent's luminance.
+    public var accentForeground: ChromeColor { palette.accentForeground }
+    /// The theme's yellow (ANSI 3).
+    public var warning: ChromeColor { palette.warning }
+    /// The theme's red (ANSI 1).
+    public var danger: ChromeColor { palette.danger }
+    /// Something finished well: the theme's green (ANSI 2).
+    public var success: ChromeColor { palette.diffAdd }
+    public var diffAdd: ChromeColor { palette.diffAdd }
+    public var diffRemove: ChromeColor { palette.diffRemove }
+    public var diffHunk: ChromeColor { palette.diffHunk }
+
+    /// The foreground at `alpha`.
+    public func fg(alpha: Double) -> ChromeColor { palette.fg.withAlpha(alpha) }
+
+    /// 2.5% foreground over the background (about `#161616` in the default theme).
+    public var tint: ChromeColor { palette.fg.blended(over: palette.bg, amount: 0.025) }
+    /// Pane cards: lighter than the window in dark themes, and the theme's own
+    /// background in light ones, where the window darkens instead.
+    public var card: ChromeColor { isLight ? palette.bg : tint }
+    /// The window background behind the pane cards, shared by the sidebar.
+    public var chrome: ChromeColor { isLight ? tint : palette.bg }
+    /// Card borders: 95% border over the background (about `#282827`).
+    public var cardBorder: ChromeColor { palette.border.blended(over: palette.bg, amount: 0.95) }
+    /// Raised surfaces such as settings sidebars and popovers.
+    public var raised: ChromeColor { palette.raised }
+    /// Surfaces floating over the window, such as the command palette: a
+    /// faint tint of the background in light themes, raised in dark ones.
+    public var floating: ChromeColor { isLight ? tint : palette.raised }
+    /// The selected sidebar card's fill.
+    public var sidebarSelection: ChromeColor { palette.surface }
+    /// The fill of rows in an inset settings card.
+    public var rowFill: ChromeColor { fg(alpha: 0.065) }
+    /// The edge of an inset settings card.
+    public var rowBorder: ChromeColor { fg(alpha: 0.06) }
+    /// Lines between rows of an inset card.
+    public var separator: ChromeColor { fg(alpha: 0.10) }
+    /// A selected list or sidebar row.
+    public var selection: ChromeColor { fg(alpha: 0.10) }
+    /// The off track of a switch and a selected segment.
+    public var control: ChromeColor { fg(alpha: 0.18) }
+    /// Button fill.
+    public var button: ChromeColor { fg(alpha: 0.16) }
+
+    /// `hue` as an icon color for this theme's brightness.
+    public func icon(_ hue: IconHue) -> RGBColor { hue.color(light: isLight) }
 }
 
 /// A theme by name with its colors.

@@ -1,4 +1,5 @@
 import AppKit
+import TabCore
 
 @MainActor
 final class AgentMediaButton: NSButton {

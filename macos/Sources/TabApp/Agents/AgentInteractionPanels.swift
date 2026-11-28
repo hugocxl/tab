@@ -1,5 +1,6 @@
 import AppKit
 import TabProtocol
+import TabCore
 
 /// A glass card floating over the conversation: the composer and the panels stacked above it.
 /// The transcript scrolls behind it, blurred by the glass and dimmed by a theme fill.

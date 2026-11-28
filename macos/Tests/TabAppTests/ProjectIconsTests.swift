@@ -1,6 +1,7 @@
 import AppKit
 import XCTest
 @testable import TabApp
+import TabCore
 
 final class ProjectIconsTests: XCTestCase {
     private func entry(_ path: String, directory: Bool, ignored: Bool = false) -> ProjectIconEntry {

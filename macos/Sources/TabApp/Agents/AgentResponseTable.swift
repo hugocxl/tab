@@ -1,4 +1,5 @@
 import AppKit
+import TabCore
 
 /// One TextKit table keeps selection, links and keyboard navigation continuous across cells.
 @MainActor

@@ -17,7 +17,7 @@ let package = Package(
     dependencies: [
         // The protocol and client shared with the Mac app.
         .package(path: "../shared"),
-        .package(url: "https://github.com/hugocxl/stack.git", from: "0.1.4"),
+        .package(url: "https://github.com/hugocxl/stack.git", from: "0.1.11"),
     ],
     targets: [
         // Connections, pairing, tabs, terminals and agent chats, without UIKit.

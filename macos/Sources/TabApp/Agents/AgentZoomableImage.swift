@@ -1,4 +1,5 @@
 import AppKit
+import TabCore
 
 /// Native implementation of the source renderer's ZoomableImage viewport and input rules.
 @MainActor

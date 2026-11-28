@@ -10,35 +10,16 @@ extension ChromeColor {
 }
 
 extension AppTheme {
-    /// Hues for the app's colorful Tab Icons.
-    public enum IconHue: String, CaseIterable, Sendable {
-        case gray, red, vermilion, orange, yellow, green, mint, teal, cyan, blue, indigo, purple, pink, brown
-    }
+    /// Hues for the app's colorful Tab Icons, shared with the iPhone and iPad app.
+    public typealias IconHue = TabCore.IconHue
 
     /// `hue` as `#rrggbb`: shade 400 on dark themes, 600 on light
     /// themes, with neutral gray using shade 800 on light themes.
-    public func iconHex(_ hue: IconHue) -> String {
-        switch hue {
-        case .gray: return isLight ? "#6c6c71" : "#adadb1"
-        case .red: return isLight ? "#d52c36" : "#ff6762"
-        case .vermilion: return isLight ? "#d5512f" : "#ff8c5b"
-        case .orange: return isLight ? "#d47628" : "#ffa359"
-        case .yellow: return isLight ? "#d5a910" : "#ffd452"
-        case .green: return isLight ? "#199f43" : "#5ecc71"
-        case .mint: return isLight ? "#16a994" : "#61d5c0"
-        case .teal: return isLight ? "#17a5af" : "#64d1db"
-        case .cyan: return isLight ? "#1ca1c7" : "#68cdf2"
-        case .blue: return isLight ? "#1a85d4" : "#69b1ff"
-        case .indigo: return isLight ? "#693acf" : "#9d6afb"
-        case .purple: return isLight ? "#a631be" : "#d568ea"
-        case .pink: return isLight ? "#d32a61" : "#ff678d"
-        case .brown: return isLight ? "#956b4f" : "#c3987b"
-        }
-    }
+    public func iconHex(_ hue: IconHue) -> String { hue.hex(light: isLight) }
 
     /// `hue` as a color; see `iconHex(_:)`.
     public func iconColor(_ hue: IconHue) -> NSColor {
-        NSColor(hex: UInt32(iconHex(hue).dropFirst(), radix: 16) ?? 0)
+        NSColor(hex: hue.color(light: isLight).value)
     }
 }
 
@@ -217,7 +198,7 @@ public final class AppTheme: ObservableObject {
     /// Information and progress: the system's blue, whatever the theme's accent.
     public var info: NSColor { .systemBlue }
     /// Something finished well: the theme's green.
-    public var success: NSColor { palette.diffAdd.nsColor }
+    public var success: NSColor { tokens.success.nsColor }
     public var diffAdd: NSColor { palette.diffAdd.nsColor }
     public var diffRemove: NSColor { palette.diffRemove.nsColor }
     public var diffHunk: NSColor { palette.diffHunk.nsColor }
@@ -236,7 +217,7 @@ public final class AppTheme: ObservableObject {
     public var raised: NSColor { palette.raised.nsColor.withAlphaComponent(glassEnabled ? 0.25 : 1) }
     /// Surfaces floating over the window, such as the command palette: a
     /// faint tint of the background in light themes, raised in dark ones.
-    public var floating: NSColor { (Self.isLight(palette) ? Self.tint(palette) : palette.raised).nsColor.withAlphaComponent(glassEnabled ? 0.3 : 1) }
+    public var floating: NSColor { tokens.floating.nsColor.withAlphaComponent(glassEnabled ? 0.3 : 1) }
     /// A stable readability tint for the palette, independent of Interface style.
     public var commandPaletteBackground: NSColor {
         floating.withAlphaComponent(accessibility.reduceTransparency ? 1 : (isLight ? 0.78 : 0.72))
@@ -295,48 +276,35 @@ public final class AppTheme: ObservableObject {
         )
     }
 
+    /// The shared chrome tokens of the current palette, as the iPhone and iPad app derives them.
+    public var tokens: ChromeTokens { palette.tokens }
     /// Whether the palette is a light one.
-    public var isLight: Bool { Self.isLight(palette) }
+    public var isLight: Bool { tokens.isLight }
     /// Pills and chips at rest.
     public var pill: NSColor { surface }
     /// Pills and chips under the pointer.
     public var pillHover: NSColor { hover }
     /// The selected sidebar card's fill: the classic surface, opaque in the
     /// glass interface too.
-    public var sidebarSelection: NSColor { palette.surface.nsColor }
+    public var sidebarSelection: NSColor { tokens.sidebarSelection.nsColor }
     /// The fill of rows in an inset settings card.
-    public var rowFill: NSColor { fg(alpha: 0.065) }
+    public var rowFill: NSColor { tokens.rowFill.nsColor }
     /// The edge of an inset settings card.
-    public var rowBorder: NSColor { fg(alpha: 0.06) }
+    public var rowBorder: NSColor { tokens.rowBorder.nsColor }
     /// Lines between rows of an inset card.
-    public var separator: NSColor { fg(alpha: 0.10) }
+    public var separator: NSColor { tokens.separator.nsColor }
     /// A selected list or sidebar row.
-    public var selection: NSColor { fg(alpha: 0.10) }
+    public var selection: NSColor { tokens.selection.nsColor }
     /// The off track of a switch and a selected segment.
-    public var control: NSColor { fg(alpha: 0.18) }
+    public var control: NSColor { tokens.control.nsColor }
     /// Button fill.
-    public var button: NSColor { fg(alpha: 0.16) }
+    public var button: NSColor { tokens.button.nsColor }
 
-    public nonisolated static func card(_ palette: ChromePalette) -> ChromeColor {
-        isLight(palette) ? palette.bg : tint(palette)
-    }
+    public nonisolated static func card(_ palette: ChromePalette) -> ChromeColor { palette.tokens.card }
 
-    public nonisolated static func chrome(_ palette: ChromePalette) -> ChromeColor {
-        isLight(palette) ? tint(palette) : palette.bg
-    }
+    public nonisolated static func chrome(_ palette: ChromePalette) -> ChromeColor { palette.tokens.chrome }
 
-    /// 2.5% foreground over the background (about `#161616` in the default theme).
-    private nonisolated static func tint(_ palette: ChromePalette) -> ChromeColor {
-        palette.fg.blended(over: palette.bg, amount: 0.025)
-    }
-
-    private nonisolated static func isLight(_ palette: ChromePalette) -> Bool {
-        palette.bg.lightness > palette.fg.lightness
-    }
-
-    public nonisolated static func cardBorder(_ palette: ChromePalette) -> ChromeColor {
-        palette.border.blended(over: palette.bg, amount: 0.95)
-    }
+    public nonisolated static func cardBorder(_ palette: ChromePalette) -> ChromeColor { palette.tokens.cardBorder }
 
     /// The window appearance matching the palette, so system controls and
     /// menus draw light or dark like the theme.

@@ -1,3 +1,4 @@
+import TabCommon
 import TabMobileKit
 import TabProtocol
 import UIKit
@@ -226,10 +227,10 @@ final class TabViewController: UIViewController {
         updateSwitcher(isCompact && summaries.count > 1 ? summaries : [])
 
         var kinds: [UIMenuElement] = [
-            UIAction(title: "Terminal", image: UIImage(systemName: "apple.terminal")) { [weak self] _ in
+            UIAction(title: "Terminal", image: AppIcon.terminal.systemImage) { [weak self] _ in
                 self?.addPane(.terminal, project: project)
             },
-            UIAction(title: "Agent", image: UIImage(systemName: "sparkles")) { [weak self] _ in
+            UIAction(title: "Agent", image: AppIcon.codeBlock.systemImage) { [weak self] _ in
                 self?.addPane(.agent(.claude), project: project)
             },
         ]

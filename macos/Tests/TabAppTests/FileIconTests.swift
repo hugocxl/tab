@@ -5,38 +5,6 @@ import TabCore
 
 @MainActor
 final class FileIconTests: XCTestCase {
-    func testResolutionMatchesSourceBrowserExamples() {
-        let cases: [(String, String)] = [
-            ("main.swift", "swift"),
-            ("src/Widget.test.tsx", "react"),
-            ("types/window.d.ts", "typescript"),
-            (".gitignore", "git"),
-            ("Dockerfile", "docker"),
-            ("AGENTS.md", "agents"),
-            ("package.json", "npm"),
-            ("PNPM-LOCK.YAML", "pnpm"),
-            ("run.ps1", "powershell"),
-            ("unknown.xyz", "file"),
-            ("notes.txt", "file-text"),
-            ("schema.xml", "xml"),
-            ("value.toml", "toml"),
-            ("report.csv", "file-table"),
-        ]
-        for (path, expected) in cases { XCTAssertEqual(FileIcon.name(for: path), expected, path) }
-        XCTAssertEqual(FileIcon.syntheticFileName(language: "TYPESCRIPT"), "file.ts")
-        XCTAssertEqual(FileIcon.syntheticFileName(language: "dockerfile"), "Dockerfile")
-        XCTAssertTrue(FileIcon.hasSpecificIcon(for: FileIcon.syntheticFileName(language: "plaintext")))
-        XCTAssertFalse(FileIcon.hasSpecificIcon(for: FileIcon.syntheticFileName(language: "unknown")))
-    }
-
-    func testMimeFallbackOnlyReplacesUnknownFilenameIcons() {
-        XCTAssertEqual(FileIcon.name(for: "download", mimeType: "application/pdf"), "pdf")
-        XCTAssertEqual(FileIcon.name(for: "unknown.xyz", mimeType: "image/png"), "image")
-        XCTAssertEqual(FileIcon.name(for: "main.swift", mimeType: "application/pdf"), "swift")
-        XCTAssertEqual(FileIcon.name(for: "download", mimeType: "APPLICATION/PDF"), "file")
-        XCTAssertEqual(FileIcon.name(for: "download", mimeType: "text/javascript; charset=utf-8"), "file")
-    }
-
     func testRemotePathsCachingAndDirectoriesWithFileExtensions() throws {
         let light = AppTheme(catalog: ThemeCatalog.load(customDirectory: nil), systemIsDark: false)
         let dark = AppTheme(catalog: ThemeCatalog.load(customDirectory: nil), systemIsDark: true)
@@ -94,46 +62,11 @@ final class FileIconTests: XCTestCase {
         XCTAssertTrue(pdf === FileIcon.image(for: "report.pdf", theme: theme))
     }
 
-    func testExactNamesOverridesAndLongestSuffixes() {
-        let cases: [(String, AppIcon, AppTheme.IconHue)] = [
-            (".prettierrc.toml", .prettier, .teal),
-            ("package.json", .npm, .red),
-            ("tsconfig.json", .typescript, .blue),
-            ("PNPM-LOCK.YAML", .pnpm, .orange),
-            ("types/window.d.ts", .typescript, .blue),
-            ("src/Widget.test.ts", .typescript, .blue),
-            ("src/Widget.test.tsx", .react, .cyan),
-            ("content.mdx.tsx", .markdown, .gray),
-            ("archive.env.local", .fileText, .gray),
-            ("run.ps1", .powershell, .blue),
-            ("implementation.mm", .objc, .vermilion),
-            ("report.xlsx", .fileTable, .gray),
-            ("document.rtf", .fileText, .gray),
-        ]
-        for (path, icon, hue) in cases {
-            let resolved = FileIcon.resolve(path)
-            XCTAssertEqual(resolved.icon, icon, path)
-            XCTAssertEqual(resolved.hue, hue, path)
-        }
-    }
-
-    func testEveryRuleUsesAnAppIconWithAnExplicitHue() throws {
-        let tables = [FileIcon.fileNames, FileIcon.extensions, FileIcon.overrideNames,
-                      FileIcon.overrideExtensions, FileIcon.languages]
-        let icons = Set(tables.flatMap { $0.values }).union([.file, .folder, .folderOpen])
-        for icon in icons {
-            XCTAssertEqual(AppIcon(rawValue: icon.rawValue), icon)
-            _ = try XCTUnwrap(FileIcon.hues[icon], "Missing hue for \(icon.rawValue)")
-        }
-        for (language, icon) in FileIcon.languages {
-            XCTAssertEqual(FileIcon.resolve(FileIcon.syntheticFileName(language: language)).icon, icon, language)
-        }
-    }
-
     func testEveryFileRuleIconRendersNativePixelsInBothAppearances() throws {
         for dark in [false, true] {
             let theme = AppTheme(systemIsDark: dark)
-            for (icon, hue) in FileIcon.hues {
+            for icon in FileTypeIcon.icons {
+                let hue = try XCTUnwrap(icon.signatureHue, icon.rawValue)
                 let image = try XCTUnwrap(icon.image(size: 16, hue: hue, theme: theme), icon.rawValue)
                 let bitmap = try XCTUnwrap(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)), icon.rawValue)
                 let visible = (0..<bitmap.pixelsHigh).contains { y in

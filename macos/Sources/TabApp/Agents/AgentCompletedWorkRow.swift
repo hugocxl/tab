@@ -1,5 +1,6 @@
 import AppKit
 import TabProtocol
+import TabCore
 
 /// A finished turn's work folded into one summary line above its answer; opening it
 /// shows the tool calls and messages in place.

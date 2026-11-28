@@ -1,4 +1,5 @@
 import AppKit
+import TabCore
 
 /// One tool call: its kind, the tool's name, then the operation in a code chip.
 /// Hovering shows a plate and a `+`; an open call shows `−`. Drawn directly to avoid

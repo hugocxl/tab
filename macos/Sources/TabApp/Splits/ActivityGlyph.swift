@@ -1,5 +1,6 @@
 import AppKit
 import QuartzCore
+import TabCore
 
 /// A small status glyph: a dot, a spinner or ring of ticks while work runs,
 /// or a ring filled to a percentage. The dot and spinner are stroke icons; the

@@ -1,4 +1,5 @@
 import AppKit
+import TabCore
 
 @MainActor public protocol FindBarDelegate: AnyObject {
     func findBar(_ bar: FindBar, didChangeQuery query: String)

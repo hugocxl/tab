@@ -67,7 +67,7 @@ SOFTWARE.
 
 ## @hugocxl/icons
 
-Tab's AI provider logos and file-type icons come from @hugocxl/icons, the
+Tab's AI provider logos and file-type icons, on the Mac and on iPhone and iPad, come from @hugocxl/icons, the
 `Icons` library of the hugocxlStack Swift package: https://github.com/hugocxl/stack.
 The set adapts `@pierre/icons`, Pierre's file icons, Simple Icons, LobeHub Icons
 and Devicon; its `NOTICE` and `THIRD_PARTY_LICENSES.md` ship inside the package's
@@ -142,13 +142,5 @@ in that package and on the published site.
 
 - Terminal themes in `shared/Sources/TabCommon/Resources/Themes` are the
   Mac app's, whose sources are listed above.
-- Tab Icons (`TabIcons` in the asset catalog) is the Tab desktop app's own
-  icon set. It adapts and
-  extends `@pierre/icons` 0.9.0 (Apache 2.0,
-  https://github.com/pierrecomputer/icons) and Pierre's file icon library
-  (MIT, https://github.com/pierrecomputer/vscode-icons). Its brand marks for
-  agent providers, Git hosts, runtimes, languages and tools are simplified
-  adaptations from Simple Icons 16.37.0 (CC0 1.0), LobeHub Icons 1.102.0 (MIT)
-  and Devicon 2.18.0 (MIT); the marks remain the trademarks of their owners,
-  shown only to name what a pane runs, as the Tab desktop app does. All of
-  their license texts are bundled as `ios/App/Resources/TAB-ICONS-LICENSE.txt`.
+- AI provider logos and file-type icons come from @hugocxl/icons, as in the
+  Mac app (see above); every other glyph is an SF Symbol.

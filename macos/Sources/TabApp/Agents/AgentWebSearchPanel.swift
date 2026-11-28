@@ -1,5 +1,6 @@
 import AppKit
 import TabProtocol
+import TabCore
 
 /// The source renderer's typed web_search inspector: patterns, then title/link and snippet result rows.
 @MainActor

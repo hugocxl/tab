@@ -1,4 +1,5 @@
 import AppKit
+import TabCore
 
 /// The browser's toolbar: back, forward, reload or stop, the address bar,
 /// the element picker, open elsewhere and the profile button, on the surface

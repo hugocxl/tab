@@ -1,4 +1,5 @@
 import AppKit
+import TabCore
 
 /// Keeps NSPopUpButton's menu/selection API while presenting a richer reasoning picker.
 /// The menu remains the source of truth; this control never invents supported levels.

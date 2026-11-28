@@ -778,11 +778,3 @@ enum AttachmentFiles {
         return AgentChatAttachment(name: name, mimeType: mimeType, data: data)
     }
 }
-
-/// The agents' marks from Tab Icons, in their hues, as the desktop shows them.
-enum AgentLogo {
-    @MainActor
-    static func image(_ provider: AgentChatProvider, side: CGFloat, scale: CGFloat = 1) -> UIImage? {
-        TabIcon.agent(provider == .claude ? .claude : .codex).image(side: side, scale: scale)
-    }
-}

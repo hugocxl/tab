@@ -45,7 +45,7 @@ public struct PluginDescriptor: Equatable, Identifiable, Sendable {
     public let id: PluginId
     public let name: String
     public let summary: String
-    /// Raw name of an `AppIcon` in `TabApp`.
+    /// Raw name of an `AppIcon` (in `TabCommon`).
     public let iconName: String
     /// Executable / bundle name inside `<id>.bundle`.
     public let bundleName: String

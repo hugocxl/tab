@@ -1,3 +1,4 @@
+import TabCommon
 import TabMobileKit
 import TabProtocol
 import UIKit
@@ -127,7 +128,7 @@ final class ModelPickerViewController: UITableViewController {
         let cell = tableView.dequeueReusableCell(withIdentifier: "model", for: indexPath)
         let row = rows[indexPath.row]
         var content = UIListContentConfiguration.cell()
-        content.image = AgentLogo.image(row.provider, side: 22, scale: TabIcon.inlineScale)
+        content.image = AgentLogo.image(row.provider, side: 22, scale: AppIcon.inlineScale)
         content.imageProperties.maximumSize = CGSize(width: 22, height: 22)
         content.text = row.model?.title ?? row.note
         let enabled = row.model != nil && !row.locked

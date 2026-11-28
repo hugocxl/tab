@@ -1,6 +1,7 @@
 import AppKit
 import TabProtocol
 import UniformTypeIdentifiers
+import TabCore
 
 /// What a plan card can ask of the conversation. A nil writer means the
 /// workspace is unavailable, which the card reports when Save is pressed.

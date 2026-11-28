@@ -1,4 +1,5 @@
 import AppKit
+import TabCore
 
 enum AgentTaskCheckbox {
     static let size: CGFloat = 13

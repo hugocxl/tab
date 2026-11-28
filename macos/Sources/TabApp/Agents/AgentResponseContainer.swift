@@ -1,4 +1,5 @@
 import AppKit
+import TabCore
 
 /// Nested blocks reuse the same interactive code/table renderer as root blocks.
 @MainActor

@@ -74,4 +74,27 @@ final class ThemeTests: XCTestCase {
         XCTAssertThrowsError(try JSONDecoder().decode(RGBColor.self, from: Data(##""#12345""##.utf8)))
         XCTAssertEqual(try roundTrip([CellColor.cellBackground, .rgb(RGBColor(1))]), [.cellBackground, .rgb(RGBColor(1))])
     }
+
+    /// Both apps derive their chrome from these tokens, so a change here shows on both.
+    func testChromeTokensDeriveCardsAndChromeFromTheTheme() {
+        let dark = ChromePalette(scheme: ColorScheme()).tokens
+        XCTAssertFalse(dark.isLight)
+        // 2.5% of #ced0c6 over #232721 is #272b25.
+        func hex(_ color: ChromeColor) -> UInt32 {
+            [color.red, color.green, color.blue].reduce(0) { $0 << 8 | UInt32(($1 * 255).rounded()) }
+        }
+        XCTAssertEqual(hex(dark.card), 0x272B25)
+        XCTAssertEqual(dark.chrome, dark.bg)
+        XCTAssertEqual(dark.success, dark.diffAdd)
+        XCTAssertEqual(dark.separator, dark.fg.withAlpha(0.10))
+        XCTAssertEqual(dark.selection, dark.fg.withAlpha(0.10))
+        XCTAssertEqual(dark.icon(.gray), RGBColor(0xadadb1))
+
+        let light = ChromePalette(scheme: ColorScheme(background: RGBColor(0xFAFAFA), foreground: RGBColor(0x222222))).tokens
+        XCTAssertTrue(light.isLight)
+        XCTAssertEqual(light.card, light.bg)
+        // Cards must stand above the sidebar and window, not sink below them.
+        XCTAssertLessThan(light.chrome.lightness, light.card.lightness)
+        XCTAssertEqual(light.icon(.gray), RGBColor(0x6c6c71))
+    }
 }

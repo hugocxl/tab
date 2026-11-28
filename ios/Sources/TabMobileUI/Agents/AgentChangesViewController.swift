@@ -1,3 +1,4 @@
+import TabCommon
 import TabMobileKit
 import TabProtocol
 import UIKit
@@ -150,7 +151,7 @@ final class AgentChangesViewController: UITableViewController {
         content.secondaryAttributedText = counts
         content.secondaryTextProperties.color = .secondaryLabel
         content.secondaryTextProperties.lineBreakMode = .byTruncatingMiddle
-        content.image = UIImage(systemName: "doc.text")
+        content.image = FileIcon.image(for: file.path, side: 20)
         cell.contentConfiguration = content
         cell.accessoryType = .disclosureIndicator
         if indexPath.row == files.count - 1 { loadMore() }
@@ -457,7 +458,7 @@ final class AgentDiffViewController: UIViewController, UITableViewDataSource, UI
 private final class DiffLineCell: UITableViewCell {
     private let numbers = UILabel()
     private let line = UILabel()
-    private let marker = UIImageView(image: UIImage(systemName: "text.bubble.fill"))
+    private let marker = UIImageView(image: AppIcon.commentText.systemImage)
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)

@@ -6,8 +6,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/hugocxl/stack.git",
       "state" : {
-        "revision" : "cc6c49b844a6d2d0d4deda65173302cb2bde73ff",
-        "version" : "0.1.4"
+        "revision" : "c2c1f397f165e88b9bd45731b38bd00a260a43a4",
+        "version" : "0.1.11"
       }
     }
   ],

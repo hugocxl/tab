@@ -1,3 +1,4 @@
+import TabCommon
 import TabMobileKit
 import TabProtocol
 import UIKit
@@ -201,7 +202,7 @@ final class AgentComposerView: UIView, UITextViewDelegate {
         if model.configuration?.attributedTitle != title { model.configuration?.attributedTitle = title }
         if provider != shownProvider {
             shownProvider = provider
-            model.configuration?.image = AgentLogo.image(provider, side: 20, scale: TabIcon.inlineScale)
+            model.configuration?.image = AgentLogo.image(provider, side: 20, scale: AppIcon.inlineScale)
         }
         model.accessibilityLabel = "Model and reasoning effort"
         model.accessibilityValue = [provider.name, name, effort].compactMap { $0 }.joined(separator: ", ")
@@ -389,8 +390,7 @@ private final class AttachmentChip: UIView {
                 view.trailingAnchor.constraint(equalTo: card.trailingAnchor),
             ])
         } else {
-            let icon = UIImageView(image: UIImage(systemName: "doc.text"))
-            icon.tintColor = .secondaryLabel
+            let icon = UIImageView(image: FileIcon.image(for: attachment.name, mimeType: attachment.mimeType, side: 20))
             icon.setContentHuggingPriority(.required, for: .horizontal)
             let name = UILabel()
             name.text = attachment.name

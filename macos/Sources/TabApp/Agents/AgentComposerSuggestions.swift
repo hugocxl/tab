@@ -1,4 +1,5 @@
 import AppKit
+import TabCore
 
 /// Source useComposerMenuItems combines real workspace paths and thread matches for
 /// @, and supported actions plus discovered skill metadata for /. Keep lookup

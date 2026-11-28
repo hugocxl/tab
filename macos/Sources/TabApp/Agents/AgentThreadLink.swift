@@ -1,5 +1,6 @@
 import AppKit
 import TabProtocol
+import TabCore
 
 extension NSAttributedString.Key {
     /// The `tab-thread://` href of a composer thread mention; sent as a Markdown link.
