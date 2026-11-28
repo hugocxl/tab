@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.151.0 - 2026-11-28
+
+### Added
+
+- Antigravity and ACP conversations now support Edit from Here by rewinding and handing off the kept history.
+
 ## 0.150.2 - 2026-11-28
 
 ### Fixed

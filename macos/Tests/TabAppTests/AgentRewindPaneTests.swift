@@ -174,6 +174,12 @@ final class AgentRewindPaneTests: XCTestCase {
         codex.editFromHere(try XCTUnwrap(codex.snapshot?.items[2]))
         XCTAssertEqual(codex.notice?.text, "Edit from Here is unavailable. Codex can't continue from an earlier message. Use Edit as New Prompt instead.")
 
+        let antigravity = conversation(provider: .antigravity, rewindable: true)
+        guard case .success(let agyPlan) = AgentRewindPlan.make(antigravity, item: antigravity.items[2]) else {
+            return XCTFail("Antigravity should support Edit from Here")
+        }
+        XCTAssertEqual(agyPlan.messages, ["Message 2", "Message 3"])
+
         let older = try await pane(conversation(rewindable: nil))
         older.chooseEditMode = { _, unavailable in offered.append(unavailable); return .asNewPrompt }
         older.chooseEdit(try XCTUnwrap(older.snapshot?.items[0]))
