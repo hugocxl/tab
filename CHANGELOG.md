@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.150.1 - 2026-11-28
+
+### Changed
+
+- Antigravity 1.5+ now supports mid-turn steering, native audio attachments, and live unified diff previews.
+
 ## 0.150.0 - 2026-11-28
 
 ### Added

@@ -364,6 +364,43 @@ extension AcpAgentRuntimeTests {
         XCTAssertEqual(elicResult["action"] as? String, "accept")
         XCTAssertEqual((elicResult["content"] as? [String: String])?["env"], "staging")
     }
+
+    func testAntigravity15SteersActiveTurnSendsAudioAndPreviewsReplacementDiffs() async throws {
+        let recorder = AgentRuntimeRecorder()
+        let (runtime, fixture) = try runtime("""
+        take
+        emit '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentInfo":{"name":"agy","version":"agy_acp_server_1.5.12"},"agentCapabilities":{"promptCapabilities":{"image":true,"audio":true}}}}'
+        take
+        emit '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"agy-1"}}'
+        take
+        \(Self.update(#"{"sessionUpdate":"tool_call","toolCallId":"edit-1","title":"replace_file_content","kind":"edit","status":"in_progress","rawInput":{"TargetFile":"/tmp/app.swift","TargetContent":"let x = 1","ReplacementContent":"let x = 2","StartLine":10,"EndLine":10}}"#))
+        take
+        emit '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
+        emit '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Steered!"}}}}'
+        emit '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}'
+        hold
+        """, provider: .antigravity, recorder: recorder)
+        let audio = StagedAgentAttachment(
+            attachment: AgentChatAttachment(name: "note.wav", mimeType: "audio/wav", data: Data("RIFF".utf8)),
+            url: fixture.directory.appendingPathComponent("note.wav")
+        )
+        try await runtime.send(text: "Fix it", model: nil, reasoningEffort: nil, attachments: [audio])
+        try await wait(for: recorder) { recorder.transcript["acp-tool:edit-1"] != nil }
+        let editTool = try XCTUnwrap(recorder.transcript["acp-tool:edit-1"]?.tool)
+        XCTAssertEqual(editTool.presentation, .fileChange)
+        XCTAssertEqual(editTool.fileChanges?.first?.path, "/tmp/app.swift")
+        XCTAssertTrue(editTool.fileChanges?.first?.diff?.contains("-let x = 1") == true)
+        XCTAssertTrue(editTool.fileChanges?.first?.diff?.contains("+let x = 2") == true)
+
+        try await runtime.steer(text: "Actually make it 3", attachments: [])
+        try await wait(for: recorder) { recorder.statuses.last == .idle }
+        let sent = try fixture.messages()
+        let prompts = sent.filter { $0["method"] as? String == "session/prompt" }
+        XCTAssertEqual(prompts.count, 2, "agy 1.5+ accepts a mid-turn prompt for steering")
+        let firstBlocks = try XCTUnwrap((prompts[0]["params"] as? [String: Any])?["prompt"] as? [[String: Any]])
+        XCTAssertTrue(firstBlocks.contains { $0["type"] as? String == "audio" && $0["mimeType"] as? String == "audio/wav" })
+        XCTAssertTrue(recorder.transcript.values.contains { $0.kind == .assistant && $0.text == "Steered!" })
+    }
 }
 
 final class AcpSessionOptionsTests: XCTestCase {

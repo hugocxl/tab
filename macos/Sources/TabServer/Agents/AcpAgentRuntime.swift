@@ -155,6 +155,8 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
     private var starting: [(Result<Void, Error>) -> Void]?
 
     private var busy = false
+    /// Incremented on every `session/prompt` so a superseded prompt's reply doesn't close a steered turn.
+    private var promptGeneration = 0
     /// The turn's prompt has answered, but work it started goes on, such as a command the agent
     /// waits on or a scheduled wake, and the agent will reply by itself. Also set for a turn the
     /// agent began on its own. Such a turn ends after a quiet spell.
@@ -257,10 +259,11 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         }
     }
 
-    private func prompt(text: String, attachments: [StagedAgentAttachment]) throws {
+    private func prompt(text: String, attachments: [StagedAgentAttachment], beginTurn: Bool = true) throws {
         guard let sessionID else { throw AgentRuntimeError("\(name) has no session.") }
         let capabilities = (initialized?["agentCapabilities"] as? [String: Any])?["promptCapabilities"] as? [String: Any]
         let images = capabilities?["image"] as? Bool == true
+        let audio = capabilities?["audio"] as? Bool == true
         let embedded = capabilities?["embeddedContext"] as? Bool == true
         var content: [[String: Any]] = []
         var paths: [StagedAgentAttachment] = []
@@ -268,6 +271,8 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
             let mime = staged.attachment.mimeType.lowercased()
             if images, AgentAttachments.imageTypes.contains(mime) {
                 content.append(["type": "image", "mimeType": mime, "data": staged.attachment.data.base64EncodedString()])
+            } else if audio, AgentAttachments.audioTypes.contains(mime), staged.attachment.data.count <= AgentAttachments.maxAudioBytes {
+                content.append(["type": "audio", "mimeType": mime, "data": staged.attachment.data.base64EncodedString()])
             } else if embedded, mime.hasPrefix("text/") || mime == "application/json",
                       let text = String(data: staged.attachment.data, encoding: .utf8) {
                 content.append(["type": "resource", "resource": ["uri": staged.url.absoluteString, "mimeType": mime, "text": text]])
@@ -284,14 +289,16 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         sentInstructions = true
         blocks.append(["type": "text", "text": AgentAttachments.prompt(text: text, attachments: paths)])
         blocks += content
-        updates.beginTurn()
+        if beginTurn { updates.beginTurn() }
+        promptGeneration += 1
+        let generation = promptGeneration
         try request("session/prompt", params: ["sessionId": sessionID, "prompt": blocks], timeout: nil) { [weak self] result in
-            self?.finishTurn(result)
+            self?.finishTurn(result, generation: generation)
         }
     }
 
-    private func finishTurn(_ result: Result<Any, Error>) {
-        guard busy else { return }
+    private func finishTurn(_ result: Result<Any, Error>, generation: Int) {
+        guard busy, generation == promptGeneration else { return }
         switch result {
         case .success(let value):
             let response = value as? [String: Any] ?? [:]
@@ -366,17 +373,31 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         onEvent(.status(.idle))
     }
 
-    /// The protocol has no way to add to a running prompt, so a follow-up waits in the queue. A
-    /// turn whose prompt already answered takes it as its next prompt, as `agy` 1.5 expects.
+    /// `agy acp` 1.5.0+ steers an actively running turn when sent a new `session/prompt`.
+    private var steersWithPrompt: Bool {
+        guard provider == .antigravity,
+              let info = initialized?["agentInfo"] as? [String: Any],
+              let rawVersion = info["version"] as? String,
+              let version = AgentProviderVersion.find(in: rawVersion) else { return false }
+        return !AgentProviderVersion.isOlder(version, than: "1.5.0")
+    }
+
+    /// Most ACP agents have no way to add to a running prompt, so a follow-up waits in the queue.
+    /// A held turn (whose prompt already answered) takes it as its next prompt, and `agy` 1.5.0+
+    /// accepts a mid-turn `session/prompt` to steer active work directly.
     func steer(text: String, attachments: [StagedAgentAttachment]) async throws {
         try await perform {
-            guard self.busy, self.promptSettled else {
+            guard self.busy, self.promptSettled || self.steersWithPrompt else {
                 throw AgentRuntimeError("\(self.name) can't take a message while it works. Queue it, or send it when this response ends.")
             }
-            self.updates.endTurn(interrupted: false)
-            self.promptSettled = false
-            self.holdGeneration += 1
-            try self.prompt(text: text, attachments: attachments)
+            if self.promptSettled {
+                self.updates.endTurn(interrupted: false)
+                self.promptSettled = false
+                self.holdGeneration += 1
+                try self.prompt(text: text, attachments: attachments, beginTurn: true)
+            } else {
+                try self.prompt(text: text, attachments: attachments, beginTurn: false)
+            }
         }
     }
 

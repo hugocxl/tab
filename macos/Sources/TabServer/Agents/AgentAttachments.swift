@@ -9,6 +9,11 @@ internal struct StagedAgentAttachment: Sendable {
 
 internal enum AgentAttachments {
     static let imageTypes: Set<String> = ["image/png", "image/jpeg", "image/gif", "image/webp"]
+    static let audioTypes: Set<String> = [
+        "audio/mpeg", "audio/mp3", "audio/wav", "audio/x-wav", "audio/ogg",
+        "audio/aac", "audio/flac", "audio/mp4", "audio/m4a", "audio/x-m4a", "audio/webm",
+    ]
+    static let maxAudioBytes = 20 * 1024 * 1024
 
     static func stage(_ attachments: [AgentChatAttachment], root: URL) throws -> [StagedAgentAttachment] {
         try validateForStaging(attachments)
