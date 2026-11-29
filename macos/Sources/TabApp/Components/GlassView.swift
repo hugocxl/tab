@@ -1,8 +1,8 @@
 import AppKit
 
-/// The app's glass surface: native Liquid Glass on macOS 26 and later, a
-/// frosted `NSVisualEffectView` before. Workspace backgrounds use vibrancy on
-/// every macOS version. Add it as the bottom subview of any
+/// The app's glass surface: native Liquid Glass (`NSGlassEffectView`), or a
+/// frosted `NSVisualEffectView` for styles that use flat vibrancy (such as
+/// workspace and window backgrounds). Add it as the bottom subview of any
 /// view that should read as glass, keep its frame on the host's bounds and
 /// set its `appearance` from the theme; the host keeps its own fill, border
 /// and content above it. It never takes clicks, so the host's hit testing,
@@ -82,7 +82,7 @@ public final class GlassView: NSView {
     public var tint: NSColor? {
         didSet {
             guard tint != oldValue else { return }
-            if #available(macOS 26, *), let glass = material as? NSGlassEffectView {
+            if let glass = material as? NSGlassEffectView {
                 glass.tintColor = tint
             } else {
                 fallbackTint?.layer?.backgroundColor = tint?.cgColor
@@ -91,7 +91,7 @@ public final class GlassView: NSView {
     }
 
     public init(style: Style, behindWindow: Bool = false) {
-        if #available(macOS 26, *), style.usesLiquidGlass {
+        if style.usesLiquidGlass {
             let glass = NSGlassEffectView()
             glass.style = style.regular ? .regular : .clear
             glass.cornerRadius = style.cornerRadius

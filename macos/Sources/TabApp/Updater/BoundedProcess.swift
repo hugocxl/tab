@@ -123,7 +123,7 @@ enum BoundedProcess {
         for descriptor in stdoutPipe + stderrPipe {
             posix_spawn_file_actions_addclose(&actions, descriptor)
         }
-        posix_spawn_file_actions_addchdir_np(&actions, directory)
+        posix_spawn_file_actions_addchdir(&actions, directory)
         var attributes: posix_spawnattr_t?
         posix_spawnattr_init(&attributes)
         defer { posix_spawnattr_destroy(&attributes) }

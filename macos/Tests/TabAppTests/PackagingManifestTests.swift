@@ -11,14 +11,14 @@ final class PackagingManifestTests: XCTestCase {
         XCTAssertEqual(try fixture.generate(), 0)
         let data = try Data(contentsOf: fixture.output)
         let manifest = try XCTUnwrap(UpdateFeed.parse(data, current: "0.1.0",
-            systemVersion: OperatingSystemVersion(majorVersion: 14, minorVersion: 0, patchVersion: 0)))
+            systemVersion: OperatingSystemVersion(majorVersion: 27, minorVersion: 0, patchVersion: 0)))
         XCTAssertEqual(manifest.version, "1.2.3")
         XCTAssertEqual(manifest.url.absoluteString,
             "https://github.com/hugocxl/tab/releases/download/v1.2.3/Tab-1.2.3-arm64.dmg")
         XCTAssertEqual(manifest.size, Int64(fixture.bytes.count))
         XCTAssertEqual(manifest.sha256, SHA256.hash(data: fixture.bytes).map { String(format: "%02x", $0) }.joined())
         XCTAssertEqual(manifest.protocolVersions, [ProtocolVersion(1)])
-        XCTAssertEqual(manifest.minimumSystemVersion, "14.0")
+        XCTAssertEqual(manifest.minimumSystemVersion, "27.0")
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         XCTAssertEqual(object["teamID"] as? String, "ABCDEFGHIJ")
         let build = try XCTUnwrap(object["buildInfo"] as? [String: Any])
@@ -33,12 +33,12 @@ final class PackagingManifestTests: XCTestCase {
         XCTAssertEqual(try fixture.generate(signingKey: key.rawRepresentation.base64EncodedString()), 0)
         let data = try Data(contentsOf: fixture.output)
         let manifest = try XCTUnwrap(UpdateFeed.parse(data, current: "1.2.3-beta.44",
-            systemVersion: OperatingSystemVersion(majorVersion: 14, minorVersion: 0, patchVersion: 0),
+            systemVersion: OperatingSystemVersion(majorVersion: 27, minorVersion: 0, patchVersion: 0),
             signedBy: key.publicKey.rawRepresentation))
         XCTAssertEqual(manifest.url.absoluteString,
             "https://github.com/hugocxl/tab/releases/download/v1.2.3-beta.45/Tab-1.2.3-beta.45-arm64.dmg")
         XCTAssertThrowsError(try UpdateFeed.parse(data, current: "1.2.3-beta.44",
-            systemVersion: OperatingSystemVersion(majorVersion: 14, minorVersion: 0, patchVersion: 0),
+            systemVersion: OperatingSystemVersion(majorVersion: 27, minorVersion: 0, patchVersion: 0),
             signedBy: Curve25519.Signing.PrivateKey().publicKey.rawRepresentation))
         XCTAssertNotEqual(try fixture.generate(signingKey: "not a key"), 0)
     }
@@ -64,7 +64,7 @@ final class PackagingManifestTests: XCTestCase {
             dmg = root.appendingPathComponent("Tab-\(version)-arm64.dmg")
             output = root.appendingPathComponent("update.json")
             try FileManager.default.createDirectory(at: app.appendingPathComponent("Contents/MacOS"), withIntermediateDirectories: true)
-            let info = ["CFBundleShortVersionString": "1.2.3", "TabVersion": version, "LSMinimumSystemVersion": "14.0"]
+            let info = ["CFBundleShortVersionString": "1.2.3", "TabVersion": version, "LSMinimumSystemVersion": "27.0"]
             try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
                 .write(to: app.appendingPathComponent("Contents/Info.plist"))
             try bytes.write(to: dmg)

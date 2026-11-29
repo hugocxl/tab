@@ -15,7 +15,7 @@ public struct UpdateManifest: Codable, Equatable, Sendable {
     public var sha256: String
     /// The download's size in bytes, when the feed states it.
     public var size: Int64?
-    /// The oldest macOS the release runs on, such as `14.0`.
+    /// The oldest macOS the release runs on, such as `27.0`.
     public var minimumSystemVersion: String?
     /// The verified bundle's protocol versions, filled after preparing it.
     /// Feed hints alone never authorize preserving a running server.

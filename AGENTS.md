@@ -5,7 +5,7 @@ Monorepo for Tab: a native terminal workspace for the Mac and its iPhone and iPa
 | Project    | What                                                                  | Instructions       |
 | ---------- | --------------------------------------------------------------------- | ------------------ |
 | `shared/`  | Protocol and `tabd` client both apps build on (Swift package, macOS + iOS) | `shared/AGENTS.md` |
-| `macos/`   | Mac app, `tabd` server and `tab` CLI (Swift package, AppKit, macOS 14+) | `macos/AGENTS.md`  |
+| `macos/`   | Mac app, `tabd` server and `tab` CLI (Swift package, AppKit, macOS 27+) | `macos/AGENTS.md`  |
 | `ios/`     | iPhone and iPad client of `tabd` (UIKit, iOS 27+, App Store)          | `ios/AGENTS.md`    |
 | `website/` | Website and docs at hugocxl.github.io/tab (static, GitHub Pages)      | —                  |
 

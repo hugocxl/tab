@@ -8,7 +8,7 @@ let swift5 = [SwiftSetting.swiftLanguageMode(.v5)]
 
 let package = Package(
     name: "TabShared",
-    platforms: [.macOS(.v14), .iOS("27.0")],
+    platforms: [.macOS("27.0"), .iOS("27.0")],
     products: [
         .library(name: "TabProtocol", targets: ["TabProtocol"]),
         .library(name: "TabCommon", targets: ["TabCommon"]),

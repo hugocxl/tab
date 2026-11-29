@@ -26,7 +26,7 @@ This repository holds both apps:
 | [`ios/`](ios) | Tab for iPhone and iPad |
 | [`website/`](website) | The website and docs |
 
-The Mac app requires macOS 14+ on Apple silicon, Xcode 27, Zig 0.17 (for `libghostty-vt`), and `ripgrep`. The iOS app requires the iOS 27 SDK.
+The Mac app requires macOS 27+ on Apple silicon, Xcode 27, Zig 0.17 (for `libghostty-vt`), and `ripgrep`. The iOS app requires iOS 27+.
 
 ```sh
 macos/scripts/build-ghostty.sh       # once: build macos/vendor/GhosttyVT.xcframework

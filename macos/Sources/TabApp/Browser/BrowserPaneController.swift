@@ -790,7 +790,7 @@ extension BrowserPaneController: WKNavigationDelegate, WKUIDelegate, WKDownloadD
     }
 
     public func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation?, withError error: any Error) {
-        failed(error, url: (error as NSError).userInfo[NSURLErrorFailingURLStringErrorKey] as? String)
+        failed(error, url: ((error as NSError).userInfo[NSURLErrorFailingURLErrorKey] as? URL)?.absoluteString)
     }
 
     public func webView(_ webView: WKWebView, didFail navigation: WKNavigation?, withError error: any Error) {

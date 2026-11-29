@@ -20,7 +20,7 @@ if [ "$(uname -s)" != Darwin ] || [ "$(uname -m)" != arm64 ]; then
     echo "Error: releases require an Apple silicon Mac and Xcode" >&2
     exit 1
 fi
-export MACOSX_DEPLOYMENT_TARGET=14.0
+export MACOSX_DEPLOYMENT_TARGET=27.0
 # Releases are numbered by their tag (vX.Y.Z or vX.Y.Z-beta.N), never by default.
 : "${RELEASE_VERSION:?Set RELEASE_VERSION to the X.Y.Z or X.Y.Z-beta.N being released}"
 export RELEASE_VERSION

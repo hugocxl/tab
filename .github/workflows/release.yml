@@ -19,7 +19,7 @@ jobs:
     uses: hugocxl/stack/.github/workflows/reusable-release-macos.yml@main
     with:
       app-name: Tab
-      deployment-target: '14.0'
+      deployment-target: '27.0'
       enable-beta: true
       require-update-key: true
       setup-command: |

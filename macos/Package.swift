@@ -12,7 +12,7 @@ let tabConnection = Target.Dependency.product(name: "TabConnection", package: "s
 
 let package = Package(
     name: "Tab",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS("27.0")],
     products: [
         .executable(name: "TabDesktop", targets: ["TabDesktop"]),
         .executable(name: "tabd", targets: ["tabd"]),

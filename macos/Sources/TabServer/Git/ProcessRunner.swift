@@ -70,7 +70,7 @@ enum ProcessRunner {
         posix_spawn_file_actions_adddup2(&actions, stdoutPipe[1], 1)
         posix_spawn_file_actions_adddup2(&actions, stderrPipe[1], 2)
         if let directory {
-            posix_spawn_file_actions_addchdir_np(&actions, directory)
+            posix_spawn_file_actions_addchdir(&actions, directory)
         }
 
         var attributes: posix_spawnattr_t?

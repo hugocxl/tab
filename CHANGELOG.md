@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.153.0 - 2026-11-29
+
+### Changed
+
+- Tab now requires macOS 27 and iOS 27.
+
 ## 0.152.2 - 2026-11-29
 
 ### Fixed

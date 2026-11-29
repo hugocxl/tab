@@ -550,7 +550,7 @@ final class AgentModelPicker: AgentComposerButton {
     /// macOS 27 hides menu item images unless asked; the provider logo and its accent dot
     /// tell accounts apart, so they always show.
     private func showImage(_ item: NSMenuItem) {
-        if #available(macOS 27.0, *) { item.preferredImageVisibility = .visible }
+        item.preferredImageVisibility = .visible
     }
 
     private func disable(_ item: NSMenuItem) {

@@ -1,6 +1,6 @@
 # Tab for Mac
 
-Native macOS terminal workspace written only in Swift for macOS 14+ on Apple silicon. No Linux or Intel paths, no no-op settings. Paths and commands below are relative to `macos/`; read the root `AGENTS.md` first.
+Native macOS terminal workspace written only in Swift for macOS 27+ on Apple silicon. No Linux or Intel paths, no no-op settings. Paths and commands below are relative to `macos/`; read the root `AGENTS.md` first.
 
 ## Commands
 

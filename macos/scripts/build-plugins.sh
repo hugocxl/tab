@@ -59,7 +59,7 @@ build_plugin() {
 
     swiftc \
         -swift-version 5 \
-        -target arm64-apple-macosx14.0 \
+        -target arm64-apple-macosx27.0 \
         -sdk "$SDK_PATH" \
         -module-name "$module" \
         -parse-as-library \
@@ -103,7 +103,7 @@ build_plugin() {
     <key>CFBundleVersion</key>
     <string>$BUILD_NUMBER</string>
     <key>LSMinimumSystemVersion</key>
-    <string>14.0</string>
+    <string>27.0</string>
     <key>NSPrincipalClass</key>
     <string>$principal</string>
     <key>TabPluginId</key>

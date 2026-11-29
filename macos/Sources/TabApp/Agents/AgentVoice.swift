@@ -3,8 +3,8 @@ import AVFoundation
 import Speech
 
 /// Audio is used only after an explicit click. Recognition never sends audio off the Mac.
-/// Uses macOS 26+'s on-device `SpeechAnalyzer` / `SpeechTranscriber` when an installed locale
-/// is available, falling back to on-device `SFSpeechRecognizer` on macOS 14–15 or when the
+/// Uses on-device `SpeechAnalyzer` / `SpeechTranscriber` when an installed locale
+/// is available, falling back to on-device `SFSpeechRecognizer` when the
 /// `SpeechTranscriber` asset isn't installed yet.
 @MainActor
 final class AgentVoice: NSObject {
@@ -38,13 +38,11 @@ final class AgentVoice: NSObject {
             guard microphone else {
                 self.stop(); self.onError?("Allow microphone access for Tab in System Settings → Privacy & Security → Microphone."); return
             }
-            if #available(macOS 26.0, *) {
-                do {
-                    if try await self.startModernRecognition(token: token) { return }
-                } catch {
-                    // Fall through to legacy SFSpeechRecognizer if SpeechAnalyzer setup fails.
-                    guard !Task.isCancelled, self.generation == token else { return }
-                }
+            do {
+                if try await self.startModernRecognition(token: token) { return }
+            } catch {
+                // Fall through to legacy SFSpeechRecognizer if SpeechAnalyzer setup fails.
+                guard !Task.isCancelled, self.generation == token else { return }
             }
             let permission = await withCheckedContinuation { continuation in
                 SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) }
@@ -58,7 +56,6 @@ final class AgentVoice: NSObject {
         }
     }
 
-    @available(macOS 26.0, *)
     private func startModernRecognition(token: UUID) async throws -> Bool {
         guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: .current) else {
             return false
@@ -129,7 +126,8 @@ final class AgentVoice: NSObject {
             Task { await analyzer.cancelAndFinishNow() }
         }
 
-        engine.inputNode.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { buffer, _ in
+        try engine.inputNode.installAudioTap(onBus: 0, bufferSize: 1024, format: inputFormat) { readOnlyBuffer, _ in
+            let buffer = AVAudioPCMBuffer(copying: readOnlyBuffer)
             if let converter {
                 let ratio = targetFormat.sampleRate / inputFormat.sampleRate
                 let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 16
@@ -185,7 +183,9 @@ final class AgentVoice: NSObject {
         request.shouldReportPartialResults = true
         request.addsPunctuation = true
         self.engine = engine; self.request = request; self.recognizer = recognizer
-        engine.inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in request.append(buffer) }
+        try engine.inputNode.installAudioTap(onBus: 0, bufferSize: 1024, format: format) { readOnlyBuffer, _ in
+            request.append(AVAudioPCMBuffer(copying: readOnlyBuffer))
+        }
         recognition = recognizer.recognitionTask(with: request) { [weak self] result, error in
             let text = result?.bestTranscription.formattedString
             let final = result?.isFinal == true
