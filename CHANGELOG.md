@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.152.2 - 2026-11-29
+
+### Fixed
+
+- Tab for iPhone and iPad no longer crashes on launch when applying the initial theme.
+
 ## 0.152.1 - 2026-11-28
 
 ### Fixed

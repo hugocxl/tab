@@ -56,4 +56,13 @@ final class AppIconImagesTests: XCTestCase {
         XCTAssertEqual(TabTheme.accent.resolvedColor(with: dark), UIColor(tokens.accent))
         XCTAssertTrue(TabTheme.tokens(themes: TabTheme.Themes(), dark: false).isLight)
     }
+
+    func testApplyThemeToFreshViewSetsTraitOverride() {
+        let view = UIView()
+        TabTheme.apply(darkTheme: "Tab", lightTheme: "Tab Light", to: view)
+        XCTAssertEqual(view.traitOverrides[TabTheme.ThemesTrait.self], TabTheme.Themes(dark: "Tab", light: "Tab Light"))
+        TabTheme.apply(darkTheme: "Tab", lightTheme: "Tab Light", to: view)
+        TabTheme.apply(darkTheme: "Dracula", lightTheme: "Tab Light", to: view)
+        XCTAssertEqual(view.traitOverrides[TabTheme.ThemesTrait.self], TabTheme.Themes(dark: "Dracula", light: "Tab Light"))
+    }
 }

@@ -38,13 +38,15 @@ public enum TabTheme {
         public static let name = "TabThemes"
     }
 
-    /// Puts `darkTheme` and `lightTheme` in `window`'s traits and tints the
-    /// window with the theme's accent.
+    /// Puts `darkTheme` and `lightTheme` in `view`'s traits (typically the
+    /// window) and tints it with the theme's accent.
     @MainActor
-    public static func apply(darkTheme: String, lightTheme: String, to window: UIWindow) {
+    public static func apply(darkTheme: String, lightTheme: String, to view: UIView) {
         let themes = Themes(dark: darkTheme, light: lightTheme)
-        if window.traitOverrides[ThemesTrait.self] != themes { window.traitOverrides[ThemesTrait.self] = themes }
-        if window.tintColor !== accent { window.tintColor = accent }
+        if !view.traitOverrides.contains(ThemesTrait.self) || view.traitOverrides[ThemesTrait.self] != themes {
+            view.traitOverrides[ThemesTrait.self] = themes
+        }
+        if view.tintColor !== accent { view.tintColor = accent }
     }
 
     /// The tokens for `traits`: its themes and its light or dark style.
