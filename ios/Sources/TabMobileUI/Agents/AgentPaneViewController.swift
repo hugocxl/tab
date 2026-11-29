@@ -242,12 +242,27 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate 
         changed = taskProgressView.show(taskProgress.target == nil ? nil : taskProgress.title) || changed
         // A problem here lasts until the conversation moves on.
         if snapshot?.revision != problemRevision { problem = nil }
-        changed = notice.show(problem ?? controller.error) || changed
+        changed = applyNotice(enabled: enabled) || changed
         if changed { animatePanels() }
     }
 
     private func updateNotice() {
-        if notice.show(problem ?? controller.error) { animatePanels() }
+        if applyNotice(enabled: !controller.busy) { animatePanels() }
+    }
+
+    private func applyNotice(enabled: Bool) -> Bool {
+        if let message = problem ?? controller.error {
+            return notice.show(message)
+        }
+        if let scheduled = controller.scheduledRetry, let when = scheduled.scheduledAt {
+            let formatted = DateFormatter.localizedString(from: when, dateStyle: .none, timeStyle: .short)
+            return notice.show("Scheduled to resume at \(formatted)", actionTitle: "Cancel Resume", actionEnabled: enabled, isWarning: true)
+        }
+        if let limit = controller.rateLimitStop, let resets = limit.resetsAt, resets > Date() {
+            let formatted = DateFormatter.localizedString(from: resets, dateStyle: .none, timeStyle: .short)
+            return notice.show("Usage limit reached · resets at \(formatted)", actionTitle: "Resume at Reset", actionEnabled: enabled, isWarning: true)
+        }
+        return notice.show(nil)
     }
 
     private func animatePanels() {
@@ -268,6 +283,7 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate 
         queue.onDeliver = { [weak self] prompt in self?.deliverQueued(prompt) }
         queue.onMoveEarlier = { [weak self] prompt in self?.controller.moveQueuedEarlier(prompt) }
         queue.onResume = { [weak self] in self?.controller.resumeQueue() }
+        notice.onAction = { [weak self] in self?.controller.toggleResumeAtReset() }
         subagents.onReveal = { [weak self] id in self?.reveal(id) }
         taskProgressView.onReveal = { [weak self] in
             guard let self, let id = taskProgress.target else { return }

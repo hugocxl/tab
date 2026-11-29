@@ -728,6 +728,15 @@ internal final class AgentRuntime: @unchecked Sendable {
         queue.async { self.close() }
     }
 
+    func stopAndWait(timeout: TimeInterval) {
+        let running = queue.sync { () -> AgentProcess? in
+            let current = self.process
+            self.close()
+            return current
+        }
+        running?.stopAndWait(timeout: timeout)
+    }
+
     private func close() {
         guard !closed else { return }
         closed = true

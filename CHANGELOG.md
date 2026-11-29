@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.153.2 - 2026-11-29
+
+### Changed
+
+- Agent reliability with restart-safe scheduled retries, idle process reaping, sleep prevention, and iOS resume.
+
 ## 0.153.1 - 2026-11-29
 
 ### Changed

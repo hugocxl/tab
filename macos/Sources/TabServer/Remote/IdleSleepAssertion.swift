@@ -31,15 +31,15 @@ final class IdleSleepAssertion: IdleSleepPreventing, @unchecked Sendable {
                                                      IOPMAssertionLevel(kIOPMAssertionLevelOn),
                                                      reason as CFString, &created)
             guard result == kIOReturnSuccess else {
-                Log.mobile.error("couldn't keep the Mac awake for phones: \(result)")
+                Log.mobile.error("couldn't hold idle sleep assertion (\(self.reason)): \(result)")
                 return
             }
             assertion = created
-            Log.mobile.info("keeping the Mac awake for paired phones")
+            Log.mobile.info("holding idle sleep assertion: \(self.reason)")
         } else if !held, let current = assertion {
             IOPMAssertionRelease(current)
             assertion = nil
-            Log.mobile.info("letting the Mac sleep")
+            Log.mobile.info("releasing idle sleep assertion: \(self.reason)")
         }
     }
 }

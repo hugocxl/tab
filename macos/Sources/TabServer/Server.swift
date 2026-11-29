@@ -80,6 +80,8 @@ public final class Server: @unchecked Sendable {
 
     /// Runs once a client asked the server to stop.
     var stopRequested: (@Sendable () -> Void)?
+    /// Keeps the Mac from idle-sleeping while any agent conversation is actively working.
+    private let agentSleepAssertion: IdleSleepPreventing = IdleSleepAssertion(reason: "Tab keeps this Mac awake while agents are working")
     /// Terminals the previous server handed over, reopened once this one starts.
     private let carriedTerminals: [TerminalCarryOver.Terminal]
 
@@ -171,6 +173,9 @@ public final class Server: @unchecked Sendable {
         agents.activityChanged = { [weak self] snapshot, directory in
             guard let self else { return }
             activity.updateChat(snapshot, title: agentTitles.title(for: snapshot, directory: directory))
+        }
+        agents.activeWorkChanged = { [weak self] working in
+            self?.agentSleepAssertion.hold(working)
         }
         agentTitles.onChange = { [weak self] in self?.agents.publishActivity() }
         agents.publishActivity()
@@ -762,6 +767,7 @@ public final class Server: @unchecked Sendable {
     /// Ends every session (their content is saved) and waits for them.
     func endAllSessions(timeout: TimeInterval = 10) {
         agents.shutdown()
+        agentSleepAssertion.hold(false)
         let owners = sessionLock.withLock { () -> [SessionOwner] in
             stopping = true
             return Array(sessions.values)

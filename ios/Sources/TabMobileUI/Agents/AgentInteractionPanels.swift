@@ -24,9 +24,12 @@ class AgentPanelCard: UIView {
     required init?(coder: NSCoder) { fatalError("not used") }
 }
 
-/// What went wrong with the last command, until the next reply.
+/// What went wrong with the last command, or a rate-limit stop with a Resume at Reset action.
 final class AgentNoticeView: AgentPanelCard {
+    var onAction: (() -> Void)?
+    private let row = UIStackView()
     private let label = UILabel()
+    private let actionButton = UIButton(configuration: .glass())
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -34,24 +37,46 @@ final class AgentNoticeView: AgentPanelCard {
         label.adjustsFontForContentSizeCategory = true
         label.textColor = .systemRed
         label.numberOfLines = 3
-        label.translatesAutoresizingMaskIntoConstraints = false
-        content.addSubview(label)
+        actionButton.configuration?.buttonSize = .small
+        actionButton.setContentHuggingPriority(.required, for: .horizontal)
+        actionButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        actionButton.addAction(UIAction { [weak self] _ in self?.onAction?() }, for: .primaryActionTriggered)
+        actionButton.isHidden = true
+        row.axis = .horizontal
+        row.alignment = .center
+        row.spacing = 10
+        row.addArrangedSubview(label)
+        row.addArrangedSubview(actionButton)
+        row.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(row)
         NSLayoutConstraint.activate([
-            label.topAnchor.constraint(equalTo: content.topAnchor, constant: 10),
-            label.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -10),
-            label.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
-            label.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
+            row.topAnchor.constraint(equalTo: content.topAnchor, constant: 10),
+            row.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -10),
+            row.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
+            row.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
         ])
         isHidden = true
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    /// Shows `message`; nil hides the card. Returns whether anything changed.
+    /// Shows `message` with an optional trailing action button; nil hides the card. Returns whether anything changed.
     @discardableResult
-    func show(_ message: String?) -> Bool {
-        guard label.text != message || isHidden != (message == nil) else { return false }
+    func show(_ message: String?, actionTitle: String? = nil, actionEnabled: Bool = true, isWarning: Bool = false) -> Bool {
+        let color: UIColor = isWarning ? .secondaryLabel : .systemRed
+        let buttonHidden = actionTitle == nil
+        let changed = label.text != message
+            || isHidden != (message == nil)
+            || actionButton.configuration?.title != actionTitle
+            || actionButton.isHidden != buttonHidden
+            || actionButton.isEnabled != actionEnabled
+            || label.textColor != color
+        guard changed else { return false }
         label.text = message
+        label.textColor = color
+        actionButton.configuration?.title = actionTitle
+        actionButton.isHidden = buttonHidden
+        actionButton.isEnabled = actionEnabled
         isHidden = message == nil
         return true
     }

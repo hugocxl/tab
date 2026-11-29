@@ -1,0 +1,291 @@
+import Foundation
+import TabCore
+import TabProtocol
+
+/// A queued prompt's delivery was stopped before the agent received it.
+struct AgentDeliveryNotStarted: LocalizedError {
+    var errorDescription: String? { "Delivery was cancelled before it began." }
+}
+
+/// Prompt queue, scheduled retries, and idle runtime reaping for `AgentSessions`.
+extension AgentSessions {
+    /// Delivers the queue's scheduled prompt when its wall-clock time comes, so Mac sleep
+    /// doesn't push a rate-limit reset retry hours into the future. Call on `queue`.
+    func wakeInbox(_ entry: Entry, at date: Date) {
+        cancelInboxWake(entry)
+        let delay = max(0, date.timeIntervalSince(now()))
+        let session = entry.snapshot.session
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(wallDeadline: .now() + delay + 0.01)
+        timer.setEventHandler { [weak self] in
+            entry.inboxWakeTimer?.cancel()
+            entry.inboxWakeTimer = nil
+            guard let self, self.entries[session] === entry, !self.stopping else { return }
+            self.drainInbox(entry)
+        }
+        entry.inboxWakeTimer = timer
+        timer.resume()
+    }
+
+    func cancelInboxWake(_ entry: Entry) {
+        entry.inboxWakeTimer?.cancel()
+        entry.inboxWakeTimer = nil
+    }
+
+    /// Retires an idle provider process after `idleRuntimeTimeout` when its conversation can
+    /// transparently resume on the next prompt, freeing RAM and file descriptors. Call on `queue`.
+    func scheduleIdleRetire(_ entry: Entry) {
+        cancelIdleRetire(entry)
+        guard idleRuntimeTimeout > 0, !stopping,
+              let runtime = entry.runtime, runtime.canResumeSession,
+              entry.snapshot.status == .idle,
+              entry.snapshot.providerSession != nil,
+              !entry.submitting, !entry.steering, entry.deliveryID == nil,
+              entry.interrupting == nil, entry.approving.isEmpty,
+              entry.snapshot.subagents?.contains(where: { $0.status == .running }) != true else { return }
+        let session = entry.snapshot.session
+        let generation = entry.generation
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + idleRuntimeTimeout)
+        timer.setEventHandler { [weak self] in
+            entry.idleRetireTimer?.cancel()
+            entry.idleRetireTimer = nil
+            guard let self, !self.stopping, self.entries[session] === entry,
+                  entry.generation == generation,
+                  let runtime = entry.runtime, runtime.canResumeSession,
+                  entry.snapshot.status == .idle,
+                  entry.snapshot.providerSession != nil,
+                  !entry.submitting, !entry.steering, entry.deliveryID == nil,
+                  entry.interrupting == nil, entry.approving.isEmpty,
+                  entry.snapshot.subagents?.contains(where: { $0.status == .running }) != true else { return }
+            self.retireRuntime(entry)
+        }
+        entry.idleRetireTimer = timer
+        timer.resume()
+    }
+
+    func cancelIdleRetire(_ entry: Entry) {
+        entry.idleRetireTimer?.cancel()
+        entry.idleRetireTimer = nil
+    }
+
+    func mutateInbox(_ entry: Entry, _ change: (inout AgentPromptInbox) throws -> Void) throws {
+        if let error = entry.inboxError { throw AgentRuntimeError("Queue storage is unavailable: " + error) }
+        var next = entry.inbox
+        try change(&next)
+        entry.inbox = next
+        entry.snapshot.queuedPrompts = next.visible
+        entry.snapshot.queuePaused = next.paused
+        if next.paused || !next.records.contains(where: { $0.display?.state == .queued && $0.notBefore != nil }) {
+            cancelInboxWake(entry)
+        }
+        touch(entry)
+        persist(entry)
+        let file = root.appendingPathComponent("inbox/" + entry.snapshot.session.description + ".json")
+        let savedInbox = next
+        writer.async { [self] in
+            do { try savedInbox.save(file) }
+            catch {
+                let message = "Queue could not be saved: " + error.localizedDescription
+                queue.async { [self] in
+                    entry.inboxError = message
+                    entry.inbox.paused = true
+                    entry.snapshot.queuePaused = true
+                    entry.snapshot.items.append(AgentChatItem(kind: .notice, text: message))
+                    touch(entry)
+                }
+            }
+        }
+    }
+
+    /// `byParent`: the agent that started this conversation asked, so the work is reported to it.
+    func handleInbox(_ request: AgentChatRequest, entry: Entry, byParent: Bool) throws -> Bool {
+        switch request {
+        case .submit(_, let prompt):
+            // A new message after a stop or failure is the user carrying on, so it
+            // resumes the queue. Prompts that need review stay put, and a reconnect
+            // resending a prompt already accepted changes nothing.
+            try mutateInbox(entry) { inbox in
+                let resent = inbox.records.contains { $0.id == prompt.id }
+                try inbox.submit(prompt)
+                if !resent, byParent { inbox.records[inbox.records.count - 1].byParent = true }
+                guard !resent, inbox.paused else { return }
+                inbox.paused = false
+                // It answers what the user just saw, so it goes ahead of prompts held by the stop.
+                if let first = inbox.records.firstIndex(where: { $0.display?.state == .queued }),
+                   first < inbox.records.count - 1 {
+                    inbox.records.insert(inbox.records.removeLast(), at: first)
+                    for i in inbox.records.indices where inbox.records[i].display != nil { inbox.records[i].display?.revision += 1 }
+                }
+            }
+            drainInbox(entry)
+        case .schedule(_, let prompt, let at):
+            try mutateInbox(entry) { inbox in
+                // A reconnect resending the schedule changes nothing, even once delivered.
+                guard !inbox.records.contains(where: { $0.id == prompt.id }) else { try inbox.submit(prompt); return }
+                try inbox.submit(prompt)
+                let index = inbox.records.count - 1
+                inbox.records[index].notBefore = at
+                inbox.records[index].display?.scheduledAt = at
+                // Choosing when to resume is the user carrying on, as a new message is.
+                inbox.paused = false
+                if let first = inbox.records.firstIndex(where: { $0.display?.state == .queued }), first < index {
+                    inbox.records.insert(inbox.records.removeLast(), at: first)
+                    for i in inbox.records.indices where inbox.records[i].display != nil { inbox.records[i].display?.revision += 1 }
+                }
+            }
+            drainInbox(entry)
+        case .editQueued(_, let id, let text, let revision, let settings):
+            try mutateInbox(entry) { inbox in
+                let index = try inbox.index(id, revision: revision)
+                if let settings {
+                    inbox.records[index].prompt?.model = settings.model
+                    inbox.records[index].prompt?.effort = settings.effort
+                    inbox.records[index].prompt?.planMode = settings.planMode
+                }
+                inbox.records[index].prompt?.text = text
+                if let prompt = inbox.records[index].prompt { try prompt.validate() }
+                inbox.records[index].display?.text = text
+                inbox.records[index].display?.revision += 1
+            }
+        case .moveQueued(_, let id, let before, let revision):
+            try mutateInbox(entry) { inbox in
+                let index = try inbox.index(id, revision: revision)
+                guard inbox.records[index].display?.state == .queued,
+                      let target = inbox.records.firstIndex(where: { $0.id == before && $0.display?.state == .queued }), index != target else {
+                    throw AgentRuntimeError("Only undelivered prompts can be reordered.")
+                }
+                let record = inbox.records.remove(at: index)
+                inbox.records.insert(record, at: target > index ? target - 1 : target)
+                for i in inbox.records.indices where inbox.records[i].display != nil { inbox.records[i].display?.revision += 1 }
+            }
+        case .removeQueued(_, let id, let revision):
+            try mutateInbox(entry) { inbox in
+                let index = try inbox.index(id, revision: revision)
+                inbox.records[index].prompt = nil
+                inbox.records[index].display = nil
+            }
+        case .editQueuedPrompt(_, let id, let revision, let edit):
+            try mutateInbox(entry) { try $0.edit(id, revision: revision, edit) }
+        case .resumeQueue:
+            try mutateInbox(entry) { $0.paused = false }
+            drainInbox(entry)
+        case .deliverQueued(_, let id, let revision):
+            let index = try entry.inbox.index(id, revision: revision)
+            try deliverInbox(entry, index: index)
+        default: return false
+        }
+        return true
+    }
+
+    /// An attachment still in memory: a queued prompt's, or a sent message's not yet on disk.
+    func queuedAttachment(_ request: AgentAttachmentRequest) -> AgentAttachmentReply? {
+        queue.sync { () -> AgentChatAttachment? in
+            guard let entry = entries[request.session] else { return nil }
+            if let staging = entry.stagingAttachments[request.item]?.first(where: { $0.id == request.attachment }) { return staging }
+            return entry.inbox.records.first { $0.id == request.item && $0.display != nil }?
+                .prompt?.attachments.first { $0.id == request.attachment }
+        }.map(AgentAttachmentReply.init(attachment:))
+    }
+
+    func drainInbox(_ entry: Entry) {
+        // A failed turn pauses the queue, so only the user resuming it delivers after one.
+        guard !stopping, entry.snapshot.status == .idle || entry.snapshot.status == .failed,
+              !entry.submitting, entry.deliveryID == nil, !restoreHoldsWork(entry),
+              entry.interrupting == nil, !entry.inbox.paused,
+              let index = entry.inbox.records.firstIndex(where: { $0.display?.state == .queued }) else { return }
+        // A prompt scheduled for later holds the queue behind it until its time.
+        if let due = entry.inbox.records[index].notBefore, due > now() {
+            wakeInbox(entry, at: due)
+            return
+        }
+        do { try deliverInbox(entry, index: index) }
+        catch {
+            try? mutateInbox(entry) { $0.paused = true }
+            entry.snapshot.items.append(AgentChatItem(kind: .notice, text: "Queue paused: " + error.localizedDescription))
+            touch(entry)
+        }
+    }
+
+    private func deliverInbox(_ entry: Entry, index: Int) throws {
+        guard !entry.submitting, entry.deliveryID == nil, entry.interrupting == nil,
+              entry.snapshot.status != .waiting, entry.snapshot.status != .closed,
+              var prompt = entry.inbox.records[index].prompt else {
+            throw AgentRuntimeError("Wait for the current interaction before delivering this prompt.")
+        }
+        let report = entry.inbox.records[index].report != nil
+        if report {
+            // A report goes to the conversation as it is now, not as it was when queued.
+            prompt.model = entry.snapshot.model
+            prompt.effort = entry.snapshot.reasoningEffort
+            prompt.provider = entry.snapshot.provider
+            prompt.providerID = entry.snapshot.providerID
+            prompt.planMode = entry.snapshot.planMode == true
+        }
+        if restoreHoldsWork(entry) { throw AgentRuntimeError("Files are being restored in this folder. The prompt waits until the restore finishes.") }
+        if entry.snapshot.status == .working {
+            guard prompt.model == entry.snapshot.model, prompt.effort == entry.snapshot.reasoningEffort,
+                  Self.keepsProvider(prompt, entry.snapshot), prompt.planMode == (entry.snapshot.planMode == true) else {
+                throw AgentRuntimeError("This prompt uses different model or plan settings. It must wait for the next turn.")
+            }
+        } else { entry.snapshot.planMode = prompt.planMode }
+        try mutateInbox(entry) { inbox in
+            inbox.records[index].display?.state = .delivering
+            inbox.records[index].notBefore = nil
+            inbox.records[index].display?.scheduledAt = nil
+            inbox.records[index].display?.error = nil
+            inbox.records[index].display?.revision += 1
+        }
+        let attemptID = UUID().uuidString
+        entry.deliveryID = attemptID
+        entry.deliveryCancelled = false
+        entry.deliveringReport = report
+        entry.deliveringByParent = entry.inbox.records[index].byParent == true
+        let id = entry.snapshot.session
+        let delivered = Reply { [self] outcome in
+            queue.async { [self] in
+                entry.deliveryID = nil
+                entry.deliveringReport = false
+                entry.deliveringByParent = false
+                do {
+                    try mutateInbox(entry) { inbox in
+                        guard let index = inbox.records.firstIndex(where: { $0.id == prompt.id }) else { return }
+                        switch outcome {
+                        case .success(let snapshot) where snapshot.status != .failed && snapshot.status != .closed:
+                            inbox.records[index].prompt = nil
+                            inbox.records[index].display = nil
+                        case .failure(let error) where error is AgentDeliveryNotStarted:
+                            // The agent never saw it, so it waits in the held queue as it was.
+                            inbox.paused = true
+                            inbox.records[index].display?.state = .queued
+                            inbox.records[index].display?.revision += 1
+                        default:
+                            inbox.paused = true
+                            inbox.records[index].display?.state = .uncertain
+                            inbox.records[index].display?.error = "Delivery did not finish cleanly. Review the conversation before sending again."
+                            inbox.records[index].display?.revision += 1
+                        }
+                    }
+                } catch { entry.inboxError = error.localizedDescription }
+                drainInbox(entry)
+                if entry.snapshot.status == .idle { scheduleIdleRetire(entry) }
+            }
+        }
+        // The prompt is durably marked delivering before the provider sees it. Enqueued
+        // now, the delivery starts ahead of the reply to the submit that queued it, so
+        // that reply already shows the message in the conversation.
+        writer.async { [self] in
+            queue.async { [self] in
+                do {
+                    if let error = entry.inboxError { throw AgentRuntimeError(error) }
+                    guard !stopping, entry.snapshot.status != .closed, entry.deliveryID == attemptID, !entry.deliveryCancelled else {
+                        throw AgentDeliveryNotStarted()
+                    }
+                    try begin(.send(session: id, text: prompt.text, model: prompt.model, reasoningEffort: prompt.effort,
+                                    provider: prompt.provider, attachments: prompt.attachments, providerID: prompt.providerID),
+                              continuation: delivered, deliveryID: attemptID)
+                } catch { delivered.resume(throwing: error) }
+            }
+        }
+    }
+}

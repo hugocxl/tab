@@ -21,6 +21,11 @@ protocol AgentSessionRuntime: Sendable {
     func setAccess(_ mode: AgentAccessMode) async throws
     func interrupt() async throws
     func stop()
+    /// Stops the provider process and waits up to `timeout` for it (and its process group) to exit.
+    func stopAndWait(timeout: TimeInterval)
+    /// Whether this runtime's provider supports resuming the conversation in a fresh
+    /// process, so an idle process can be retired and relaunched lazily on the next prompt.
+    var canResumeSession: Bool { get }
     /// Called once, before the first message: what the provider process starts with.
     func prepare(_ launch: AgentLaunch)
 }
@@ -72,6 +77,10 @@ extension AgentSessionRuntime {
         guard attachments.isEmpty else { throw AgentRuntimeError("This agent runtime does not support attachments.") }
         try await send(text: text, model: model, reasoningEffort: reasoningEffort)
     }
+
+    func stopAndWait(timeout: TimeInterval) { stop() }
+
+    var canResumeSession: Bool { true }
 
     func prepare(_ launch: AgentLaunch) {}
 
@@ -166,6 +175,10 @@ final class AgentSessions: @unchecked Sendable {
         /// The server stopped during a turn that carries on when it starts again; see
         /// `AgentRestartResume`.
         var resumeAfterRestart = false
+        /// Wall-clock timer waiting for a scheduled prompt's `notBefore` time.
+        var inboxWakeTimer: DispatchSourceTimer?
+        /// Timer that retires an idle provider process whose conversation can resume lazily.
+        var idleRetireTimer: DispatchSourceTimer?
 
         init(_ snapshot: AgentChatSnapshot, directory: String) {
             self.snapshot = snapshot
@@ -247,8 +260,15 @@ final class AgentSessions: @unchecked Sendable {
     private let projectDirectory: @Sendable (ProjectId) throws -> String
     private let submissionTimeout: TimeInterval
     private let interruptTimeout: TimeInterval
+    /// How long an idle provider process stays alive before retiring for lazy resume; 0 disables.
+    let idleRuntimeTimeout: TimeInterval
+    /// Delay between simultaneous restart-resumes so boot doesn't stampede providers.
+    let restartResumeStagger: TimeInterval
     /// Reports a chat's state with the folder it runs in.
     var activityChanged: @Sendable (AgentChatSnapshot, String) -> Void = { _, _ in }
+    /// Fires when whether any agent is actively working (`.working` or running subagents) changes.
+    var activeWorkChanged: @Sendable (Bool) -> Void = { _ in }
+    private var hasActiveWork = false
     var changed: @Sendable (SessionId, UInt64) -> Void
     var checkDirectory: @Sendable (String) throws -> Void = { _ in }
     /// Tab's variables for every agent; each also gets `TAB_AGENT_ID`.
@@ -276,6 +296,8 @@ final class AgentSessions: @unchecked Sendable {
          changed: @escaping @Sendable (SessionId, UInt64) -> Void = { _, _ in },
          submissionTimeout: TimeInterval = 120,
          interruptTimeout: TimeInterval = 15,
+         idleRuntimeTimeout: TimeInterval = 20 * 60,
+         restartResumeStagger: TimeInterval = 0.15,
          checkpointStore: AgentCheckpointStore = AgentCheckpointStore(),
          clock: @escaping @Sendable () -> Date = { Date() },
          factory: @escaping Factory = { provider, directory, resume, callback in
@@ -290,6 +312,8 @@ final class AgentSessions: @unchecked Sendable {
         self.projectDirectory = projectDirectory
         self.submissionTimeout = submissionTimeout
         self.interruptTimeout = interruptTimeout
+        self.idleRuntimeTimeout = idleRuntimeTimeout
+        self.restartResumeStagger = restartResumeStagger
         self.changed = changed
         now = clock
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -378,13 +402,33 @@ final class AgentSessions: @unchecked Sendable {
         parents = Set(entries.values.compactMap(\.snapshot.parent))
     }
 
-    /// Carries on turns the previous server stopping cut short, and reports work a parent
-    /// asked for that ended with it. The server calls it once it has set up how providers
-    /// launch, as a resume starts a provider and a report may start a parent's turn.
+    /// Carries on turns the previous server stopping cut short, reports work a parent
+    /// asked for that ended with it, and re-arms scheduled prompts that survived the restart.
+    /// The server calls it once it has set up how providers launch, as a resume starts a
+    /// provider and a report may start a parent's turn.
     func resumeWorkEndedByRestart() {
         queue.async { [self] in
-            for entry in entries.values where entry.resumeAfterRestart { resumeAfterRestart(entry) }
+            let resuming = entries.values
+                .filter(\.resumeAfterRestart)
+                .sorted { $0.snapshot.session < $1.snapshot.session }
+            for (index, entry) in resuming.enumerated() {
+                if index == 0 || restartResumeStagger <= 0 {
+                    resumeAfterRestart(entry)
+                } else {
+                    let delay = restartResumeStagger * Double(index)
+                    let session = entry.snapshot.session
+                    queue.asyncAfter(deadline: .now() + delay) { [weak self] in
+                        guard let self, !self.stopping, self.entries[session] === entry, entry.resumeAfterRestart else { return }
+                        self.resumeAfterRestart(entry)
+                    }
+                }
+            }
             for entry in entries.values where entry.owesReport { reportIfDue(entry) }
+            // Re-arm timers (or deliver overdue prompts) for scheduled prompts loaded from disk.
+            for entry in entries.values where !entry.archived && !entry.inbox.paused
+                && entry.inbox.records.contains(where: { $0.display?.state == .queued }) {
+                drainInbox(entry)
+            }
         }
     }
 
@@ -691,7 +735,7 @@ final class AgentSessions: @unchecked Sendable {
     }
 
     /// Why `entry` may not start work that changes files now: a restore is changing its folder.
-    private func restoreHoldsWork(_ entry: Entry) -> Bool {
+    func restoreHoldsWork(_ entry: Entry) -> Bool {
         entry.reverts > 0 || restoring.values.contains { $0.blocks(entry.snapshot.session, directory: entry.directory) }
     }
 
@@ -738,7 +782,7 @@ final class AgentSessions: @unchecked Sendable {
     /// `caller` is the agent conversation asking, nil for the user and for the server's own
     /// deliveries; `authorize` already let it through.
     /// `restartResume` carries on a turn the server stopping cut short; see `AgentRestartResume`.
-    private func begin(_ request: AgentChatRequest,
+    func begin(_ request: AgentChatRequest,
                        continuation: Reply, deliveryID: String? = nil, caller: SessionId? = nil,
                        restartResume: Bool = false) throws {
         if case .create(let id, let project, let provider, let options) = request {
@@ -1063,6 +1107,7 @@ final class AgentSessions: @unchecked Sendable {
                 entry.owesReport = delivering ? entry.deliveringByParent : caller != nil && caller == entry.snapshot.parent
             }
             entry.resumeAfterRestart = false
+            cancelIdleRetire(entry)
             let itemType = restartResume ? AgentChatItem.restartResumeType : reported ? AgentChatItem.agentReportType : nil
             let user = AgentChatItem(id: userID, kind: .user, text: restartResume ? AgentRestartResume.note : text,
                                      attachments: attachments?.map(\.descriptor),
@@ -1320,6 +1365,7 @@ final class AgentSessions: @unchecked Sendable {
                 persist(entry)
                 continuation.resume(returning: entry.snapshot)
                 self.drainInbox(entry)
+                if entry.snapshot.status == .idle { self.scheduleIdleRetire(entry) }
             }
         }
     }
@@ -1524,6 +1570,8 @@ final class AgentSessions: @unchecked Sendable {
         }
         drainInbox(entry)
         if case .providerSession = event { persist(entry) }
+        if entry.snapshot.status == .idle { scheduleIdleRetire(entry) }
+        else { cancelIdleRetire(entry) }
     }
 
     /// A new conversation `id` holding `from`'s transcript and choices. Its
@@ -1723,6 +1771,8 @@ final class AgentSessions: @unchecked Sendable {
 
     private func close(_ entry: Entry) {
         guard entry.snapshot.status != .closed else { return }
+        cancelInboxWake(entry)
+        cancelIdleRetire(entry)
         entry.deliveryCancelled = true
         if !entry.inbox.visible.isEmpty {
             do {
@@ -1910,7 +1960,8 @@ final class AgentSessions: @unchecked Sendable {
 
     /// Stops the provider process. Agents it still runs stop with it; `reason` says why
     /// in the transcript when that is news to the user.
-    private func retireRuntime(_ entry: Entry, reason: String? = nil) {
+    func retireRuntime(_ entry: Entry, reason: String? = nil) {
+        cancelIdleRetire(entry)
         let running = entry.snapshot.subagents?.filter { $0.status == .running }.count ?? 0
         if running > 0, let reason {
             entry.snapshot.items.append(AgentChatItem(kind: .notice, text: AgentRuntime.stoppedAgents(running, because: reason)))
@@ -2434,6 +2485,8 @@ final class AgentSessions: @unchecked Sendable {
             stopping = true
             var runtimes: [any AgentSessionRuntime] = []
             for entry in entries.values {
+                cancelInboxWake(entry)
+                cancelIdleRetire(entry)
                 entry.pendingSubmission?.task?.cancel()
                 entry.generation = UUID()
                 if let runtime = entry.runtime { runtimes.append(runtime) }
@@ -2453,9 +2506,20 @@ final class AgentSessions: @unchecked Sendable {
                 persist(entry)
                 settleSubmission(entry)
             }
+            updateActiveWork()
             return runtimes
         }
-        for runtime in runtimes { runtime.stop() }
+        if !runtimes.isEmpty {
+            let group = DispatchGroup()
+            for runtime in runtimes {
+                group.enter()
+                DispatchQueue.global(qos: .userInitiated).async {
+                    runtime.stopAndWait(timeout: 1.5)
+                    group.leave()
+                }
+            }
+            _ = group.wait(timeout: .now() + 2.0)
+        }
         // A restore under way finishes, and records what it did, before the store is let go.
         restoreWork.wait()
         writer.sync { subagentStore.flush() }
@@ -2507,6 +2571,7 @@ final class AgentSessions: @unchecked Sendable {
     func touch(_ entry: Entry) {
         guard !entry.resetting, entries[entry.snapshot.session] === entry else { return }
         activityChanged(activitySnapshot(entry), entry.directory)
+        updateActiveWork()
         republishParent(of: entry)
         bound(entry)
         entry.snapshot.revision &+= 1
@@ -2526,9 +2591,20 @@ final class AgentSessions: @unchecked Sendable {
             queue.asyncAfter(deadline: .now() + 0.5) { [self] in
                 entry.checkpointing = false
                 guard !stopping else { return }
-                persist(entry)
+                let streaming = entry.snapshot.status == .working || entry.snapshot.status == .waiting
+                persist(entry, cleanup: !streaming)
             }
         }
+    }
+
+    private func updateActiveWork() {
+        let active = !stopping && entries.values.contains { entry in
+            entry.snapshot.status == .working
+                || entry.snapshot.subagents?.contains(where: { $0.status == .running }) == true
+        }
+        guard active != hasActiveWork else { return }
+        hasActiveWork = active
+        activeWorkChanged(active)
     }
 
     /// Stamps each item that differs from the last revision with the current one. Items
@@ -2876,7 +2952,7 @@ final class AgentSessions: @unchecked Sendable {
         }
     }
 
-    func persist(_ entry: Entry) {
+    func persist(_ entry: Entry, cleanup: Bool = true) {
         guard !entry.resetting, entries[entry.snapshot.session] === entry else { return }
         let retained = Set(entry.snapshot.items.lazy.filter { $0.kind == .user }.map(\.id))
         let saved = Saved(turnForkPoints: entry.turnForkPoints.filter { retained.contains($0.key) },
@@ -2892,234 +2968,11 @@ final class AgentSessions: @unchecked Sendable {
         writer.async {
             do {
                 try JSONEncoder().encode(saved).write(to: file, options: .atomic)
-                self.cleanupCheckpoints(saved)
-                self.cleanupOutputs(saved)
+                if cleanup {
+                    self.cleanupCheckpoints(saved)
+                    self.cleanupOutputs(saved)
+                }
             } catch { ServerLog.error("agent checkpoint failed: \(error)") }
-        }
-    }
-}
-
-/// A queued prompt's delivery was stopped before the agent received it.
-struct AgentDeliveryNotStarted: LocalizedError {
-    var errorDescription: String? { "Delivery was cancelled before it began." }
-}
-
-extension AgentSessions {
-    func mutateInbox(_ entry: Entry, _ change: (inout AgentPromptInbox) throws -> Void) throws {
-        if let error = entry.inboxError { throw AgentRuntimeError("Queue storage is unavailable: " + error) }
-        var next = entry.inbox
-        try change(&next)
-        entry.inbox = next
-        entry.snapshot.queuedPrompts = next.visible
-        entry.snapshot.queuePaused = next.paused
-        touch(entry)
-        persist(entry)
-        let file = root.appendingPathComponent("inbox/" + entry.snapshot.session.description + ".json")
-        let savedInbox = next
-        writer.async { [self] in
-            do { try savedInbox.save(file) }
-            catch {
-                let message = "Queue could not be saved: " + error.localizedDescription
-                queue.async { [self] in
-                    entry.inboxError = message
-                    entry.inbox.paused = true
-                    entry.snapshot.queuePaused = true
-                    entry.snapshot.items.append(AgentChatItem(kind: .notice, text: message))
-                    touch(entry)
-                }
-            }
-        }
-    }
-
-    /// `byParent`: the agent that started this conversation asked, so the work is reported to it.
-    private func handleInbox(_ request: AgentChatRequest, entry: Entry, byParent: Bool) throws -> Bool {
-        switch request {
-        case .submit(_, let prompt):
-            // A new message after a stop or failure is the user carrying on, so it
-            // resumes the queue. Prompts that need review stay put, and a reconnect
-            // resending a prompt already accepted changes nothing.
-            try mutateInbox(entry) { inbox in
-                let resent = inbox.records.contains { $0.id == prompt.id }
-                try inbox.submit(prompt)
-                if !resent, byParent { inbox.records[inbox.records.count - 1].byParent = true }
-                guard !resent, inbox.paused else { return }
-                inbox.paused = false
-                // It answers what the user just saw, so it goes ahead of prompts held by the stop.
-                if let first = inbox.records.firstIndex(where: { $0.display?.state == .queued }),
-                   first < inbox.records.count - 1 {
-                    inbox.records.insert(inbox.records.removeLast(), at: first)
-                    for i in inbox.records.indices where inbox.records[i].display != nil { inbox.records[i].display?.revision += 1 }
-                }
-            }
-            drainInbox(entry)
-        case .schedule(_, let prompt, let at):
-            try mutateInbox(entry) { inbox in
-                // A reconnect resending the schedule changes nothing, even once delivered.
-                guard !inbox.records.contains(where: { $0.id == prompt.id }) else { try inbox.submit(prompt); return }
-                try inbox.submit(prompt)
-                let index = inbox.records.count - 1
-                inbox.records[index].notBefore = at
-                inbox.records[index].display?.scheduledAt = at
-                // Choosing when to resume is the user carrying on, as a new message is.
-                inbox.paused = false
-                if let first = inbox.records.firstIndex(where: { $0.display?.state == .queued }), first < index {
-                    inbox.records.insert(inbox.records.removeLast(), at: first)
-                    for i in inbox.records.indices where inbox.records[i].display != nil { inbox.records[i].display?.revision += 1 }
-                }
-            }
-            drainInbox(entry)
-        case .editQueued(_, let id, let text, let revision, let settings):
-            try mutateInbox(entry) { inbox in
-                let index = try inbox.index(id, revision: revision)
-                if let settings {
-                    inbox.records[index].prompt?.model = settings.model
-                    inbox.records[index].prompt?.effort = settings.effort
-                    inbox.records[index].prompt?.planMode = settings.planMode
-                }
-                inbox.records[index].prompt?.text = text
-                if let prompt = inbox.records[index].prompt { try prompt.validate() }
-                inbox.records[index].display?.text = text
-                inbox.records[index].display?.revision += 1
-            }
-        case .moveQueued(_, let id, let before, let revision):
-            try mutateInbox(entry) { inbox in
-                let index = try inbox.index(id, revision: revision)
-                guard inbox.records[index].display?.state == .queued,
-                      let target = inbox.records.firstIndex(where: { $0.id == before && $0.display?.state == .queued }), index != target else {
-                    throw AgentRuntimeError("Only undelivered prompts can be reordered.")
-                }
-                let record = inbox.records.remove(at: index)
-                inbox.records.insert(record, at: target > index ? target - 1 : target)
-                for i in inbox.records.indices where inbox.records[i].display != nil { inbox.records[i].display?.revision += 1 }
-            }
-        case .removeQueued(_, let id, let revision):
-            try mutateInbox(entry) { inbox in
-                let index = try inbox.index(id, revision: revision)
-                inbox.records[index].prompt = nil
-                inbox.records[index].display = nil
-            }
-        case .editQueuedPrompt(_, let id, let revision, let edit):
-            try mutateInbox(entry) { try $0.edit(id, revision: revision, edit) }
-        case .resumeQueue:
-            try mutateInbox(entry) { $0.paused = false }
-            drainInbox(entry)
-        case .deliverQueued(_, let id, let revision):
-            let index = try entry.inbox.index(id, revision: revision)
-            try deliverInbox(entry, index: index)
-        default: return false
-        }
-        return true
-    }
-
-    /// An attachment of a prompt still waiting in the queue, which the queued editor previews.
-    /// Its bytes live in the durable queue until the prompt is delivered.
-    /// An attachment still in memory: a queued prompt's, or a sent message's not yet on disk.
-    fileprivate func queuedAttachment(_ request: AgentAttachmentRequest) -> AgentAttachmentReply? {
-        queue.sync { () -> AgentChatAttachment? in
-            guard let entry = entries[request.session] else { return nil }
-            if let staging = entry.stagingAttachments[request.item]?.first(where: { $0.id == request.attachment }) { return staging }
-            return entry.inbox.records.first { $0.id == request.item && $0.display != nil }?
-                .prompt?.attachments.first { $0.id == request.attachment }
-        }.map(AgentAttachmentReply.init(attachment:))
-    }
-
-    func drainInbox(_ entry: Entry) {
-        // A failed turn pauses the queue, so only the user resuming it delivers after one.
-        guard !stopping, entry.snapshot.status == .idle || entry.snapshot.status == .failed,
-              !entry.submitting, entry.deliveryID == nil, !restoreHoldsWork(entry),
-              entry.interrupting == nil, !entry.inbox.paused,
-              let index = entry.inbox.records.firstIndex(where: { $0.display?.state == .queued }) else { return }
-        // A prompt scheduled for later holds the queue behind it until its time.
-        if let due = entry.inbox.records[index].notBefore, due > now() {
-            wakeInbox(entry, at: due)
-            return
-        }
-        do { try deliverInbox(entry, index: index) }
-        catch {
-            try? mutateInbox(entry) { $0.paused = true }
-            entry.snapshot.items.append(AgentChatItem(kind: .notice, text: "Queue paused: " + error.localizedDescription))
-            touch(entry)
-        }
-    }
-
-    private func deliverInbox(_ entry: Entry, index: Int) throws {
-        guard !entry.submitting, entry.deliveryID == nil, entry.interrupting == nil,
-              entry.snapshot.status != .waiting, entry.snapshot.status != .closed,
-              var prompt = entry.inbox.records[index].prompt else {
-            throw AgentRuntimeError("Wait for the current interaction before delivering this prompt.")
-        }
-        let report = entry.inbox.records[index].report != nil
-        if report {
-            // A report goes to the conversation as it is now, not as it was when queued.
-            prompt.model = entry.snapshot.model
-            prompt.effort = entry.snapshot.reasoningEffort
-            prompt.provider = entry.snapshot.provider
-            prompt.providerID = entry.snapshot.providerID
-            prompt.planMode = entry.snapshot.planMode == true
-        }
-        if restoreHoldsWork(entry) { throw AgentRuntimeError("Files are being restored in this folder. The prompt waits until the restore finishes.") }
-        if entry.snapshot.status == .working {
-            guard prompt.model == entry.snapshot.model, prompt.effort == entry.snapshot.reasoningEffort,
-                  Self.keepsProvider(prompt, entry.snapshot), prompt.planMode == (entry.snapshot.planMode == true) else {
-                throw AgentRuntimeError("This prompt uses different model or plan settings. It must wait for the next turn.")
-            }
-        } else { entry.snapshot.planMode = prompt.planMode }
-        try mutateInbox(entry) { inbox in
-            inbox.records[index].display?.state = .delivering
-            inbox.records[index].notBefore = nil
-            inbox.records[index].display?.scheduledAt = nil
-            inbox.records[index].display?.error = nil
-            inbox.records[index].display?.revision += 1
-        }
-        let attemptID = UUID().uuidString
-        entry.deliveryID = attemptID
-        entry.deliveryCancelled = false
-        entry.deliveringReport = report
-        entry.deliveringByParent = entry.inbox.records[index].byParent == true
-        let id = entry.snapshot.session
-        let delivered = Reply { [self] outcome in
-            queue.async { [self] in
-                entry.deliveryID = nil
-                entry.deliveringReport = false
-                entry.deliveringByParent = false
-                do {
-                    try mutateInbox(entry) { inbox in
-                        guard let index = inbox.records.firstIndex(where: { $0.id == prompt.id }) else { return }
-                        switch outcome {
-                        case .success(let snapshot) where snapshot.status != .failed && snapshot.status != .closed:
-                            inbox.records[index].prompt = nil
-                            inbox.records[index].display = nil
-                        case .failure(let error) where error is AgentDeliveryNotStarted:
-                            // The agent never saw it, so it waits in the held queue as it was.
-                            inbox.paused = true
-                            inbox.records[index].display?.state = .queued
-                            inbox.records[index].display?.revision += 1
-                        default:
-                            inbox.paused = true
-                            inbox.records[index].display?.state = .uncertain
-                            inbox.records[index].display?.error = "Delivery did not finish cleanly. Review the conversation before sending again."
-                            inbox.records[index].display?.revision += 1
-                        }
-                    }
-                } catch { entry.inboxError = error.localizedDescription }
-                drainInbox(entry)
-            }
-        }
-        // The prompt is durably marked delivering before the provider sees it. Enqueued
-        // now, the delivery starts ahead of the reply to the submit that queued it, so
-        // that reply already shows the message in the conversation.
-        writer.async { [self] in
-            queue.async { [self] in
-                do {
-                    if let error = entry.inboxError { throw AgentRuntimeError(error) }
-                    guard !stopping, entry.snapshot.status != .closed, entry.deliveryID == attemptID, !entry.deliveryCancelled else {
-                        throw AgentDeliveryNotStarted()
-                    }
-                    try begin(.send(session: id, text: prompt.text, model: prompt.model, reasoningEffort: prompt.effort,
-                                    provider: prompt.provider, attachments: prompt.attachments, providerID: prompt.providerID),
-                              continuation: delivered, deliveryID: attemptID)
-                } catch { delivered.resume(throwing: error) }
-            }
         }
     }
 }

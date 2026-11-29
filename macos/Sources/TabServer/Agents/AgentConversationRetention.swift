@@ -175,16 +175,6 @@ extension AgentSessions {
         entry.snapshot.turns?[index].rateLimit = AgentRateLimitStop(resetsAt: activity.resumesAt, message: activity.message)
     }
 
-    /// Delivers the queue's scheduled prompt when its time comes.
-    func wakeInbox(_ entry: Entry, at date: Date) {
-        let delay = max(0, date.timeIntervalSince(now()))
-        let session = entry.snapshot.session
-        queue.asyncAfter(deadline: .now() + delay + 0.01) { [weak self] in
-            guard let self, self.entries[session] === entry, !self.stopping else { return }
-            self.drainInbox(entry)
-        }
-    }
-
     /// The request an approval answer settles, for `approve` and `decide`.
     static func answeredRequest(_ request: AgentChatRequest) -> String? {
         switch request {

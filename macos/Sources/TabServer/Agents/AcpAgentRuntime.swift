@@ -343,6 +343,9 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
                 completeTurn()
             } else {
                 updates.endTurn(interrupted: false, failed: true)
+                if let acp = error as? AcpError, acp.isRateLimit {
+                    onEvent(.activity(AgentChatActivity(kind: .rateLimited, resumesAt: acp.resetsAt, message: "Usage limit reached")))
+                }
                 fail(error.localizedDescription)
             }
         }
@@ -388,6 +391,15 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         onEvent(.status(.idle))
     }
 
+    /// Whether the initialized ACP agent advertises `loadSession` or `sessionCapabilities.resume`.
+    var canResumeSession: Bool {
+        queue.sync {
+            let capabilities = initialized?["agentCapabilities"] as? [String: Any] ?? [:]
+            let sessionCapabilities = capabilities["sessionCapabilities"] as? [String: Any] ?? [:]
+            return capabilities["loadSession"] as? Bool == true || sessionCapabilities["resume"] != nil
+        }
+    }
+
     /// `agy acp` 1.5.0+ steers an actively running turn when sent a new `session/prompt`.
     private var steersWithPrompt: Bool {
         guard provider == .antigravity,
@@ -430,6 +442,15 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
 
     func stop() {
         queue.async { self.close() }
+    }
+
+    func stopAndWait(timeout: TimeInterval) {
+        let running = queue.sync { () -> AgentProcess? in
+            let current = self.process
+            self.close()
+            return current
+        }
+        running?.stopAndWait(timeout: timeout)
     }
 
     // MARK: Session
@@ -1057,16 +1078,52 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
 struct AcpError: LocalizedError {
     var code: Int
     var message: String
+    var isRateLimit: Bool
+    var resetsAt: Date?
 
-    init(code: Int, message: String) {
+    init(code: Int, message: String, isRateLimit: Bool = false, resetsAt: Date? = nil) {
         self.code = code
         self.message = message
+        self.isRateLimit = isRateLimit
+        self.resetsAt = resetsAt
     }
 
     init(_ error: [String: Any]) {
         code = (error["code"] as? NSNumber)?.intValue ?? 0
-        let data = (error["data"] as? [String: Any])?["details"] as? String ?? error["data"] as? String
+        let dataDict = error["data"] as? [String: Any]
+        let data = dataDict?["details"] as? String ?? error["data"] as? String
         message = [error["message"] as? String ?? "The agent reported an error.", data].compactMap { $0 }.joined(separator: ": ")
+        let status = (dataDict?["status"] as? String ?? error["status"] as? String ?? "").uppercased()
+        let lower = message.lowercased()
+        isRateLimit = code == 429 || status == "RESOURCE_EXHAUSTED"
+            || lower.contains("rate limit") || lower.contains("rate_limit")
+            || lower.contains("quota_exhausted") || lower.contains("resource_exhausted")
+            || lower.contains("usage limit") || lower.contains("too many requests")
+        resetsAt = Self.parseReset(from: dataDict) ?? Self.parseReset(from: error)
+    }
+
+    private static func parseReset(from dict: [String: Any]?) -> Date? {
+        guard let dict else { return nil }
+        for key in ["resetsAt", "resetAt", "resets_at", "reset_at"] {
+            if let value = dict[key] as? NSNumber {
+                let seconds = value.doubleValue
+                if seconds > 1_000_000_000_000 { return Date(timeIntervalSince1970: seconds / 1000) }
+                if seconds > 1_000_000_000 { return Date(timeIntervalSince1970: seconds) }
+            }
+            if let text = dict[key] as? String {
+                let iso = ISO8601DateFormatter()
+                iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+                if let date = iso.date(from: text) { return date }
+                iso.formatOptions = [.withInternetDateTime]
+                if let date = iso.date(from: text) { return date }
+            }
+        }
+        for key in ["retryAfter", "retry_after", "retryAfterSeconds", "retry_after_seconds"] {
+            if let value = dict[key] as? NSNumber, value.doubleValue > 0 {
+                return Date().addingTimeInterval(value.doubleValue)
+            }
+        }
+        return nil
     }
 
     /// ACP's `auth_required`, -32000, which Gemini CLI also sends when a session can't sign in.

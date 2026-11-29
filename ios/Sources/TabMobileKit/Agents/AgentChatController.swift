@@ -436,6 +436,80 @@ public final class AgentChatController {
         run(.resumeQueue(session: session))
     }
 
+    // MARK: Rate-limit resume
+
+    /// The user prompt of the last turn when it failed or was interrupted and can be retried.
+    public var retryableTurnItem: AgentChatItem? {
+        guard let snapshot, snapshot.status == .idle || snapshot.status == .failed, !hasActiveQueue,
+              let turn = snapshot.turns?.last, turn.completedAt != nil,
+              turn.outcome == .failed || turn.outcome == .interrupted,
+              let item = snapshot.items.last(where: { $0.id == turn.userItemID }),
+              item.kind == .user, !item.isAutomaticTurn else { return nil }
+        return item
+    }
+
+    /// The usage limit the last turn stopped at, while it can be retried.
+    public var rateLimitStop: AgentRateLimitStop? {
+        guard retryableTurnItem != nil, let turn = snapshot?.turns?.last, turn.outcome == .failed else { return nil }
+        return turn.rateLimit
+    }
+
+    /// The queued prompt currently scheduled for a future reset time, if any.
+    public var scheduledRetry: AgentQueuedPrompt? {
+        queuedPrompts.first { $0.state == .queued && $0.scheduledAt != nil }
+    }
+
+    /// Schedules the failed turn's prompt to send when the rate limit resets, or cancels it if already scheduled.
+    public func toggleResumeAtReset() {
+        if let scheduled = scheduledRetry {
+            run(.removeQueued(session: session, id: scheduled.id, expectedRevision: scheduled.revision))
+            return
+        }
+        guard !busy, canSend, let item = retryableTurnItem,
+              let resets = rateLimitStop?.resetsAt, resets > Date() else { return }
+        let descriptors = item.attachments ?? []
+        if descriptors.isEmpty {
+            let prompt = AgentPrompt(text: item.text, model: selection.model, effort: effort,
+                                     provider: selection.provider, planMode: planMode, attachments: [])
+            run(.schedule(session: session, prompt: prompt, at: resets))
+            return
+        }
+        guard let client = server?.client else {
+            error = "Not connected."
+            return
+        }
+        busy = true
+        let session = self.session
+        let model = selection.model
+        let effort = self.effort
+        let provider = selection.provider
+        let planMode = self.planMode
+        Task { [weak self] in
+            var attachments: [AgentChatAttachment] = []
+            do {
+                for descriptor in descriptors {
+                    let reply = try await client.agentAttachment(
+                        AgentAttachmentRequest(session: session, item: item.id, attachment: descriptor.id))
+                    attachments.append(AgentChatAttachment(name: descriptor.name, mimeType: descriptor.mimeType, data: reply.attachment.data))
+                }
+            } catch {
+                await MainActor.run {
+                    guard let self else { return }
+                    self.busy = false
+                    self.error = "Can't schedule retry: an attachment is unavailable (\(error.localizedDescription))."
+                }
+                return
+            }
+            await MainActor.run {
+                guard let self else { return }
+                self.busy = false
+                let prompt = AgentPrompt(text: item.text, model: model, effort: effort,
+                                         provider: provider, planMode: planMode, attachments: attachments)
+                self.run(.schedule(session: session, prompt: prompt, at: resets))
+            }
+        }
+    }
+
     /// Runs one command; `fallback` replaces it once if the server is too old
     /// to know it. `exclusive` commands wait for none other to be on its way.
     private func run(_ request: AgentChatRequest, fallback: AgentChatRequest? = nil, exclusive: Bool = true,
