@@ -214,6 +214,7 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
         configureDraftStore(model.dirs.root.appendingPathComponent("agent-drafts/" + pane.description + ".json"))
         onProviderChange = { [weak model] in model?.notify(.activity) }
         onSubmittingChange = { [weak model] in model?.notify(.activity) }
+        surface.questions.animationStyle = { [weak model] in model?.appearance.animationStyle ?? .natural }
         restorePreferences(defaults: model.state.agentComposerDefaults, draft: model.state.agentComposerDrafts[pane]) { [weak model] preferences in
             model?.edit { $0.setAgentComposerDraft(preferences, for: pane) }
         }

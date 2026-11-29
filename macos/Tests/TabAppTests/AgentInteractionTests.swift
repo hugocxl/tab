@@ -144,9 +144,49 @@ final class AgentInteractionTests: XCTestCase {
         XCTAssertNil(view.savedAnswers["form"]?["secret"], "Secret text stays out of drafts")
         var sent: [String: [String]]?
         view.onAnswer = { _, answers, _ in sent = answers }
-        XCTAssertTrue(view.submitAnswers())
+        // The shortcut moves through each step and submits on the last.
+        for _ in form.questions { XCTAssertTrue(view.submitAnswers()) }
         XCTAssertEqual(sent?["choice"], ["Two"])
         XCTAssertEqual(sent?["secret"], ["hunter2"])
+    }
+
+    /// The form shows one question at a time: Next needs a required answer, Back returns,
+    /// and only the last step submits.
+    func testQuestionFormStepsThroughOneQuestionAtATime() throws {
+        let form = AgentQuestionnaire(questions: [
+            .init(id: "first", title: "First question", options: [.init(label: "One")]),
+            .init(id: "second", title: "Second question", required: false),
+        ])
+        let item = AgentChatItem(id: "form", kind: .approval, text: "Questions", isComplete: false, questionnaire: form)
+        let view = AgentQuestionView(frame: NSRect(x: 0, y: 0, width: 360, height: 400))
+        view.update(item, enabled: true)
+        var sent: [String: [String]]?
+        view.onAnswer = { _, answers, _ in sent = answers }
+        func shows(_ title: String) -> Bool {
+            view.layoutSubtreeIfNeeded()
+            return descendants(view).compactMap { $0 as? NSTextField }.contains { $0.stringValue == title && !$0.isHiddenOrHasHiddenAncestor }
+        }
+        let pills = descendants(view).compactMap { $0 as? PillButton }
+        let primary = try XCTUnwrap(pills.first { $0.title == "Next" })
+        let back = try XCTUnwrap(pills.first { $0.title == "Back" })
+        let one = try XCTUnwrap(descendants(view).compactMap { $0 as? NSButton }.first { $0.title == "One" })
+        XCTAssertTrue(shows("First question"))
+        XCTAssertFalse(shows("Second question"))
+        XCTAssertTrue(back.isHidden)
+        primary.onPress?()
+        XCTAssertTrue(shows("First question"), "A required question needs its answer before Next")
+        one.performClick(nil)
+        primary.onPress?()
+        XCTAssertTrue(shows("Second question"))
+        XCTAssertFalse(shows("First question"))
+        XCTAssertEqual(primary.title, "Submit answers")
+        XCTAssertNil(sent, "Moving to the last step never submits")
+        back.onPress?()
+        XCTAssertTrue(shows("First question"))
+        XCTAssertEqual(one.state, .on, "Going back keeps the answer")
+        XCTAssertTrue(view.submitAnswers())
+        XCTAssertTrue(view.submitAnswers())
+        XCTAssertEqual(sent?["first"], ["One"])
     }
 
     func testRestoredWrittenAnswerLeavesOptionsClear() throws {

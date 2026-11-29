@@ -1,10 +1,12 @@
 import AppKit
+import QuartzCore
 import TabCore
 import TabProtocol
 
-/// The agent's questions above the composer: each question's options as cards, a written
-/// answer, and the form's own decisions. A form retains local edits while unrelated
-/// streaming snapshots arrive.
+/// The agent's questions above the composer, one step per question: its options as cards,
+/// a written answer, and the form's own decisions. Next and Back slide between steps, the
+/// dots in the footer jump to one, and the last step submits. A form retains local edits
+/// while unrelated streaming snapshots arrive.
 @MainActor
 final class AgentQuestionView: ThemedView, NSTextFieldDelegate {
     var onAnswer: ((String, [String: [String]], Bool) -> Void)?
@@ -12,33 +14,56 @@ final class AgentQuestionView: ThemedView, NSTextFieldDelegate {
     /// MCP form's Decline: the request's ID and the decision's.
     var onDecision: ((String, String) -> Void)?
     var onChange: (() -> Void)?
+    /// Asks the pane to lay the form out again after a step changed its height, animated
+    /// over the given duration when it isn't zero.
+    var onResize: ((TimeInterval) -> Void)?
+    /// The user's interface animation setting; steps change without motion when it is off.
+    var animationStyle: () -> InterfaceAnimation = { .natural }
     /// The Submit Answers shortcut as the user's keymap shows it, for the footer's hint.
     var submitKey: String? { didSet { if submitKey != oldValue { updateFooter() } } }
     /// Option cards line up with the other panels' rows, and text with their icon column.
     private static let inset = AgentPanelMetrics.inset
-    private static let questionGap: CGFloat = 28
     private static let footerHeight: CGFloat = 48
+    /// How far a step slides as it comes in or leaves.
+    private static let slide: CGFloat = 36
+    /// A choice in a single-choice question moves on after this pause, so the click shows.
+    private static let advanceDelay: Duration = .milliseconds(240)
     private let card = AgentSurfaceCard(style: .agentPanel)
     private let scroll = NSScrollView()
     private let content = AgentFlippedView()
     private let footerRule = NSView()
-    private let submit = PillButton("Submit answers", style: .primary)
+    /// Next on every step but the last, where it submits.
+    private let primary = PillButton("Submit answers", style: .primary)
+    private let back = PillButton("Back", style: .normal)
     private let cancel = PillButton("Cancel", style: .plain)
     private let decline = PillButton("Decline", style: .normal)
+    private let steps = AgentStepIndicator()
+    private var submitTitle = "Submit answers"
+    private var submitToolTip: String?
     private var declineDecision: String?
     /// The request whose saved answers were put back; later snapshots never overwrite edits.
     private var restoredRequest: String?
-    /// The form's progress and shortcut, or why it can't be sent yet.
+    /// The form's shortcut, or why it can't move on yet.
     private let status = makeLabel("", font: AppFont.footnote)
-    private var failed = false
+    private var failure: String?
     private var blocks: [AgentQuestionBlock] = []
-    private var dividers: [NSView] = []
     private var requestID: String?
     private var form: AgentQuestionnaire?
+    /// The question on screen.
+    private var step = 0
+    /// The steps sliding out and in; layout leaves both to their animation.
+    private var transition: (leaving: AgentQuestionBlock, entering: AgentQuestionBlock)?
+    private var autoAdvance: Task<Void, Never>?
+    /// The height the pane last asked for, so typing relays the pane out only on a new line.
+    private var reportedHeight: CGFloat = 0
+
+    private var lastStep: Bool { step >= blocks.count - 1 }
+    private var current: AgentQuestionBlock? { blocks.indices.contains(step) ? blocks[step] : nil }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         isHidden = true
+        content.wantsLayer = true
         scroll.documentView = content
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
@@ -48,32 +73,40 @@ final class AgentQuestionView: ThemedView, NSTextFieldDelegate {
         status.lineBreakMode = .byTruncatingTail
         addSubview(card)
         decline.isHidden = true
-        for view in [scroll, footerRule, submit, cancel, decline, status] as [NSView] {
+        back.isHidden = true
+        back.toolTip = "Previous question"
+        for view in [scroll, footerRule, steps, primary, back, cancel, decline, status] as [NSView] {
             card.addSubview(view)
             view.translatesAutoresizingMaskIntoConstraints = true
         }
-        submit.onPress = { [weak self] in self?.answer(cancelled: false) }
+        primary.onPress = { [weak self] in self?.advance() }
+        back.onPress = { [weak self] in guard let self else { return }; self.go(to: self.step - 1) }
         cancel.onPress = { [weak self] in self?.answer(cancelled: true) }
         decline.onPress = { [weak self] in
             guard let self, let requestID = self.requestID, let decision = self.declineDecision else { return }
             self.onDecision?(requestID, decision)
         }
+        steps.onSelect = { [weak self] index in self?.go(to: index) }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    /// The form's full height at `width`; the pane caps it and the form scrolls.
+    /// The current step's full height at `width`; the pane caps it and the step scrolls.
     func preferredHeight(for width: CGFloat) -> CGFloat {
-        guard form != nil else { return 0 }
-        return Self.inset * 2 + contentHeight(width: width - Self.inset * 2) + Self.footerHeight
+        guard form != nil, let current else { return 0 }
+        reportedHeight = Self.inset * 2 + current.height(for: width - Self.inset * 2) + 8 + Self.footerHeight
+        return reportedHeight
     }
 
     func update(_ item: AgentChatItem?, enabled: Bool) {
-        submit.isEnabled = enabled
+        primary.isEnabled = enabled
+        back.isEnabled = enabled
         cancel.isEnabled = enabled
         decline.isEnabled = enabled
+        steps.isEnabled = enabled
         blocks.forEach { $0.isEnabled = enabled }
         guard requestID != item?.id || form != item?.questionnaire else { return }
+        if requestID != item?.id { step = 0 }
         requestID = item?.id
         form = item?.questionnaire
         // An MCP form offers its own submit, decline and cancel; a question form the usual two.
@@ -82,15 +115,15 @@ final class AgentQuestionView: ThemedView, NSTextFieldDelegate {
         decline.title = offered?.first(.decline)?.title ?? "Decline"
         decline.toolTip = offered?.first(.decline)?.consequence
         decline.isHidden = declineDecision == nil
-        submit.title = offered?.first(.submit)?.title ?? "Submit answers"
-        submit.toolTip = offered?.first(.submit)?.consequence
+        submitTitle = offered?.first(.submit)?.title ?? "Submit answers"
+        submitToolTip = offered?.first(.submit)?.consequence
         cancel.title = offered?.first(.cancel)?.title ?? "Cancel"
         cancel.toolTip = offered?.first(.cancel)?.consequence
+        endTransition()
+        autoAdvance?.cancel()
         blocks.forEach { $0.removeFromSuperview() }
-        dividers.forEach { $0.removeFromSuperview() }
         blocks = []
-        dividers = []
-        failed = false
+        failure = nil
         guard let form else { isHidden = true; return }
         isHidden = false
         let count = form.questions.count
@@ -102,14 +135,9 @@ final class AgentQuestionView: ThemedView, NSTextFieldDelegate {
             content.addSubview(block)
             return block
         }
-        dividers = (1..<max(1, count)).map { _ in
-            let line = NSView()
-            line.wantsLayer = true
-            content.addSubview(line)
-            return line
-        }
+        step = min(step, max(0, count - 1))
         applyColors()
-        updateFooter()
+        updateControls(animated: false)
         needsLayout = true
     }
 
@@ -124,8 +152,8 @@ final class AgentQuestionView: ThemedView, NSTextFieldDelegate {
         return [requestID: answers.filter { !secrets.contains($0.key) }]
     }
 
-    /// Puts a form's saved answers back once, when it is first shown; edits made since
-    /// are never replaced by an older draft.
+    /// Puts a form's saved answers back once, when it is first shown, and opens the first
+    /// question still without an answer; edits made since are never replaced by an older draft.
     func restore(_ saved: [String: [String: [String]]]) {
         guard let requestID, restoredRequest != requestID, let values = saved[requestID] else { return }
         restoredRequest = requestID
@@ -139,7 +167,8 @@ final class AgentQuestionView: ThemedView, NSTextFieldDelegate {
             block.field.stringValue = written
             block.refresh()
         }
-        updateFooter()
+        go(to: blocks.firstIndex { $0.answer.isEmpty } ?? max(0, blocks.count - 1), animated: false)
+        updateControls(animated: false)
         needsLayout = true
     }
 
@@ -152,24 +181,40 @@ final class AgentQuestionView: ThemedView, NSTextFieldDelegate {
             needsLayout = true
         }
         block.refresh()
-        failed = false
-        updateFooter()
+        failure = nil
+        updateControls(animated: true)
         onChange?()
+        // Clicking an option of a single-choice question answers it, so the form moves on;
+        // arrow keys only move the choice and leave the step where it is.
+        if !block.question.multiple, sender.state == .on, block === current, !lastStep,
+           NSApp.currentEvent?.type == .leftMouseUp {
+            autoAdvance?.cancel()
+            let from = step
+            autoAdvance = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: Self.advanceDelay)
+                guard let self, !Task.isCancelled, self.step == from, self.current === block, !block.answer.isEmpty else { return }
+                self.go(to: from + 1)
+            }
+        }
     }
 
     func controlTextDidChange(_ obj: Notification) {
         // Writing an answer to a single-choice question replaces the chosen option, so
         // what the form shows is what it sends.
         restoredRequest = requestID
+        autoAdvance?.cancel()
         if let field = obj.object as? NSTextField, let block = blocks.first(where: { $0.field === field }) {
             if !block.question.multiple, !field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 block.choices.forEach { $0.state = .off }
             }
             block.refresh()
         }
-        failed = false
-        updateFooter()
+        failure = nil
+        updateControls(animated: true)
         needsLayout = true
+        // A written answer that wraps to another line grows the step.
+        let reported = reportedHeight
+        if preferredHeight(for: bounds.width) != reported { onResize?(0) }
         onChange?()
     }
 
@@ -182,56 +227,155 @@ final class AgentQuestionView: ThemedView, NSTextFieldDelegate {
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
-        // Return adds a line to a written answer; the Submit Answers shortcut sends the form.
+        // Return adds a line to a written answer; the Submit Answers shortcut moves on.
         guard commandSelector == #selector(NSResponder.insertNewline(_:)), !(control is NSSecureTextField) else { return false }
         textView.insertNewlineIgnoringFieldEditor(nil)
         return true
     }
 
-    /// Submits the answers as the Submit button does; false when there's no form to submit.
+    /// Moves to the next question, or submits on the last, as the primary button does;
+    /// false when there's no form.
     @discardableResult
     func submitAnswers() -> Bool {
-        guard !isHidden, form != nil, submit.isEnabled else { return false }
-        answer(cancelled: false)
+        guard !isHidden, form != nil, primary.isEnabled else { return false }
+        advance()
         return true
+    }
+
+    /// Next: a required question needs its answer first. On the last step, Submit.
+    private func advance() {
+        autoAdvance?.cancel()
+        guard let current else { return }
+        if lastStep { answer(cancelled: false); return }
+        guard !current.question.required || !current.answer.isEmpty else {
+            fail("Answer this question to continue.", at: current)
+            return
+        }
+        go(to: step + 1)
     }
 
     private func answer(cancelled: Bool) {
         guard let requestID, let form else { return }
         do { try form.validate(answers: answers, cancelled: cancelled) } catch {
-            failed = true
-            updateFooter()
-            if let block = blocks.first(where: { $0.question.required && $0.answer.isEmpty }) {
-                content.scrollToVisible(block.frame)
-                window?.makeFirstResponder(block.choices.first ?? block.field)
-            }
-            NSAccessibility.post(element: status, notification: .announcementRequested,
-                                 userInfo: [.announcement: status.stringValue, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+            let missing = blocks.filter { $0.question.required && $0.answer.isEmpty }
+            let message = missing.count == 1 && blocks.count > 1 ? "One required question has no answer yet."
+                : missing.count > 1 ? "\(missing.count) required questions have no answer yet." : "Answer each required question first."
+            if let first = missing.first, let index = blocks.firstIndex(where: { $0 === first }) { go(to: index) }
+            fail(message, at: missing.first)
             return
         }
         onAnswer?(requestID, cancelled ? [:] : answers, cancelled)
     }
 
-    /// The footer says how far the form is, how to send it, or what it still needs.
-    private func updateFooter() {
-        if failed {
-            let missing = blocks.filter { $0.question.required && $0.answer.isEmpty }.count
-            status.stringValue = missing == 1 && blocks.count > 1 ? "One required question has no answer yet."
-                : missing > 1 ? "\(missing) required questions have no answer yet." : "Answer each required question first."
+    private func fail(_ message: String, at block: AgentQuestionBlock?) {
+        failure = message
+        updateFooter()
+        if let block { focus(block) }
+        NSAccessibility.post(element: status, notification: .announcementRequested,
+                             userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+    }
+
+    // MARK: Steps
+
+    /// Shows question `target`: the current one slides out on one side as it slides in on
+    /// the other, and the card grows or shrinks to the new question's height alongside.
+    private func go(to target: Int, animated: Bool = true) {
+        guard blocks.indices.contains(target), target != step || transition != nil, let leaving = current else { return }
+        autoAdvance?.cancel()
+        endTransition()
+        guard target != step else { return }
+        let forward = target > step
+        let hadFocus = ownsFocus
+        step = target
+        failure = nil
+        let entering = blocks[step]
+        let duration = animated && window != nil ? InterfaceMotion.duration(animationStyle()) : 0
+        scroll.contentView.scroll(to: .zero)
+        scroll.reflectScrolledClipView(scroll.contentView)
+        updateControls(animated: duration > 0)
+        entering.isHidden = false
+        entering.alphaValue = 1
+        let width = max(1, bounds.width - Self.inset * 2)
+        let final = NSRect(x: Self.inset, y: 4, width: width, height: entering.height(for: width))
+        if duration > 0 {
+            // Both steps stay where the animation puts them until it ends.
+            transition = (leaving, entering)
+            let dx = forward ? Self.slide : -Self.slide
+            entering.frame = final.offsetBy(dx: dx, dy: 0)
+            entering.alphaValue = 0
+            onResize?(duration)
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = duration
+                context.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.8, 0.2, 1)
+                entering.animator().frame = final
+                entering.animator().alphaValue = 1
+                leaving.animator().frame = leaving.frame.offsetBy(dx: -dx, dy: 0)
+                leaving.animator().alphaValue = 0
+            } completionHandler: { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, self.transition?.entering === entering else { return }
+                    self.endTransition()
+                }
+            }
         } else {
-            var parts: [String] = []
-            if blocks.count > 1 { parts.append("\(blocks.filter { !$0.answer.isEmpty }.count) of \(blocks.count) answered") }
-            if let submitKey { parts.append("\(submitKey) to submit") }
-            status.stringValue = parts.joined(separator: " · ")
+            leaving.isHidden = true
+            entering.frame = final
+            needsLayout = true
+            onResize?(0)
+        }
+        if hadFocus { focus(entering) }
+        if animated {
+            NSAccessibility.post(element: entering, notification: .announcementRequested, userInfo: [
+                .announcement: "Question \(step + 1) of \(blocks.count): \(entering.question.title)",
+                .priority: NSAccessibilityPriorityLevel.medium.rawValue,
+            ])
+        }
+    }
+
+    /// Settles a running step change: the leaving step hides and both go back to layout.
+    private func endTransition() {
+        guard let (leaving, entering) = transition else { return }
+        transition = nil
+        leaving.isHidden = leaving !== current
+        leaving.alphaValue = 1
+        entering.alphaValue = 1
+        needsLayout = true
+    }
+
+    private var ownsFocus: Bool {
+        guard let responder = window?.firstResponder as? NSView else { return false }
+        return responder.isDescendant(of: self)
+    }
+
+    private func focus(_ block: AgentQuestionBlock) {
+        window?.makeFirstResponder(block.choices.first { $0.state == .on } ?? block.choices.first ?? block.field)
+    }
+
+    /// Back, Next or Submit, and the dots, for the current step.
+    private func updateControls(animated: Bool) {
+        back.isHidden = step == 0
+        let title = lastStep ? submitTitle : "Next"
+        if primary.title != title { primary.title = title }
+        primary.toolTip = lastStep ? submitToolTip : "Next question"
+        steps.isHidden = blocks.count < 2
+        steps.update(count: blocks.count, current: step, answered: blocks.map { !$0.answer.isEmpty },
+                     duration: animated ? InterfaceMotion.duration(animationStyle()) : 0)
+        updateFooter()
+        needsLayout = true
+    }
+
+    /// The footer says how to move on, or what the form still needs.
+    private func updateFooter() {
+        if let failure {
+            status.stringValue = failure
+        } else if let submitKey {
+            status.stringValue = lastStep ? "\(submitKey) to submit" : "\(submitKey) for next"
+        } else {
+            status.stringValue = ""
         }
         status.toolTip = status.stringValue
         status.setAccessibilityValue(status.stringValue)
-        status.textColor = failed ? theme.danger : theme.fgDim
-    }
-
-    private func contentHeight(width: CGFloat) -> CGFloat {
-        guard !blocks.isEmpty else { return 0 }
-        return blocks.reduce(CGFloat(0)) { $0 + $1.height(for: width) } + CGFloat(blocks.count - 1) * Self.questionGap
+        status.textColor = failure != nil ? theme.danger : theme.fgDim
     }
 
     override func layout() {
@@ -240,30 +384,35 @@ final class AgentQuestionView: ThemedView, NSTextFieldDelegate {
         let inset = Self.inset
         let width = max(1, bounds.width - inset * 2)
         let buttonY = bounds.height - 10 - 28
-        let submitWidth = ceil(submit.fittingSize.width) + 8
-        let cancelWidth = ceil(cancel.fittingSize.width)
-        let trailing = inset + AgentPanelMetrics.iconX - 4
-        submit.frame = NSRect(x: bounds.width - trailing - submitWidth, y: buttonY, width: submitWidth, height: 28)
-        cancel.frame = NSRect(x: submit.frame.minX - 6 - cancelWidth, y: buttonY, width: cancelWidth, height: 28)
-        let declineWidth = decline.isHidden ? 0 : ceil(decline.fittingSize.width) + 8
-        decline.frame = NSRect(x: cancel.frame.minX - 6 - declineWidth, y: buttonY, width: declineWidth, height: 28)
-        let leading = decline.isHidden ? cancel.frame.minX : decline.frame.minX
+        // The footer's buttons line up from the trailing edge: the primary one, Back, Cancel,
+        // then the request's own Decline.
+        var x = bounds.width - (inset + AgentPanelMetrics.iconX - 4)
+        for (button, padding) in [(primary, 8), (back, 8), (cancel, 0), (decline, 8)] as [(PillButton, CGFloat)] {
+            guard !button.isHidden else { button.frame = NSRect(x: x, y: buttonY, width: 0, height: 28); continue }
+            let buttonWidth = ceil(button.fittingSize.width) + padding
+            x -= buttonWidth
+            button.frame = NSRect(x: x, y: buttonY, width: buttonWidth, height: 28)
+            x -= 6
+        }
         let textX = inset + AgentPanelMetrics.iconX
-        status.frame = NSRect(x: textX, y: buttonY + 6, width: max(0, leading - textX - 8), height: 16)
+        var statusX = textX
+        if !steps.isHidden {
+            steps.frame = NSRect(x: textX, y: buttonY + 9, width: steps.preferredWidth, height: 10)
+            statusX = steps.frame.maxX + 12
+        }
+        status.frame = NSRect(x: statusX, y: buttonY + 6, width: max(0, x - 2 - statusX), height: 16)
         let footerTop = bounds.height - Self.footerHeight
         scroll.frame = NSRect(x: 0, y: inset, width: bounds.width, height: max(0, footerTop - inset))
-        var y: CGFloat = 4
+        var height: CGFloat = 0
         for (index, block) in blocks.enumerated() {
-            let height = block.height(for: width)
-            block.frame = NSRect(x: inset, y: y, width: width, height: height)
-            y += height
-            if index < dividers.count {
-                dividers[index].frame = NSRect(x: textX, y: y + floor(Self.questionGap / 2), width: max(0, width - AgentPanelMetrics.iconX * 2), height: 1)
-                y += Self.questionGap
-            }
+            if let transition, block === transition.leaving { continue }
+            block.isHidden = index != step
+            guard index == step else { continue }
+            height = block.height(for: width)
+            if transition == nil { block.frame = NSRect(x: inset, y: 4, width: width, height: height) }
         }
-        content.frame = NSRect(x: 0, y: 0, width: max(1, scroll.contentSize.width), height: max(1, y + 4))
-        // A hairline marks where the questions scroll under the footer, only when they do.
+        content.frame = NSRect(x: 0, y: 0, width: max(1, scroll.contentSize.width), height: max(1, height + 8))
+        // A hairline marks where the question scrolls under the footer, only when it does.
         footerRule.isHidden = content.frame.height <= scroll.frame.height + 1
         footerRule.frame = NSRect(x: 0, y: footerTop, width: bounds.width, height: 1)
     }
@@ -272,9 +421,9 @@ final class AgentQuestionView: ThemedView, NSTextFieldDelegate {
         cancel.setTitleColor(theme.fgMuted)
         decline.setTitleColor(theme.fg)
         footerRule.layer?.backgroundColor = theme.separator.cgColor
-        dividers.forEach { $0.layer?.backgroundColor = theme.separator.cgColor }
+        steps.palette = theme
         blocks.forEach { $0.apply(theme) }
-        status.textColor = failed ? theme.danger : theme.fgDim
+        status.textColor = failure != nil ? theme.danger : theme.fgDim
     }
 
     override func themeDidChange() {
@@ -283,6 +432,89 @@ final class AgentQuestionView: ThemedView, NSTextFieldDelegate {
         applyColors()
     }
 }
+
+/// A dot per question under the form: the current one is a wider accent capsule and the
+/// answered ones are brighter. Its layers animate between steps; a click opens that step.
+@MainActor
+private final class AgentStepIndicator: NSView {
+    var onSelect: ((Int) -> Void)?
+    var isEnabled = true
+    var palette: AppTheme = .shared { didSet { refresh(duration: 0) } }
+    private var dots: [CALayer] = []
+    private var current = 0
+    private var answered: [Bool] = []
+    private static let dot: CGFloat = 6
+    private static let wide: CGFloat = 18
+    private static let gap: CGFloat = 5
+
+    override var isFlipped: Bool { true }
+
+    init() {
+        super.init(frame: .zero)
+        wantsLayer = true
+        // The step's own line says which question this is; the dots only show it.
+        setAccessibilityElement(false)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    var preferredWidth: CGFloat {
+        dots.isEmpty ? 0 : Self.wide + CGFloat(dots.count - 1) * (Self.dot + Self.gap)
+    }
+
+    func update(count: Int, current: Int, answered: [Bool], duration: TimeInterval) {
+        if dots.count != count {
+            dots.forEach { $0.removeFromSuperlayer() }
+            dots = (0..<count).map { _ in
+                let dot = CALayer()
+                dot.cornerRadius = Self.dot / 2
+                dot.cornerCurve = .continuous
+                layer?.addSublayer(dot)
+                return dot
+            }
+        }
+        let changed = current != self.current || answered != self.answered
+        self.current = current
+        self.answered = answered
+        refresh(duration: changed ? duration : 0)
+    }
+
+    override func layout() {
+        super.layout()
+        refresh(duration: 0)
+    }
+
+    private func refresh(duration: TimeInterval) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(duration == 0)
+        CATransaction.setAnimationDuration(duration)
+        CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(controlPoints: 0.2, 0.8, 0.2, 1))
+        var x: CGFloat = 0
+        let y = floor((bounds.height - Self.dot) / 2)
+        for (index, dot) in dots.enumerated() {
+            let width = index == current ? Self.wide : Self.dot
+            dot.frame = CGRect(x: x, y: y, width: width, height: Self.dot)
+            let done = answered.indices.contains(index) && answered[index]
+            dot.backgroundColor = (index == current ? palette.accent
+                : palette.fg.withAlphaComponent(done ? 0.55 : 0.18)).cgColor
+            x += width + Self.gap
+        }
+        CATransaction.commit()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard isEnabled else { return }
+        let x = convert(event.locationInWindow, from: nil).x
+        // Each dot owns the gap after it, so a click between two never misses.
+        guard let index = dots.firstIndex(where: { x < $0.frame.maxX + Self.gap / 2 }) else { return }
+        onSelect?(index)
+    }
+
+    override func resetCursorRects() {
+        if isEnabled { addCursorRect(bounds, cursor: .pointingHand) }
+    }
+}
+
 
 /// One question: a line of its header and position, its title, an option card per choice
 /// and a written answer.

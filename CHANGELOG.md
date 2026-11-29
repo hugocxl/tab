@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.153.1 - 2026-11-29
+
+### Changed
+
+- Agent questions now appear one per step with Back, Next, step dots and a sliding transition.
+
 ## 0.153.0 - 2026-11-29
 
 ### Changed
