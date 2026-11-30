@@ -29,7 +29,7 @@ extension AgentPaneController {
         case .denyAgentApproval: return performApprovalShortcut(allow: false)
         // The font-size keys size conversation text here, as they size a terminal's.
         case .agentNextFailure: return surface.revealNextFailure()
-        case .submitAgentAnswers: return surface.questions.submitAnswers()
+        case .submitAgentAnswers: return surface.questions.submitAnswers() || deliverNextQueuedPrompt()
         case .sendAgentPromptNow: return performSendNowShortcut()
         // The terminal's prompt and scroll keys, while the transcript (not the composer) has the keyboard.
         case .previousPrompt, .nextPrompt:

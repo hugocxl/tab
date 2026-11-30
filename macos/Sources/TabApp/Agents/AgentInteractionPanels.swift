@@ -213,6 +213,8 @@ final class AgentQueueView: ThemedView {
     var onResume: (() -> Void)?
     /// Prompts with an edit the server hasn't saved; their editor brings it back.
     var unsavedEdits: Set<String> = []
+    /// Shortcut that sends the oldest queued prompt now, shown on its Send Now button.
+    var deliverKey: String?
     private static let inset = AgentPanelMetrics.inset
     private static let headerHeight = AgentPanelMetrics.rowHeight
     private static let rowHeight = AgentPanelMetrics.rowHeight
@@ -257,7 +259,7 @@ final class AgentQueueView: ThemedView {
         let prompts = queued.filter { $0.state != .delivering }
         // Resume only means something while a prompt waits to be sent.
         let paused = paused && prompts.contains { $0.state == .queued }
-        let signature = prompts.map { "\($0.id):\($0.revision):\($0.state):\(unsavedEdits.contains($0.id))" }.joined(separator: ",") + "|\(paused)|\(enabled)"
+        let signature = prompts.map { "\($0.id):\($0.revision):\($0.state):\(unsavedEdits.contains($0.id))" }.joined(separator: ",") + "|\(paused)|\(enabled)|\(deliverKey ?? "")"
         guard self.signature != signature else { return }
         self.signature = signature
         self.prompts = prompts
@@ -311,7 +313,8 @@ final class AgentQueueView: ThemedView {
             row.actions[1].onPress = { [weak self] in if let earlier { self?.onMove?(prompt, earlier.id) } }
             row.actions[2].onPress = { [weak self] in self?.onDeliver?(prompt) }
             let deliveryLabel = row.needsReview ? "Review and retry delivery" : "Send now"
-            row.actions[2].toolTip = deliveryLabel
+            let deliveryHint = offset == 0 ? deliverKey.map { " (\($0))" } ?? "" : ""
+            row.actions[2].toolTip = deliveryLabel + deliveryHint
             row.actions[2].setAccessibilityLabel(deliveryLabel)
             row.actions[3].onPress = { [weak self] in self?.onRemove?(prompt) }
             row.apply(theme)

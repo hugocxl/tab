@@ -821,7 +821,7 @@ extension ShortcutCatalog {
         // Escape stops only while the agent works and nothing else in the pane wants the key.
         ShortcutDefinition(.stopAgent, keys: ["escape"], contexts: ["AgentPane"], keyContexts: [["AgentPane"]], group: .panes),
         ShortcutDefinition(.agentNextFailure, keys: [], contexts: ["WorkspaceTabs"], keyContexts: [], group: .panes),
-        // Sends an agent's question form; without one the key goes on to the composer.
+        // Sends an agent's question form or the next queued prompt; without either the key goes on to the composer.
         ShortcutDefinition(.submitAgentAnswers, keys: ["cmd-enter"], contexts: ["AgentPane"], keyContexts: [["AgentPane"]], group: .panes),
         // Steers the draft into the running turn; Return keeps queueing it.
         ShortcutDefinition(.sendAgentPromptNow, keys: ["cmd-alt-enter"], contexts: ["AgentPane"], keyContexts: [["AgentPane"]], group: .panes),

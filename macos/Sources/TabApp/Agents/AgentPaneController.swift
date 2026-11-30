@@ -2155,6 +2155,7 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
         composerCoordinator.providerCommands = (names + (selection.provider == .claude ? ["compact", "context", "usage", "cost"] : [])).filter { seen.insert($0).inserted }
         let interactionsEnabled = !disposed && !needsAuthoritativeSnapshot && commandTask == nil && !approvalInFlight
         surface.promptQueue.unsavedEdits = Set(composerWork.queueEdits.keys)
+        surface.promptQueue.deliverKey = keyDisplay?(.submitAgentAnswers)
         surface.promptQueue.update(snapshot?.queuedPrompts ?? [], paused: snapshot?.queuePaused == true, enabled: interactionsEnabled)
         surface.subagents.update(snapshot?.subagents ?? [])
         surface.questions.update(snapshot?.items.first { $0.questionnaire != nil && !$0.isComplete }, enabled: interactionsEnabled)
@@ -2794,6 +2795,14 @@ extension AgentPaneController {
         draftSaveTask?.cancel()
         draftRevision &+= 1
         try await store.write(captureDraft(), revision: draftRevision)
+    }
+
+    /// Sends the oldest pending queued prompt now; false when no prompt waits in the queue.
+    func deliverNextQueuedPrompt() -> Bool {
+        guard !disposed, !needsAuthoritativeSnapshot, !approvalInFlight,
+              let prompt = snapshot?.queuedPrompts?.first(where: { $0.state != .delivering }) else { return false }
+        deliverQueued(prompt)
+        return true
     }
 
     private func deliverQueued(_ prompt: AgentQueuedPrompt) {

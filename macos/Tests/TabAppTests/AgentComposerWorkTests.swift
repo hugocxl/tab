@@ -505,6 +505,53 @@ final class AgentComposerWorkTests: XCTestCase {
         XCTAssertFalse(pane.performConversationShortcut(.sendAgentPromptNow), "Without the composer's focus the key goes on")
     }
 
+    func testCmdEnterDeliversPendingQueuedPromptsInEnteringOrderOneAtATime() async throws {
+        let action = try XCTUnwrap(Keymap().action(for: try KeyChord("cmd-enter")))
+        XCTAssertEqual(action, .submitAgentAnswers)
+        let backend = QueueBackend()
+        backend.snapshot.status = .working
+        let first = AgentPrompt(text: "First", model: nil, effort: nil, provider: .claude, planMode: false)
+        let second = AgentPrompt(text: "Second", model: nil, effort: nil, provider: .claude, planMode: false)
+        let third = AgentPrompt(text: "Third", model: nil, effort: nil, provider: .claude, planMode: false)
+        backend.queue(first)
+        backend.queue(second)
+        backend.queue(third)
+        let pane = try await connected(backend)
+        defer { pane.dispose() }
+        pane.surface.composer.string = "Unsent draft"
+
+        XCTAssertTrue(pane.performConversationShortcut(action))
+        try await wait { backend.deliveries == 1 && pane.commandTask == nil }
+        XCTAssertEqual(backend.userTexts, ["First"])
+        XCTAssertEqual(pane.snapshot?.queuedPrompts?.map(\.text), ["Second", "Third"])
+        XCTAssertEqual(pane.surface.composer.string, "Unsent draft")
+
+        XCTAssertTrue(pane.performConversationShortcut(action))
+        try await wait { backend.deliveries == 2 && pane.commandTask == nil }
+        XCTAssertEqual(backend.userTexts, ["First", "Second"])
+        XCTAssertEqual(pane.snapshot?.queuedPrompts?.map(\.text), ["Third"])
+
+        XCTAssertTrue(pane.performConversationShortcut(action))
+        try await wait { backend.deliveries == 3 && pane.commandTask == nil }
+        XCTAssertEqual(backend.userTexts, ["First", "Second", "Third"])
+        XCTAssertEqual(pane.snapshot?.queuedPrompts ?? [], [])
+
+        XCTAssertFalse(pane.performConversationShortcut(action), "With no pending messages the key passes on")
+    }
+
+    func testCmdEnterSubmitsQuestionFormBeforeQueuedPrompts() async throws {
+        let backend = QueueBackend()
+        backend.snapshot.status = .waiting
+        let form = AgentQuestionnaire(questions: [.init(id: "choice", title: "Pick", options: [.init(label: "Yes")])])
+        backend.snapshot.items = [AgentChatItem(id: "q1", kind: .approval, text: "Question", isComplete: false, questionnaire: form)]
+        backend.queue(AgentPrompt(text: "Waiting behind form", model: nil, effort: nil, provider: .claude, planMode: false))
+        let pane = try await connected(backend)
+        defer { pane.dispose() }
+
+        XCTAssertTrue(pane.performConversationShortcut(.submitAgentAnswers))
+        XCTAssertEqual(backend.deliveries, 0, "The open question form takes Cmd+Enter ahead of queued prompts")
+    }
+
     // MARK: C6
 
     func testStashedDraftSurvivesRestartAndRestoresOnlyWhenChosen() async throws {

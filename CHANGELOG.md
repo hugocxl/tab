@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.155.0 - 2026-11-30
+
+### Added
+
+- Cmd+Enter in an agent pane sends the next pending queued message in entering order.
+
 ## 0.154.0 - 2026-11-30
 
 ### Changed
