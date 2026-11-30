@@ -83,13 +83,15 @@ const values = {
 
 // ─── Templates ──────────────────────────────────────────────────────────
 const partial = (name) => read(`partials/${name}.html`).replace(/\n$/, "");
-function render(template) {
+function render(template, page) {
+  // The masthead marks the current page's nav item.
+  const masthead = partial("masthead").replace(`<a href="${page}">`, `<a href="${page}" aria-current="page">`);
   const html = template
     .replace(/\{\{head ([^}]*)\}\}/, (_, args) => {
       const attributes = Object.fromEntries([...args.matchAll(/(\w+)="([^"]*)"/g)].map((m) => [m[1], m[2]]));
       return partial("head").replace(/\{\{(\w+)\}\}/g, (__, key) => attributes[key] ?? "");
     })
-    .replace("{{masthead}}", partial("masthead"))
+    .replace("{{masthead}}", masthead)
     .replace("{{footer}}", partial("footer"))
     .replace(/\{\{icon ([\w-]+)\}\}/g, (_, name) => icon(name))
     .replace(/\{\{vector ([\w-]+)\}\}/g, (_, name) => vector(name))
@@ -105,7 +107,7 @@ cpSync(join(designSystem, "system"), `${out}/system`, { recursive: true, filter:
 cpSync("assets", `${out}/assets`, { recursive: true, filter: (path) => !path.endsWith(".DS_Store") });
 cpSync("site.css", `${out}/site.css`);
 for (const page of ["index.html", "docs.html", "changelog.html"]) {
-  writeFileSync(`${out}/${page}`, render(read(page)));
+  writeFileSync(`${out}/${page}`, render(read(page), page));
 }
 writeFileSync(`${out}/.nojekyll`, "");
 console.log(`Built site for Tab ${latest.number} with ${versions.length} changelog versions.`);

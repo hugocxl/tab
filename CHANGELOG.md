@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.154.0 - 2026-11-30
+
+### Changed
+
+- Move the website to the 0.3 design system, with the new icon nav bar and hero.
+
 ## 0.153.2 - 2026-11-29
 
 ### Changed

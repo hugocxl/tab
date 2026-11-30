@@ -2,8 +2,7 @@
    are used here: no new colors, fonts, sizes, weights, radii, shadows or
    gradients. */
 
-/* The one button and the changelog index follow sections at section spacing. */
-.ds-opening > .ds-button,
+/* The changelog index follows its lead section at section spacing. */
 .ds-opening > .ds-index { margin-top: var(--ds-space-7) }
 
 /* Changelog rows: a version's groups read as separate paragraphs. */
