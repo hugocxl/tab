@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.170.0 - 2026-12-02
+
+### Added
+
+- Automations send a prompt to a new agent in a project hourly, daily, on weekdays or weekly.
+
 ## 0.169.0 - 2026-12-02
 
 ### Added

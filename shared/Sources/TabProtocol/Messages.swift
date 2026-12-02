@@ -344,6 +344,11 @@ public enum RequestBody: Hashable, Codable, Sendable {
     /// `Feature.mobilePush` reply `unsupported`.
     case registerPush(PushRegistration?)
 
+    // Automations
+    /// Lists or changes the prompts the server sends to new agents on a schedule.
+    /// Servers without `Feature.automations` reply `unsupported`.
+    case automation(AgentAutomationRequest)
+
     // Tunnels
     /// Connects to `host:port` from the server; `host` resolves there.
     case openTunnel(host: String, port: UInt16)
@@ -433,6 +438,7 @@ public enum RequestBody: Hashable, Codable, Sendable {
         case "pair": self = .pair(try c("request"))
         case "readRemoteAccess": self = .readRemoteAccess
         case "registerPush": self = .registerPush(try? c("registration"))
+        case "automation": self = .automation(try c("request"))
         case "writeRemoteAccess": self = .writeRemoteAccess(try c("settings"))
         case "startPairing": self = .startPairing(hosts: try c("hosts"))
         case "cancelPairing": self = .cancelPairing
@@ -629,6 +635,9 @@ public enum RequestBody: Hashable, Codable, Sendable {
         case .registerPush(let registration):
             var c = try TaggedEncoding(encoder, "registerPush")
             if let registration { try c(registration, "registration") }
+        case .automation(let request):
+            var c = try TaggedEncoding(encoder, "automation")
+            try c(request, "request")
         case .writeRemoteAccess(let settings):
             var c = try TaggedEncoding(encoder, "writeRemoteAccess")
             try c(settings, "settings")
@@ -741,6 +750,7 @@ public enum ReplyBody: Hashable, Codable, Sendable {
     case activityAcknowledged
     /// The phone's push registration was saved or removed.
     case pushRegistered
+    case automation(AgentAutomationReply)
     /// The events this client now delivers notifications for.
     case activityClaimed([UInt64])
 
@@ -821,6 +831,7 @@ public enum ReplyBody: Hashable, Codable, Sendable {
         case "activity": self = .activity(try c("snapshot"))
         case "activityAcknowledged": self = .activityAcknowledged
         case "pushRegistered": self = .pushRegistered
+        case "automation": self = .automation(try c("reply"))
         case "activityClaimed": self = .activityClaimed(try c("events"))
         case "authenticated": self = .authenticated
         case "paired": self = .paired(try c("paired"))
@@ -960,6 +971,9 @@ public enum ReplyBody: Hashable, Codable, Sendable {
             try c(snapshot, "snapshot")
         case .activityAcknowledged: try TaggedEncoding(encoder, "activityAcknowledged")
         case .pushRegistered: try TaggedEncoding(encoder, "pushRegistered")
+        case .automation(let reply):
+            var c = try TaggedEncoding(encoder, "automation")
+            try c(reply, "reply")
         case .activityClaimed(let events):
             var c = try TaggedEncoding(encoder, "activityClaimed")
             try c(events, "events")

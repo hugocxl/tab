@@ -464,6 +464,13 @@ extension ServerClient {
         return snapshot
     }
 
+    /// Lists or changes the server's scheduled automations.
+    public func automation(_ change: AgentAutomationRequest) async throws -> AgentAutomationReply {
+        let reply = try await request(.automation(change))
+        guard case .automation(let result) = reply else { throw unexpected(reply) }
+        return result
+    }
+
     /// Tells the server where to push this phone's notifications, or with `nil` to stop.
     public func registerPush(_ registration: PushRegistration?) async throws {
         let reply = try await request(.registerPush(registration))

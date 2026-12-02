@@ -113,6 +113,18 @@ extension ClientConnection {
         case .cancelExec(let job):
             jobs.cancel(job)
             reply(id, .execCancelled)
+        case .automation(let request):
+            // A scheduled prompt runs with the user's access, so agents may only look.
+            if agent != nil, request != .list {
+                return reply(id, .error(errorReply(ServiceError(.unauthorized, "Only the user can schedule or run automations."))))
+            }
+            DispatchQueue.global(qos: .userInitiated).async { [self] in
+                do {
+                    reply(id, .automation(try server.automations.handle(request)))
+                } catch {
+                    reply(id, .error(errorReply(error)))
+                }
+            }
         case .openTunnel(let host, let port):
             tunnels.open(host: host, port: port, channel: { [weak self] in self?.reserveChannel() ?? ChannelId(0) }) {
                 [weak self] body in self?.reply(id, body)
@@ -348,7 +360,7 @@ extension ClientConnection {
 
         case .hello, .ping, .unknown, .authenticate, .pair, .git, .files, .exec, .cancelExec, .agentChat, .agentConversation, .agentCheckpoint, .agentAttachment,
              .agentComposerContext, .agentModelCatalog, .agentUsageLimits, .checkAgentProviders, .probeAgentProvider, .agentHistory, .importAgentHistory, .openTunnel, .closeTunnel, .listSimulators, .simulatorAction, .attachSimulator,
-             .detachSimulator, .simulatorScreenshot, .simulatorDrive:
+             .detachSimulator, .simulatorScreenshot, .simulatorDrive, .automation:
             throw ServiceError(.badRequest, "Unexpected request")
         }
     }

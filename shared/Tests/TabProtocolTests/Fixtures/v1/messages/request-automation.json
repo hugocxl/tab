@@ -1,0 +1,1 @@
+{"body":{"request":{"add":{"_0":{"enabled":true,"id":"triage","name":"Weekday triage","project":"01000000-0000-4000-8000-000000000001","prompt":"Triage new issues","provider":"codex","schedule":{"frequency":"weekdays","hour":9,"minute":0}}}},"type":"automation"},"id":1,"type":"request"}

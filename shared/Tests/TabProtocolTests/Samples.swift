@@ -276,6 +276,8 @@ enum Samples {
         .startPairing(hosts: ["mac.local", "192.168.1.2"]), .cancelPairing, .revokeDevice(device),
         .registerPush(PushRegistration(token: Data(repeating: 3, count: 32), topic: "com.hugocorta.tabios", sandbox: true)),
         .registerPush(nil),
+        .automation(.add(AgentAutomation(id: "triage", name: "Weekday triage", project: project, prompt: "Triage new issues",
+                                         provider: .codex, schedule: AgentSchedule(frequency: .weekdays, hour: 9, minute: 0)))),
         .unknown("someFutureRequest"),
     ] + tabMutations.map { .mutateTabs(TabIntent(operation: operation, mutation: $0)) }
 
@@ -331,7 +333,7 @@ enum Samples {
         .git(.done), .files(.done),
         .exec(ExecResult(stdout: "out", stderr: "err", exitCode: 2, timedOut: true, truncated: true, cancelled: true)),
         .execCancelled, .uploaded("/tmp/tab-uploads/shot.png"), .uploaded(nil),
-        .activity(activity), .activityAcknowledged, .pushRegistered, .activityClaimed([1]), .authenticated,
+        .activity(activity), .activityAcknowledged, .pushRegistered, .automation(.started(session)), .activityClaimed([1]), .authenticated,
         .paired(Paired(credential: DeviceCredential(device: device, token: Data(repeating: 2, count: 32)),
                        server: server, name: "Mac")),
         .remoteAccess(RemoteAccessState(revision: 2, settings: RemoteAccessSettings(enabled: true, port: 7419),

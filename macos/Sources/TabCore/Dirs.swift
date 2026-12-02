@@ -62,6 +62,8 @@ public struct TabDirs: Sendable, Equatable {
     public var sessions: URL { folder("sessions") }
     /// Mobile access settings and paired phones.
     public var remoteAccess: URL { file("remote.json") }
+    /// Prompts the server sends to new agents on a schedule.
+    public var automations: URL { file("automations.json") }
     /// How the server reaches Apple's push service for paired phones, written by hand.
     public var push: URL { file("push.json") }
     /// App preferences, keymap, commands, remote servers.

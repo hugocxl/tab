@@ -205,6 +205,8 @@ enum Manage {
             try await Simulators.run(command, client: client, json: json)
         case .agent(let command):
             try await Agents.run(command, client: client, json: json)
+        case .automation(let command):
+            try await Automations.run(command, client: client, target: target, json: json)
         case .forward(let remote, let local):
             try await Simulators.forward(remote: remote, local: local, client: client, target: target)
         }

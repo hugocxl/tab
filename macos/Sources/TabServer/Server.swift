@@ -44,6 +44,8 @@ public final class Server: @unchecked Sendable {
     let activity = Activity()
     /// Set in `init`, once the server can describe its events.
     private(set) var mobilePush: MobilePush!
+    /// Prompts sent to new agents on a schedule.
+    private(set) var automations: AgentAutomations!
     let uploads: Uploads
     let agents: AgentSessions
     let agentComposerContext: AgentComposerContextService
@@ -181,6 +183,11 @@ public final class Server: @unchecked Sendable {
             },
             describe: { [weak self] event in self?.pushMessage(event) }))
         mobilePush.activityChanged(activity.snapshot().events)
+        automations = AgentAutomations(url: dirs.automations)
+        automations.start = { [weak self] automation in
+            guard let self else { throw ServiceError(.unsupported, "The server is stopping") }
+            return try self.startAutomation(automation)
+        }
         agents.activityChanged = { [weak self] snapshot, directory in
             guard let self else { return }
             activity.updateChat(snapshot, title: agentTitles.title(for: snapshot, directory: directory))
@@ -777,6 +784,7 @@ public final class Server: @unchecked Sendable {
 
     /// Ends every session (their content is saved) and waits for them.
     func endAllSessions(timeout: TimeInterval = 10) {
+        automations?.stop()
         agents.shutdown()
         agentSleepAssertion.hold(false)
         let owners = sessionLock.withLock { () -> [SessionOwner] in

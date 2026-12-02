@@ -65,6 +65,7 @@ public enum ManageAction: Hashable, Sendable {
     case exec(project: String, argv: [String], timeoutMs: UInt32)
     case simulator(CLISimulator)
     case agent(CLIAgent)
+    case automation(CLIAutomation)
     /// Exposes the server's `localhost:remote` on this computer until interrupted.
     case forward(remote: UInt16, local: UInt16?)
 }
@@ -89,6 +90,16 @@ public enum CLIAgent: Hashable, Sendable {
     /// Posts a one-line status about the work of the agent this command runs in, or of
     /// `agent`, an agent it started; nil text clears it.
     case status(agent: String?, text: String?)
+}
+
+/// Prompts the server sends to a new agent on a schedule.
+public enum CLIAutomation: Hashable, Sendable {
+    case list
+    /// `project` nil is the project this command runs in.
+    case add(name: String, prompt: String, schedule: AgentSchedule, project: String?, provider: AgentChatProvider, enabled: Bool)
+    case remove(id: String)
+    case setEnabled(id: String, enabled: Bool)
+    case run(id: String)
 }
 
 /// The server's simulators and emulators. A missing simulator means the only

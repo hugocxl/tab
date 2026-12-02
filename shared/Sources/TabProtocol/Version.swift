@@ -78,11 +78,14 @@ public struct Feature: RawRepresentable, Hashable, Codable, Sendable {
     /// Git requests may ask the server's coding agent to `draftCommitMessage` and `draftPullRequest`.
     public static let gitDrafts = Feature(rawValue: "gitDrafts")
 
+    /// `automation` requests: prompts the server sends to new agents on a schedule.
+    public static let automations = Feature(rawValue: "automations")
+
     /// Features this build's server supports.
     public static let all: [Feature] = [.terminalInput, .sessionEnvironment, .fileSearch, .fileByteRanges, .pullRequestPreview,
                                         .fileWriteParents, .agentStateReports, .tunnels, .simulators, .fileRoots,
                                         .panePositioning, .gitGraph, .agentLineage, .restartKeepingTerminals,
-                                        .mobilePush, .gitDrafts]
+                                        .mobilePush, .gitDrafts, .automations]
 }
 
 /// What kind of program a client is.

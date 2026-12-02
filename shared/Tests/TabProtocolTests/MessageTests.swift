@@ -25,14 +25,14 @@ final class MessageTests: XCTestCase {
         for (index, body) in Samples.requests.enumerated() {
             roundTrip(Message.request(RequestId(UInt32(index)), body))
         }
-        XCTAssertEqual(try types(Samples.requests).count, 56, "add a sample for every RequestBody case")
+        XCTAssertEqual(try types(Samples.requests).count, 57, "add a sample for every RequestBody case")
     }
 
     func testEveryReplyRoundTrips() throws {
         for (index, body) in Samples.replies.enumerated() {
             roundTrip(Message.reply(RequestId(UInt32(index)), body))
         }
-        XCTAssertEqual(try types(Samples.replies).count, 50, "add a sample for every ReplyBody case")
+        XCTAssertEqual(try types(Samples.replies).count, 51, "add a sample for every ReplyBody case")
     }
 
     func testEveryEventRoundTrips() throws {
@@ -175,5 +175,36 @@ final class GitDraftParsingTests: XCTestCase {
         let bare = GitDraft(parsing: "\n  Bump the version\n")
         XCTAssertEqual(bare, GitDraft(title: "Bump the version", body: ""))
         XCTAssertEqual(bare.message, "Bump the version")
+    }
+}
+
+final class AgentScheduleTests: XCTestCase {
+    private var calendar: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Europe/Madrid")!
+        return calendar
+    }
+
+    private func date(_ text: String) -> Date {
+        let formatter = ISO8601DateFormatter()
+        formatter.timeZone = calendar.timeZone
+        formatter.formatOptions = [.withFullDate, .withTime, .withColonSeparatorInTime, .withDashSeparatorInDate]
+        return formatter.date(from: text)!
+    }
+
+    func testEachFrequencyFindsItsNextRun() {
+        let friday = date("2026-12-04T10:30:00")
+        XCTAssertEqual(AgentSchedule(frequency: .hourly, minute: 15).next(after: friday, calendar: calendar), date("2026-12-04T11:15:00"))
+        XCTAssertEqual(AgentSchedule(frequency: .daily, hour: 9).next(after: friday, calendar: calendar), date("2026-12-05T09:00:00"))
+        XCTAssertEqual(AgentSchedule(frequency: .weekdays, hour: 9).next(after: friday, calendar: calendar), date("2026-12-07T09:00:00"),
+                       "the weekend is skipped")
+        XCTAssertEqual(AgentSchedule(frequency: .weekly, hour: 18, weekday: 6).next(after: friday, calendar: calendar),
+                       date("2026-12-04T18:00:00"))
+    }
+
+    func testInvalidSchedulesAreRefused() {
+        XCTAssertThrowsError(try AgentSchedule(frequency: .weekly, hour: 9).validate())
+        XCTAssertThrowsError(try AgentSchedule(frequency: .daily, hour: 24).validate())
+        XCTAssertThrowsError(try AgentSchedule(frequency: .daily, hour: 9, weekday: 2).validate())
     }
 }

@@ -98,7 +98,7 @@ enum CLICommands {
     }
 
     static let groups: [CLIGroup] = [
-        session, agent, project, worktree, exec, git, files, activity, settings, mobile, server, simulator, forward,
+        session, agent, automation, project, worktree, exec, git, files, activity, settings, mobile, server, simulator, forward,
         pane, tab, browser, integrations, stdio,
     ]
 
@@ -355,6 +355,87 @@ enum CLICommands {
         or '{"type":"read","path":"README.md"}'. Paths are relative to the project.
         Actions can write and delete files.
         """)
+
+    static let automation = CLIGroup(
+        name: "automation", summary: "Prompts sent to a new agent on a schedule", section: .server,
+        commands: [
+            CLICommandSpec("automation list", [""], "The automations, when each runs next and its last run", json: true) { a in
+                manage(a, .automation(.list))
+            },
+            CLICommandSpec("automation add",
+                           ["NAME PROMPT --every hourly|daily|weekdays|weekly [--at HH:MM] [--day DAY] [--project PROJECT] [--provider claude|codex] [--disabled]"],
+                           "Send PROMPT to a new agent in the project on a schedule", words: 2 ... 2,
+                           values: ["--every", "--at", "--day", "--project", "--provider"], flags: ["--disabled"], json: true) { a in
+                let schedule = try automationSchedule(every: a.value("--every"), at: a.value("--at"), day: a.value("--day"))
+                let provider: AgentChatProvider
+                switch a.value("--provider")?.lowercased() ?? "claude" {
+                case "claude": provider = .claude
+                case "codex": provider = .codex
+                default: throw CLIError("--provider is claude or codex")
+                }
+                return manage(a, .automation(.add(name: a.word(0), prompt: a.word(1), schedule: schedule,
+                                                   project: a.value("--project"), provider: provider,
+                                                   enabled: !a.flag("--disabled"))))
+            },
+            CLICommandSpec("automation remove", ["ID"], "Delete an automation", words: 1 ... 1) { a in
+                manage(a, .automation(.remove(id: a.word(0))))
+            },
+            CLICommandSpec("automation enable", ["ID"], "Run an automation on its schedule again", words: 1 ... 1) { a in
+                manage(a, .automation(.setEnabled(id: a.word(0), enabled: true)))
+            },
+            CLICommandSpec("automation disable", ["ID"], "Stop an automation running until it's enabled", words: 1 ... 1) { a in
+                manage(a, .automation(.setEnabled(id: a.word(0), enabled: false)))
+            },
+            CLICommandSpec("automation run", ["ID"], "Run an automation now and print its agent's ID", words: 1 ... 1, json: true) { a in
+                manage(a, .automation(.run(id: a.word(0))))
+            },
+        ],
+        notes: """
+        Each run starts a new agent conversation in the automation's project and
+        opens it as a pane there, so it shows in the sidebar, in Needs You and on
+        a paired phone when it finishes. Times are the server's local time. A run
+        missed while the server was stopped is skipped. --day takes mon to sun,
+        for --every weekly. Only the user adds, changes or runs automations;
+        agents can list them.
+        """
+    )
+
+    /// The schedule `--every`, `--at` and `--day` describe.
+    static func automationSchedule(every: String?, at: String?, day: String?) throws -> AgentSchedule {
+        guard let frequency = every.flatMap({ AgentSchedule.Frequency(rawValue: $0.lowercased()) }) else {
+            throw CLIError("--every is hourly, daily, weekdays or weekly")
+        }
+        var hour = 9, minute = 0
+        if let at {
+            let parts = at.split(separator: ":").map { Int($0) }
+            if frequency == .hourly, parts.count == 1, let only = parts[0] {
+                minute = only
+            } else {
+                guard parts.count == 2, let h = parts[0], let m = parts[1] else { throw CLIError("--at is HH:MM") }
+                hour = h
+                minute = m
+            }
+        } else if frequency == .hourly {
+            hour = 0
+        }
+        var weekday: Int?
+        if frequency == .weekly {
+            let names = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"]
+            guard let day, let index = names.firstIndex(of: String(day.lowercased().prefix(3))) else {
+                throw CLIError("--every weekly needs --day, mon to sun")
+            }
+            weekday = index + 1
+        } else if day != nil {
+            throw CLIError("--day goes with --every weekly")
+        }
+        let schedule = AgentSchedule(frequency: frequency, hour: hour, minute: minute, weekday: weekday)
+        do {
+            try schedule.validate()
+        } catch {
+            throw CLIError("--at is a time from 00:00 to 23:59")
+        }
+        return schedule
+    }
 
     static let agent = CLIGroup(
         name: "agent", summary: "Tab's agent conversations: read, wait for and message them", section: .server,
