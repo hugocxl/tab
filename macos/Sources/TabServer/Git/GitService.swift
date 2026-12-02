@@ -23,6 +23,10 @@ public final class GitService: GitServiceProtocol, @unchecked Sendable {
 
     static let maxReceipts = 256
 
+    /// Writes text with the person's coding agent: instructions, input, folder.
+    /// Set once before the server runs; without it, drafts are unsupported.
+    public var writeText: (@Sendable (String, String, String) throws -> String)?
+
     /// What a worktree action answered, so a retry with the same operation
     /// id gets the same answer instead of acting twice.
     private struct Receipt {
@@ -65,6 +69,8 @@ public final class GitService: GitServiceProtocol, @unchecked Sendable {
 
     func perform(_ request: GitRequest, client: ClientId) throws -> GitReply {
         switch request.action {
+        case .draftCommitMessage, .draftPullRequest:
+            return try draft(request, client: client)
         case .worktree(let intent):
             return try worktree(owner: request.project, intent: intent)
         case .branchSettings:
@@ -108,6 +114,46 @@ public final class GitService: GitServiceProtocol, @unchecked Sendable {
             return try self.dispatch(request.action, project: project, repository: root, common: location.common)
         }
         return Self.isRead(request.action) ? try lock.reading(body) : try lock.writing(body)
+    }
+
+    /// Reads the changes under the repository's read lock, then has the agent
+    /// write about them outside it, so a slow agent never holds up Git.
+    private func draft(_ request: GitRequest, client: ClientId) throws -> GitReply {
+        guard let writeText else { throw ServiceError(.unsupported, "Drafting isn't available on this server") }
+        let directory = try catalog.project(request.project).directory.rawValue
+        let instructions: String
+        var input: String
+        func read(_ action: GitAction) throws -> GitReply {
+            try perform(GitRequest(project: request.project, action: action), client: client)
+        }
+        switch request.action {
+        case .draftPullRequest(let base):
+            guard case .status(let status) = try read(.status(local: true)) else { throw gitError("No status") }
+            guard let target = base ?? status.defaultBranch else {
+                throw gitError("This repository has no default branch to compare with")
+            }
+            guard case .rawDiff(let diff) = try read(.branchDiff(base: target, lineLimit: 4000)) else { throw gitError("No diff") }
+            guard !diff.diff.isEmpty else { throw gitError("This branch has no commits beyond \(target)") }
+            let log = (try? git.run(directory, ["log", "--no-color", "--format=- %s%n%b", "refs/remotes/origin/\(target)..HEAD"]))
+                .map { String(decoding: $0, as: UTF8.self) } ?? ""
+            instructions = AgentTextWriter.pullRequestInstructions
+            input = "Branch: \(status.summary.branch ?? "HEAD") into \(target)\n\nCommits:\n\(log)\n\nDiff:\n\(diff.diff)"
+        default:
+            guard case .changesPreview(let staged) = try read(.stagedPreview(lineLimit: 4000)) else { throw gitError("No diff") }
+            var preview = staged
+            if staged.diff.diff.isEmpty, case .changesPreview(let all) = try read(.changesPreview(lineLimit: 4000)) {
+                preview = all
+            }
+            guard !preview.diff.diff.isEmpty else { throw gitError("There are no changes to describe") }
+            instructions = AgentTextWriter.commitInstructions
+            input = preview.diff.diff
+            if let recent = try? git.run(directory, ["log", "--no-color", "-8", "--format=%s"]) {
+                input = "Recent commit subjects, for the repository's style:\n\(String(decoding: recent, as: UTF8.self))\nDiff:\n" + input
+            }
+        }
+        let draft = GitDraft(parsing: try writeText(instructions, input, directory))
+        guard !draft.title.isEmpty else { throw gitError("The agent didn't write a title") }
+        return .draft(draft)
     }
 
     static func isRead(_ action: GitAction) -> Bool {
@@ -198,7 +244,7 @@ public final class GitService: GitServiceProtocol, @unchecked Sendable {
             let list = teardown ? settings.worktreeCommands.close : settings.worktreeCommands.open
             return .worktreeHooks(list.map { WorktreeHook(command: $0.command, name: $0.name, project: $0.project) })
         case .inspectRemoval: return .removal(try inspectRemoval(project))
-        case .worktree, .branchSettings, .initRepository, .watch, .unwatch:
+        case .worktree, .branchSettings, .initRepository, .watch, .unwatch, .draftCommitMessage, .draftPullRequest:
             throw ServiceError(.badRequest, "Unsupported Git action")
         }
         return .done

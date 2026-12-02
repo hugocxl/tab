@@ -83,6 +83,7 @@ enum Samples {
     static let rawDiff = GitRawDiff(diff: "diff --git a b\n", truncated: true)
 
     static let gitActions: [GitAction] = [
+        .draftCommitMessage, .draftPullRequest(base: "main"),
         .summary, .branches, .remoteBranches, .changes, .switchBranch("main"), .createBranch("new"),
         .deleteBranch("old"), .deleteLocalBranch(name: "old", force: true), .deleteRemoteBranch("old"),
         .stage(["a"]), .unstage(["a", "b"]), .discard(["c"]),
@@ -117,6 +118,7 @@ enum Samples {
     ]
 
     static let gitReplies: [GitReply] = [
+        .draft(GitDraft(title: "Fix the build", body: "The linker needs the new framework.")),
         .summary(summary), .summary(nil), .branches([GitBranch(name: "main", current: true, checkedOut: true,
                                                                isDefault: true)]),
         .changes([file]),

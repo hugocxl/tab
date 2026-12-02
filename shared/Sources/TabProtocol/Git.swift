@@ -76,6 +76,14 @@ public enum GitAction: Hashable, Codable, Sendable {
     case commitStaged(message: String, expectedHead: String?, expectedTree: String)
     /// Pushes the current branch to the destination its preview reported.
     case publishBranch(branch: String, destination: GitPushDestination)
+    /// Asks the server's coding agent to write a commit message for the staged
+    /// changes, or for every change when nothing is staged. Replies `draft`;
+    /// servers without `Feature.gitDrafts` reply `unsupported`.
+    case draftCommitMessage
+    /// Asks the server's coding agent to write a pull request's title and
+    /// description for the branch's commits against `base` (else the default
+    /// branch). Replies `draft`; servers without `Feature.gitDrafts` reply `unsupported`.
+    case draftPullRequest(base: String?)
 
     public init(from decoder: Decoder) throws {
         let c = try TaggedDecoding(decoder)
@@ -126,6 +134,8 @@ public enum GitAction: Hashable, Codable, Sendable {
             self = .commitStaged(message: try c("message"), expectedHead: try c("expectedHead"),
                                  expectedTree: try c("expectedTree"))
         case "publishBranch": self = .publishBranch(branch: try c("branch"), destination: try c("destination"))
+        case "draftCommitMessage": self = .draftCommitMessage
+        case "draftPullRequest": self = .draftPullRequest(base: try c("base"))
         default: throw unknownCase(c.type, decoder)
         }
     }
@@ -244,6 +254,10 @@ public enum GitAction: Hashable, Codable, Sendable {
             var c = try TaggedEncoding(encoder, "publishBranch")
             try c(branch, "branch")
             try c(destination, "destination")
+        case .draftCommitMessage: try TaggedEncoding(encoder, "draftCommitMessage")
+        case .draftPullRequest(let base):
+            var c = try TaggedEncoding(encoder, "draftPullRequest")
+            try c(base, "base")
         }
     }
 }
@@ -1079,10 +1093,14 @@ public enum GitReply: Hashable, Codable, Sendable {
     /// The action finished, but commands from `settings.json` failed. Only
     /// for requests with `WorktreeOptions.runCommands`.
     case commandsFailed(message: String)
+    /// Text a coding agent wrote: a commit message's subject and body, or a
+    /// pull request's title and description.
+    case draft(GitDraft)
 
     public init(from decoder: Decoder) throws {
         let c = try TaggedDecoding(decoder)
         switch c.type {
+        case "draft": self = .draft(try c("draft"))
         case "summary": self = .summary(try c("summary"))
         case "branches": self = .branches(try c("branches"))
         case "changes": self = .changes(try c("files"))
@@ -1132,6 +1150,9 @@ public enum GitReply: Hashable, Codable, Sendable {
             var c = try TaggedEncoding(encoder, "project")
             try c(project, "project")
         case .done: try TaggedEncoding(encoder, "done")
+        case .draft(let draft):
+            var c = try TaggedEncoding(encoder, "draft")
+            try c(draft, "draft")
         case .status(let status):
             var c = try TaggedEncoding(encoder, "status")
             try c(status, "status")
@@ -1185,5 +1206,42 @@ public enum GitReply: Hashable, Codable, Sendable {
             var c = try TaggedEncoding(encoder, "commandsFailed")
             try c(message, "message")
         }
+    }
+}
+
+/// Text a coding agent wrote for a commit or a pull request.
+public struct GitDraft: Hashable, Codable, Sendable {
+    /// A commit's subject line, or a pull request's title.
+    public var title: String
+    /// What follows the subject, or the pull request's description; may be empty.
+    public var body: String
+
+    public init(title: String, body: String) {
+        self.title = title
+        self.body = body
+    }
+
+    /// The commit message: the subject, then the body after a blank line.
+    public var message: String { body.isEmpty ? title : "\(title)\n\n\(body)" }
+
+    public static let maxTitleBytes = 1024
+    public static let maxBodyBytes = 64 * 1024
+
+    /// Splits an agent's answer into a subject and a body, dropping a code
+    /// fence or quotes it wrapped them in.
+    public init(parsing text: String) {
+        var lines = text.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: .newlines)
+        if lines.first?.hasPrefix("```") == true { lines.removeFirst() }
+        if lines.last?.hasPrefix("```") == true { lines.removeLast() }
+        while lines.first?.trimmingCharacters(in: .whitespaces).isEmpty == true { lines.removeFirst() }
+        var title = lines.first?.trimmingCharacters(in: .whitespaces) ?? ""
+        for prefix in ["Subject:", "Title:", "subject:", "title:"] where title.hasPrefix(prefix) {
+            title = String(title.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+        }
+        if title.count >= 2, let first = title.first, first == title.last, first == "\"" || first == "`" {
+            title = String(title.dropFirst().dropLast())
+        }
+        let body = lines.dropFirst().joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        self.init(title: String(title.utf8.prefix(Self.maxTitleBytes)) ?? title, body: String(body.utf8.prefix(Self.maxBodyBytes)) ?? body)
     }
 }

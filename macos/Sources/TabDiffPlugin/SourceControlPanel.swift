@@ -31,6 +31,12 @@ public final class SourceControlController: NSViewController, NSTableViewDataSou
     let messageField = CommitMessageField(placeholder: "Message (⌘↩ to commit)")
     private let amendBox = NSButton(checkboxWithTitle: "Amend", target: nil, action: nil)
     let commitButton = PillButton("Commit")
+    /// Has the project's coding agent write the commit message.
+    private lazy var draftButton = ChromeButton(.sparkles, label: "Draft Commit Message with Agent") { [weak self] _ in
+        self?.draftCommitMessage()
+    }
+    private var pushButton: ChromeButton?
+    private var pullRequestButton: ChromeButton?
     private let commitRow = NSStackView()
     private let message = NativeMessageView("Loading changes…")
     private let table = NSTableView()
@@ -54,6 +60,10 @@ public final class SourceControlController: NSViewController, NSTableViewDataSou
             self.setViewMode(self.model.viewMode == .list ? .tree : .list)
         }
         refreshButton = footer.addButton(.refresh, label: "Refresh") { [weak self] in self?.refresh() }
+        pushButton = footer.addButton(.circleArrowUp, label: "Push") { [weak self] in self?.push() }
+        pullRequestButton = footer.addButton(.github, label: "Create Pull Request with Agent…") { [weak self] in
+            self?.createPullRequest()
+        }
         spinner.isHidden = true
         footer.setSpinner(spinner)
 
@@ -67,7 +77,7 @@ public final class SourceControlController: NSViewController, NSTableViewDataSou
         commitButton.onPress = { [weak self] in self?.commit() }
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
-        commitRow.setViews([amendBox, spacer, commitButton], in: .leading)
+        commitRow.setViews([amendBox, spacer, draftButton, commitButton], in: .leading)
         commitRow.orientation = .horizontal
         commitRow.alignment = .centerY
         commitRow.spacing = Metrics.controlGap
@@ -273,6 +283,91 @@ public final class SourceControlController: NSViewController, NSTableViewDataSou
         }
     }
 
+    // MARK: Agent drafts, push and pull requests
+
+    /// Asks the server's coding agent for a commit message and puts it in the field.
+    func draftCommitMessage() {
+        guard let host, !isBusy else { return }
+        guard let transport = host.nativeTransport else {
+            host.showToast("The project's server isn't connected.", style: .error)
+            return
+        }
+        setBusy(true)
+        let request = GitRequest(project: host.nativeProject.id, action: .draftCommitMessage)
+        Task { [weak self] in
+            let result = await Result { try await transport.git(request) }
+            guard let self else { return }
+            self.setBusy(false)
+            switch result {
+            case .success(.draft(let draft)):
+                self.messageField.string = draft.message
+                self.updateCommitButton()
+                self.messageField.focus()
+            case .success:
+                self.host?.showToast("The server can't draft commit messages. Update Tab on it.", style: .error)
+            case .failure(let error):
+                self.host?.showToast(NativeErrors.friendly(error, folder: true), style: .error)
+            }
+        }
+    }
+
+    /// Pushes the branch, publishing it on its remote when it has no upstream yet.
+    func push() {
+        change(.push(setUpstream: false))
+    }
+
+    /// Has the agent write the pull request, asks before opening it, then
+    /// pushes the branch and opens it on GitHub.
+    func createPullRequest() {
+        guard let host, !isBusy else { return }
+        guard let transport = host.nativeTransport else {
+            host.showToast("The project's server isn't connected.", style: .error)
+            return
+        }
+        setBusy(true)
+        let project = host.nativeProject.id
+        Task { [weak self] in
+            let result = await Result { try await transport.git(GitRequest(project: project, action: .draftPullRequest(base: nil))) }
+            guard let self else { return }
+            self.setBusy(false)
+            guard case .success(.draft(let draft)) = result else {
+                if case .failure(let error) = result {
+                    self.host?.showToast(NativeErrors.friendly(error, folder: true), style: .error)
+                } else {
+                    self.host?.showToast("The server can't draft pull requests. Update Tab on it.", style: .error)
+                }
+                return
+            }
+            let preview = draft.body.count > 900 ? String(draft.body.prefix(900)) + "…" : draft.body
+            self.host?.confirm(title: "Create Pull Request?", message: "\(draft.title)\n\n\(preview)",
+                               confirmTitle: "Create", destructive: false) { [weak self] confirmed in
+                guard confirmed else { return }
+                self?.openPullRequest(draft, transport: transport, project: project)
+            }
+        }
+    }
+
+    private func openPullRequest(_ draft: GitDraft, transport: NativeTransport, project: ProjectId) {
+        setBusy(true)
+        let action = GitAction.pullRequest(.create(title: draft.title, body: draft.body, baseBranch: nil, draft: false))
+        Task { [weak self] in
+            let result = await Result { try await transport.git(GitRequest(project: project, action: action)) }
+            guard let self else { return }
+            self.setBusy(false)
+            switch result {
+            case .success(.pullRequest(let pullRequest?)):
+                self.host?.showToast("Opened pull request #\(pullRequest.number).", style: .success)
+                if let url = URL(string: pullRequest.url) { NSWorkspace.shared.open(url) }
+            case .success:
+                self.host?.showToast("Opened the pull request.", style: .success)
+            case .failure(let error):
+                self.host?.showToast(NativeErrors.friendly(error, folder: true), style: .error)
+            }
+            self.refresh()
+            self.host?.repositoryDidChange()
+        }
+    }
+
     func commit() {
         guard model.canCommit(message: messageField.string, amend: amend, busy: isBusy) else { return }
         change(.commit(message: messageField.string, stageAll: false, amend: amend), committed: true)
@@ -349,6 +444,11 @@ public final class SourceControlController: NSViewController, NSTableViewDataSou
     private func updateCommitButton() {
         commitButton.title = amend ? "Amend" : "Commit"
         commitButton.isEnabled = model.canCommit(message: messageField.string, amend: amend, busy: isBusy)
+        draftButton.isEnabled = !isBusy && !model.rows.isEmpty
+        let summary = model.status?.summary
+        pushButton?.isHidden = isBusy || summary?.branch == nil || (summary?.upstream != nil && summary?.ahead == 0)
+        pullRequestButton?.isHidden = isBusy || summary?.branch == nil
+            || summary?.branch == model.status?.defaultBranch
     }
 
     public func numberOfRows(in tableView: NSTableView) -> Int { model.rows.count }

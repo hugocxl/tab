@@ -49,6 +49,9 @@ do {
 do {
     let server = try Server(configuration: configuration)
     let git = GitService(projects: server, events: server)
+    git.writeText = { [server] instructions, input, directory in
+        try server.writeText(instructions: instructions, input: input, directory: directory)
+    }
     server.install(ServerServices(
         git: git,
         worktreeGuard: git.operationGuard,

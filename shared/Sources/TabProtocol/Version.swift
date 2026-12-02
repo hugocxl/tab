@@ -75,11 +75,14 @@ public struct Feature: RawRepresentable, Hashable, Codable, Sendable {
     /// through APNs when it has push credentials.
     public static let mobilePush = Feature(rawValue: "mobilePush")
 
+    /// Git requests may ask the server's coding agent to `draftCommitMessage` and `draftPullRequest`.
+    public static let gitDrafts = Feature(rawValue: "gitDrafts")
+
     /// Features this build's server supports.
     public static let all: [Feature] = [.terminalInput, .sessionEnvironment, .fileSearch, .fileByteRanges, .pullRequestPreview,
                                         .fileWriteParents, .agentStateReports, .tunnels, .simulators, .fileRoots,
                                         .panePositioning, .gitGraph, .agentLineage, .restartKeepingTerminals,
-                                        .mobilePush]
+                                        .mobilePush, .gitDrafts]
 }
 
 /// What kind of program a client is.

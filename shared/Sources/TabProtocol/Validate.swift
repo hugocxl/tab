@@ -719,6 +719,10 @@ extension GitRequest {
             try Validation.gitText(branch)
             try Validation.gitText(destination.remote)
             try Validation.gitText(destination.branch)
+        case .draftCommitMessage:
+            break
+        case .draftPullRequest(let base):
+            if let base { try Validation.gitText(base) }
         case .pullRequest(let action):
             try action.validate()
         case .stage(let paths), .unstage(let paths), .discard(let paths):

@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.167.0 - 2026-12-02
+
+### Added
+
+- Source Control drafts commit messages and pull requests with your agent, and can push and open the pull request.
+
 ## 0.166.0 - 2026-12-02
 
 ### Added

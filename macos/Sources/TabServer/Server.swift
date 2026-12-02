@@ -875,6 +875,11 @@ public final class Server: @unchecked Sendable {
 }
 
 extension Server {
+    /// Writes short text with the person's own coding agent, such as a commit message.
+    public func writeText(instructions: String, input: String, directory: String) throws -> String {
+        try AgentTextWriter(providers: agentProviders).write(instructions: instructions, input: input, directory: directory)
+    }
+
     /// What a phone's push says about `event`: the agent's task, its project and what happened.
     func pushMessage(_ event: AgentEvent) -> PushMessage? {
         let agent = activity.snapshot().agents.first { $0.session == event.session }

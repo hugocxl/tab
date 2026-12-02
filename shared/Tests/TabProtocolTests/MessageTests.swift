@@ -50,8 +50,8 @@ final class MessageTests: XCTestCase {
             roundTrip(Message.request(RequestId(1), .git(GitRequest(project: Samples.project, action: action))))
         }
         for reply in Samples.gitReplies { roundTrip(Message.reply(RequestId(1), .git(reply))) }
-        XCTAssertEqual(try types(Samples.gitActions).count, 42, "add a sample for every GitAction case")
-        XCTAssertEqual(try types(Samples.gitReplies).count, 24, "add a sample for every GitReply case")
+        XCTAssertEqual(try types(Samples.gitActions).count, 44, "add a sample for every GitAction case")
+        XCTAssertEqual(try types(Samples.gitReplies).count, 25, "add a sample for every GitReply case")
     }
 
     func testEveryFilesActionAndReplyRoundTrips() throws {
@@ -164,5 +164,16 @@ final class MessageTests: XCTestCase {
         let diff = GitDiff(rows: [GitDiffRow(kind: .hunk, text: "@@ 1"), GitDiffRow(kind: .context, text: " a"),
                                   GitDiffRow(kind: .hunk, text: "@@ 2"), GitDiffRow(kind: .addition, text: "+b")])
         XCTAssertEqual(diff.hunks.map(\.count), [2, 2])
+    }
+}
+
+final class GitDraftParsingTests: XCTestCase {
+    func testAnAgentsAnswerSplitsIntoSubjectAndBodyWithoutItsWrapping() {
+        let fenced = GitDraft(parsing: "```\nSubject: \"Fix the build\"\n\nThe linker needs the new framework.\n```\n")
+        XCTAssertEqual(fenced, GitDraft(title: "Fix the build", body: "The linker needs the new framework."))
+        XCTAssertEqual(fenced.message, "Fix the build\n\nThe linker needs the new framework.")
+        let bare = GitDraft(parsing: "\n  Bump the version\n")
+        XCTAssertEqual(bare, GitDraft(title: "Bump the version", body: ""))
+        XCTAssertEqual(bare.message, "Bump the version")
     }
 }

@@ -45,6 +45,11 @@ final class AgentProviderStore: @unchecked Sendable {
 
     var settings: AgentProviderSettings { lock.withLock { current } }
 
+    /// The environment `provider`'s CLI runs in: the server's, with its home folder and variables.
+    func launchEnvironment(_ provider: AgentProviderConfig) -> [String: String] {
+        AgentProviderLaunch.environment(provider, base: baseEnvironment())
+    }
+
     func state() -> AgentProvidersState {
         lock.withLock {
             AgentProvidersState(settings: current, health: current.providers.compactMap { health[$0.id] },
