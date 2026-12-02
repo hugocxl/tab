@@ -17,6 +17,7 @@ import TabProtocol
 ///   },
 ///   "worktrees": {
 ///     "location": "../{base-dir}.{branch}",
+///     "clone": ["node_modules", ".env"],
 ///     "open": ["npm ci", "cp \"$TAB_PROJECT_PATH/.env\" ."],
 ///     "close": ["docker compose down"]
 ///   }
@@ -33,6 +34,7 @@ public struct TabConfig: Equatable, Sendable {
     public static let defaultWorktreeLocation = "~/.tab/worktrees/{project-name}/{branch}"
     public static let maxBytes = 1024 * 1024
     public static let maxCommands = 128
+    public static let maxClones = 64
 
     /// One kind of branch: its own folder, or worktrees.
     public struct Section: Equatable, Sendable {
@@ -40,11 +42,15 @@ public struct TabConfig: Equatable, Sendable {
         public var name: String?
         /// Where new worktrees go; only `worktrees` has it.
         public var location: String?
+        /// Paths in the project's folder, such as `node_modules`, a new worktree
+        /// gets as copy-on-write clones; only `worktrees` has them.
+        public var clone: [String] = []
         public var commands = BranchCommands()
 
-        public init(name: String? = nil, location: String? = nil, commands: BranchCommands = BranchCommands()) {
+        public init(name: String? = nil, location: String? = nil, clone: [String] = [], commands: BranchCommands = BranchCommands()) {
             self.name = name
             self.location = location
+            self.clone = clone
             self.commands = commands
         }
     }
@@ -118,6 +124,15 @@ public struct TabConfig: Equatable, Sendable {
                 }
                 config.worktrees.location = trimmed.isEmpty ? nil : trimmed
             }
+            if let clone = section.clone {
+                guard clone.count <= maxClones else { throw SettingsError(path, "worktrees.clone lists more than \(maxClones) paths") }
+                for entry in clone {
+                    guard let relative = clonePath(entry) else {
+                        throw SettingsError(path, "worktrees.clone: “\(entry)” is not a path inside the project")
+                    }
+                    if !config.worktrees.clone.contains(relative) { config.worktrees.clone.append(relative) }
+                }
+            }
             config.worktrees.commands = try commands(section.open, section.close, project: project,
                                                      path: path, key: "worktrees")
         }
@@ -133,8 +148,19 @@ public struct TabConfig: Equatable, Sendable {
             defaultBranch: project.defaultBranch.name ?? user.defaultBranch.name,
             defaultBranchCommands: combine(user.defaultBranch.commands, project.defaultBranch.commands),
             worktreeLocation: project.worktrees.location ?? user.worktrees.location,
-            worktreeCommands: combine(user.worktrees.commands, project.worktrees.commands)
+            worktreeCommands: combine(user.worktrees.commands, project.worktrees.commands),
+            worktreeClones: user.worktrees.clone + project.worktrees.clone.filter { !user.worktrees.clone.contains($0) }
         )
+    }
+
+    /// A clone entry as a clean path inside the project, or nil when it
+    /// is empty, absolute, or climbs out with `..`.
+    public static func clonePath(_ entry: String) -> String? {
+        let trimmed = entry.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty, !trimmed.hasPrefix("/"), !trimmed.hasPrefix("~") else { return nil }
+        let parts = trimmed.split(separator: "/").filter { $0 != "." }
+        guard !parts.isEmpty, !parts.contains("..") else { return nil }
+        return parts.joined(separator: "/")
     }
 
     // MARK: Worktree location
@@ -204,6 +230,7 @@ public struct TabConfig: Equatable, Sendable {
     private struct SectionFile: Decodable {
         var name: String?
         var location: String?
+        var clone: [String]?
         var open: [CommandFile]?
         var close: [CommandFile]?
     }

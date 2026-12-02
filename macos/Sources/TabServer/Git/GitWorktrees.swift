@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import TabCore
 import TabProtocol
 
 /// Creating, registering and removing worktree projects.
@@ -99,13 +100,17 @@ extension GitService {
         let descriptor = ProjectDescriptor(id: project, directory: ServerPath(target), name: name ?? branch,
                                            kind: .worktree, parentId: parent.id)
         var setupFailure: String?
+        if let clones = try? commands.settings(projectDirectory: parent.directory.rawValue).worktreeClones, !clones.isEmpty {
+            let failed = Self.clone(clones, from: parent.directory.rawValue, into: target)
+            if !failed.isEmpty { setupFailure = "Couldn't clone \(failed.joined(separator: ", ")) into the worktree" }
+        }
         if !open.isEmpty {
             do {
                 let checkedOut = try GitRepository(path: target, git: git).summary().branch ?? branch
                 try commands.run(open, in: target, variables: BranchCommandRunner.variables(
                     project: parent.directory.rawValue, directory: target, branch: checkedOut, worktree: descriptor))
             } catch let error as ServiceError {
-                setupFailure = error.message
+                setupFailure = [setupFailure, error.message].compactMap { $0 }.joined(separator: ". ")
             }
         }
         do {
@@ -118,6 +123,37 @@ extension GitService {
         }
         if let setupFailure { return .worktreeSetupFailed(project: descriptor, message: setupFailure) }
         return .project(descriptor)
+    }
+
+    /// Gives the worktree at `target` copy-on-write clones of `paths` in the
+    /// project folder `source`, such as installed dependencies Git ignores:
+    /// on APFS they take no space until either copy changes. Skips paths the
+    /// project lacks or the worktree already has; returns those it couldn't clone.
+    static func clone(_ paths: [String], from source: String, into target: String) -> [String] {
+        var failed: [String] = []
+        for relative in paths {
+            guard let clean = TabConfig.clonePath(relative) else { continue }
+            let from = (source as NSString).appendingPathComponent(clean)
+            let to = (target as NSString).appendingPathComponent(clean)
+            var status = stat()
+            guard lstat(from, &status) == 0, lstat(to, &status) != 0 else { continue }
+            // Neither end may lead outside its folder through a link.
+            guard Self.isInside(from, source), Self.isInside((to as NSString).deletingLastPathComponent, target) else {
+                failed.append(clean)
+                continue
+            }
+            try? FileManager.default.createDirectory(atPath: (to as NSString).deletingLastPathComponent,
+                                                     withIntermediateDirectories: true)
+            let flags = copyfile_flags_t(COPYFILE_CLONE | COPYFILE_ALL | COPYFILE_RECURSIVE | COPYFILE_NOFOLLOW_SRC)
+            if copyfile(from, to, nil, flags) != 0 { failed.append(clean) }
+        }
+        return failed
+    }
+
+    private static func isInside(_ path: String, _ root: String) -> Bool {
+        let resolved = (path as NSString).resolvingSymlinksInPath
+        let base = (root as NSString).resolvingSymlinksInPath
+        return resolved == base || resolved.hasPrefix(base.hasSuffix("/") ? base : base + "/")
     }
 
     /// Fetches the branch `base` tracks (else the same name on `origin`)

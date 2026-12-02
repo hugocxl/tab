@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.168.0 - 2026-12-02
+
+### Added
+
+- New worktrees can start with instant copy-on-write clones of folders like node_modules from the project.
+
 ## 0.167.0 - 2026-12-02
 
 ### Added

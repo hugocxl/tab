@@ -431,13 +431,18 @@ public struct BranchSettings: Hashable, Codable, Sendable {
     public var worktreeLocation: String?
     /// Runs after a worktree is created, and before it is removed.
     public var worktreeCommands: BranchCommands
+    /// Paths in the project's folder a new worktree gets as copy-on-write
+    /// clones before its commands run. Older servers leave it out.
+    public var worktreeClones: [String]
 
     public init(defaultBranch: String? = nil, defaultBranchCommands: BranchCommands = BranchCommands(),
-                worktreeLocation: String? = nil, worktreeCommands: BranchCommands = BranchCommands()) {
+                worktreeLocation: String? = nil, worktreeCommands: BranchCommands = BranchCommands(),
+                worktreeClones: [String] = []) {
         self.defaultBranch = defaultBranch
         self.defaultBranchCommands = defaultBranchCommands
         self.worktreeLocation = worktreeLocation
         self.worktreeCommands = worktreeCommands
+        self.worktreeClones = worktreeClones
     }
 
     public init(from decoder: Decoder) throws {
@@ -446,6 +451,7 @@ public struct BranchSettings: Hashable, Codable, Sendable {
         defaultBranchCommands = try container.decodeIfPresent(BranchCommands.self, forKey: .defaultBranchCommands) ?? BranchCommands()
         worktreeLocation = try container.decodeIfPresent(String.self, forKey: .worktreeLocation)
         worktreeCommands = try container.decodeIfPresent(BranchCommands.self, forKey: .worktreeCommands) ?? BranchCommands()
+        worktreeClones = try container.decodeIfPresent([String].self, forKey: .worktreeClones) ?? []
     }
 }
 

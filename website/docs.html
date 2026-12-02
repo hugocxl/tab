@@ -103,12 +103,13 @@
   },
   "worktrees": {
     "location": "../{base-dir}.{branch}",
+    "clone": ["node_modules", ".env"],
     "open": ["npm ci", "cp \"$TAB_PROJECT_PATH/.env\" ."],
     "close": ["docker compose down"]
   }
 }</code></pre><button type="button">Copy</button></div>
         <p>Put it in <code>~/.config/tab/settings.json</code> for every project, or commit it as <code>.config/tab/settings.json</code> in a project. <span class="ds-muted">The project’s <code>name</code> and <code>location</code> win; commands add up, yours first on open and the project’s first on close. Every key is optional.</span></p>
-        <p>The default branch’s <code>open</code> runs when the project is added and <code>close</code> when it is removed. A worktree’s run after it is created and before it is removed. <span class="ds-muted">Commands run in the branch’s folder with <code>TAB_PROJECT_PATH</code>, <code>TAB_BRANCH</code> and <code>TAB_BRANCH_PATH</code>, plus <code>TAB_WORKTREE_ID</code> and <code>TAB_WORKTREE_NAME</code> for worktrees.</span></p>
+        <p>The default branch’s <code>open</code> runs when the project is added and <code>close</code> when it is removed. A worktree’s run after it is created and before it is removed. <span class="ds-muted">A worktree first gets copy-on-write clones of the <code>clone</code> paths from the project’s folder, such as installed dependencies Git ignores, which take no space on APFS until either copy changes. Commands run in the branch’s folder with <code>TAB_PROJECT_PATH</code>, <code>TAB_BRANCH</code> and <code>TAB_BRANCH_PATH</code>, plus <code>TAB_WORKTREE_ID</code> and <code>TAB_WORKTREE_NAME</code> for worktrees.</span></p>
       </section>
       <section class="ds-section" id="agent-integrations">
         <h2>Teach your agents to use Tab</h2>
