@@ -855,7 +855,7 @@ final class ProjectHeaderRow: HoverView {
     private let missing: Bool
     private let match: String
 
-    static let height: CGFloat = 28
+    static let height: CGFloat = 32
 
     init(project: Project, title: String, icon: NSImage?, remoteName: String?, canCreateWorktree: Bool, match: String = "") {
         self.project = project.id
@@ -897,15 +897,19 @@ final class ProjectHeaderRow: HoverView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        guard isHovered else { return }
-        theme.hover.setFill()
-        NSBezierPath(roundedRect: bounds, xRadius: Metrics.radiusMedium, yRadius: Metrics.radiusMedium).fill()
+        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
+        let path = NSBezierPath(roundedRect: rect, xRadius: Metrics.radiusLarge, yRadius: Metrics.radiusLarge)
+        theme.fg(alpha: isHovered ? 0.07 : 0.04).setFill()
+        path.fill()
+        theme.fg(alpha: 0.08).setStroke()
+        path.lineWidth = 1
+        path.stroke()
     }
 
     override func layout() {
         super.layout()
-        let padding: CGFloat = 6
-        let gap: CGFloat = 4
+        let padding: CGFloat = 8
+        let gap: CGFloat = 6
         var x = padding
         let middle = bounds.height / 2
         if iconView.image != nil {

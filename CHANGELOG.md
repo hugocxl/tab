@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.157.0 - 2026-12-02
+
+### Changed
+
+- Project headers in the sidebar now sit in a rounded box with a subtle background and border.
+
 ## 0.156.1 - 2026-12-02
 
 ### Changed
