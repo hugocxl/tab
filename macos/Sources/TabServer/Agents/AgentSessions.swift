@@ -635,6 +635,8 @@ final class AgentSessions: @unchecked Sendable {
             return .conversation(try queue.sync { try reopen(session) })
         case .setRetention(let session, let retention):
             return .conversation(try queue.sync { try setRetention(session, retention) })
+        case .setStatus(let session, let text):
+            return .conversation(try queue.sync { try setStatus(session, text) })
         case .delete(let session):
             return .deleted(try await delete(session))
         }

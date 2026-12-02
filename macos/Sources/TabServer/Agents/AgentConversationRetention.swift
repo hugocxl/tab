@@ -86,6 +86,18 @@ extension AgentSessions {
         return entry.snapshot
     }
 
+    /// Sets the status the agent posted about its work, shown beside its title; empty clears it.
+    func setStatus(_ session: SessionId, _ text: String?) throws -> AgentChatSnapshot {
+        guard let entry = entries[session] else { throw ServiceError.unknownSession(session) }
+        let line = text?.split(whereSeparator: \.isNewline).first.map { $0.trimmingCharacters(in: .whitespaces) }
+        let note = line.flatMap { $0.isEmpty ? nil : String($0.prefix(AgentChatSnapshot.maxStatusNote)) }
+        guard entry.snapshot.statusNote != note else { return entry.snapshot }
+        entry.snapshot.statusNote = note
+        touch(entry)
+        persist(entry)
+        return entry.snapshot
+    }
+
     /// Deletes a closed conversation and what only it uses; checkpoint snapshots shared
     /// with another conversation, such as the archive Clear made, stay.
     func delete(_ session: SessionId) async throws -> AgentConversationDeletion {

@@ -268,6 +268,17 @@ public enum AgentSkill {
     for them with `tab agent wait "$API" --timeout 600`, which fails when the agent
     needs the user to approve something, fails, or the timeout passes.
 
+    ## Keep the user posted
+
+    In a Tab agent pane, post a one-line status the user sees beside your title in
+    the sidebar and on their phone. Update it at milestones and when you hit a
+    blocker, and clear it when you're done:
+
+    ```bash
+    tab agent status "reproduced the auth failure; testing the fix"
+    tab agent status --clear
+    ```
+
     ## Wait instead of polling
 
     ```bash

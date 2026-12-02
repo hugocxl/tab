@@ -50,6 +50,9 @@ public enum AgentConversationRequest: Codable, Hashable, Sendable {
     /// Archived items that may match the Find query `query`, scanning back from archive
     /// position `before`, or from the newest when nil. Replies `archiveSearch`.
     case searchEarlier(session: SessionId, query: String, before: Int?)
+    /// Sets the one-line status the conversation shows beside its title in the sidebar,
+    /// or clears it with nil. Replies `conversation`.
+    case setStatus(session: SessionId, text: String?)
 }
 
 public enum AgentConversationReply: Codable, Hashable, Sendable {
@@ -200,7 +203,8 @@ extension AgentConversationRequest {
              .fork(let session, _, _, _), .toolOutput(let session, _), .earlier(let session, _, _),
              .rewind(let session, _, _, _, _, _), .retryCheckpoint(let session, _),
              .reopen(let session), .setRetention(let session, _), .delete(let session),
-             .subagentEarlier(let session, _, _, _), .searchEarlier(let session, _, _): session
+             .subagentEarlier(let session, _, _, _), .searchEarlier(let session, _, _),
+             .setStatus(let session, _): session
         }
     }
 
@@ -228,6 +232,8 @@ extension AgentConversationRequest {
                   (before ?? 0) >= 0 else { throw .badRequest }
         case .searchEarlier(_, let query, let before):
             guard !query.isEmpty, query.utf8.count <= AgentArchiveSearchPage.maxQueryBytes, (before ?? 0) >= 0 else { throw .badRequest }
+        case .setStatus(_, let text):
+            guard (text?.count ?? 0) <= AgentChatSnapshot.maxStatusNote, text?.contains("\0") != true else { throw .badRequest }
         }
     }
 }

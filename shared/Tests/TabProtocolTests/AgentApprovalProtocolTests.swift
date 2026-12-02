@@ -46,12 +46,14 @@ final class AgentApprovalProtocolTests: XCTestCase {
         }
         XCTAssertThrowsError(try AgentChatRequest.decide(session: session, request: "7", decision: "").validate())
         let conversations: [AgentConversationRequest] = [.reopen(session: session), .delete(session: session),
+                                                         .setStatus(session: session, text: "tests pass"), .setStatus(session: session, text: nil),
                                                          .setRetention(session: session, retention: .init(deleteAfterDays: 30))]
         for request in conversations {
             try request.validate()
             XCTAssertEqual(try WireJSON.decode(AgentConversationRequest.self, from: WireJSON.encode(request)), request)
         }
         XCTAssertThrowsError(try AgentConversationRequest.setRetention(session: session, retention: .init(deleteAfterDays: 0)).validate())
+        XCTAssertThrowsError(try AgentConversationRequest.setStatus(session: session, text: String(repeating: "a", count: 201)).validate())
     }
 
     func testAnOlderServerSeesANewRequestAsUnknown() throws {

@@ -255,6 +255,12 @@ public struct AgentChatSnapshot: Codable, Hashable, Sendable {
     /// The user asked this conversation to continue by itself whenever a usage limit
     /// stops it, once the limit resets. Absent from servers that predate it.
     public var autoResume: Bool?
+    /// A one-line status the agent posted about its work with `tab agent status`,
+    /// such as "tests pass; opening the PR". Absent from servers that predate it.
+    public var statusNote: String?
+
+    /// How long a status note may be, in characters.
+    public static let maxStatusNote = 200
 
     public init(session: SessionId, project: ProjectId, provider: AgentChatProvider,
                 providerSession: String? = nil, model: String? = nil,
@@ -280,7 +286,7 @@ public struct AgentChatSnapshot: Codable, Hashable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case commandDescriptors, resetID, session, project, provider, providerID, providerSession, model, commands, resolvedModel, contextUsage, subagents, reasoningEffort, accessMode, planMode, queuedPrompts, queuePaused, turns, status, revision, items, omittedItems, activity, parent, autoResume
+        case commandDescriptors, resetID, session, project, provider, providerID, providerSession, model, commands, resolvedModel, contextUsage, subagents, reasoningEffort, accessMode, planMode, queuedPrompts, queuePaused, turns, status, revision, items, omittedItems, activity, parent, autoResume, statusNote
     }
 
     public init(from decoder: Decoder) throws {
@@ -310,6 +316,7 @@ public struct AgentChatSnapshot: Codable, Hashable, Sendable {
         activity = try? c.decodeIfPresent(AgentChatActivity.self, forKey: .activity)
         parent = try c.decodeIfPresent(SessionId.self, forKey: .parent)
         autoResume = try? c.decodeIfPresent(Bool.self, forKey: .autoResume)
+        statusNote = try? c.decodeIfPresent(String.self, forKey: .statusNote)
     }
 }
 

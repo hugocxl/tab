@@ -153,6 +153,11 @@ extension AgentSessions {
             return
         case .revert, .rewind, .retryCheckpoint, .reopen, .setRetention, .delete:
             throw ServiceError(.unauthorized, "Only the user can do that, in the agent's pane.")
+        case .setStatus(let id, _):
+            // An agent posts its own status, and may for the agents it started.
+            guard let caller, id == caller || ancestors(of: id).contains(caller) else {
+                throw ServiceError(.unauthorized, "An agent sets only its own status, or that of an agent it started.")
+            }
         }
     }
 

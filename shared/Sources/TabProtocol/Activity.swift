@@ -114,10 +114,13 @@ public struct AgentActivity: Hashable, Codable, Sendable {
     /// The agent conversation that started this one; see `AgentChatSnapshot.parent`.
     /// Older servers and terminal agents leave it out.
     public var parent: SessionId?
+    /// The status the agent posted about its work; see `AgentChatSnapshot.statusNote`.
+    /// Older servers and terminal agents leave it out.
+    public var note: String?
 
     public init(session: SessionId, project: ProjectId, provider: AgentProvider, state: AgentState, title: String? = nil,
                 workingSince: UInt64? = nil, condition: AgentCondition? = nil, subtasks: [AgentSubtask]? = nil,
-                parent: SessionId? = nil) {
+                parent: SessionId? = nil, note: String? = nil) {
         self.session = session
         self.project = project
         self.provider = provider
@@ -127,6 +130,7 @@ public struct AgentActivity: Hashable, Codable, Sendable {
         self.condition = condition
         self.subtasks = subtasks
         self.parent = parent
+        self.note = note
     }
 }
 

@@ -86,6 +86,9 @@ public enum CLIAgent: Hashable, Sendable {
     case stop(agent: String, only: Bool)
     /// The server's providers: sign-in, subscription usage and models, for `--provider`.
     case providers
+    /// Posts a one-line status about the work of the agent this command runs in, or of
+    /// `agent`, an agent it started; nil text clears it.
+    case status(agent: String?, text: String?)
 }
 
 /// The server's simulators and emulators. A missing simulator means the only

@@ -285,6 +285,8 @@ struct ActivityCardData: Equatable {
             let task = (agent?.title ?? controller?.title).flatMap { $0 == "Agent" ? nil : chatTopic($0) }
             text = task ?? provider.displayName
             topic = task.map { .task($0) }
+            // What the agent says it is doing, posted with `tab agent status`.
+            detail = agent?.note
         case .editor(let path), .diff(let path, _):
             icon = .file(basename(path))
             text = pane.content.nativeTitle ?? basename(path)

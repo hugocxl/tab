@@ -387,6 +387,17 @@ enum CLICommands {
                            words: 1 ... 1, flags: ["--only"]) { a in
                 manage(a, .agent(.stop(agent: a.word(0), only: a.flag("--only"))))
             },
+            CLICommandSpec("agent status", ["TEXT [--agent AGENT]", "--clear [--agent AGENT]"],
+                           "Show a one-line status of your work beside your title in the sidebar",
+                           words: 0 ... 1, values: ["--agent"], flags: ["--clear"]) { a in
+                let clear = a.flag("--clear")
+                let text = a.words.first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if clear != text.isEmpty { throw CLIError("give the status TEXT, or --clear") }
+                guard text.count <= AgentChatSnapshot.maxStatusNote else {
+                    throw CLIError("the status is at most \(AgentChatSnapshot.maxStatusNote) characters")
+                }
+                return manage(a, .agent(.status(agent: a.value("--agent"), text: clear ? nil : text)))
+            },
             CLICommandSpec("agent providers", [""],
                            "The providers an agent can start on, with their sign-in, usage and models",
                            json: true) { a in
@@ -394,6 +405,9 @@ enum CLICommands {
             },
         ],
         notes: """
+        status posts what you are doing for the user to see beside your title in
+        the sidebar and on their phone, such as "tests pass; opening the PR".
+        Post it at milestones and when you hit a blocker, and --clear it when done.
         An agent is a conversation in one of Tab's agent panes, such as one that
         tab pane new agent started or forked. AGENT is the ID that command prints,
         a unique start of one (at least 4 characters), or a name such as

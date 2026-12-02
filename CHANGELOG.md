@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.169.0 - 2026-12-02
+
+### Added
+
+- Agents can post a one-line status with tab agent status, shown beside their title in the sidebar and on iPhone.
+
 ## 0.168.0 - 2026-12-02
 
 ### Added

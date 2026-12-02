@@ -307,6 +307,8 @@ extension ServerModel {
             let task = agent?.title.flatMap { $0 == "Agent" ? nil : Self.chatTopic($0) }
             title = task ?? provider.displayName
             topic = task.map { .task($0) }
+            // What the agent says it is doing, as the desktop shows it.
+            detail = agent?.note
         case .editor(let path), .diff(let path, _):
             let file = Self.basename(path)
             icon = .file(file)

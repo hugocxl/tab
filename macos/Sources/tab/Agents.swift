@@ -36,6 +36,14 @@ enum Agents {
             let agent = try await resolve(selector, client: client)
             _ = try await client.agentChat(.stop(session: agent, descendants: !only))
             Output.ok(json: json)
+        case .status(let selector, let text):
+            guard let me = hostingAgent(server: client.server.server) else {
+                throw CLIError("agent status posts the status of the Tab agent pane it runs in; this isn't one")
+            }
+            var agent = me
+            if let selector { agent = try await resolve(selector, client: client) }
+            _ = try await client.agentConversation(.setStatus(session: agent, text: text))
+            Output.ok(json: json)
         case .providers:
             let summaries = try await providers(client: client)
             let now = Date()
@@ -175,6 +183,7 @@ enum Agents {
             "projectId": .string(agent.project.description),
             "project": .string(projects.first { $0.id == agent.project }?.name ?? agent.project.description),
             "title": agent.title.map(JSONValue.string) ?? .null,
+            "status": agent.note.map(JSONValue.string) ?? .null,
         ])
     }
 
