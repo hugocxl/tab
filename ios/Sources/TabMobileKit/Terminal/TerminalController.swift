@@ -104,6 +104,8 @@ public final class TerminalController {
             } catch let error as ClientError {
                 guard current == attempt else { return }
                 state = error.serverCode == .unknownSession ? .ended("This terminal has ended.") : .detached
+                // Unanswered on a connection that looks open: a working one attaches again.
+                if error.isConnectionLoss { server?.probeConnection() }
             } catch {
                 guard current == attempt else { return }
                 state = .detached
@@ -153,7 +155,8 @@ public final class TerminalController {
     }
 
     func connectionRestored(_ client: ServerClient) {
-        guard wanted, channel == nil else { return }
+        // Shown while the connection was still reading the tabs, it is already attaching on it.
+        guard wanted, channel == nil, !(state == .attaching && self.client === client) else { return }
         attach(with: client)
     }
 

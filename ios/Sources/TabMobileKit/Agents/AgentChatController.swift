@@ -43,6 +43,8 @@ public final class AgentChatController {
     @ObservationIgnored private var reading = false
     @ObservationIgnored private var readAgain = false
     @ObservationIgnored private var wanted = false
+    /// Providers whose models are being read, so a reconnect doesn't ask twice.
+    @ObservationIgnored private var loadingModels: Set<AgentChatProvider> = []
     /// The server predates queued prompts, so messages go by `send`.
     @ObservationIgnored private var sendsDirectly = false
     /// A message the connection dropped under, sent again as it was once the server is back.
@@ -124,6 +126,8 @@ public final class AgentChatController {
         resendInterrupted()
         guard wanted else { return }
         refresh()
+        // A pane opened while the Mac was out of reach has no models yet.
+        loadModels()
     }
 
     /// Sends again the message a lost connection interrupted, if any.
@@ -182,9 +186,11 @@ public final class AgentChatController {
 
     private func loadModels() {
         guard let client = server?.client else { return }
-        for provider in AgentChatProvider.allCases where models[provider] == nil {
+        for provider in AgentChatProvider.allCases where models[provider] == nil && !loadingModels.contains(provider) {
             let request = AgentModelCatalogRequest(project: project, provider: provider, forceRefresh: false)
+            loadingModels.insert(provider)
             Task {
+                defer { loadingModels.remove(provider) }
                 guard let reply = try? await client.agentModelCatalog(request) else { return }
                 models[provider] = reply.models
             }

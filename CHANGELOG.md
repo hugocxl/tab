@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.155.5 - 2026-12-02
+
+### Fixed
+
+- After a reconnect, iOS agent panes load their models and stalled terminals attach again.
+
 ## 0.155.4 - 2026-12-02
 
 ### Fixed

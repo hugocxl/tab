@@ -178,7 +178,8 @@ public final class ServerModel: Identifiable {
     static let freshAttempt: TimeInterval = 1
 
     /// Pings the server: a connection that answers gets interrupted messages
-    /// sent again; one that doesn't is replaced.
+    /// sent again and terminals whose attach went unanswered attached again;
+    /// one that doesn't is replaced.
     func probeConnection() {
         guard let client, status == .connected, !probing else { return }
         probing = true
@@ -188,6 +189,7 @@ public final class ServerModel: Identifiable {
                 _ = try await client.request(.ping, timeout: Self.probeTimeout)
                 guard self.client === client else { return }
                 for agent in agents.values { agent.resendInterrupted() }
+                for terminal in terminals.values { terminal.connectionRestored(client) }
             } catch {
                 // Closing reports `disconnected`, which connects again.
                 guard self.client === client else { return }
