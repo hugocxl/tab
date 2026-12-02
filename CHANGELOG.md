@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.174.0 - 2026-12-02
+
+### Added
+
+- Assistants outside Tab can start, read and message its agents through the tab mcp server.
+
 ## 0.173.0 - 2026-12-02
 
 ### Added

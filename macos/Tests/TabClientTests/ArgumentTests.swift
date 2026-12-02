@@ -805,3 +805,10 @@ final class WorktreePruneTests: XCTestCase {
                        .manage(ManageInvocation(json: false, action: .worktree(.prune(project: "api", olderThanDays: 30, apply: true)))))
     }
 }
+
+final class MCPCommandTests: XCTestCase {
+    func testMCPServesOverStdioWithNoArguments() throws {
+        XCTAssertEqual(try CLIParser.parse(["mcp"]).command, .manage(ManageInvocation(json: false, action: .mcp)))
+        XCTAssertThrowsError(try CLIParser.parse(["mcp", "extra"]))
+    }
+}

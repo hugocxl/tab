@@ -98,7 +98,7 @@ enum CLICommands {
     }
 
     static let groups: [CLIGroup] = [
-        session, agent, automation, project, worktree, exec, git, files, activity, settings, mobile, server, simulator, forward,
+        session, agent, automation, mcp, project, worktree, exec, git, files, activity, settings, mobile, server, simulator, forward,
         pane, tab, browser, integrations, stdio,
     ]
 
@@ -448,6 +448,22 @@ enum CLICommands {
         }
         return schedule
     }
+
+    static let mcp = CLIGroup(
+        name: "mcp", summary: "Let assistants outside Tab use its agents, over MCP", section: .server,
+        commands: [
+            CLICommandSpec("mcp", [""], "Serve Tab's agents as Model Context Protocol tools on stdin and stdout") { a in
+                manage(a, .mcp)
+            },
+        ],
+        notes: """
+        Add it to an assistant as a stdio MCP server, such as with
+        claude mcp add tab -- tab mcp, or in Claude Desktop's settings. Its tools
+        list projects and agents, start an agent in a new pane of a project, read
+        it, message it, wait for it and stop it. They act as you do in the app,
+        so add it only to assistants you trust with your agents.
+        """
+    )
 
     static let agent = CLIGroup(
         name: "agent", summary: "Tab's agent conversations: read, wait for and message them", section: .server,

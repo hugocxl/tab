@@ -66,6 +66,8 @@ public enum ManageAction: Hashable, Sendable {
     case simulator(CLISimulator)
     case agent(CLIAgent)
     case automation(CLIAutomation)
+    /// Serves Tab's agents as Model Context Protocol tools on stdin and stdout.
+    case mcp
     /// Exposes the server's `localhost:remote` on this computer until interrupted.
     case forward(remote: UInt16, local: UInt16?)
 }
