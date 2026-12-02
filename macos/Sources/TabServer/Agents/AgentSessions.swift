@@ -823,7 +823,7 @@ final class AgentSessions: @unchecked Sendable {
         case .submit(let session, _), .editQueued(let session, _, _, _, _), .removeQueued(let session, _, _),
              .deliverQueued(let session, _, _), .moveQueued(let session, _, _, _), .resumeQueue(let session), .answer(let session, _, _, _),
              .editQueuedPrompt(let session, _, _, _),
-             .decide(let session, _, _, _), .schedule(let session, _, _): id = session
+             .decide(let session, _, _, _), .schedule(let session, _, _), .setAutoResume(let session, _): id = session
         case .create, .fork: throw ServiceError(.badRequest, "Unexpected create")
         }
         guard let entry = entries[id] else { throw ServiceError.unknownSession(id) }
@@ -1567,6 +1567,7 @@ final class AgentSessions: @unchecked Sendable {
             settleSubmission(entry)
             do { try mutateInbox(entry) { $0.paused = true } }
             catch { entry.inboxError = error.localizedDescription }
+            if case .failure = event { scheduleUsageResume(entry) }
         }
         drainInbox(entry)
         if case .providerSession = event { persist(entry) }

@@ -112,28 +112,34 @@ enum AgentSavedConversationText {
 }
 
 extension AgentPaneController {
-    /// A usage-limit stop says when the limit resets and offers Resume at Reset; a retry
-    /// the server holds for then shows its time, and Retry sends it now.
+    /// A usage-limit stop says when the limit resets and offers Auto-Resume; a resume the
+    /// server holds for then shows its time, and Retry sends it now.
     func updateRateLimitControls(blocked: String?) {
         let scheduled = snapshot?.scheduledRetry
+        let autoResume = snapshot?.autoResume == true
         let limit = rateLimitStop
         let resets = limit?.resetsAt
         let showsRetry = !surface.retryTurn.isHidden
-        surface.resumeAtReset.isHidden = !showsRetry || (scheduled == nil && (resets.map { $0 <= Date() } ?? true))
-        surface.resumeAtReset.isEnabled = surface.retryTurn.isEnabled || scheduled != nil
+        surface.resumeAtReset.isHidden = !showsRetry || (scheduled == nil && !autoResume && (resets.map { $0 <= Date() } ?? true))
+        surface.resumeAtReset.isEnabled = surface.retryTurn.isEnabled || scheduled != nil || autoResume
         if let scheduled, let at = scheduled.scheduledAt {
             surface.resumeAtReset.title = "Cancel Resume"
-            surface.resumeAtReset.toolTip = "Don't send the prompt when the limit resets"
+            surface.resumeAtReset.toolTip = autoResume ? "Stop continuing this conversation by itself when usage limits reset"
+                : "Don't send the prompt when the limit resets"
             surface.retryTurn.title = "Retry Now"
             surface.retryTurn.isEnabled = true
             surface.retryTurn.toolTip = "Send the scheduled prompt now"
             if showsRetry {
-                surface.feedback.stringValue = "Usage limit reached. The prompt is sent again " + AgentTurnTime.moment(at) + "."
+                surface.feedback.stringValue = autoResume
+                    ? "Usage limit reached. The agent continues " + AgentTurnTime.moment(at) + "."
+                    : "Usage limit reached. The prompt is sent again " + AgentTurnTime.moment(at) + "."
                 surface.noticeTone = .warning
             }
         } else {
-            surface.resumeAtReset.title = "Resume at Reset"
-            surface.resumeAtReset.toolTip = resets.map { "Send the prompt again when the limit resets, " + AgentTurnTime.moment($0) }
+            surface.resumeAtReset.title = autoResume ? "Cancel Auto-Resume" : "Auto-Resume"
+            surface.resumeAtReset.toolTip = autoResume ? "Stop continuing this conversation by itself when usage limits reset"
+                : resets.map { "Continue this conversation by itself when the limit resets, " + AgentTurnTime.moment($0)
+                    + ", and after any later limit" }
             surface.retryTurn.title = "Retry"
             if showsRetry, let limit, blocked == nil {
                 surface.feedback.stringValue = (limit.message ?? "Usage limit reached") + "."

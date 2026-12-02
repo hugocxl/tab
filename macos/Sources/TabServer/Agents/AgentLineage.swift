@@ -124,7 +124,7 @@ extension AgentSessions {
             }
         case .send(let id, _, _, _, _, _, _), .submit(let id, _), .schedule(let id, _, _), .deliverQueued(let id, _, _),
              .resumeQueue(let id), .editQueued(let id, _, _, _, _), .editQueuedPrompt(let id, _, _, _), .moveQueued(let id, _, _, _),
-             .removeQueued(let id, _, _):
+             .removeQueued(let id, _, _), .setAutoResume(let id, _):
             try drivable(id)
         case .setAccess(let id, let access):
             try mineToManage(id)

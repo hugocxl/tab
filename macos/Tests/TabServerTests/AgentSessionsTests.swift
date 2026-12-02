@@ -2803,6 +2803,51 @@ extension AgentSessionsTests {
         XCTAssertEqual(sent.values.count, 3)
         sessions.shutdown()
     }
+
+    func testAUsageLimitStopContinuesByItselfAtTheResetAndStopsLoopingWithoutProgress() async throws {
+        let root = try root(), box = AgentRuntimeBox()
+        let factory: AgentSessions.Factory = { _, _, _, callback in
+            let runtime = FakeAgentRuntime(callback)
+            runtime.onSend = {
+                // Every turn hits the limit, resetting just ahead, without the agent replying.
+                callback(.activity(AgentChatActivity(kind: .rateLimited, resumesAt: Date().addingTimeInterval(0.4),
+                                                     message: "Usage limit reached")))
+                callback(.failure("You've hit your usage limit."))
+            }
+            box.install(runtime)
+            return runtime
+        }
+        let id = SessionId()
+        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: factory)
+        defer { sessions.shutdown() }
+        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .claude))
+        _ = try await sessions.handle(.send(session: id, text: "Long task", model: nil))
+        let stop = try await waitForQueue(sessions, id) { $0.status == .failed && $0.turns?.last?.rateLimit != nil }
+        XCTAssertNil(stop.queuedPrompts?.first, "Nothing resumes until the user turns auto-resume on")
+
+        // Turning it on and off again withdraws the resume it scheduled.
+        let on = try await sessions.handle(.setAutoResume(session: id, enabled: true))
+        XCTAssertEqual(on.autoResume, true)
+        XCTAssertEqual(on.queuedPrompts?.first?.text, AgentUsageResume.prompt, "The pane shows it as a scheduled retry")
+        XCTAssertEqual(on.queuePaused, false)
+        let off = try await sessions.handle(.setAutoResume(session: id, enabled: false))
+        XCTAssertNil(off.autoResume)
+        XCTAssertNil(off.queuedPrompts?.first)
+
+        _ = try await sessions.handle(.setAutoResume(session: id, enabled: true))
+
+        // It continues at each reset, then waits for the user once resuming makes no progress.
+        let resumes = AgentUsageResume.maxAttempts
+        let stopped = try await waitForQueue(sessions, id) {
+            $0.status == .failed && $0.items.filter { $0.kind == .user }.count == 1 + resumes
+        }
+        try await Task.sleep(for: .milliseconds(400))
+        let settled = try await sessions.handle(.read(session: id))
+        XCTAssertEqual(settled.items.filter { $0.kind == .user }.count, 1 + resumes)
+        XCTAssertNil(settled.queuedPrompts?.first, "No further resume is scheduled")
+        XCTAssertNotNil(stopped.turns?.last?.rateLimit)
+        XCTAssertEqual(box.runtime?.texts.last, AgentUsageResume.prompt)
+    }
 }
 
 /// Holds each turn in `setPlan`, before its attachments are written, until released.

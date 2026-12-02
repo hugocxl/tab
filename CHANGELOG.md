@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.156.0 - 2026-12-02
+
+### Added
+
+- Auto-Resume on an agent's usage-limit card lets that conversation continue by itself whenever its limit resets.
+
 ## 0.155.8 - 2026-12-02
 
 ### Fixed

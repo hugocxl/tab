@@ -170,6 +170,8 @@ extension AgentSessions {
         case .resumeQueue:
             try mutateInbox(entry) { $0.paused = false }
             drainInbox(entry)
+        case .setAutoResume(_, let enabled):
+            try setAutoResume(entry, enabled: enabled)
         case .deliverQueued(_, let id, let revision):
             let index = try entry.inbox.index(id, revision: revision)
             try deliverInbox(entry, index: index)
@@ -252,6 +254,12 @@ extension AgentSessions {
                         guard let index = inbox.records.firstIndex(where: { $0.id == prompt.id }) else { return }
                         switch outcome {
                         case .success(let snapshot) where snapshot.status != .failed && snapshot.status != .closed:
+                            inbox.records[index].prompt = nil
+                            inbox.records[index].display = nil
+                        case .success(let snapshot) where snapshot.status == .failed && snapshot.turns?.last?.rateLimit != nil:
+                            // The agent got it and its turn stopped at a usage limit, which the
+                            // turn records and a resume at the reset answers; the queue stays as
+                            // that stop left it.
                             inbox.records[index].prompt = nil
                             inbox.records[index].display = nil
                         case .failure(let error) where error is AgentDeliveryNotStarted:

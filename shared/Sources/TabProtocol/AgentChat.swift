@@ -252,6 +252,9 @@ public struct AgentChatSnapshot: Codable, Hashable, Sendable {
     /// when the user started it. Stopping the parent with `stop` stops this one too, and
     /// this one reports back to it. Absent from servers without `Feature.agentLineage`.
     public var parent: SessionId?
+    /// The user asked this conversation to continue by itself whenever a usage limit
+    /// stops it, once the limit resets. Absent from servers that predate it.
+    public var autoResume: Bool?
 
     public init(session: SessionId, project: ProjectId, provider: AgentChatProvider,
                 providerSession: String? = nil, model: String? = nil,
@@ -277,7 +280,7 @@ public struct AgentChatSnapshot: Codable, Hashable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case commandDescriptors, resetID, session, project, provider, providerID, providerSession, model, commands, resolvedModel, contextUsage, subagents, reasoningEffort, accessMode, planMode, queuedPrompts, queuePaused, turns, status, revision, items, omittedItems, activity, parent
+        case commandDescriptors, resetID, session, project, provider, providerID, providerSession, model, commands, resolvedModel, contextUsage, subagents, reasoningEffort, accessMode, planMode, queuedPrompts, queuePaused, turns, status, revision, items, omittedItems, activity, parent, autoResume
     }
 
     public init(from decoder: Decoder) throws {
@@ -306,6 +309,7 @@ public struct AgentChatSnapshot: Codable, Hashable, Sendable {
         omittedItems = try c.decodeIfPresent(Int.self, forKey: .omittedItems)
         activity = try? c.decodeIfPresent(AgentChatActivity.self, forKey: .activity)
         parent = try c.decodeIfPresent(SessionId.self, forKey: .parent)
+        autoResume = try? c.decodeIfPresent(Bool.self, forKey: .autoResume)
     }
 }
 
@@ -336,6 +340,11 @@ public enum AgentChatRequest: Codable, Hashable, Sendable {
     /// such as when a usage limit resets. Remove or deliver it like a queued prompt.
     /// Idempotent by prompt ID. Servers that predate it reply `unsupported`.
     case schedule(session: SessionId, prompt: AgentPrompt, at: Date)
+    /// Turns automatic resuming on or off for this conversation. While on, every turn a
+    /// usage limit stops is told to continue when the limit resets, and turning it on during
+    /// such a stop schedules that now. Turning it off cancels a resume waiting for a reset.
+    /// Servers that predate it reply `unsupported`.
+    case setAutoResume(session: SessionId, enabled: Bool)
 
     /// Nil model/effort explicitly restore provider defaults; nil provider keeps the current provider.
     /// `providerID` names one of the server's `AgentProviderConfig`s of `provider`'s kind;

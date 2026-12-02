@@ -175,6 +175,60 @@ extension AgentSessions {
         entry.snapshot.turns?[index].rateLimit = AgentRateLimitStop(resetsAt: activity.resumesAt, message: activity.message)
     }
 
+    /// Schedules the agent to carry on when the usage limit that stopped its last turn
+    /// resets, when the user turned auto-resume on for the conversation. It goes through the
+    /// queue Resume at Reset uses, so it survives restarts and the pane offers to cancel it.
+    /// A conversation the provider can pick up again is told to continue; one it never
+    /// started gets its plain prompt again. `pressed`: the user just asked, so earlier
+    /// resumes that made no progress don't hold it back. Call on `queue`.
+    func scheduleUsageResume(_ entry: Entry, pressed: Bool = false) {
+        guard !stopping, !entry.archived, entry.snapshot.autoResume == true, entry.snapshot.status == .failed,
+              let turn = entry.snapshot.turns?.last, turn.outcome == .failed,
+              let resets = turn.rateLimit?.resetsAt, resets > now(),
+              resets.timeIntervalSince(now()) <= AgentUsageResume.maxWait,
+              !entry.inbox.records.contains(where: { $0.display?.state == .queued && $0.notBefore != nil }),
+              pressed || AgentUsageResume.attemptsWithoutProgress(entry.snapshot.items) < AgentUsageResume.maxAttempts,
+              let item = entry.snapshot.items.last(where: { $0.id == turn.userItemID }) else { return }
+        let text: String
+        if entry.snapshot.providerSession != nil { text = AgentUsageResume.prompt }
+        else if item.kind == .user, !item.isAutomaticTurn, item.attachments?.isEmpty ?? true { text = item.text }
+        else { return }
+        let snapshot = entry.snapshot
+        let prompt = AgentPrompt(text: text, model: snapshot.model, effort: snapshot.reasoningEffort,
+                                 provider: snapshot.provider, providerID: snapshot.providerID,
+                                 planMode: snapshot.planMode == true)
+        do {
+            _ = try handleInbox(.schedule(session: snapshot.session, prompt: prompt, at: resets), entry: entry, byParent: false)
+            try mutateInbox(entry) { inbox in
+                guard let index = inbox.records.firstIndex(where: { $0.id == prompt.id }) else { return }
+                inbox.records[index].usageResume = true
+            }
+        } catch {
+            entry.snapshot.items.append(AgentChatItem(kind: .notice, text:
+                "The agent couldn't be scheduled to continue at the reset: \(error.localizedDescription)"))
+            touch(entry)
+        }
+    }
+
+    /// Turns the conversation's auto-resume on, scheduling the stop it is in now, or off,
+    /// withdrawing a resume still waiting for its reset. Call on `queue`.
+    func setAutoResume(_ entry: Entry, enabled: Bool) throws {
+        entry.snapshot.autoResume = enabled ? true : nil
+        if enabled {
+            scheduleUsageResume(entry, pressed: true)
+        } else {
+            try mutateInbox(entry) { inbox in
+                for index in inbox.records.indices
+                    where inbox.records[index].usageResume == true && inbox.records[index].display?.state == .queued {
+                    inbox.records[index].prompt = nil
+                    inbox.records[index].display = nil
+                }
+            }
+        }
+        touch(entry)
+        persist(entry)
+    }
+
     /// The request an approval answer settles, for `approve` and `decide`.
     static func answeredRequest(_ request: AgentChatRequest) -> String? {
         switch request {

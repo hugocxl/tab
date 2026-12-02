@@ -99,6 +99,8 @@ final class AgentPaneTests: XCTestCase {
         var approvalGate: CheckedContinuation<Void, Never>?
         var gateNextApproval = false
         var failApproval = false
+        /// Answers auto-resume as a server that predates it.
+        var autoResumeUnsupported = false
         lazy var snapshot = AgentChatSnapshot(session: session, project: project, provider: .claude, accessMode: .fullAccess)
 
         func request(_ request: AgentChatRequest) async throws -> AgentChatSnapshot {
@@ -113,6 +115,10 @@ final class AgentPaneTests: XCTestCase {
             switch operation {
             case .submit, .editQueued, .editQueuedPrompt, .moveQueued, .removeQueued, .deliverQueued, .resumeQueue, .answer, .schedule,
                  .stop, .collect: break
+            case .setAutoResume(_, let enabled):
+                if autoResumeUnsupported { throw ClientError.server(ErrorReply(code: .unsupported, message: "")) }
+                snapshot.autoResume = enabled ? true : nil
+                snapshot.revision += 1
             case .create, .fork:
                 if failCreate { throw NSError(domain: "Offline", code: 1) }
             case .send(_, let text, let model, let effort, let provider, _, _):
@@ -1725,8 +1731,34 @@ extension AgentPaneTests {
         XCTAssertFalse(backend.requests.contains(.decide(session: backend.session, request: "r2", decision: "not-offered")))
     }
 
+    func testAutoResumeTurnsOnForTheConversationAndCancelsFromTheSameButton() async throws {
+        let backend = Backend()
+        let reset = Date().addingTimeInterval(3600)
+        let user = AgentChatItem(id: "u1", kind: .user, text: "Long task")
+        backend.snapshot.items = [user, AgentChatItem(kind: .notice, text: "You've hit your usage limit.")]
+        var turn = AgentChatTurn(userItemID: "u1", startedAt: Date().addingTimeInterval(-10), completedAt: Date(), status: .failed, outcome: .failed)
+        turn.rateLimit = AgentRateLimitStop(resetsAt: reset, message: "Usage limit reached")
+        backend.snapshot.turns = [turn]
+        backend.snapshot.status = .failed
+        let pane = backend.controller()
+        defer { pane.dispose() }
+        pane.refresh()
+        try await wait { pane.snapshot?.turns?.count == 1 }
+        XCTAssertFalse(pane.surface.resumeAtReset.isHidden)
+        XCTAssertEqual(pane.surface.resumeAtReset.title, "Auto-Resume")
+        pane.toggleResumeAtReset()
+        try await wait { pane.snapshot?.autoResume == true }
+        XCTAssertTrue(backend.requests.contains(.setAutoResume(session: backend.session, enabled: true)))
+        XCTAssertFalse(backend.requests.contains { if case .schedule = $0 { true } else { false } }, "The server schedules it")
+        XCTAssertEqual(pane.surface.resumeAtReset.title, "Cancel Auto-Resume")
+        pane.toggleResumeAtReset()
+        try await wait { pane.snapshot?.autoResume == nil }
+        XCTAssertTrue(backend.requests.contains(.setAutoResume(session: backend.session, enabled: false)))
+    }
+
     func testUsageLimitShowsItsResetAndResumeAtResetSchedulesOnceThenCancels() async throws {
         let backend = Backend()
+        backend.autoResumeUnsupported = true
         let reset = Date().addingTimeInterval(3600)
         let user = AgentChatItem(id: "u1", kind: .user, text: "Long task")
         backend.snapshot.items = [user, AgentChatItem(kind: .notice, text: "You've hit your usage limit.")]

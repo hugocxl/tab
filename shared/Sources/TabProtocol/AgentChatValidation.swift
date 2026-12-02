@@ -13,7 +13,7 @@ extension AgentChatRequest {
             guard UUID(uuidString: id) != nil else { throw .badRequest }
         case .moveQueued(_, let id, let before, _):
             guard UUID(uuidString: id) != nil, UUID(uuidString: before) != nil, id != before else { throw .badRequest }
-        case .resumeQueue: break
+        case .resumeQueue, .setAutoResume: break
         case .editQueuedPrompt(_, let id, _, let edit):
             guard UUID(uuidString: id) != nil else { throw .badRequest }
             try edit.validate()

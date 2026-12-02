@@ -24,7 +24,7 @@ class AgentPanelCard: UIView {
     required init?(coder: NSCoder) { fatalError("not used") }
 }
 
-/// What went wrong with the last command, or a rate-limit stop with a Resume at Reset action.
+/// What went wrong with the last command, or a rate-limit stop with an Auto-Resume action.
 final class AgentNoticeView: AgentPanelCard {
     var onAction: (() -> Void)?
     private let row = UIStackView()

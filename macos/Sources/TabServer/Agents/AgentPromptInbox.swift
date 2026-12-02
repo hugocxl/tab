@@ -17,6 +17,9 @@ struct AgentPromptInbox: Codable {
         /// The agent that started this conversation queued it, so the turn it starts is
         /// reported back to that agent.
         var byParent: Bool?
+        /// Tab scheduled it to carry on after a usage limit, as the conversation's auto-resume
+        /// asks; turning auto-resume off withdraws it.
+        var usageResume: Bool?
     }
     var records: [Record] = []
     var paused = false

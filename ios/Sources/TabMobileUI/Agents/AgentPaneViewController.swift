@@ -256,11 +256,12 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate 
         }
         if let scheduled = controller.scheduledRetry, let when = scheduled.scheduledAt {
             let formatted = DateFormatter.localizedString(from: when, dateStyle: .none, timeStyle: .short)
-            return notice.show("Scheduled to resume at \(formatted)", actionTitle: "Cancel Resume", actionEnabled: enabled, isWarning: true)
+            let what = controller.autoResume ? "Continues by itself at" : "Scheduled to resume at"
+            return notice.show("\(what) \(formatted)", actionTitle: "Cancel Resume", actionEnabled: enabled, isWarning: true)
         }
         if let limit = controller.rateLimitStop, let resets = limit.resetsAt, resets > Date() {
             let formatted = DateFormatter.localizedString(from: resets, dateStyle: .none, timeStyle: .short)
-            return notice.show("Usage limit reached · resets at \(formatted)", actionTitle: "Resume at Reset", actionEnabled: enabled, isWarning: true)
+            return notice.show("Usage limit reached · resets at \(formatted)", actionTitle: "Auto-Resume", actionEnabled: enabled, isWarning: true)
         }
         return notice.show(nil)
     }

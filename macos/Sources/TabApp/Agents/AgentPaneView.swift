@@ -148,7 +148,7 @@ final class AgentPaneView: ThemedView {
     /// Submits the failed or stopped turn's prompt again as a new prompt.
     let retryTurn = PillButton("Retry", style: .plain)
     /// Schedules that prompt on the server for when a usage limit resets, or cancels the schedule.
-    let resumeAtReset = PillButton("Resume at Reset", style: .plain)
+    let resumeAtReset = PillButton("Auto-Resume", style: .plain)
     static let readableWidth: CGFloat = 896
 
     override init(frame frameRect: NSRect) {
@@ -460,7 +460,7 @@ final class AgentPaneView: ThemedView {
         var controls: [(view: NSView, width: CGFloat)] = []
         if !dismissNotice.isHidden { controls.append((dismissNotice, Self.noticeControlHeight)) }
         if !action.isHidden { controls.append((action, ceil(action.fittingSize.width))) }
-        // Resume at Reset is the one optional button: it goes when it would push past the card.
+        // Auto-Resume is the one optional button: it goes when it would push past the card.
         let resumeWidth = resumes ? ceil(resumeAtReset.fittingSize.width) : 0
         let required = controls.reduce(8 + Self.noticeInset) { $0 + $1.width + controlGap }
         if resumes, required + resumeWidth + controlGap <= width { controls.append((resumeAtReset, resumeWidth)) }

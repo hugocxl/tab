@@ -501,14 +501,31 @@ public final class AgentChatController {
         queuedPrompts.first { $0.state == .queued && $0.scheduledAt != nil }
     }
 
-    /// Schedules the failed turn's prompt to send when the rate limit resets, or cancels it if already scheduled.
+    /// Whether the user asked this conversation to continue by itself after usage limits.
+    public var autoResume: Bool { snapshot?.autoResume == true }
+
+    /// Auto-Resume has the server continue this conversation each time a usage limit stops
+    /// it, starting with this stop; while on, or with a resume scheduled, it cancels instead.
+    /// A server that predates auto-resume schedules the failed turn's prompt again instead.
     public func toggleResumeAtReset() {
+        if autoResume {
+            run(.setAutoResume(session: session, enabled: false))
+            return
+        }
         if let scheduled = scheduledRetry {
             run(.removeQueued(session: session, id: scheduled.id, expectedRevision: scheduled.revision))
             return
         }
-        guard !busy, canSend, let item = retryableTurnItem,
+        guard !busy, canSend, retryableTurnItem != nil,
               let resets = rateLimitStop?.resetsAt, resets > Date() else { return }
+        run(.setAutoResume(session: session, enabled: true), onUnsupported: { [weak self] in
+            self?.scheduleRetry(at: resets)
+        })
+    }
+
+    /// Schedules the failed turn's prompt to send again at `resets`.
+    private func scheduleRetry(at resets: Date) {
+        guard !busy, canSend, let item = retryableTurnItem else { return }
         let descriptors = item.attachments ?? []
         if descriptors.isEmpty {
             let prompt = AgentPrompt(text: item.text, model: selection.model, effort: effort,
@@ -554,9 +571,10 @@ public final class AgentChatController {
 
     /// Runs one command; `fallback` replaces it once if the server is too old
     /// to know it. `exclusive` commands wait for none other to be on its way.
+    /// `onUnsupported` runs instead of reporting it when the server is too old to know it.
     private func run(_ request: AgentChatRequest, fallback: AgentChatRequest? = nil, exclusive: Bool = true,
                      onConnectionLoss: (() -> Void)? = nil,
-                     onSuccess: (() -> Void)? = nil, finally: (() -> Void)? = nil) {
+                     onSuccess: (() -> Void)? = nil, onUnsupported: (() -> Void)? = nil, finally: (() -> Void)? = nil) {
         guard !exclusive || !busy else {
             finally?()
             return
@@ -585,6 +603,9 @@ public final class AgentChatController {
                 accept(reply)
             } catch let failure as ClientError where failure.isConnectionLoss && onConnectionLoss != nil {
                 onConnectionLoss?()
+            } catch let failure as ClientError where failure.serverCode == .unsupported && onUnsupported != nil {
+                // The command slot frees when this task ends, before the follow-up runs.
+                Task { onUnsupported?() }
             } catch let failure as ClientError {
                 error = failure.serverCode == .unsupported
                     ? "The Tab on this Mac can't do that yet. Update Tab on the Mac, then try again."

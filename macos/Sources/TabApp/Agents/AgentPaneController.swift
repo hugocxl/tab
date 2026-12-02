@@ -665,15 +665,26 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
         return turn.rateLimit
     }
 
-    /// Resume at Reset schedules the retry; once scheduled, the same button cancels it.
+    /// Auto-Resume has the server continue this conversation each time a usage limit stops
+    /// it, starting with this stop; while on, or with a resume scheduled, the same button
+    /// cancels it. A server that predates auto-resume schedules this prompt again instead.
     func toggleResumeAtReset() {
+        guard !disposed, commandTask == nil else { return }
+        if snapshot?.autoResume == true {
+            run(.setAutoResume(session: session, enabled: false))
+            return
+        }
         if let scheduled = snapshot?.scheduledRetry {
-            guard !disposed, commandTask == nil else { return }
             run(.removeQueued(session: session, id: scheduled.id, expectedRevision: scheduled.revision))
             return
         }
         guard let resets = rateLimitStop?.resetsAt, resets > Date() else { return }
-        retryLastTurn(at: resets)
+        run(.setAutoResume(session: session, enabled: true), onFailure: { [weak self] error in
+            guard let self else { return }
+            guard (error as? ClientError)?.serverCode == .unsupported else { return self.showError(error) }
+            // The reply's task still holds the pane's command slot until it returns.
+            Task { @MainActor [weak self] in self?.retryLastTurn(at: resets) }
+        })
     }
 
     /// Asks before a destructive action; nil asks with a sheet on the pane's window.
