@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.172.0 - 2026-12-02
+
+### Added
+
+- Worktree prune removes worktrees whose work is merged or untouched for a while, keeping any with changes.
+
 ## 0.171.0 - 2026-12-02
 
 ### Added

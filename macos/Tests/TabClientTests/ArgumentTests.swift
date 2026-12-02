@@ -780,3 +780,28 @@ final class ArgumentTests: XCTestCase {
         XCTAssertEqual(try SessionSelector.resolve(a.description, among: []), a)
     }
 }
+
+final class WorktreePruneTests: XCTestCase {
+    func testMergedOrStaleWorktreesGoAndWorkInProgressStays() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let fresh = UInt64(now.timeIntervalSince1970 - 86_400)
+        let old = UInt64(now.timeIntervalSince1970 - 40 * 86_400)
+        var working = GitSummary(branch: "feature")
+        working.base = "main"
+        working.baseAhead = 3
+        working.commitTimestamp = fresh
+        XCTAssertNil(WorktreePrune.reason(working, pullRequest: nil, olderThanDays: 30, now: now))
+        var merged = working
+        merged.baseAhead = 0
+        XCTAssertEqual(WorktreePrune.reason(merged, pullRequest: nil, olderThanDays: nil, now: now), "no commits beyond main")
+        var stale = working
+        stale.commitTimestamp = old
+        XCTAssertNil(WorktreePrune.reason(stale, pullRequest: nil, olderThanDays: nil, now: now), "age counts only when asked")
+        XCTAssertEqual(WorktreePrune.reason(stale, pullRequest: nil, olderThanDays: 30, now: now), "untouched for 40 days")
+        let squashed = GitPullRequest(number: 7, url: "https://github.com/o/r/pull/7", title: "t", author: "a", headBranch: "feature",
+                                      headOid: "abc", baseBranch: "main", state: "MERGED", draft: false)
+        XCTAssertEqual(WorktreePrune.reason(working, pullRequest: squashed, olderThanDays: nil, now: now), "pull request #7 merged")
+        XCTAssertEqual(try CLIParser.parse(["worktree", "prune", "api", "--older-than", "30", "--yes"]).command,
+                       .manage(ManageInvocation(json: false, action: .worktree(.prune(project: "api", olderThanDays: 30, apply: true)))))
+    }
+}

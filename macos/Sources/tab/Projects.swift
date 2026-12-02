@@ -166,6 +166,8 @@ enum Projects {
                 GitRequest(project: root.id, action: .worktree(WorktreeIntent(action: action))))
             else { throw CLIError("unexpected worktree registration reply") }
             Output.record(record(registered), columns: ["id", "name", "directory"], json: json)
+        case .prune(let selector, let days, let apply):
+            try await prune(selector, olderThanDays: days, apply: apply, client: client, target: target, json: json)
         case .remove(let selector, let force):
             let project = try await resolve(selector, client: client, target: target)
             guard project.parentId != nil else { throw CLIError("project is not a worktree") }
@@ -181,6 +183,56 @@ enum Projects {
             if case .commandsFailed(let message) = reply {
                 throw CLIError("worktree removed, but its close commands failed: \(message)")
             }
+        }
+    }
+
+    /// Lists, or with `apply` removes, the worktrees `pruneReason` lets go. Worktrees with
+    /// uncommitted changes or a tab open in Tab always stay.
+    static func prune(_ selector: String, olderThanDays days: Int?, apply: Bool, client: ServerClient,
+                      target: Target, json: Bool) async throws {
+        let root = try await root(selector, client: client, target: target)
+        let worktrees = try await client.catalog().projects.filter { $0.parentId == root.id && $0.kind == .worktree }
+        let open = Set(try await client.tabs().projects.filter { !$0.tabs.isEmpty }.map(\.project))
+        var rows: [JSONValue] = []
+        var removable = 0
+        for worktree in worktrees {
+            var keep: String?
+            var reason: String?
+            if open.contains(worktree.id) {
+                keep = "has a tab open"
+            } else if case .removal(let removal)? = try? await client.git(GitRequest(project: worktree.id, action: .inspectRemoval)) {
+                if removal.dirty {
+                    keep = "has uncommitted changes"
+                } else {
+                    let summary: GitSummary? = if case .summary(let value)? = try? await client.git(
+                        GitRequest(project: worktree.id, action: .summary)) { value } else { nil }
+                    let pullRequest: GitPullRequest? = if case .pullRequest(let value)? = try? await client.git(
+                        GitRequest(project: worktree.id, action: .pullRequest(.info))) { value } else { nil }
+                    reason = WorktreePrune.reason(summary, pullRequest: pullRequest, olderThanDays: days)
+                    if reason != nil, apply {
+                        do {
+                            _ = try await client.git(GitRequest(project: worktree.id, action: .worktree(
+                                WorktreeIntent(action: .remove(expected: removal), options: WorktreeOptions(runCommands: true)))))
+                        } catch {
+                            keep = "couldn't be removed: \(CLI.message(error))"
+                            reason = nil
+                        }
+                    }
+                }
+            } else {
+                keep = "couldn't be inspected"
+            }
+            guard reason != nil || keep != nil else { continue }
+            if reason != nil { removable += 1 }
+            rows.append(.object([
+                "worktree": .string(worktree.name),
+                "action": .string(reason != nil ? (apply ? "removed" : "would remove") : "kept"),
+                "why": .string(reason ?? keep ?? ""),
+            ]))
+        }
+        Output.list(rows, columns: ["worktree", "action", "why"], json: json)
+        if !apply, removable > 0 {
+            FileHandle.standardError.write(Data("Run again with --yes to remove them.\n".utf8))
         }
     }
 

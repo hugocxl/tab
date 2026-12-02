@@ -298,6 +298,18 @@ enum CLICommands {
                 try a.confirm()
                 return manage(a, .worktree(.remove(worktree: a.word(0), force: a.flag("--force"))))
             },
+            CLICommandSpec("worktree prune", ["PROJECT [--older-than DAYS] [--yes]"],
+                           "Remove worktrees whose work is merged, or untouched for DAYS; lists them without --yes",
+                           words: 1 ... 1, values: ["--older-than"], flags: ["--yes"], json: true) { a in
+                var days: Int?
+                if let value = a.value("--older-than") {
+                    guard let parsed = Int(value), (1...3650).contains(parsed) else {
+                        throw CLIError("--older-than is a number of days")
+                    }
+                    days = parsed
+                }
+                return manage(a, .worktree(.prune(project: a.word(0), olderThanDays: days, apply: a.flag("--yes"))))
+            },
         ],
         notes: """
         new branches from --base, else the default branch the project's settings

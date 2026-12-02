@@ -258,6 +258,9 @@ public enum CLIWorktree: Hashable, Sendable {
     case pullRequest(project: String, number: UInt64, name: String?, directory: String?)
     case register(project: String, directory: String)
     case remove(worktree: String, force: Bool)
+    /// Removes the project's worktrees that are merged, or untouched for `olderThanDays`,
+    /// unless they have uncommitted changes or open tabs; lists them unless `apply`.
+    case prune(project: String, olderThanDays: Int?, apply: Bool)
 }
 
 /// What a new worktree's branch starts from.
