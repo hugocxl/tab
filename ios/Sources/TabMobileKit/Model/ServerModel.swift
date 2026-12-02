@@ -66,6 +66,10 @@ public final class ServerModel: Identifiable {
     /// The attempt under way, cancelled when another replaces it or the app leaves.
     @ObservationIgnored private var connectTask: Task<Void, Never>?
     @ObservationIgnored private var attemptStarted: Date?
+    /// When the live connection was ready, to tell a working one that dropped from one that never held.
+    @ObservationIgnored private var connectedAt: Date?
+    /// Why the last connection gave up before it was ready, shown instead of its bare disconnect.
+    @ObservationIgnored private var setupFailure: String?
     @ObservationIgnored private var probing = false
     @ObservationIgnored private var refreshingTabs = false
     @ObservationIgnored private var tabsDirty = false
@@ -245,8 +249,7 @@ public final class ServerModel: Identifiable {
         status = .offline(reason)
         failures += 1
         guard active else { return }
-        // 1, 2, 4, 8, 15 seconds: a phone moves between networks often and briefly.
-        let delay = min(Double(1 << min(failures - 1, 4)), 15)
+        let delay = Self.retryDelay(afterFailures: failures)
         retryTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             guard !Task.isCancelled else { return }
@@ -254,9 +257,27 @@ public final class ServerModel: Identifiable {
         }
     }
 
+    /// 1, 2, 4, 8, 15 seconds: a phone moves between networks often and briefly.
+    static func retryDelay(afterFailures failures: Int) -> TimeInterval {
+        min(Double(1 << min(max(failures - 1, 0), 4)), 15)
+    }
+
+    /// How long a connection must have worked for its drop to count as a
+    /// blip, reconnected at once, rather than one more failure in a row.
+    static let stableConnection: TimeInterval = 10
+
+    /// Whether a connection that dropped after `lasted` seconds connects
+    /// again at once; one that never got ready, or kept dropping right
+    /// away, waits out the backoff.
+    static func reconnectsAtOnce(lasted: TimeInterval?) -> Bool {
+        guard let lasted else { return false }
+        return lasted >= stableConnection
+    }
+
     private func connected(_ client: ServerClient, attempt: Int) async {
         self.client = client
-        failures = 0
+        connectedAt = nil
+        setupFailure = nil
         acknowledged = [:]
         let events = client.events
         Task { [weak self] in
@@ -271,11 +292,13 @@ public final class ServerModel: Identifiable {
             try await readActivity()
         } catch {
             // Cut off, or the server failed to answer: a stale connection must not stay open either.
+            if attempt == generation { setupFailure = (error as? ClientError)?.description ?? error.localizedDescription }
             client.close()
             return
         }
         guard attempt == generation else { return }
         status = .connected
+        connectedAt = Date()
         gitRead = [:]
         refreshGit()
         if let watchedProject { watchGit(watchedProject) }
@@ -309,14 +332,23 @@ public final class ServerModel: Identifiable {
             client?.close()
         case .disconnected(let error):
             guard attempt == generation else { return }
-            let wasConnected = status == .connected
+            let lasted = status == .connected ? connectedAt.map { Date().timeIntervalSince($0) } : nil
+            let reason = setupFailure ?? error.description
             client = nil
+            connectedAt = nil
+            setupFailure = nil
             for terminal in terminals.values { terminal.connectionLost() }
             for simulator in simulators.values { simulator.connectionLost() }
             guard active else { return }
             // A connection that worked dropped, such as on a Wi-Fi blip: connect
-            // again at once, so what was on its way goes again before anyone notices.
-            if wasConnected { connect() } else { scheduleRetry(error.description) }
+            // again at once, so what was on its way goes again before anyone
+            // notices. One the Mac keeps dropping right away backs off instead.
+            if Self.reconnectsAtOnce(lasted: lasted) {
+                failures = 0
+                connect()
+            } else {
+                scheduleRetry(reason)
+            }
         case .gitChanged(let project):
             refreshGit(force: [project])
         case .filesChanged, .branchCommandsFailed:

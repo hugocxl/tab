@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.155.4 - 2026-12-02
+
+### Fixed
+
+- The iOS app backs off when a Mac keeps dropping it right after connecting, and shows why.
+
 ## 0.155.3 - 2026-12-02
 
 ### Changed
