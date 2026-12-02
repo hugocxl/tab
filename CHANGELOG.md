@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.155.2 - 2026-12-02
+
+### Fixed
+
+- The iOS app closes connections a Mac answers unexpectedly and names an incompatible Mac over a timeout.
+
 ## 0.155.1 - 2026-12-02
 
 ### Fixed

@@ -55,8 +55,9 @@ public enum Connector {
                                       fingerprint: invite.fingerprint, device: paired.credential.device,
                                       lastHost: host)
             return (server, paired.credential.token, client)
-        } catch let error as ClientError {
+        } catch {
             client.close()
+            guard let error = error as? ClientError else { throw error }
             throw error.serverCode == .unauthorized ? ConnectError.pairingRefused : ConnectError.failed(error.description)
         }
     }
@@ -72,8 +73,9 @@ public enum Connector {
                 throw ConnectError.failed("unexpected reply to authenticate: \(String(describing: reply).prefix(80))")
             }
             return (client, host)
-        } catch let error as ClientError {
+        } catch {
             client.close()
+            guard let error = error as? ClientError else { throw error }
             throw error.serverCode == .unauthorized ? ConnectError.unauthorized : ConnectError.failed(error.description)
         }
     }
@@ -102,7 +104,7 @@ public enum Connector {
                     }
                 }
             }
-            var lastError: Error = ConnectError.unreachable("no answer")
+            var errors: [Error] = []
             var winner: (ServerClient, String)?
             while let result = await group.nextResult() {
                 switch result {
@@ -116,12 +118,31 @@ public enum Connector {
                 case .success(nil):
                     break
                 case .failure(let error):
-                    lastError = error
+                    errors.append(error)
                 }
             }
             if let winner { return winner }
-            if case ClientError.versionUnsupported = lastError { throw ConnectError.incompatible }
-            throw ConnectError.unreachable(String(describing: lastError))
+            try Task.checkCancellation()
+            throw failure(errors)
         }
+    }
+
+    /// Why no host answered, from every host's failure: a Tab that answered
+    /// but can't talk to this app says more than an address that timed out.
+    static func failure(_ errors: [Error]) -> ConnectError {
+        if errors.contains(where: { if case ClientError.versionUnsupported = $0 { true } else { false } }) {
+            return .incompatible
+        }
+        let answered = errors.first { error in
+            guard let error = error as? ClientError else { return false }
+            switch error {
+            case .protocolViolation, .server, .unexpectedReply: return true
+            default: return false
+            }
+        }
+        guard let error = answered ?? errors.last(where: { !($0 is CancellationError) }) ?? errors.last else {
+            return .unreachable("no answer")
+        }
+        return .unreachable(String(describing: error))
     }
 }
