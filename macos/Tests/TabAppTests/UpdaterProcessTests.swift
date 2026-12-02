@@ -116,7 +116,7 @@ final class UpdaterProcessTests: XCTestCase {
         try publish("1.2.0", as: "forged.json", signedBy: Curve25519.Signing.PrivateKey())
         try Data(repeating: 32, count: UpdateFeed.maximumFeedSize + 1).write(to: root.appendingPathComponent("oversize.json"))
         let server = try startHTTP(in: root)
-        defer { server.process.terminate(); server.process.waitUntilExit() }
+        defer { Self.stop(server.process) }
         let downloads = root.appendingPathComponent("downloads")
         try fm.createDirectory(at: downloads, withIntermediateDirectories: true)
         var manifest = UpdateManifest(version: "1.1.0", url: server.url.appendingPathComponent("release.zip"), sha256: hash, size: size)
@@ -263,6 +263,14 @@ final class UpdaterProcessTests: XCTestCase {
         let info = try XCTUnwrap(NSDictionary(contentsOf: candidate.appendingPathComponent("Contents/Info.plist")) as? [String: Any])
         let version = try XCTUnwrap(Release.version(ofBundle: info))
         XCTAssertFalse(try BundledBuild.check(in: candidate.appendingPathComponent("Contents/MacOS"), version: version).protocolVersions.isEmpty)
+    }
+
+    /// Ends a helper process. `waitUntilExit()` waits on the calling thread's run loop,
+    /// which no one runs on a Swift concurrency thread, so an async test could hang there.
+    private static func stop(_ process: Process) {
+        process.terminate()
+        let deadline = Date().addingTimeInterval(5)
+        while process.isRunning, Date() < deadline { usleep(10_000) }
     }
 
     private func startHTTP(in directory: URL) throws -> (process: Process, url: URL) {

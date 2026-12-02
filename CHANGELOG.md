@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.174.1 - 2026-12-02
+
+### Fixed
+
+- Tab's own test run no longer hangs now and then while checking app updates.
+
 ## 0.174.0 - 2026-12-02
 
 ### Added
