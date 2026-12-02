@@ -195,7 +195,7 @@ public enum ShortcutCatalog {
         .minimize, .newTab, .existingTerminals, .detachTerminal, .closeTab, .splitRight,
         .splitDown, .focusPaneLeft, .focusPaneRight, .focusPaneUp, .focusPaneDown,
         .toggleZoomPane, .equalizeSplits, .closePane, .nextTab, .previousTab,
-        .previousProject, .nextProject, .addProject,
+        .previousProject, .nextProject, .nextNeedsYou, .addProject,
         .selectTab1, .selectTab2, .selectTab3, .selectTab4, .selectTab5,
         .selectTab6, .selectTab7, .selectTab8, .selectTab9,
         .selectProject1, .selectProject2, .selectProject3, .selectProject4, .selectProject5,
@@ -217,7 +217,7 @@ public enum ShortcutCatalog {
         .findInFiles, .toggleFullScreen, .toggleThemePicker, .toggleCommandPalette,
         .navigateBack, .navigateForward, .quit, .hideApp, .hideOthers, .minimize,
         .previousPrompt, .nextPrompt, .find, .findNext, .findPrevious,
-        .previousProject, .nextProject,
+        .previousProject, .nextProject, .nextNeedsYou,
         .selectProject1, .selectProject2, .selectProject3, .selectProject4, .selectProject5,
         .selectProject6, .selectProject7, .selectProject8, .selectProject9,
         .addProject, .closeTab, .splitRight, .splitDown,
@@ -360,6 +360,7 @@ public enum ShortcutCatalog {
             .separator,
             .shortcut(.previousProject, title: "Previous Project"),
             .shortcut(.nextProject, title: "Next Project"),
+            .shortcut(.nextNeedsYou, title: "Next Agent That Needs You"),
             .separator,
         ]
         window += ShortcutId.tabs.enumerated().map { .shortcut($1, title: "Tab \($0 + 1)") }
@@ -530,6 +531,7 @@ public enum ShortcutId: String, CaseIterable, Codable, Sendable {
     case previousTab = "previous_tab"
     case previousProject = "previous_project"
     case nextProject = "next_project"
+    case nextNeedsYou = "next_needs_you"
     case addProject = "add_project"
     case selectTab1 = "select_tab1"
     case selectTab2 = "select_tab2"
@@ -695,6 +697,7 @@ extension ShortcutCatalog {
         ShortcutDefinition(.previousTab, keys: ["cmd-[", "ctrl-shift-tab"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"], ["WorkspaceTabs"]], group: .panes),
         ShortcutDefinition(.previousProject, keys: ["ctrl-[", "cmd-alt-["], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"], ["WorkspaceTabs"]], group: .projects),
         ShortcutDefinition(.nextProject, keys: ["ctrl-]", "cmd-alt-]"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"], ["WorkspaceTabs"]], group: .projects),
+        ShortcutDefinition(.nextNeedsYou, keys: ["cmd-shift-u"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .panes),
         ShortcutDefinition(.addProject, keys: ["cmd-o"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .projects),
         ShortcutDefinition(.selectTab1, keys: ["cmd-1"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .panes),
         ShortcutDefinition(.selectTab2, keys: ["cmd-2"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .panes),

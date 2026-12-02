@@ -344,6 +344,35 @@ final class PaletteSource: PaletteDataSource {
         return commands
     }
 
+    /// Panes waiting on you, as `AppModel.needsYou` orders them; with a
+    /// query, only those whose title or project matches.
+    private func needsYouItems(_ query: String) -> [PaletteItem] {
+        let normalized = Fuzzy.normalize(query)
+        return model.needsYou.compactMap { entry in
+            var highlights: [Range<Int>] = []
+            if !query.isEmpty {
+                if let match = Fuzzy.match(entry.title, normalized) {
+                    highlights = match.ranges
+                } else if Fuzzy.match(entry.project, normalized) == nil {
+                    return nil
+                }
+            }
+            var item = PaletteItem(id: "needs_you:\(entry.pane)", title: entry.title,
+                                   target: .run { [weak self] in self?.model.openNeedsYou(entry) })
+            item.highlights = highlights
+            item.subtitle = entry.project
+            item.kind = entry.statusLabel
+            item.location = entry.server.isLocal ? nil : model.serverName(entry.server)
+            switch entry.status {
+            case .blocked: item.tile = .icon(.hand, .amber)
+            case .error: item.tile = .icon(.circleAlert, .red)
+            default: item.tile = .icon(.circleCheck, .green)
+            }
+            if entry.pane == model.activePane { item.current = true }
+            return item
+        }
+    }
+
     private var worktreeSwitcherProject: ProjectId? {
         let root = current.parentId ?? current.id
         guard let project = model.state.project(root), !project.home,
@@ -353,10 +382,14 @@ final class PaletteSource: PaletteDataSource {
 
     private func rootContent(_ query: String) -> PageContent {
         let commands = rootCommands()
+        let waiting = needsYouItems(query)
         guard !query.isEmpty else {
-            return PageContent(sections: RootRanking.sections(commands, recent: model.appearance.paletteRecent))
+            var sections = RootRanking.sections(commands, recent: model.appearance.paletteRecent)
+            if !waiting.isEmpty { sections.insert(PaletteSection("Needs You", waiting), at: 0) }
+            return PageContent(sections: sections)
         }
         var sections: [PaletteSection] = []
+        if !waiting.isEmpty { sections.append(PaletteSection("Needs You", waiting)) }
         let ranked = RootRanking.ranked(commands, query: query)
         if !ranked.isEmpty { sections.append(PaletteSection("Commands", ranked)) }
         let limit = RootRanking.hitLimit

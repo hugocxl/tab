@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.165.0 - 2026-12-02
+
+### Added
+
+- Needs You lists every agent waiting on you at the top of the command palette, and ⌘⇧U jumps to the next one.
+
 ## 0.164.0 - 2026-12-02
 
 ### Changed
