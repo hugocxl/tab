@@ -5,9 +5,8 @@
 #
 #   RELEASE_VERSION         required: X.Y.Z or X.Y.Z-beta.N
 #   CODESIGN_IDENTITY       Developer ID Application identity (default: ad-hoc)
-#   Notarization, first set found: NOTARY_KEYCHAIN_PROFILE;
-#     APPLE_API_KEY_PATH + APPLE_API_KEY_ID + APPLE_API_ISSUER_ID;
-#     APPLE_ID + APPLE_APP_SPECIFIC_PASSWORD + APPLE_TEAM_ID
+#   Notarization, first set found: NOTARY_KEYCHAIN_PROFILE (locally: notary);
+#     APPLE_API_KEY_PATH + APPLE_API_KEY_ID + APPLE_API_ISSUER_ID (the workflow)
 #   UPDATE_SIGNING_KEY      base64 Ed25519 key that signs update.json; installed
 #                           apps refuse feeds it didn't sign. It lives in the
 #                           maintainer's login keychain as "Tab update signing key".
@@ -34,11 +33,6 @@ elif [ -n "${APPLE_API_KEY_PATH:-}${APPLE_API_KEY_ID:-}${APPLE_API_ISSUER_ID:-}"
     : "${APPLE_API_KEY_ID:?API key ID is required}"
     : "${APPLE_API_ISSUER_ID:?API issuer ID is required}"
     NOTARY_ARGS=(--key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER_ID")
-elif [ -n "${APPLE_ID:-}${APPLE_APP_SPECIFIC_PASSWORD:-}" ]; then
-    : "${APPLE_ID:?APPLE_ID is required}"
-    : "${APPLE_APP_SPECIFIC_PASSWORD:?APPLE_APP_SPECIFIC_PASSWORD is required}"
-    : "${APPLE_TEAM_ID:?APPLE_TEAM_ID is required}"
-    NOTARY_ARGS=(--apple-id "$APPLE_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" --team-id "$APPLE_TEAM_ID")
 fi
 if [ "${REQUIRE_NOTARIZATION:-0}" = 1 ] && { [ "$IDENTITY" = - ] || [ "${#NOTARY_ARGS[@]}" = 0 ] || [ -z "${UPDATE_SIGNING_KEY:-}" ]; }; then
     echo "Error: this release requires a Developer ID identity, notarization credentials and UPDATE_SIGNING_KEY" >&2

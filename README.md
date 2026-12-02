@@ -46,11 +46,9 @@ Each Git worktree builds an isolated `Tab Dev (<worktree>)` Mac app and its own 
 
 ## Releases
 
-Commits follow `<Added|Changed|Removed|Improved|Fixed>: <One user-facing sentence.>` — `.githooks/` automatically updates `CHANGELOG.md` and creates the matching `vX.Y.Z` tag. Both apps share one version. Pushing to `main` runs the Release workflow (validate, sign, notarize, publish the Mac DMG and `update.json`); `ios/scripts/release.sh` uploads the iOS app to TestFlight. One-time secret setup:
+Commits follow `<Added|Changed|Removed|Improved|Fixed>: <One user-facing sentence.>` — `.githooks/` automatically updates `CHANGELOG.md` and creates the matching `vX.Y.Z` tag. Both apps share one version. Pushing to `main` runs the Release workflow (validate, sign, notarize, publish the Mac DMG and `update.json`); `ios/scripts/release.sh` uploads the iOS app to TestFlight.
 
-```sh
-scripts/setup-release-secrets.sh /path/DeveloperID.p12 --api-key /path/AuthKey_KEYID.p8 <issuer-id> --update-key "Tab update signing key" tab-release
-```
+Signing and notarization credentials are shared by every macOS app and synced from one keychain entry with [`hugocxl/stack`'s `scripts/sync-apple-secrets.sh`](https://github.com/hugocxl/stack/blob/main/scripts/sync-apple-secrets.sh). Local release builds notarize with `NOTARY_KEYCHAIN_PROFILE=notary`. The update feed's signing key stays in the login keychain as "Tab update signing key".
 
 ## License
 

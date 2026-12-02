@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.159.0 - 2026-12-02
+
+### Changed
+
+- Releases are signed with the new Developer ID certificate and notarized with the team API key.
+
 ## 0.157.0 - 2026-12-02
 
 ### Changed
