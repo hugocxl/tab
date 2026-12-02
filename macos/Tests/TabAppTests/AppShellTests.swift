@@ -79,7 +79,7 @@ final class AppKeyDispatchTests: XCTestCase {
         XCTAssertEqual(titles("Window"), [
             "Minimize", "Zoom", "-", "Split Right", "Split Down", "Focus Pane Left", "Focus Pane Right", "Focus Pane Up",
             "Focus Pane Down", "Toggle Pane Zoom", "Equalize Splits", "Close Pane", "Close Tab", "-", "Next Tab",
-            "Previous Tab", "-", "Previous Project", "Next Project", "-",
+            "Previous Tab", "-", "Previous Project", "Next Project", "Next Agent That Needs You", "-",
         ] + (1...9).map { "Tab \($0)" } + ["-"] + (1...9).map { "Project \($0)" })
         XCTAssertEqual(titles("Help"), ["\(app) Help"])
         let limited = MenuBarBuilder.build(keymap: Keymap(), actions: Actions(model: model), available: [])

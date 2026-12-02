@@ -267,7 +267,7 @@ struct ActivityCardData: Equatable {
     }
 
     @MainActor
-    private static func paneRow(_ pane: Pane, active: Bool, server: ServerId, model: AppModel) -> PaneRow {
+    static func paneRow(_ pane: Pane, active: Bool, server: ServerId, model: AppModel) -> PaneRow {
         let connection = model.connections[server]
         let session = pane.content.activitySession
         let agent = session.flatMap { connection?.agent($0) }

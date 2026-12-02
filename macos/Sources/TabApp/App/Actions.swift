@@ -50,6 +50,7 @@ final class Actions {
         case .previousTab: model.cycleCard(forward: false)
         case .nextProject: model.cycleProject(forward: true)
         case .previousProject: model.cycleProject(forward: false)
+        case .nextNeedsYou: model.focusNextNeedsYou()
         case .addProject: window?.openPalette(.addProject(.local))
         case .selectTab1, .selectTab2, .selectTab3, .selectTab4, .selectTab5, .selectTab6, .selectTab7, .selectTab8, .selectTab9:
             model.selectCard(ShortcutId.tabs.firstIndex(of: id) ?? 0)
