@@ -42,6 +42,8 @@ public final class Server: @unchecked Sendable {
     let tabs: TabStore
     let archive: ArchiveStore
     let activity = Activity()
+    /// Set in `init`, once the server can describe its events.
+    private(set) var mobilePush: MobilePush!
     let uploads: Uploads
     let agents: AgentSessions
     let agentComposerContext: AgentComposerContextService
@@ -170,6 +172,15 @@ public final class Server: @unchecked Sendable {
         catalog.onChange = { [weak self] revision in self?.catalogChanged(revision) }
         tabs.onChange = { [weak self] revision in self?.tabsChanged(revision) }
         activity.onChange = { [weak self] revision in self?.activityChanged(revision) }
+        let pushFile = dirs.push
+        mobilePush = MobilePush(transport: { PushCredentials.load(pushFile)?.transport() }, hooks: MobilePush.Hooks(
+            registrations: { [weak self] in self?.services.remote?.pushRegistrations() ?? [] },
+            drop: { [weak self] token in self?.services.remote?.dropPush(token: token) },
+            unread: { [weak self] id in
+                self?.activity.snapshot().events.contains { $0.id == id && !$0.read } ?? false
+            },
+            describe: { [weak self] event in self?.pushMessage(event) }))
+        mobilePush.activityChanged(activity.snapshot().events)
         agents.activityChanged = { [weak self] snapshot, directory in
             guard let self else { return }
             activity.updateChat(snapshot, title: agentTitles.title(for: snapshot, directory: directory))
@@ -856,9 +867,25 @@ public final class Server: @unchecked Sendable {
     }
 
     private func activityChanged(_ revision: UInt64) {
+        mobilePush?.activityChanged(activity.snapshot().events)
         for connection in liveConnections() where connection.watchingActivity {
             connection.outbox.push(.event(.changed(topic: .activity, revision: revision)))
         }
+    }
+}
+
+extension Server {
+    /// What a phone's push says about `event`: the agent's task, its project and what happened.
+    func pushMessage(_ event: AgentEvent) -> PushMessage? {
+        let agent = activity.snapshot().agents.first { $0.session == event.session }
+        let project = try? catalog.project(event.project)
+        let provider = event.provider == .unknown("terminal") ? "Terminal" : event.provider.displayName
+        let task = agent?.title.map { String($0.prefix(120)) }
+        let title = event.kind == .notification ? (event.title ?? task ?? provider) : (task ?? provider)
+        let body = event.kind == .notification ? (event.body ?? event.kind.displayDescription)
+            : "\(provider): \(event.kind.displayDescription)"
+        return PushMessage(title: title, subtitle: project?.name, body: body, server: info.server,
+                           session: event.session, event: event.id)
     }
 }
 

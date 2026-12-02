@@ -56,6 +56,10 @@ public final class ServerModel: Identifiable {
     @ObservationIgnored private var snapshot: TabsSnapshot?
     @ObservationIgnored private var pending: [TabIntent] = []
     @ObservationIgnored private var acknowledged: [OperationId: UInt64] = [:]
+    /// Where this device receives push notifications; the Mac learns it on every connection.
+    @ObservationIgnored public var pushRegistration: PushRegistration? {
+        didSet { if pushRegistration != oldValue { sendPushRegistration() } }
+    }
     @ObservationIgnored private var sending = false
     /// Terminal panes this app added, whose sessions it starts once the server keeps the pane.
     @ObservationIgnored private var panesToStart: [PaneId: TerminalStart] = [:]
@@ -322,6 +326,7 @@ public final class ServerModel: Identifiable {
         if let watchedProject { watchGit(watchedProject) }
         if let terminalColors { try? await client.setTerminalColors(terminalColors) }
         sendIntents()
+        sendPushRegistration()
         for terminal in terminals.values { terminal.connectionRestored(client) }
         for agent in agents.values { agent.connectionRestored(client) }
         for simulator in simulators.values { simulator.refresh() }
@@ -668,6 +673,17 @@ public final class ServerModel: Identifiable {
     }
 
     // MARK: Activity
+
+    /// Tells the Mac where to push this device's notifications. Older Macs can't push.
+    private func sendPushRegistration() {
+        guard let client, status == .connected, client.supports(.mobilePush), let pushRegistration else { return }
+        Task { try? await client.registerPush(pushRegistration) }
+    }
+
+    /// The tab whose panes include `session`'s.
+    public func card(showing session: SessionId) -> TabCard? {
+        cards.first { card in card.tab.panes.contains { $0.content.activitySession == session } }
+    }
 
     public func agentActivity(_ session: SessionId) -> AgentActivity? {
         activity.agents.first { $0.session == session }

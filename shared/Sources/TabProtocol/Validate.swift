@@ -182,6 +182,8 @@ extension RequestBody {
             try Validation.input(bytes)
         case .acknowledgeActivity(let ids), .claimActivity(let ids):
             if ids.count > Limits.activityHistoryLimit { throw .badRequest }
+        case .registerPush(let registration):
+            try registration?.validate()
         case .git(let request):
             try request.validate()
         case .files(let request):
@@ -431,7 +433,7 @@ extension ReplyBody {
         case .versionUnsupported, .pong, .error, .detached, .sessionEnded, .sessionClosed, .sessionDiscarded,
              .creationCancelled, .screenCleared, .terminalColorsSet, .sessionReferencesSynced, .clientIdentified,
              .inputWritten, .agentStateReported, .projectMutated, .tabsMutated, .serverSettingsWritten, .infrastructureDescribed, .serverStopping, .serverBusy,
-             .serverRestarting, .git, .execCancelled, .activityAcknowledged, .authenticated, .tunnelFailed, .tunnelClosed,
+             .serverRestarting, .git, .execCancelled, .activityAcknowledged, .pushRegistered, .authenticated, .tunnelFailed, .tunnelClosed,
              .simulatorSettings, .simulatorDetached, .simulatorScreenshot, .simulatorDriven, .unknown:
             break
         }

@@ -234,3 +234,27 @@ extension Data {
         self.init(bytes)
     }
 }
+
+/// Where a paired phone receives push notifications: its APNs device token,
+/// for the app (`topic`, its bundle ID) in the sandbox or production APNs
+/// environment.
+public struct PushRegistration: Hashable, Codable, Sendable {
+    public var token: Data
+    public var topic: String
+    public var sandbox: Bool
+
+    public init(token: Data, topic: String, sandbox: Bool) {
+        self.token = token
+        self.topic = topic
+        self.sandbox = sandbox
+    }
+
+    /// APNs device tokens are 32 bytes today; Apple says they may grow.
+    public static let maxTokenBytes = 256
+    public static let maxTopicLength = 256
+
+    public func validate() throws(ErrorCode) {
+        if token.isEmpty || token.count > Self.maxTokenBytes { throw .badRequest }
+        if topic.isEmpty || topic.utf8.count > Self.maxTopicLength { throw .badRequest }
+    }
+}

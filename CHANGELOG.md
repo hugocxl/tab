@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.166.0 - 2026-12-02
+
+### Added
+
+- Paired iPhones and iPads get a push when an agent needs you, fails or finishes and nobody reads it on the Mac.
+
 ## 0.165.0 - 2026-12-02
 
 ### Added

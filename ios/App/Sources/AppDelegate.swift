@@ -1,3 +1,4 @@
+import TabMobileUI
 import UIKit
 
 @main
@@ -8,5 +9,9 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         let configuration = UISceneConfiguration(name: nil, sessionRole: session.role)
         configuration.delegateClass = SceneDelegate.self
         return configuration
+    }
+
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        TabApplication.shared.registeredForPush(token: deviceToken)
     }
 }

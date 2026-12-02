@@ -64,6 +64,13 @@
         <h2>Remote Macs</h2>
         <p>Connect to another Mac over SSH and its projects, terminals and simulators open in your app. <span class="ds-muted">Processes, files and network belong to that Mac. Browser panes load its pages through the server’s tunnels, so <code>localhost</code> is the remote Mac’s, and its simulators stream to you as video.</span></p>
       </section>
+      <section class="ds-section" id="phone">
+        <h2>Your iPhone and iPad</h2>
+        <p>Pair a phone or iPad in Settings → Mobile, and it reaches the same tabs, terminals and agents. <span class="ds-muted">When an agent needs you, stops with an error or finishes, and nobody reads it on the Mac within 20 seconds, the phone gets a push notification that opens its tab.</span></p>
+        <p>Pushes go through Apple’s push service, so the Mac needs push credentials in <code>~/Library/Application Support/Tab/push.json</code>: an APNs auth key, or a relay that holds one. <span class="ds-muted">Without the file, phones get no pushes.</span></p>
+        <div class="ds-code"><pre tabindex="0"><code>{ "keyId": "ABC123DEFG", "teamId": "JFMWLVS6WR", "keyPath": "~/keys/AuthKey_ABC123DEFG.p8" }
+{ "relayURL": "https://push.example.com/send", "relayToken": "…" }</code></pre><button type="button">Copy</button></div>
+      </section>
       <section class="ds-section" id="command-line">
         <h2>The tab command</h2>
         <p>The app bundle includes the <code>tab</code> command line tool. <span class="ds-muted">Run Install Command Line Tool from the command palette to link it at <code>~/.local/bin/tab</code>.</span></p>

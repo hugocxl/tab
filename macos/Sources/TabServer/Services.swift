@@ -138,6 +138,12 @@ public protocol RemoteAccessProtocol: AnyObject, Sendable {
     func pair(_ request: PairRequest) throws -> Paired
     func authenticate(_ credential: DeviceCredential) throws -> DeviceId
     func revoke(_ device: DeviceId) throws
+    /// Saves where a paired phone receives push notifications; `nil` stops them.
+    func registerPush(_ registration: PushRegistration?, for device: DeviceId) throws
+    /// Every paired phone's push registration while mobile access is on.
+    func pushRegistrations() -> [PushRegistration]
+    /// Forgets a token APNs no longer accepts.
+    func dropPush(token: Data)
     /// Starts the listener when enabled; `acceptor` serves each connection.
     func start(acceptor: ConnectionAcceptor)
     func stop()

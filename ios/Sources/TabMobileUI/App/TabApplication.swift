@@ -1,11 +1,13 @@
 import Network
 import TabMobileKit
+import TabProtocol
 import UIKit
+import UserNotifications
 
 /// The app as the app target sees it: one model for every window, connected
 /// while any window is in the foreground.
 @MainActor
-public final class TabApplication {
+public final class TabApplication: NSObject {
     public static let shared = TabApplication()
 
     let model = AppModel()
@@ -19,7 +21,9 @@ public final class TabApplication {
     /// How long a departing app keeps its connections to deliver what's on its way.
     static let backgroundGrace: Duration = .seconds(8)
 
-    private init() {
+    private override init() {
+        super.init()
+        UNUserNotificationCenter.current().delegate = self
         path.pathUpdateHandler = { [weak self] update in
             Task { @MainActor in self?.networkChanged(update) }
         }
@@ -38,6 +42,30 @@ public final class TabApplication {
         departure += 1
         endBackgroundTask()
         model.resume()
+        requestPushNotifications()
+    }
+
+    // MARK: Push notifications
+
+    /// Once a Mac is paired, asks to show its agents' notifications and gets
+    /// a push token. iOS asks the person only the first time.
+    public func requestPushNotifications() {
+        guard !model.servers.isEmpty else { return }
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
+            guard granted else { return }
+            Task { @MainActor in UIApplication.shared.registerForRemoteNotifications() }
+        }
+    }
+
+    /// iOS registered this device for push notifications.
+    public func registeredForPush(token: Data) {
+        guard let topic = Bundle.main.bundleIdentifier else { return }
+        #if DEBUG
+        let sandbox = true
+        #else
+        let sandbox = false
+        #endif
+        model.pushRegistrationChanged(PushRegistration(token: token, topic: topic, sandbox: sandbox))
     }
 
     /// The last window left: a message or change on its way still goes,
@@ -78,5 +106,20 @@ public final class TabApplication {
         defer { lastPath = update.status }
         guard update.status == .satisfied, lastPath != nil else { return }
         model.networkChanged()
+    }
+}
+
+extension TabApplication: UNUserNotificationCenterDelegate {
+    /// A tapped notification opens its agent's tab.
+    public nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                                   didReceive response: UNNotificationResponse) async {
+        let pending = PendingOpen(userInfo: response.notification.request.content.userInfo)
+        await MainActor.run { if let pending { TabApplication.shared.model.pendingOpen = pending } }
+    }
+
+    /// The app in front shows its own status; a banner still says which agent needs you.
+    public nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                                   willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        [.banner, .list]
     }
 }

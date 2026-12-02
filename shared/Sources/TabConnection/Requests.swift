@@ -464,6 +464,12 @@ extension ServerClient {
         return snapshot
     }
 
+    /// Tells the server where to push this phone's notifications, or with `nil` to stop.
+    public func registerPush(_ registration: PushRegistration?) async throws {
+        let reply = try await request(.registerPush(registration))
+        guard case .pushRegistered = reply else { throw unexpected(reply) }
+    }
+
     public func acknowledgeActivity(_ events: [UInt64]) async throws {
         let reply = try await request(.acknowledgeActivity(events))
         guard case .activityAcknowledged = reply else { throw unexpected(reply) }

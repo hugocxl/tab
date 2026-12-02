@@ -11,6 +11,8 @@ struct StoredDevice: Hashable, Sendable {
     var tokenHash: Data
     var pairedAt: UInt64
     var lastSeen: UInt64?
+    /// Where the phone receives push notifications, once it said.
+    var push: PushRegistration?
 
     func matches(_ token: Data) -> Bool {
         constantTimeEqual(StoredDevice.hash(token, salt: salt), tokenHash)
@@ -90,6 +92,9 @@ enum RemoteStoreFile {
         var tokenSHA256: String
         var pairedAt: UInt64
         var lastSeen: UInt64?
+        var pushToken: String?
+        var pushTopic: String?
+        var pushSandbox: Bool?
     }
 
     static func load(_ url: URL) throws -> RemoteStore {
@@ -124,8 +129,12 @@ enum RemoteStoreFile {
             guard (try? Validation.deviceName(device.name)) != nil,
                   let salt = Data(hex: device.tokenSalt),
                   let hash = Data(hex: device.tokenSHA256), hash.count == 32 else { return nil }
+            // A push registration that doesn't read is dropped; the phone sends it again.
+            let push = device.pushToken.flatMap { Data(hex: $0) }.flatMap { token in
+                device.pushTopic.map { PushRegistration(token: token, topic: $0, sandbox: device.pushSandbox ?? false) }
+            }.flatMap { (try? $0.validate()) != nil ? $0 : nil }
             devices.append(StoredDevice(id: device.id, name: device.name, salt: salt, tokenHash: hash,
-                                        pairedAt: device.pairedAt, lastSeen: device.lastSeen))
+                                        pairedAt: device.pairedAt, lastSeen: device.lastSeen, push: push))
         }
         return RemoteStore(settings: settings, identity: identity, devices: devices)
     }
@@ -139,7 +148,8 @@ enum RemoteStoreFile {
             privateKey: store.identity?.privateKey.hexString,
             devices: store.devices.map {
                 DocumentDevice(id: $0.id, name: $0.name, tokenSalt: $0.salt.hexString,
-                               tokenSHA256: $0.tokenHash.hexString, pairedAt: $0.pairedAt, lastSeen: $0.lastSeen)
+                               tokenSHA256: $0.tokenHash.hexString, pairedAt: $0.pairedAt, lastSeen: $0.lastSeen,
+                               pushToken: $0.push?.token.hexString, pushTopic: $0.push?.topic, pushSandbox: $0.push?.sandbox)
             }
         )
         let encoder = JSONEncoder()

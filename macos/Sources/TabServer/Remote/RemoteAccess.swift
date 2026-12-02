@@ -533,6 +533,58 @@ public final class RemoteAccess: RemoteAccessProtocol, @unchecked Sendable {
         }
     }
 
+    /// Saves where `device` receives push notifications; `nil` stops them.
+    public func registerPush(_ registration: PushRegistration?, for device: DeviceId) throws {
+        lock.lock()
+        guard let index = store.devices.firstIndex(where: { $0.id == device }) else {
+            lock.unlock()
+            throw ServiceError(.unauthorized, "This device is not paired with the server")
+        }
+        guard store.devices[index].push != registration else {
+            lock.unlock()
+            return
+        }
+        var stored = store
+        // A token belongs to one phone: another device record holding it is stale.
+        if let registration {
+            for other in stored.devices.indices where other != index && stored.devices[other].push?.token == registration.token {
+                stored.devices[other].push = nil
+            }
+        }
+        stored.devices[index].push = registration
+        do {
+            try save(stored)
+        } catch {
+            lock.unlock()
+            throw error
+        }
+        store = stored
+        lock.unlock()
+    }
+
+    /// The push registrations of every paired phone, while mobile access is on.
+    public func pushRegistrations() -> [PushRegistration] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard store.settings.enabled, unreadable == nil else { return [] }
+        return store.devices.compactMap(\.push)
+    }
+
+    /// Forgets a token APNs says is no longer valid.
+    public func dropPush(token: Data) {
+        lock.lock()
+        var stored = store
+        for index in stored.devices.indices where stored.devices[index].push?.token == token {
+            stored.devices[index].push = nil
+        }
+        guard stored != store else {
+            lock.unlock()
+            return
+        }
+        if (try? save(stored)) != nil { store = stored }
+        lock.unlock()
+    }
+
     private func authorized(_ device: DeviceId) -> Bool {
         lock.lock()
         defer { lock.unlock() }

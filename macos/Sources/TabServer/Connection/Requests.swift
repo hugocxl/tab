@@ -341,6 +341,10 @@ extension ClientConnection {
             let remote = try remote()
             try remote.revoke(device)
             return .remoteAccess(remote.state())
+        case .registerPush(let registration):
+            guard let device else { throw ServiceError(.unauthorized, "Only paired phones receive push notifications") }
+            try remote().registerPush(registration, for: device)
+            return .pushRegistered
 
         case .hello, .ping, .unknown, .authenticate, .pair, .git, .files, .exec, .cancelExec, .agentChat, .agentConversation, .agentCheckpoint, .agentAttachment,
              .agentComposerContext, .agentModelCatalog, .agentUsageLimits, .checkAgentProviders, .probeAgentProvider, .agentHistory, .importAgentHistory, .openTunnel, .closeTunnel, .listSimulators, .simulatorAction, .attachSimulator,

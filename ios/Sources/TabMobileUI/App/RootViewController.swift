@@ -44,7 +44,22 @@ public final class RootViewController: UIViewController {
             showWelcome()
         } else {
             showTabs()
+            openPending()
         }
+    }
+
+    /// Shows the tab of a tapped notification once its Mac lists it; reading
+    /// the cards here follows them until then.
+    private func openPending() {
+        guard let pending = app.pendingOpen else { return }
+        guard let server = app.server(pending.server) else {
+            app.pendingOpen = nil
+            return
+        }
+        guard let card = server.card(showing: pending.session) else { return }
+        app.pendingOpen = nil
+        if presentedViewController != nil { dismiss(animated: true) }
+        show(card, on: server)
     }
 
     public override func viewDidAppear(_ animated: Bool) {
@@ -211,6 +226,7 @@ public final class RootViewController: UIViewController {
     }
 
     private func paired(_ server: ServerModel) {
+        TabApplication.shared.requestPushNotifications()
         setNeedsUpdateProperties()
         updatePropertiesIfNeeded()
     }

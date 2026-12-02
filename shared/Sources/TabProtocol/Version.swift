@@ -71,10 +71,15 @@ public struct Feature: RawRepresentable, Hashable, Codable, Sendable {
     /// and the next server reopens every terminal in its pane, in its folder with its output.
     public static let restartKeepingTerminals = Feature(rawValue: "restartKeepingTerminals")
 
+    /// Paired phones may `registerPush`, and the server pushes their notifications
+    /// through APNs when it has push credentials.
+    public static let mobilePush = Feature(rawValue: "mobilePush")
+
     /// Features this build's server supports.
     public static let all: [Feature] = [.terminalInput, .sessionEnvironment, .fileSearch, .fileByteRanges, .pullRequestPreview,
                                         .fileWriteParents, .agentStateReports, .tunnels, .simulators, .fileRoots,
-                                        .panePositioning, .gitGraph, .agentLineage, .restartKeepingTerminals]
+                                        .panePositioning, .gitGraph, .agentLineage, .restartKeepingTerminals,
+                                        .mobilePush]
 }
 
 /// What kind of program a client is.

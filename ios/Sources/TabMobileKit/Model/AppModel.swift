@@ -7,6 +7,10 @@ import TabProtocol
 @Observable
 public final class AppModel {
     public private(set) var servers: [ServerModel] = []
+    /// A tapped notification's pane, opened once its Mac lists the tab.
+    public var pendingOpen: PendingOpen?
+    /// Where this device receives push notifications, once iOS said.
+    @ObservationIgnored public private(set) var pushRegistration: PushRegistration?
 
     @ObservationIgnored private let store: PairedServerStore
     @ObservationIgnored public let clientId: ClientId
@@ -24,6 +28,13 @@ public final class AppModel {
 
     private func follow(_ server: ServerModel) {
         server.onWorkSettled = { [weak self] in self?.workSettled() }
+        server.pushRegistration = pushRegistration
+    }
+
+    /// iOS gave this device a push token: every paired Mac learns it.
+    public func pushRegistrationChanged(_ registration: PushRegistration?) {
+        pushRegistration = registration
+        for server in servers { server.pushRegistration = registration }
     }
 
     /// One id for this installation, so the server recognizes reconnects.
@@ -112,5 +123,23 @@ public final class AppModel {
         servers.removeAll { $0.id == id }
         store.remove(id)
         workSettled()
+    }
+}
+
+/// The pane a tapped notification asks to show.
+public struct PendingOpen: Hashable, Sendable {
+    public var server: ServerId
+    public var session: SessionId
+
+    public init(server: ServerId, session: SessionId) {
+        self.server = server
+        self.session = session
+    }
+
+    /// Reads a push notification's `server` and `session`.
+    public init?(userInfo: [AnyHashable: Any]) {
+        guard let server = (userInfo["server"] as? String).flatMap(UUID.init(uuidString:)),
+              let session = (userInfo["session"] as? String).flatMap(UUID.init(uuidString:)) else { return nil }
+        self.init(server: ServerId(uuid: server), session: SessionId(uuid: session))
     }
 }
