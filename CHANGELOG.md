@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.164.0 - 2026-12-02
+
+### Changed
+
+- The Tab app icon now sets the mascot on a near-black grayscale gradient for better contrast.
+
 ## 0.159.0 - 2026-12-02
 
 ### Changed
