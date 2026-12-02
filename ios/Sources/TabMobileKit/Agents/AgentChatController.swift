@@ -45,6 +45,8 @@ public final class AgentChatController {
     @ObservationIgnored private var wanted = false
     /// The server predates queued prompts, so messages go by `send`.
     @ObservationIgnored private var sendsDirectly = false
+    /// A message the connection dropped under, sent again as it was once the server is back.
+    @ObservationIgnored private var interrupted: Submission?
     @ObservationIgnored private static let log = Logger(subsystem: "com.hugocorta.tabios", category: "agent")
 
     init(session: SessionId, project: ProjectId, provider: AgentChatProvider, server: ServerModel?,
@@ -119,8 +121,16 @@ public final class AgentChatController {
     }
 
     func connectionRestored(_ client: ServerClient) {
+        resendInterrupted()
         guard wanted else { return }
         refresh()
+    }
+
+    /// Sends again the message a lost connection interrupted, if any.
+    func resendInterrupted() {
+        guard let interrupted, !busy else { return }
+        self.interrupted = nil
+        submit(interrupted)
     }
 
     func changed(revision: UInt64) {
@@ -146,7 +156,8 @@ public final class AgentChatController {
                     accept(try await client.agentChat(request))
                     created = true
                 } catch let failure as ClientError {
-                    error = failure.description
+                    // A lost connection reads again once it's back.
+                    if !failure.isConnectionLoss { error = failure.description }
                     return
                 } catch {
                     return
@@ -342,16 +353,37 @@ public final class AgentChatController {
         }
         draft.submission = prompt
         saveDraft(immediately: true)
-        let sentText = draft.text
-        let sentIDs = Set(attachments.map(\.id))
+        interrupted = nil
+        submit(Submission(prompt: prompt, text: draft.text, attachments: Set(attachments.map(\.id))))
+    }
+
+    /// A message on its way, and the draft it came from.
+    struct Submission {
+        var prompt: AgentPrompt
+        /// The draft's text when sent, cleared once the server has it unless edited meanwhile.
+        var text: String
+        var attachments: Set<String>
+    }
+
+    /// Submits `submission`. When the connection drops under it, it goes
+    /// again, with the same id, once the server is back.
+    private func submit(_ submission: Submission) {
+        let prompt = submission.prompt
         submitting = true
-        run(sendsDirectly ? legacySend(prompt) : .submit(session: session, prompt: prompt), fallback: legacySend(prompt)) {
-            [weak self] in
+        run(sendsDirectly ? legacySend(prompt) : .submit(session: session, prompt: prompt), fallback: legacySend(prompt),
+            onConnectionLoss: { [weak self] in
+                guard let self else { return }
+                interrupted = submission
+                error = "Lost the connection to the Mac. Your message will send when it's back."
+                // A request that went unanswered on a connection that looks open:
+                // find out whether it still works.
+                server?.probeConnection()
+            }) { [weak self] in
             guard let self else { return }
             submitting = false
-            draft.submission = nil
-            draft.attachments.removeAll { sentIDs.contains($0.id) }
-            if draft.text == sentText { draft.text = "" }
+            if draft.submission?.id == prompt.id { draft.submission = nil }
+            draft.attachments.removeAll { submission.attachments.contains($0.id) }
+            if draft.text == submission.text { draft.text = "" }
             draftGeneration += 1
             saveDraft(immediately: true)
         } finally: { [weak self] in
@@ -513,6 +545,7 @@ public final class AgentChatController {
     /// Runs one command; `fallback` replaces it once if the server is too old
     /// to know it. `exclusive` commands wait for none other to be on its way.
     private func run(_ request: AgentChatRequest, fallback: AgentChatRequest? = nil, exclusive: Bool = true,
+                     onConnectionLoss: (() -> Void)? = nil,
                      onSuccess: (() -> Void)? = nil, finally: (() -> Void)? = nil) {
         guard !exclusive || !busy else {
             finally?()
@@ -540,11 +573,24 @@ public final class AgentChatController {
                 }
                 onSuccess?()
                 accept(reply)
+            } catch let failure as ClientError where failure.isConnectionLoss && onConnectionLoss != nil {
+                onConnectionLoss?()
             } catch let failure as ClientError {
                 error = failure.serverCode == .unsupported
                     ? "The Tab on this Mac can't do that yet. Update Tab on the Mac, then try again."
                     : failure.description
             } catch {}
+        }
+    }
+}
+
+extension ClientError {
+    /// The connection dropped or stopped answering, so the request may go
+    /// again once it's back; the server takes a resubmitted prompt only once.
+    var isConnectionLoss: Bool {
+        switch self {
+        case .disconnected, .timeout, .transport: true
+        default: false
         }
     }
 }

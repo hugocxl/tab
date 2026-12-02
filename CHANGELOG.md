@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.155.1 - 2026-12-02
+
+### Fixed
+
+- The iOS app reconnects at once after a dropped connection and resends an interrupted message.
+
 ## 0.155.0 - 2026-11-30
 
 ### Added

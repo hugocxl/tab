@@ -18,6 +18,12 @@ final class TLSStream: ByteStream, @unchecked Sendable {
     private let lock = NSLock()
     /// Bytes received beyond what the last read could take.
     private var leftover = Data()
+    /// Bumped on `queue` whenever viability changes, so only the latest loss closes the connection.
+    private var viabilityChanges = 0
+
+    /// How long a connection may stay without a usable path before it's closed,
+    /// so a dead link reconnects at once instead of waiting out TCP's timeouts.
+    static let unviableGrace: TimeInterval = 4
 
     private init(connection: NWConnection, queue: DispatchQueue) {
         self.connection = connection
@@ -65,6 +71,9 @@ final class TLSStream: ByteStream, @unchecked Sendable {
 
     private func start(timeout: TimeInterval) async throws {
         let once = Once()
+        connection.viabilityUpdateHandler = { [weak self] viable in
+            self?.viabilityChanged(viable)
+        }
         // Cancelling the task cancels the connection, which ends the wait below.
         try await withTaskCancellationHandler {
             try await waitUntilReady(timeout: timeout, once: once)
@@ -81,10 +90,10 @@ final class TLSStream: ByteStream, @unchecked Sendable {
                     once.run { continuation.resume() }
                 case .failed(let error), .waiting(let error):
                     // `waiting` means unreachable for now; another host may answer.
-                    once.run {
-                        connection.cancel()
-                        continuation.resume(throwing: ClientError.transport(error.localizedDescription))
-                    }
+                    // Once ready, cancelling wakes blocked reads and writes, so the
+                    // client reconnects at once instead of after TCP's timeouts.
+                    connection.cancel()
+                    once.run { continuation.resume(throwing: ClientError.transport(error.localizedDescription)) }
                 case .cancelled:
                     once.run { continuation.resume(throwing: ClientError.disconnected) }
                 default:
@@ -98,6 +107,18 @@ final class TLSStream: ByteStream, @unchecked Sendable {
                     continuation.resume(throwing: ClientError.timeout)
                 }
             }
+        }
+    }
+
+    /// Runs on `queue`. A path that stays unusable, such as Wi-Fi dropping
+    /// under a live connection, closes it after a short grace.
+    private func viabilityChanged(_ viable: Bool) {
+        viabilityChanges += 1
+        guard !viable else { return }
+        let change = viabilityChanges
+        queue.asyncAfter(deadline: .now() + Self.unviableGrace) { [weak self] in
+            guard let self, self.viabilityChanges == change, self.connection.state == .ready else { return }
+            self.connection.cancel()
         }
     }
 

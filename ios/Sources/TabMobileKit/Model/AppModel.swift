@@ -42,9 +42,9 @@ public final class AppModel {
         for server in servers { server.suspend() }
     }
 
-    /// The network changed; don't wait out a backoff.
+    /// The network changed; don't wait out a backoff, nor on a connection it left dead.
     public func networkChanged() {
-        for server in servers { server.retryNow() }
+        for server in servers { server.networkChanged() }
     }
 
     /// Pairs with the Mac a `tab://pair` link names.

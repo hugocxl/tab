@@ -63,6 +63,7 @@ public final class ServerModel: Identifiable {
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var failures = 0
     @ObservationIgnored private var retryTask: Task<Void, Never>?
+    @ObservationIgnored private var probing = false
     @ObservationIgnored private var refreshingTabs = false
     @ObservationIgnored private var tabsDirty = false
     @ObservationIgnored private var active = false
@@ -141,6 +142,40 @@ public final class ServerModel: Identifiable {
         guard active, client == nil else { return }
         failures = 0
         connect()
+    }
+
+    /// How long the server gets to answer a ping after the network changed.
+    static let probeTimeout: TimeInterval = 3
+
+    /// The network changed: connects now if offline, and otherwise pings the
+    /// server, replacing a connection the old network left dead rather than
+    /// waiting for TCP to give up on it.
+    public func networkChanged() {
+        guard active else { return }
+        guard client != nil, status == .connected else {
+            retryNow()
+            return
+        }
+        probeConnection()
+    }
+
+    /// Pings the server: a connection that answers gets interrupted messages
+    /// sent again; one that doesn't is replaced.
+    func probeConnection() {
+        guard let client, status == .connected, !probing else { return }
+        probing = true
+        Task {
+            defer { probing = false }
+            do {
+                _ = try await client.request(.ping, timeout: Self.probeTimeout)
+                guard self.client === client else { return }
+                for agent in agents.values { agent.resendInterrupted() }
+            } catch {
+                // Closing reports `disconnected`, which connects again.
+                guard self.client === client else { return }
+                client.close()
+            }
+        }
     }
 
     private func connect() {
@@ -247,10 +282,14 @@ public final class ServerModel: Identifiable {
             client?.close()
         case .disconnected(let error):
             guard attempt == generation else { return }
+            let wasConnected = status == .connected
             client = nil
             for terminal in terminals.values { terminal.connectionLost() }
             for simulator in simulators.values { simulator.connectionLost() }
-            if active { scheduleRetry(error.description) }
+            guard active else { return }
+            // A connection that worked dropped, such as on a Wi-Fi blip: connect
+            // again at once, so what was on its way goes again before anyone notices.
+            if wasConnected { connect() } else { scheduleRetry(error.description) }
         case .gitChanged(let project):
             refreshGit(force: [project])
         case .filesChanged, .branchCommandsFailed:
