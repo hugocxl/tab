@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.155.6 - 2026-12-02
+
+### Changed
+
+- Leaving the iOS app no longer holds back a message or tab change that is still on its way to the Mac.
+
 ## 0.155.5 - 2026-12-02
 
 ### Fixed

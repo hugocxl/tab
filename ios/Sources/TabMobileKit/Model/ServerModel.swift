@@ -92,6 +92,8 @@ public final class ServerModel: Identifiable {
     @ObservationIgnored private let memory: CardMemory
     /// Decides whether found icon bytes decode; set by the app.
     @ObservationIgnored public var isImage: (Data) -> Bool = { _ in true }
+    /// Called when work in flight may have finished; see `hasWorkInFlight`.
+    @ObservationIgnored var onWorkSettled: (() -> Void)?
 
     struct TerminalStart {
         var project: ProjectId
@@ -147,6 +149,20 @@ public final class ServerModel: Identifiable {
         client = nil
         for terminal in terminals.values { terminal.connectionLost() }
         for simulator in simulators.values { simulator.connectionLost() }
+    }
+
+    /// Changes and messages this app sent that the server hasn't taken yet,
+    /// while a connection could still deliver them.
+    var hasWorkInFlight: Bool {
+        guard client != nil else { return false }
+        return pending.contains { acknowledged[$0.operation] == nil } || refreshingTabs || !starting.isEmpty
+            || agents.values.contains { $0.hasWorkInFlight }
+    }
+
+    /// Something in flight finished, or can't any more.
+    func workMayHaveSettled() {
+        guard !hasWorkInFlight else { return }
+        onWorkSettled?()
     }
 
     /// Connects now instead of waiting out the backoff.
@@ -341,6 +357,7 @@ public final class ServerModel: Identifiable {
             setupFailure = nil
             for terminal in terminals.values { terminal.connectionLost() }
             for simulator in simulators.values { simulator.connectionLost() }
+            workMayHaveSettled()
             guard active else { return }
             // A connection that worked dropped, such as on a Wi-Fi blip: connect
             // again at once, so what was on its way goes again before anyone
@@ -383,7 +400,10 @@ public final class ServerModel: Identifiable {
         }
         refreshingTabs = true
         Task {
-            defer { refreshingTabs = false }
+            defer {
+                refreshingTabs = false
+                workMayHaveSettled()
+            }
             repeat {
                 tabsDirty = false
                 try? await readTabs()
@@ -442,6 +462,7 @@ public final class ServerModel: Identifiable {
             defer {
                 sending = false
                 if self.client === client { sendIntents() }
+                workMayHaveSettled()
             }
             do {
                 let revision = try await client.mutateTabs(intent)
@@ -562,7 +583,10 @@ public final class ServerModel: Identifiable {
                                             directory: directory, size: start.size, pane: pane.id,
                                             input: pane.launch?.command)
                 Task {
-                    defer { starting.remove(pane.id) }
+                    defer {
+                        starting.remove(pane.id)
+                        workMayHaveSettled()
+                    }
                     do {
                         _ = try await client.createSession(request)
                         panesToStart[pane.id] = nil

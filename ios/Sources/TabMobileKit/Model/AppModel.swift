@@ -11,12 +11,19 @@ public final class AppModel {
     @ObservationIgnored private let store: PairedServerStore
     @ObservationIgnored public let clientId: ClientId
     @ObservationIgnored private var active = false
+    @ObservationIgnored private var settleWaiter: (id: Int, continuation: CheckedContinuation<Void, Never>)?
+    @ObservationIgnored private var settleWaits = 0
 
     public init(store: PairedServerStore = PairedServerStore(), defaults: UserDefaults = .standard) {
         self.store = store
         clientId = Self.clientId(defaults)
         servers = store.load().sorted { $0.pairedAt < $1.pairedAt }
             .map { ServerModel(server: $0, store: store, clientId: clientId) }
+        for server in servers { follow(server) }
+    }
+
+    private func follow(_ server: ServerModel) {
+        server.onWorkSettled = { [weak self] in self?.workSettled() }
     }
 
     /// One id for this installation, so the server recognizes reconnects.
@@ -42,6 +49,34 @@ public final class AppModel {
         for server in servers { server.suspend() }
     }
 
+    /// Waits, at most `timeout`, until every Mac has taken the changes and
+    /// messages on their way to it, so leaving the app doesn't hold them back.
+    public func finishWork(timeout: Duration) async {
+        guard servers.contains(where: \.hasWorkInFlight) else { return }
+        resumeSettled()
+        settleWaits += 1
+        let id = settleWaits
+        await withCheckedContinuation { continuation in
+            settleWaiter = (id, continuation)
+            Task { [weak self] in
+                try? await Task.sleep(for: timeout)
+                self?.resumeSettled(id)
+            }
+        }
+    }
+
+    private func workSettled() {
+        guard !servers.contains(where: \.hasWorkInFlight) else { return }
+        resumeSettled()
+    }
+
+    /// Ends the wait `id`, or whichever waits.
+    private func resumeSettled(_ id: Int? = nil) {
+        guard let waiter = settleWaiter, id == nil || waiter.id == id else { return }
+        settleWaiter = nil
+        waiter.continuation.resume()
+    }
+
     /// The network changed; don't wait out a backoff, nor on a connection it left dead.
     public func networkChanged() {
         for server in servers { server.networkChanged() }
@@ -65,6 +100,7 @@ public final class AppModel {
             servers.remove(at: existing)
         }
         let model = ServerModel(server: server, store: store, clientId: clientId)
+        follow(model)
         servers.append(model)
         if active { model.start() }
         return model
@@ -75,5 +111,6 @@ public final class AppModel {
         server(id)?.forgetCache()
         servers.removeAll { $0.id == id }
         store.remove(id)
+        workSettled()
     }
 }

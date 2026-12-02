@@ -130,6 +130,9 @@ public final class AgentChatController {
         loadModels()
     }
 
+    /// A message is on its way, or waits to go again on a working connection.
+    var hasWorkInFlight: Bool { submitting || interrupted != nil }
+
     /// Sends again the message a lost connection interrupted, if any.
     func resendInterrupted() {
         guard let interrupted, !busy else { return }
@@ -394,6 +397,7 @@ public final class AgentChatController {
             saveDraft(immediately: true)
         } finally: { [weak self] in
             self?.submitting = false
+            self?.server?.workMayHaveSettled()
         }
     }
 
