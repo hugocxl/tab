@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.155.7 - 2026-12-02
+
+### Fixed
+
+- Agent panes opened with tab pane new agent --worktree now show their conversation instead of an error.
+
 ## 0.155.6 - 2026-12-02
 
 ### Changed

@@ -185,17 +185,30 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
         let pane = context.pane.id
         let route = ProjectRoute()
         self.init(session: session, project: context.project.id, provider: provider) { [weak model] request in
-            guard let model, let project = route.project ?? model.state.paneProject(pane),
-                  let client = model.sideClient(for: project) else {
+            // The pane's tab picks the server. The conversation can belong to another
+            // project of it: `tab pane new agent --worktree` runs one in a new worktree
+            // but shows it beside its caller, in a tab of the caller's project.
+            guard let model, let paneProject = model.state.paneProject(pane),
+                  let client = model.sideClient(for: paneProject) else {
                 throw AgentPaneError.offline
             }
-            let routed: AgentChatRequest
+            let project = route.project ?? paneProject
+            let result: AgentChatSnapshot
             if case .create(let session, _, let provider, _) = request {
-                routed = .create(session: session, project: project, provider: provider)
+                do {
+                    result = try await send(client, .create(session: session, project: project, provider: provider))
+                } catch {
+                    // The server refuses to create a conversation it already runs in
+                    // another project; show that one.
+                    guard route.project == nil,
+                          let existing = try? await send(client, .read(session: session)),
+                          existing.session == session else { throw error }
+                    route.project = existing.project
+                    return existing
+                }
             } else {
-                routed = request
+                result = try await send(client, request)
             }
-            let result = try await send(client, routed)
             guard result.session == session, result.project == project else {
                 throw ModelError("The conversation reply does not match its owning session and project.")
             }

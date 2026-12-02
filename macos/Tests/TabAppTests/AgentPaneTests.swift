@@ -1174,6 +1174,44 @@ final class AgentPaneTests: XCTestCase {
         XCTAssertEqual(project, home.id)
     }
 
+    /// `tab pane new agent --worktree` shows a conversation of a new worktree beside its
+    /// caller, in a tab of the caller's project: the pane reads it instead of failing.
+    func testPaneShowsConversationRunningInAnotherProject() async throws {
+        let identity = ServerId()
+        let home = ProjectDescriptor.home(directory: ServerPath(NSHomeDirectory()))
+        let server = ModelFakeServer(identity: identity, catalog: CatalogPage(
+            server: identity, home: home.id, revision: 1, projects: [home]))
+        let model = ModelFixtures.model(try ModelFixtures.profile(), server: server)
+        defer { model.connection(.local)?.disconnect() }
+        model.start()
+        try await wait { model.state.project(home.id) != nil && model.sideClient(for: home.id) != nil }
+        var opened: PaneId?
+        XCTAssertTrue(model.edit { opened = try $0.openAgent(home.id, provider: .claude) })
+        let paneState = try XCTUnwrap(model.state.pane(try XCTUnwrap(opened)))
+        let worktree = ProjectId()
+        var routedRequests: [AgentChatRequest] = []
+        let pane = AgentPaneController(context: PaneContext(pane: paneState, project: try XCTUnwrap(model.state.project(home.id)),
+                                                            model: model)) { _, request in
+            routedRequests.append(request)
+            switch request {
+            case .create: throw ClientError.unexpectedReply("This agent session ID is already in use")
+            case .read(let session):
+                var snapshot = AgentChatSnapshot(session: session, project: worktree, provider: .claude)
+                snapshot.items = [AgentChatItem(kind: .user, text: "Redraw slice s2")]
+                snapshot.revision = 4
+                return snapshot
+            default: throw ClientError.unexpectedReply("Unexpected request")
+            }
+        }
+        defer { pane.dispose() }
+        pane.refresh()
+        try await wait { pane.snapshot != nil }
+        XCTAssertEqual(pane.snapshot?.project, worktree)
+        XCTAssertEqual(pane.snapshot?.items.first?.text, "Redraw slice s2")
+        XCTAssertNil(pane.errorMessage)
+        XCTAssertEqual(routedRequests.count, 2)
+    }
+
     func testReconnectAcceptsRecoveredLowerRevisionAndIgnoresOldInflightRead() async throws {
         let backend = Backend()
         backend.snapshot.revision = 100
