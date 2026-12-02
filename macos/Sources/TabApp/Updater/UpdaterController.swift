@@ -2,124 +2,23 @@ import AppKit
 import TabCore
 import TabProtocol
 
-/// What the updater needs from the app shell.
-@MainActor
-public protocol UpdaterHost: AnyObject {
-    /// The connected local server's build (version and protocol versions);
-    /// `nil` while disconnected.
-    var localServerBuild: BuildInfo? { get }
-    /// Changes each time the local server process starts.
-    var localServerInstance: UInt64? { get }
-    /// Terminals on the local server, including idle and detached ones.
-    var runningSessionCount: Int { get }
-    /// Open agent sessions, including chats waiting for input.
-    var runningAgentCount: Int { get }
-    /// Agents on the local server working or waiting for an answer now.
-    var workingAgentCount: Int { get }
-    /// Whether the local server keeps its terminals in their panes through a restart.
-    var localServerKeepsTerminals: Bool { get }
-    /// Stops the local server, ending every terminal on it.
-    func endAllSessions() async throws
-    /// Stops the local server only when no terminal runs; returns whether it stops.
-    func stopLocalServerIfIdle() async -> Bool
-    /// Restarts the local server on this app's build, ending every terminal on it.
-    func restartLocalServer() async throws
-    /// Restarts the local server on this app's build, keeping its terminals in
-    /// their panes. With `onlyWhenIdle` it returns the work that keeps it
-    /// running instead; `nil` means it restarts.
-    func restartLocalServerKeepingTerminals(onlyWhenIdle: Bool) async throws -> ServerWork?
-    /// Starts this app's build of the local server in the background once the
-    /// old one is gone, such as when Tab quits right after restarting it.
-    func startLocalServer()
-    /// Saves state and settles unsaved editors before quitting for an
-    /// update; `false` cancels the install.
-    func prepareToQuitForUpdate() async throws -> Bool
-    /// Quits the app. The new version is already in place and starts once
-    /// this process exits.
-    func quitForUpdate()
-    /// Whether Tab's UI is in a state that allows a quiet idle relaunch.
-    var automaticInstallEnvironment: AutomaticInstallEnvironment { get }
-    /// The updater's status or chip changed.
-    func updaterDidChange()
-}
-
-public extension UpdaterHost {
-    var automaticInstallEnvironment: AutomaticInstallEnvironment {
-        AutomaticInstallEnvironment(isWindowVisible: true)
-    }
-    var workingAgentCount: Int { runningAgentCount }
-    var localServerKeepsTerminals: Bool { false }
-    func restartLocalServerKeepingTerminals(onlyWhenIdle: Bool) async throws -> ServerWork? {
-        throw UpdateError.unavailable("This server can't restart while keeping its terminals.")
-    }
-    func startLocalServer() {}
-}
-
-/// Snapshot of the updater's state for Settings and the Command Palette.
-public struct UpdaterSummary: Equatable, Sendable {
-    public enum Action: Equatable, Sendable {
-        case check
-        case download
-        case install
-    }
-
-    public var detail: String
-    public var buttonTitle: String
-    public var buttonEnabled: Bool
-    public var action: Action
-    public var canRelaunchWhenIdle: Bool
-    public var relaunchWhenIdle: Bool
-
-    public init(
-        detail: String,
-        buttonTitle: String = "Check for Updates",
-        buttonEnabled: Bool = true,
-        action: Action = .check,
-        canRelaunchWhenIdle: Bool = false,
-        relaunchWhenIdle: Bool = false
-    ) {
-        self.detail = detail
-        self.buttonTitle = buttonTitle
-        self.buttonEnabled = buttonEnabled
-        self.action = action
-        self.canRelaunchWhenIdle = canRelaunchWhenIdle
-        self.relaunchWhenIdle = relaunchWhenIdle
-    }
-}
-
-/// Where the updater is.
-public enum UpdaterStatus: Equatable, Sendable {
-    case idle
-    /// This build can't update itself, and why.
-    case unavailable(String)
-    case checking
-    /// A newer release is out, waiting for the person to download it.
-    case available(version: String)
-    /// `progress` runs from 0 to 1 once the download's size is known.
-    case downloading(version: String, progress: Double?)
-    /// Checking the download's signature and contents.
-    case preparing(version: String)
-    /// Downloaded and verified, waiting for the person.
-    case ready(version: String)
-    case installing(version: String)
-    /// The bundle was replaced; quitting may still be cancelled by unsaved work.
-    case installed(version: String)
-    /// Restarting the outdated local server on this app's build.
-    case restartingServer
-}
-
 /// Checks GitHub Releases for a new Tab and keeps it current with as little
 /// interruption as possible:
 ///
 /// - Checks hourly, after waking and when Tab comes forward if a check is
-///   overdue; downloads and verifies in the background, retrying failures.
+///   overdue; downloads and verifies in the background, retrying failures
+///   that can pass and continuing downloads cut short.
 /// - Installs a ready release when Tab quits, and relaunches into it while
-///   the person is away or Tab is out of sight, as it was.
+///   the person is away or Tab is put away, as it was.
 /// - Restarts an outdated local server on this app's build while the person
 ///   is away and no program or agent works; terminals reopen in their panes.
 /// - Says only what needs the person: a release that can't install by
-///   itself for a long while, a failure, or a question before anything
-///   running stops.
+///   itself for a long while, a failure that persists, or a question before
+///   anything running stops.
+///
+/// Everything the updater is doing lives in `phase`, each operation with its
+/// own task and identity, so a result that arrives late can't overwrite
+/// what came after it.
 @MainActor
 public final class UpdaterController {
     /// Background checks run at launch and then this often.
@@ -129,30 +28,381 @@ public final class UpdaterController {
     /// How long a ready release that installs by itself stays unmentioned.
     static let readyReminderDelay: TimeInterval = 12 * 60 * 60
     /// Waits between asking a busy server again whether it can restart.
-    static let idleRestartDelays: [TimeInterval] = [50, 2 * 60, 5 * 60, 10 * 60]
+    nonisolated static let idleRestartDelays: [TimeInterval] = [50, 2 * 60, 5 * 60, 10 * 60]
     /// Waits before retrying a failed background download.
     static let downloadRetryDelays: [TimeInterval] = [2 * 60, 10 * 60, 30 * 60, 60 * 60]
+    /// Background download failures in a row before the person hears of them.
+    static let downloadFailuresBeforeNotice = 3
+    /// How long background checks may fail while online before the person hears of it.
+    static let checkFailureNoticeDelay: TimeInterval = 24 * 60 * 60
     /// How long quitting may wait for an update to install.
     public static let quitInstallTimeout: TimeInterval = 15
+
+    // MARK: State
+
+    /// What the updater is doing.
+    private enum Phase {
+        case idle
+        /// This build can't update itself, and why.
+        case unavailable(String)
+        case checking(Check)
+        case downloading(Download)
+        case installing(Install)
+        case installed(Installed)
+        case restartingServer(ServerRestart)
+    }
+
+    private struct Check {
+        let id = UUID()
+        /// The person asked, so the result is said either way.
+        var manual: Bool
+        var task: Task<Void, Never>?
+    }
+
+    private struct Download {
+        let id = UUID()
+        let version: String
+        var progress: Double?
+        /// Checking the download's signature and contents.
+        var verifying = false
+        /// Started by itself and not shown; failures retry without a word.
+        var background: Bool
+        var task: Task<Void, Never>?
+    }
+
+    private struct Install {
+        let version: String
+        /// Started in the background, such as while away or quitting.
+        let quiet: Bool
+    }
+
+    private struct Installed {
+        let version: String
+        /// Installed in the background; nothing to say while Tab quits.
+        var quiet: Bool
+    }
+
+    private struct ServerRestart {
+        let id = UUID()
+        /// Started in the background, so it goes unmentioned unless it fails.
+        let quiet: Bool
+        /// The server process being replaced; a new one finishes the restart.
+        let replacing: UInt64?
+        var task: Task<Void, Never>?
+        var timer: Timer?
+    }
+
+    /// Releases and servers the person closed the chip on.
+    private struct Dismissed {
+        var available: String?
+        var ready: String?
+        var download: String?
+        var server: String?
+    }
+
+    /// How background work has been failing.
+    private struct Failures {
+        /// Background download failures in a row of the available release.
+        var downloads = 0
+        /// A release whose download can't succeed as published; it isn't
+        /// downloaded by itself again until the person asks.
+        var brokenRelease: String?
+        /// The release whose failing downloads the person was told about.
+        var reportedDownload: String?
+        /// When background checks began to fail while online.
+        var checksSince: Date?
+        var reportedCheck = false
+    }
+
+    /// Background restarts the server refused in a row, to ask less often.
+    private struct IdleRestartBackoff {
+        var refusals = 0
+        var lastAttempt: Date?
+
+        func waits(now: Date = Date()) -> Bool {
+            guard refusals > 0, let lastAttempt else { return false }
+            let delay = UpdaterController.idleRestartDelays[min(refusals - 1, UpdaterController.idleRestartDelays.count - 1)]
+            return now.timeIntervalSince(lastAttempt) < delay
+        }
+    }
+
+    private var phase: Phase = .idle {
+        didSet { publish() }
+    }
 
     public private(set) var status: UpdaterStatus = .idle {
         didSet { if status != oldValue { host?.updaterDidChange() } }
     }
 
     /// The downloaded release waiting to install.
-    public private(set) var prepared: PreparedUpdate?
+    public private(set) var prepared: PreparedUpdate? {
+        didSet { publish() }
+    }
     /// A release newer than `prepared`, not downloaded yet.
-    public private(set) var available: UpdateManifest?
+    public private(set) var available: UpdateManifest? {
+        didSet { publish() }
+    }
     /// The last time an update check completed.
     public private(set) var lastCheckDate: Date?
     /// Why an automatic background download is paused, if it is.
     public private(set) var downloadHold: UpdateDownloadHold?
-    /// Whether the person asked to install the ready update once Tab is hidden.
+    /// Whether the person asked to install the ready update once Tab is put away.
     public private(set) var relaunchWhenIdle = false
     /// What kept the outdated server from restarting by itself last time.
     public private(set) var serverWork: ServerWork?
     /// A newer release this Mac's macOS is too old for, said in words.
     public private(set) var systemNote: String?
+    /// How the app starts again once this process exits, after an installed
+    /// update asked to quit. Cleared when the quit is cancelled.
+    private(set) var pendingRelaunch: PreparedUpdate.Relaunch?
+
+    private weak var host: UpdaterHost?
+    private let files: UpdaterFiles
+    private let quietRelaunch: Bool
+    /// The time now, which tests choose.
+    private let clock: () -> Date
+    /// This app's version, which tests choose.
+    private let appVersion: String
+    private var downloader: UpdateDownloader
+    private var installation: Installation?
+    private var settings: UpdateSettings
+    private var operations: UpdaterOperations
+    private var networkState = UpdateNetworkState.unconstrained
+    private var networkMonitor: UpdateNetworkMonitor?
+    private var automaticInstaller: AutomaticUpdateInstaller?
+    private var startTask: Task<Void, Never>?
+    private var checkTimer: Timer?
+    private var noticeTimer: Timer?
+    private var downloadRetryTimer: Timer?
+    /// A check the person asked for before the installation was found.
+    private var manualCheckPending = false
+    /// A background check failed while offline; coming back online retries it.
+    private var needsOnlineCheck = false
+    /// An idle outdated server is being stopped.
+    private var stoppingOutdatedServer = false
+    private var backoff = IdleRestartBackoff()
+    private var failures = Failures()
+    private var dismissed = Dismissed()
+    /// When the downloaded release became ready.
+    private var readySince: Date?
+    /// The version a quiet relaunch installed, announced once Tab comes forward.
+    private var pendingUpdatedNotice: String?
+    /// The sample chip on show in debug builds, which never update.
+    private var previewIndex: Int?
+
+    private var notice: UpdateNotice? {
+        didSet {
+            guard notice != oldValue else { return }
+            scheduleNoticeExpiry()
+            host?.updaterDidChange()
+        }
+    }
+
+    // MARK: Life cycle
+
+    /// - Parameters:
+    ///   - dirs: the profile, which keeps the pending update record.
+    ///   - settings: automatic download and idle install preferences.
+    ///   - configuration: the session configuration for downloads, carrying
+    ///     the app's proxy when it is used for the whole app.
+    ///   - quietRelaunch: this launch is a relaunch into an update the
+    ///     person didn't start, so its announcement waits for them.
+    public convenience init(
+        host: UpdaterHost,
+        dirs: TabDirs,
+        settings: UpdateSettings = UpdateSettings(),
+        configuration: URLSessionConfiguration = .ephemeral,
+        quietRelaunch: Bool = false
+    ) {
+        self.init(host: host, dirs: dirs, settings: settings, operations: UpdaterOperations(),
+                  downloader: UpdateDownloader(configuration: configuration), quietRelaunch: quietRelaunch)
+    }
+
+    init(
+        host: UpdaterHost,
+        dirs: TabDirs,
+        prepared: PreparedUpdate? = nil,
+        installation: Installation? = nil,
+        settings: UpdateSettings = UpdateSettings(),
+        settleDelay: TimeInterval = AutomaticUpdateInstaller.defaultSettleDelay,
+        appVersion: String = Release.version,
+        operations: UpdaterOperations,
+        downloader: UpdateDownloader = UpdateDownloader(),
+        quietRelaunch: Bool = false,
+        clock: @escaping () -> Date = Date.init
+    ) {
+        self.host = host
+        self.clock = clock
+        self.settings = settings
+        self.appVersion = appVersion
+        self.operations = operations
+        self.downloader = downloader
+        self.quietRelaunch = quietRelaunch
+        files = UpdaterFiles(dirs)
+        lastCheckDate = UpdateCheckState.load(from: files.checkState)
+        self.installation = installation ?? prepared?.installation
+        self.prepared = prepared
+        if prepared != nil { readySince = Date() }
+        configureAutomation(settleDelay: settleDelay)
+        publish()
+    }
+
+    private func configureAutomation(settleDelay: TimeInterval) {
+        let installer = AutomaticUpdateInstaller(
+            settleDelay: settleDelay,
+            evaluate: { [weak self] in
+                guard let self else { return .noUpdateReady }
+                return self.quietWorkObstacle()
+            },
+            onTrigger: { [weak self] in self?.runQuietWork() }
+        )
+        installer.onWake = { [weak self] in self?.cameForward() }
+        automaticInstaller = installer
+    }
+
+    /// Finds the installation, restores a pending update, checks now and
+    /// every hour. Debug builds and apps not signed with a Developer ID
+    /// never check.
+    public func start() {
+        guard installation == nil, startTask == nil else { return }
+        let files = files
+        startTask = Task { [weak self] in
+            let result = await Task.detached(priority: .utility) { () -> Result<Startup, UpdateError> in
+                do {
+                    let installation = try Installation.detect(owner: files.root.path)
+                    let pending = PendingUpdateRecord.restore(files.record, installation: installation)
+                    installation.cleanUp(keeping: pending?.update.staging)
+                    return .success(Startup(installation: installation, pending: pending,
+                                            updated: UpdatedMarker.take(files.updated)))
+                } catch let error as UpdateError {
+                    return .failure(error)
+                } catch {
+                    return .failure(.unavailable(error.localizedDescription))
+                }
+            }.value
+            guard let self, !Task.isCancelled else { return }
+            self.startTask = nil
+            self.started(result)
+        }
+    }
+
+    private struct Startup: Sendable {
+        var installation: Installation
+        var pending: PendingUpdateRecord.Restored?
+        var updated: String?
+    }
+
+    private func started(_ result: Result<Startup, UpdateError>) {
+        switch result {
+        case .failure(let error):
+            phase = .unavailable(error.description)
+            Log.updates.info("updates unavailable: \(error.description, privacy: .public)")
+            if manualCheckPending {
+                manualCheckPending = false
+                notice = .unavailable(error.description)
+            }
+        case .success(let startup):
+            installation = startup.installation
+            prepared = startup.pending?.update
+            if let pending = startup.pending { readySince = pending.preparedAt ?? Date() }
+            if let updated = startup.updated { announceUpdate(updated) }
+            startMonitors()
+            let manual = manualCheckPending
+            manualCheckPending = false
+            check(manual: manual)
+            let timer = Timer.scheduledTimer(withTimeInterval: Self.checkInterval, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.check() }
+            }
+            timer.tolerance = 600
+            checkTimer = timer
+            reconcile()
+        }
+    }
+
+    /// Says which version was installed: now, or once a quiet relaunch's
+    /// Tab comes forward, so the note isn't gone before the person sees it.
+    private func announceUpdate(_ version: String) {
+        if quietRelaunch, host?.automaticInstallEnvironment.isAppActive != true {
+            pendingUpdatedNotice = version
+        } else {
+            notice = .updated(version: version)
+        }
+    }
+
+    private func startMonitors() {
+        if networkMonitor == nil {
+            let monitor = UpdateNetworkMonitor { [weak self] state in
+                self?.networkStateDidChange(state)
+            }
+            networkMonitor = monitor
+            monitor.start()
+        }
+        automaticInstaller?.startObserving()
+        automaticInstaller?.reevaluate()
+    }
+
+    /// Stops background checks, transfers and observers.
+    public func stop() {
+        startTask?.cancel()
+        startTask = nil
+        for timer in [checkTimer, noticeTimer, downloadRetryTimer] { timer?.invalidate() }
+        checkTimer = nil
+        noticeTimer = nil
+        downloadRetryTimer = nil
+        switch phase {
+        case .checking(let check):
+            check.task?.cancel()
+            phase = .idle
+        case .downloading(let download):
+            download.task?.cancel()
+            phase = .idle
+        case .restartingServer(let restart):
+            restart.timer?.invalidate()
+        default:
+            break
+        }
+        networkMonitor?.stop()
+        networkMonitor = nil
+        automaticInstaller?.stop()
+    }
+
+    /// Applies updated automation preferences from Settings.
+    public func setSettings(_ newSettings: UpdateSettings) {
+        guard newSettings != settings else { return }
+        settings = newSettings
+        maybeStartAutomaticDownload()
+        automaticInstaller?.reevaluate()
+        host?.updaterDidChange()
+    }
+
+    /// Uses a new session configuration, such as after the proxy changed.
+    public func setSessionConfiguration(_ configuration: URLSessionConfiguration) {
+        downloader.invalidate()
+        downloader = UpdateDownloader(configuration: configuration)
+    }
+
+    // MARK: What the person sees
+
+    /// App termination must not cancel a bundle replacement in progress.
+    var isInstalling: Bool {
+        if case .installing = phase { return true }
+        return false
+    }
+
+    /// Server controls wait while an update is being installed or downloaded.
+    var canRestartServer: Bool { !isBusy }
+
+    /// Whether the window should mention a restart of the server: one the
+    /// person started, not one running in the background.
+    public var mentionsServerRestart: Bool {
+        if case .restartingServer(let restart) = phase { return !restart.quiet }
+        return false
+    }
+
+    var serverRestartFailure: String? {
+        guard case .serverRestartFailed(let reason) = notice else { return nil }
+        return "Couldn’t restart the server. \(UpdateChip.sentence(reason))"
+    }
 
     /// Whether the current ready update can be scheduled for quiet idle relaunch.
     public var canRelaunchWhenIdle: Bool {
@@ -160,35 +410,40 @@ public final class UpdaterController {
         return installServerReady
     }
 
-    /// Whether the window should mention a restart of the server: one the
-    /// person started, not one running in the background.
-    public var mentionsServerRestart: Bool { status == .restartingServer && !quietServerRestart }
-
     /// The window's update chip, if it has something to say.
     public var chip: UpdateChip? {
         if let previewIndex { return UpdateChip.previews[previewIndex] }
         guard let host else { return nil }
         let server = host.localServerBuild
-        let sessions = host.runningSessionCount
         let ready = prepared.flatMap { prepared -> UpdateChip.Ready? in
-            guard prepared.version != dismissedReady, let server else { return nil }
+            guard prepared.version != dismissed.ready, let server else { return nil }
             return UpdateChip.Ready(version: prepared.version, compatible: UpdateDecision.isCompatible(prepared.manifest, with: server))
         }
         var outdatedServer: String?
-        if let version = server?.version, version != dismissedServer,
+        if let version = server?.version, version != dismissed.server,
            UpdateDecision.isOutdated(serverVersion: version, appVersion: appVersion) {
             outdatedServer = version
         }
-        let checking = manualCheck && (status == .checking || installation == nil)
-        let offered = available.map(\.version).flatMap { $0 == dismissedAvailable ? nil : $0 }
-        let showsDownload = downloadingVersion != dismissedDownload && !backgroundDownload
+        let offered = available.map(\.version).flatMap { $0 == dismissed.available ? nil : $0 }
+        var showsDownload = true
+        var quietInstall = false
+        var quietRestart = false
+        switch phase {
+        case .downloading(let download): showsDownload = !download.background && download.version != dismissed.download
+        case .installing(let install): quietInstall = install.quiet
+        case .installed(let installed): quietInstall = installed.quiet
+        case .restartingServer(let restart): quietRestart = restart.quiet
+        default: break
+        }
         let quiet = UpdateChip.Quiet(ready: readyInstallsItself, server: serverRestartsItself,
-                                     serverRestart: quietServerRestart, install: quietInstall)
-        return UpdateChip.make(status: status, notice: notice, checking: checking, showsDownload: showsDownload,
+                                     serverRestart: quietRestart, install: quietInstall)
+        // Only a release that really installs by itself is said to.
+        let installsWhileAway = (relaunchWhenIdle || settings.automaticInstall) && installServerReady
+        return UpdateChip.make(status: status, notice: notice, checking: showsManualCheck, showsDownload: showsDownload,
                                available: downloadingVersion == nil ? offered : nil, downloadHold: downloadHold,
-                               ready: ready, relaunchWhenIdle: relaunchWhenIdle || settings.automaticInstall,
-                               outdatedServer: outdatedServer, sessions: sessions, agents: host.runningAgentCount,
-                               waitingForServer: server == nil && prepared?.version != dismissedReady ? prepared?.version : nil,
+                               ready: ready, relaunchWhenIdle: installsWhileAway,
+                               outdatedServer: outdatedServer, sessions: host.runningSessionCount, agents: host.runningAgentCount,
+                               waitingForServer: server == nil && prepared?.version != dismissed.ready ? prepared?.version : nil,
                                keepsTerminals: host.localServerKeepsTerminals, quiet: quiet)
     }
 
@@ -216,9 +471,14 @@ public final class UpdaterController {
         case .restartingServer:
             return UpdaterSummary(detail: "Restarting the local server…", buttonTitle: "Restarting…", buttonEnabled: false)
         case .ready(let version):
-            let note = idleReady && idleArmed
-                ? "\(app) \(version) is ready. It installs while you’re away, or when \(app) quits or is hidden."
-                : "\(app) \(version) is ready. It installs when \(app) quits."
+            let note: String
+            if idleReady && idleArmed {
+                note = "\(app) \(version) is ready. It installs while you’re away or \(app) is hidden, or when it quits."
+            } else if installsAtQuit {
+                note = "\(app) \(version) is ready. It installs when \(app) quits."
+            } else {
+                note = "\(app) \(version) is ready. Restart \(app) to install it."
+            }
             return UpdaterSummary(detail: note, buttonTitle: "Restart to Update", buttonEnabled: host?.localServerBuild != nil,
                                   action: .install, canRelaunchWhenIdle: idleReady, relaunchWhenIdle: idleArmed)
         case .available(let version):
@@ -258,161 +518,157 @@ public final class UpdaterController {
         return formatter
     }()
 
-    private weak var host: UpdaterHost?
-    private let record: URL
-    private let updatedMarker: URL
-    private let quietRelaunchMarker: URL
-    private let checkStateURL: URL
-    private let serverStartupLock: URL
-    private var downloader: UpdateDownloader
-    private var installation: Installation?
-    private var settings: UpdateSettings
-    private var networkState = UpdateNetworkState.unconstrained
-    private var networkMonitor: UpdateNetworkMonitor?
-    private var automaticInstaller: AutomaticUpdateInstaller?
-    private var timer: Timer?
-    private var task: Task<Void, Never>?
-    private var replacingServer = false
-    private var operations = UpdaterOperations()
-
-    /// App termination must not cancel a bundle replacement in progress.
-    var isInstalling: Bool {
-        if case .installing = status { return true }
-        return false
-    }
-    /// A check the person asked for is running or waits for the updater to start.
-    private var manualCheck = false
-    /// Whether the active download started automatically in the background.
-    private var backgroundDownload = false
-    /// Whether the last background check failed while offline, so coming back
-    /// online should retry once automatically.
-    private var needsOnlineCheck = false
-    /// Server controls wait while an update is being installed or downloaded.
-    var canRestartServer: Bool { !isBusy }
-
-    var serverRestartFailure: String? {
-        guard case .serverRestartFailed(let reason) = notice else { return nil }
-        return "Couldn’t restart the server. \(UpdateChip.sentence(reason))"
+    /// Derives `status` from what the updater does and holds.
+    private func publish() {
+        switch phase {
+        case .idle:
+            if let available {
+                status = .available(version: available.version)
+            } else {
+                status = prepared.map { .ready(version: $0.version) } ?? .idle
+            }
+        case .unavailable(let reason): status = .unavailable(reason)
+        case .checking: status = .checking
+        case .downloading(let download):
+            status = download.verifying ? .preparing(version: download.version)
+                : .downloading(version: download.version, progress: download.progress)
+        case .installing(let install): status = .installing(version: install.version)
+        case .installed(let installed): status = .installed(version: installed.version)
+        case .restartingServer: status = .restartingServer
+        }
     }
 
-    private var notice: UpdateNotice? {
-        didSet {
-            guard notice != oldValue else { return }
-            scheduleNoticeExpiry()
+    private var isBusy: Bool {
+        switch phase {
+        case .idle, .unavailable: return false
+        default: return true
+        }
+    }
+
+    private var downloadingVersion: String? {
+        if case .downloading(let download) = phase { return download.version }
+        return nil
+    }
+
+    /// A check the person asked for runs, or waits for the updater to start.
+    private var showsManualCheck: Bool {
+        if case .checking(let check) = phase { return check.manual }
+        return manualCheckPending && installation == nil
+    }
+
+    private func scheduleNoticeExpiry() {
+        noticeTimer?.invalidate()
+        noticeTimer = nil
+        guard let notice, let lifetime = notice.lifetime else { return }
+        noticeTimer = Timer.scheduledTimer(withTimeInterval: lifetime, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.notice == notice else { return }
+                self.notice = nil
+            }
+        }
+    }
+
+    // MARK: The person's actions
+
+    /// Check for Updates…: checks now and reports on the chip, bringing
+    /// back whatever it had hidden, and retries a release that failed.
+    public func checkForUpdates() {
+        dismissed = Dismissed()
+        failures.brokenRelease = nil
+        switch phase {
+        case .installing, .installed, .restartingServer:
             host?.updaterDidChange()
+            return
+        case .downloading(var download):
+            download.background = false
+            phase = .downloading(download)
+            host?.updaterDidChange()
+            return
+        case .checking(var check):
+            check.manual = true
+            phase = .checking(check)
+            host?.updaterDidChange()
+            return
+        case .unavailable(let reason):
+            notice = .unavailable(reason)
+            host?.updaterDidChange()
+            return
+        case .idle:
+            break
         }
-    }
-    private var noticeTimer: Timer?
-    private var serverRestartTimer: Timer?
-    private var serverRestartAttempt: UUID?
-    private var restartingInstance: UInt64?
-    /// The server restart running now started in the background.
-    private var quietServerRestart = false
-    /// The install running now started in the background.
-    private var quietInstall = false
-    private var lastIdleRestartAttempt: Date?
-    /// Background restarts the server refused in a row because work ran.
-    private var idleRestartRefusals = 0
-    /// When the downloaded release became ready.
-    private var readySince: Date?
-    /// The version a quiet relaunch installed, announced once Tab comes forward.
-    private var pendingUpdatedNotice: String?
-    private var downloadFailures = 0
-    private var downloadRetryTimer: Timer?
-    /// Someone put a newer Tab.app in place while this one ran.
-    private var replacedOnDisk = false
-    private var dismissedAvailable: String?
-    private var dismissedReady: String?
-    private var dismissedDownload: String?
-    private var dismissedServer: String?
-    /// The sample chip on show in debug builds, which never update.
-    private var previewIndex: Int?
-
-    /// - Parameters:
-    ///   - dirs: the profile, which keeps the pending update record.
-    ///   - settings: automatic download and idle install preferences.
-    ///   - configuration: the session configuration for downloads, carrying
-    ///     the app's proxy when it is used for the whole app.
-    ///   - quietRelaunch: this launch is a relaunch into an update the
-    ///     person didn't start, so its announcement waits for them.
-    public init(
-        host: UpdaterHost,
-        dirs: TabDirs,
-        settings: UpdateSettings = UpdateSettings(),
-        configuration: URLSessionConfiguration = .ephemeral,
-        quietRelaunch: Bool = false
-    ) {
-        self.host = host
-        self.settings = settings
-        record = dirs.root.appendingPathComponent("pending-update.json")
-        updatedMarker = dirs.root.appendingPathComponent("updated-to")
-        quietRelaunchMarker = dirs.root.appendingPathComponent("quiet-relaunch")
-        checkStateURL = dirs.root.appendingPathComponent("update-check-state.json")
-        serverStartupLock = dirs.root.appendingPathComponent("server.startup-lock")
-        downloader = UpdateDownloader(configuration: configuration)
-        lastCheckDate = UpdateCheckState.load(from: checkStateURL)
-        self.quietRelaunch = quietRelaunch
-        appVersion = Release.version
-        configureAutomation(settleDelay: AutomaticUpdateInstaller.defaultSettleDelay)
-    }
-
-    init(
-        host: UpdaterHost,
-        dirs: TabDirs,
-        prepared: PreparedUpdate? = nil,
-        installation: Installation? = nil,
-        settings: UpdateSettings = UpdateSettings(),
-        settleDelay: TimeInterval = AutomaticUpdateInstaller.defaultSettleDelay,
-        appVersion: String = Release.version,
-        operations: UpdaterOperations
-    ) {
-        self.appVersion = appVersion
-        self.host = host
-        self.settings = settings
-        record = dirs.root.appendingPathComponent("pending-update.json")
-        updatedMarker = dirs.root.appendingPathComponent("updated-to")
-        quietRelaunchMarker = dirs.root.appendingPathComponent("quiet-relaunch")
-        checkStateURL = dirs.root.appendingPathComponent("update-check-state.json")
-        serverStartupLock = dirs.root.appendingPathComponent("server.startup-lock")
-        downloader = UpdateDownloader()
-        self.installation = installation ?? prepared?.installation
-        self.prepared = prepared
-        self.operations = operations
-        quietRelaunch = false
-        if let prepared {
-            status = .ready(version: prepared.version)
-            readySince = Date()
+        notice = nil
+        guard installation != nil else {
+            manualCheckPending = true
+            host?.updaterDidChange()
+            return
         }
-        configureAutomation(settleDelay: settleDelay)
+        check(manual: true)
     }
 
-    private let quietRelaunch: Bool
-    /// This app's version, which tests choose.
-    private let appVersion: String
-
-    private func configureAutomation(settleDelay: TimeInterval) {
-        let installer = AutomaticUpdateInstaller(
-            settleDelay: settleDelay,
-            evaluate: { [weak self] in
-                guard let self else { return .noUpdateReady }
-                return self.quietWorkObstacle()
-            },
-            onTrigger: { [weak self] in self?.runQuietWork() }
-        )
-        installer.onWake = { [weak self] in self?.cameForward() }
-        automaticInstaller = installer
-    }
-
-    /// Applies updated automation preferences from Settings.
-    public func setSettings(_ newSettings: UpdateSettings) {
-        guard newSettings != settings else { return }
-        settings = newSettings
-        maybeStartAutomaticDownload()
-        automaticInstaller?.reevaluate()
+    /// Closes the chip: a confirmation goes back to what it asked about, a
+    /// download carries on out of view, and an available or ready release or
+    /// an outdated server stays hidden until something newer or a check the person asks for.
+    public func dismissChip() {
+        if previewIndex != nil {
+            previewIndex = nil
+            host?.updaterDidChange()
+            return
+        }
+        guard let dismissal = chip?.dismissal else { return }
+        switch dismissal {
+        case .notice: notice = nil
+        case .download(let version): dismissed.download = version
+        case .available(let version): dismissed.available = version
+        case .ready(let version): dismissed.ready = version
+        case .server(let version): dismissed.server = version
+        }
         host?.updaterDidChange()
     }
 
-    /// Arms a one-shot quiet relaunch for the ready update once Tab is hidden.
+    /// Runs the chip's button.
+    public func handle(_ action: UpdateChip.Action) {
+        if previewIndex != nil {
+            previewNextChip()
+            return
+        }
+        if case .checking(let check) = phase {
+            switch action {
+            case .download, .update, .restartServer, .endTerminalsAndUpdate, .endTerminalsAndRestartServer,
+                 .updateStoppingWork, .restartServerStoppingWork:
+                check.task?.cancel()
+                phase = .idle
+            default: break
+            }
+        }
+        switch action {
+        case .download:
+            download(background: false)
+        case .update:
+            update()
+        case .endTerminalsAndUpdate:
+            install(.endTerminals)
+        case .updateStoppingWork:
+            install(.restartServer(onlyWhenIdle: false))
+        case .restartServer:
+            guard !isBusy else { return }
+            dismissed.server = nil
+            if host?.localServerKeepsTerminals == true {
+                restartServer(keepingTerminals: true, onlyWhenIdle: true)
+            } else {
+                notice = .confirmServerRestart
+            }
+        case .endTerminalsAndRestartServer:
+            restartServer(keepingTerminals: false, onlyWhenIdle: false)
+        case .restartServerStoppingWork:
+            restartServer(keepingTerminals: true, onlyWhenIdle: false)
+        case .checkAgain:
+            checkForUpdates()
+        case .showChangelog:
+            notice = nil
+        }
+    }
+
+    /// Arms a one-shot quiet relaunch for the ready update once Tab is put away.
     public func scheduleRelaunchWhenIdle() {
         guard canRelaunchWhenIdle, !isBusy else { return }
         relaunchWhenIdle = true
@@ -421,94 +677,14 @@ public final class UpdaterController {
         host?.updaterDidChange()
     }
 
-    /// Uses a new session configuration, such as after the proxy changed.
-    public func setSessionConfiguration(_ configuration: URLSessionConfiguration) {
-        downloader = UpdateDownloader(configuration: configuration)
+    /// Shows the next sample of every chip state, for debug builds: a
+    /// chip's button steps on, and closing it ends the preview.
+    public func previewNextChip() {
+        previewIndex = ((previewIndex ?? -1) + 1) % UpdateChip.previews.count
+        host?.updaterDidChange()
     }
 
-    /// Finds the installation, restores a pending update, checks now and
-    /// every hour. Debug builds and apps not signed with a Developer ID
-    /// never check.
-    public func start() {
-        guard installation == nil, task == nil else { return }
-        let record = record
-        let updatedMarker = updatedMarker
-        task = Task { [weak self] in
-            let result = await Task.detached(priority: .utility) { () -> Result<(Installation, PreparedUpdate?, String?), UpdateError> in
-                do {
-                    let installation = try Installation.detect()
-                    let pending = PendingUpdateRecord.restore(record, installation: installation)
-                    installation.cleanUp(keeping: pending?.staging)
-                    return .success((installation, pending, UpdatedMarker.take(updatedMarker)))
-                } catch let error as UpdateError {
-                    return .failure(error)
-                } catch {
-                    return .failure(.unavailable(error.localizedDescription))
-                }
-            }.value
-            guard let self, !Task.isCancelled else { return }
-            self.task = nil
-            switch result {
-            case .failure(let error):
-                self.status = .unavailable(error.description)
-                Log.updates.info("updates unavailable: \(error.description, privacy: .public)")
-                if self.manualCheck {
-                    self.manualCheck = false
-                    self.notice = .unavailable(error.description)
-                }
-            case .success(let (installation, pending, updated)):
-                self.installation = installation
-                self.prepared = pending
-                if pending != nil { self.readySince = PendingUpdateRecord.preparedAt(record) ?? Date() }
-                if let updated { self.announceUpdate(updated) }
-                self.refreshStatus()
-                self.startMonitors()
-                self.check()
-                self.timer = Timer.scheduledTimer(withTimeInterval: Self.checkInterval, repeats: true) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.check() }
-                }
-                self.timer?.tolerance = 600
-                self.reconcile()
-            }
-        }
-    }
-
-    /// Says which version was installed: now, or once a quiet relaunch's
-    /// Tab comes forward, so the note isn't gone before the person sees it.
-    private func announceUpdate(_ version: String) {
-        if quietRelaunch, host?.automaticInstallEnvironment.isAppActive != true {
-            pendingUpdatedNotice = version
-        } else {
-            notice = .updated(version: version)
-        }
-    }
-
-    private func startMonitors() {
-        if networkMonitor == nil {
-            let monitor = UpdateNetworkMonitor { [weak self] state in
-                self?.networkStateDidChange(state)
-            }
-            networkMonitor = monitor
-            monitor.start()
-        }
-        automaticInstaller?.startObserving()
-        automaticInstaller?.reevaluate()
-    }
-
-    /// Stops background checks and observers.
-    public func stop() {
-        timer?.invalidate()
-        timer = nil
-        task?.cancel()
-        task = nil
-        noticeTimer?.invalidate()
-        serverRestartTimer?.invalidate()
-        downloadRetryTimer?.invalidate()
-        downloadRetryTimer = nil
-        networkMonitor?.stop()
-        networkMonitor = nil
-        automaticInstaller?.stop()
-    }
+    // MARK: Events
 
     /// Reacts to network changes: resumes paused background downloads once the
     /// network is unconstrained, and retries a failed offline check when online.
@@ -537,9 +713,8 @@ public final class UpdaterController {
             notice = .updated(version: version)
         }
         guard let installation, !isBusy else { return }
-        if let onDisk = Self.versionOnDisk(installation), ReleaseVersion.isNewer(onDisk, than: Release.version) {
-            replacedOnDisk = true
-            status = .installed(version: onDisk)
+        if let onDisk = Self.versionOnDisk(installation), ReleaseVersion.isNewer(onDisk, than: appVersion) {
+            phase = .installed(Installed(version: onDisk, quiet: false))
             return
         }
         if lastCheckDate.map({ Date().timeIntervalSince($0) >= Self.checkInterval }) ?? true { check() }
@@ -553,127 +728,25 @@ public final class UpdaterController {
         return Release.version(ofBundle: info)
     }
 
-    /// Check for Updates…: checks now and reports on the chip, bringing
-    /// back whatever it had hidden.
-    public func checkForUpdates() {
-        dismissedAvailable = nil
-        dismissedReady = nil
-        dismissedDownload = nil
-        dismissedServer = nil
-        switch status {
-        case .installing, .installed, .restartingServer, .downloading, .preparing:
-            backgroundDownload = false
-            host?.updaterDidChange()
-            return
-        case .unavailable(let reason):
-            notice = .unavailable(reason)
-            host?.updaterDidChange()
-            return
-        default:
-            break
-        }
-        notice = nil
-        manualCheck = true
-        host?.updaterDidChange()
-        guard installation != nil else { return }
-        check()
-    }
-
-    /// Closes the chip: a confirmation goes back to what it asked about, a
-    /// download carries on out of view, and an available or ready release or
-    /// an outdated server stays hidden until something newer or a check the person asks for.
-    public func dismissChip() {
-        if previewIndex != nil {
-            previewIndex = nil
-            host?.updaterDidChange()
-            return
-        }
-        guard let dismissal = chip?.dismissal else { return }
-        switch dismissal {
-        case .notice: notice = nil
-        case .download(let version): dismissedDownload = version
-        case .available(let version): dismissedAvailable = version
-        case .ready(let version): dismissedReady = version
-        case .server(let version): dismissedServer = version
-        }
-        host?.updaterDidChange()
-    }
-
-    /// Runs the chip's button.
-    public func handle(_ action: UpdateChip.Action) {
-        if previewIndex != nil {
-            previewNextChip()
-            return
-        }
-        if status == .checking {
-            switch action {
-            case .download, .update, .restartServer, .endTerminalsAndUpdate, .endTerminalsAndRestartServer,
-                 .updateStoppingWork, .restartServerStoppingWork:
-                task?.cancel()
-                task = nil
-                manualCheck = false
-                refreshStatus()
-            default: break
-            }
-        }
-        switch action {
-        case .download:
-            download()
-        case .update:
-            update()
-        case .endTerminalsAndUpdate:
-            install(.endTerminals)
-        case .updateStoppingWork:
-            install(.restartServer(onlyWhenIdle: false))
-        case .restartServer:
-            guard !isBusy else { return }
-            dismissedServer = nil
-            if host?.localServerKeepsTerminals == true {
-                restartServer(keepingTerminals: true, onlyWhenIdle: true)
-            } else {
-                notice = .confirmServerRestart
-            }
-        case .endTerminalsAndRestartServer:
-            restartServer(keepingTerminals: false, onlyWhenIdle: false)
-        case .restartServerStoppingWork:
-            restartServer(keepingTerminals: true, onlyWhenIdle: false)
-        case .checkAgain:
-            checkForUpdates()
-        case .showChangelog:
-            notice = nil
-        }
-    }
-
-    /// Shows the next sample of every chip state, for debug builds: a
-    /// chip's button steps on, and closing it ends the preview.
-    public func previewNextChip() {
-        previewIndex = ((previewIndex ?? -1) + 1) % UpdateChip.previews.count
-        host?.updaterDidChange()
-    }
-
     /// Call when the local server connects, or its sessions or activity
     /// change: a server restart finishes once the new build answers, and an
     /// older server left running by an earlier update is replaced once idle.
     public func reconcile() {
         guard let host else { return }
-        if status == .restartingServer {
-            guard let instance = host.localServerInstance, instance != restartingInstance,
+        if case .restartingServer(let restart) = phase {
+            guard let instance = host.localServerInstance, instance != restart.replacing,
                   let build = host.localServerBuild,
                   !UpdateDecision.isOutdated(serverVersion: build.version, appVersion: appVersion) else { return }
-            serverRestartTimer?.invalidate()
-            serverRestartAttempt = nil
-            task = nil
-            let quiet = quietServerRestart
-            quietServerRestart = false
+            restart.timer?.invalidate()
+            phase = .idle
             serverWork = nil
-            idleRestartRefusals = 0
-            refreshStatus()
-            if !quiet { notice = .serverRestarted(version: build.version) }
+            backoff = IdleRestartBackoff()
+            if !restart.quiet { notice = .serverRestarted(version: build.version) }
             automaticInstaller?.reevaluate()
             return
         }
         // An outdated server nothing needs is replaced at once.
-        guard !isBusy, host.localServerBuild != nil, !replacingServer,
+        guard !isBusy, host.localServerBuild != nil, !stoppingOutdatedServer,
               host.runningAgentCount == 0,
               UpdateDecision.shouldReplaceServer(serverVersion: host.localServerBuild?.version, appVersion: appVersion,
                                                  sessions: host.runningSessionCount)
@@ -681,45 +754,33 @@ public final class UpdaterController {
             automaticInstaller?.reevaluate()
             return
         }
-        replacingServer = true
+        stoppingOutdatedServer = true
         Task { [weak self] in
             _ = await host.stopLocalServerIfIdle()
-            self?.replacingServer = false
+            self?.stoppingOutdatedServer = false
         }
     }
 
     // MARK: Checking
 
-    private var isBusy: Bool {
-        switch status {
-        case .checking, .downloading, .preparing, .installing, .installed, .restartingServer: return true
-        default: return false
-        }
-    }
-
-    private var downloadingVersion: String? {
-        switch status {
-        case .downloading(let version, _), .preparing(let version): return version
-        default: return nil
-        }
-    }
-
-    /// Asks the feed for a newer release; downloading waits for the person.
-    private func check() {
+    /// Asks the feed for a newer release; downloading waits for the person
+    /// unless automatic downloads are on.
+    private func check(manual: Bool = false) {
         guard !isBusy, installation != nil else { return }
-        status = .checking
         let downloader = downloader
         let operations = operations
-        task = Task { [weak self] in
+        var check = Check(manual: manual)
+        let id = check.id
+        check.task = Task { [weak self] in
             let result: Result<UpdateManifest?, Error>
             do {
                 result = .success(try await operations.latest(downloader))
             } catch {
                 result = .failure(error)
             }
-            guard !Task.isCancelled else { return }
-            self?.finishCheck(result)
+            self?.finishCheck(result, id: id)
         }
+        phase = .checking(check)
     }
 
     /// The feed's release when it replaces the downloaded one, if any. A
@@ -730,42 +791,59 @@ public final class UpdaterController {
         return ReleaseVersion.isNewer(latest.version, than: downloaded) ? latest : nil
     }
 
-    private func finishCheck(_ result: Result<UpdateManifest?, Error>) {
-        task = nil
-        let manual = manualCheck
-        manualCheck = false
+    private func finishCheck(_ result: Result<UpdateManifest?, Error>, id: UUID) {
+        guard case .checking(let check) = phase, check.id == id else { return }
+        let manual = check.manual
+        phase = .idle
         switch result {
         case .failure(UpdateError.systemTooOld(let version, let minimum)):
             // Not a failure: this Mac stays on the release it can run.
-            recordCheck()
+            checkSucceeded()
             systemNote = UpdateError.systemTooOld(version: version, minimum: minimum).description
-            refreshStatus()
             if manual { notice = .unavailable(systemNote ?? "") }
         case .failure(let error):
             Log.updates.error("update check failed: \(String(describing: error), privacy: .public)")
-            if !networkState.isOnline || Self.isOfflineError(error) { needsOnlineCheck = true }
-            refreshStatus()
-            if manual { notice = .checkFailed(UpdateChip.reason(error)) }
+            let offline = !networkState.isOnline || Self.isOfflineError(error)
+            if offline { needsOnlineCheck = true }
+            if manual {
+                notice = .checkFailed(UpdateChip.reason(error))
+            } else if !offline {
+                backgroundCheckFailed(error)
+            }
         case .success(let latest):
-            needsOnlineCheck = false
+            checkSucceeded()
             systemNote = nil
-            recordCheck()
             if case .checkFailed = notice { notice = nil }
             let next = Self.newerRelease(latest, than: prepared?.version)
-            if next?.version != available?.version { downloadFailures = 0 }
+            if next?.version != available?.version {
+                failures.downloads = 0
+                failures.reportedDownload = nil
+            }
             available = next
-            refreshStatus()
-            if manual, available == nil, prepared == nil { notice = .upToDate(version: Release.version) }
+            if manual, available == nil, prepared == nil { notice = .upToDate(version: appVersion) }
             if available != nil { maybeStartAutomaticDownload() }
         }
         host?.updaterDidChange()
         reconcile()
     }
 
-    private func recordCheck() {
+    private func checkSucceeded() {
+        needsOnlineCheck = false
+        failures.checksSince = nil
+        failures.reportedCheck = false
         let now = Date()
         lastCheckDate = now
-        UpdateCheckState.save(now, to: checkStateURL)
+        UpdateCheckState.save(now, to: files.checkState)
+    }
+
+    /// Background checks that keep failing while online are said once a
+    /// day has passed, so a Mac never stays behind without a word.
+    private func backgroundCheckFailed(_ error: Error) {
+        let since = failures.checksSince ?? clock()
+        failures.checksSince = since
+        guard !failures.reportedCheck, clock().timeIntervalSince(since) >= Self.checkFailureNoticeDelay else { return }
+        failures.reportedCheck = true
+        notice = .checkFailed(UpdateChip.reason(error))
     }
 
     private static func isOfflineError(_ error: Error) -> Bool {
@@ -776,23 +854,19 @@ public final class UpdaterController {
         }
     }
 
+    // MARK: Downloading
+
     private var wantsAutomaticDownload: Bool {
         settings.automaticDownloads || settings.automaticInstall
     }
 
     /// Starts downloading `available` in the background when enabled and the
     /// network is neither in Low Data Mode nor on a hotspot; records the hold
-    /// otherwise.
+    /// otherwise. A release whose download can't succeed waits for the person.
     private func maybeStartAutomaticDownload() {
-        guard available != nil, installation != nil, !isBusy else {
-            if available == nil, downloadHold != nil {
-                downloadHold = nil
-                host?.updaterDidChange()
-            }
-            return
-        }
-        guard wantsAutomaticDownload else {
-            if downloadHold != nil {
+        let wanted = wantsAutomaticDownload && available != nil && available?.version != failures.brokenRelease
+        guard wanted, installation != nil, !isBusy else {
+            if !wanted, downloadHold != nil {
                 downloadHold = nil
                 host?.updaterDidChange()
             }
@@ -806,69 +880,73 @@ public final class UpdaterController {
             return
         }
         guard networkState.isOnline, downloadRetryTimer == nil else { return }
-        downloadHold = nil
-        download(automatic: true)
+        download(background: true)
     }
 
-    /// Downloads and verifies the available release in the background.
-    /// Manual downloads always show progress and bypass Low Data Mode / hotspot
-    /// holds; automatic downloads stay quiet until ready.
-    private func download(automatic: Bool = false) {
+    /// Downloads and verifies the available release. Downloads the person
+    /// starts show progress and bypass Low Data Mode and hotspot holds;
+    /// background ones stay quiet until ready.
+    private func download(background: Bool) {
         guard let manifest = available, let installation, !isBusy else { return }
-        if !automatic {
+        if !background {
             downloadRetryTimer?.invalidate()
             downloadRetryTimer = nil
+            failures.brokenRelease = nil
+            notice = nil
         }
         let downloader = downloader
         let operations = operations
-        let version = manifest.version
         downloadHold = nil
-        backgroundDownload = automatic
-        if !automatic { notice = nil }
-        status = .downloading(version: version, progress: manifest.size == nil ? nil : 0)
-        task = Task { [weak self] in
+        var download = Download(version: manifest.version, progress: manifest.size == nil ? nil : 0, background: background)
+        let id = download.id
+        download.task = Task { [weak self] in
             let result: Result<PreparedUpdate, Error>
             do {
-                let prepared = try await operations.downloadAndPrepare(
+                result = .success(try await operations.downloadAndPrepare(
                     downloader, manifest, installation,
-                    { fraction in Task { @MainActor in self?.downloadProgressed(version, fraction) } },
-                    { Task { @MainActor in self?.downloadPreparing(version) } }
-                )
-                try Task.checkCancellation()
-                result = .success(prepared)
+                    { fraction in Task { @MainActor in self?.downloadProgressed(id, fraction) } },
+                    { Task { @MainActor in self?.downloadVerifying(id) } }
+                ))
             } catch {
                 result = .failure(error)
             }
-            guard !Task.isCancelled else {
+            guard let self, self.isDownloading(id) else {
+                // Cancelled or replaced: nothing will install this one.
                 if case .success(let update) = result { Task.detached(priority: .utility) { update.discard() } }
                 return
             }
-            self?.finishDownload(result, version: version, automatic: automatic)
+            self.finishDownload(result)
         }
+        phase = .downloading(download)
     }
 
-    private func downloadProgressed(_ version: String, _ fraction: Double) {
-        guard case .downloading(version, _) = status else { return }
-        status = .downloading(version: version, progress: fraction)
+    private func isDownloading(_ id: UUID) -> Bool {
+        if case .downloading(let download) = phase { return download.id == id }
+        return false
     }
 
-    private func downloadPreparing(_ version: String) {
-        guard case .downloading(version, _) = status else { return }
-        status = .preparing(version: version)
+    private func downloadProgressed(_ id: UUID, _ fraction: Double) {
+        guard case .downloading(var download) = phase, download.id == id, !download.verifying else { return }
+        download.progress = fraction
+        phase = .downloading(download)
     }
 
-    private func finishDownload(_ result: Result<PreparedUpdate, Error>, version: String, automatic: Bool) {
-        task = nil
-        let wasBackground = backgroundDownload
-        backgroundDownload = false
+    private func downloadVerifying(_ id: UUID) {
+        guard case .downloading(var download) = phase, download.id == id else { return }
+        download.verifying = true
+        phase = .downloading(download)
+    }
+
+    private func finishDownload(_ result: Result<PreparedUpdate, Error>) {
+        guard case .downloading(let download) = phase else { return }
+        phase = .idle
         switch result {
         case .failure(let error):
             Log.updates.error("update download failed: \(String(describing: error), privacy: .public)")
-            refreshStatus()
-            if !automatic || !wasBackground {
-                notice = .downloadFailed(version: version, reason: UpdateChip.reason(error))
+            if download.background {
+                backgroundDownloadFailed(download.version, error)
             } else {
-                scheduleDownloadRetry()
+                notice = .downloadFailed(version: download.version, reason: UpdateChip.reason(error))
             }
         case .success(let update):
             if let previous = prepared, previous.staging != update.staging {
@@ -876,11 +954,11 @@ public final class UpdaterController {
             }
             prepared = update
             readySince = Date()
-            downloadFailures = 0
+            failures.downloads = 0
+            failures.reportedDownload = nil
             if available?.version == update.version { available = nil }
-            dismissedReady = nil
-            PendingUpdateRecord.save(update, to: record)
-            refreshStatus()
+            dismissed.ready = nil
+            PendingUpdateRecord.save(update, to: files.record)
             automaticInstaller?.reevaluate()
         }
         host?.updaterDidChange()
@@ -888,10 +966,36 @@ public final class UpdaterController {
     }
 
     /// A background download that failed tries again later, waiting longer
-    /// each time, without a word unless the person asks.
+    /// each time. A release that can't succeed as published isn't tried
+    /// again by itself; either way the person hears once it persists.
+    private func backgroundDownloadFailed(_ version: String, _ error: Error) {
+        failures.downloads += 1
+        let reason = UpdateChip.reason(error)
+        if Self.isPermanent(error) {
+            failures.brokenRelease = version
+            notice = .downloadFailed(version: version, reason: reason)
+            return
+        }
+        let needsPerson: Bool
+        if case UpdateError.notEnoughSpace = error { needsPerson = true } else { needsPerson = false }
+        if failures.reportedDownload != version, needsPerson || failures.downloads >= Self.downloadFailuresBeforeNotice {
+            failures.reportedDownload = version
+            notice = .downloadFailed(version: version, reason: reason)
+        }
+        scheduleDownloadRetry()
+    }
+
+    /// Failures that fail again however often they are retried: the
+    /// release as published doesn't verify.
+    nonisolated static func isPermanent(_ error: Error) -> Bool {
+        switch error as? UpdateError {
+        case .invalidBundle?, .invalidFeed?, .checksumMismatch?: return true
+        default: return false
+        }
+    }
+
     private func scheduleDownloadRetry() {
-        let delay = Self.downloadRetryDelays[min(downloadFailures, Self.downloadRetryDelays.count - 1)]
-        downloadFailures += 1
+        let delay = Self.downloadRetryDelays[min(max(failures.downloads - 1, 0), Self.downloadRetryDelays.count - 1)]
         downloadRetryTimer?.invalidate()
         let timer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -903,35 +1007,26 @@ public final class UpdaterController {
         downloadRetryTimer = timer
     }
 
-    private func refreshStatus() {
-        quietInstall = false
-        if let available {
-            status = .available(version: available.version)
-        } else {
-            status = prepared.map { .ready(version: $0.version) } ?? .idle
-        }
-    }
-
-    private func scheduleNoticeExpiry() {
-        noticeTimer?.invalidate()
-        noticeTimer = nil
-        guard let notice, let lifetime = notice.lifetime else { return }
-        noticeTimer = Timer.scheduledTimer(withTimeInterval: lifetime, repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self, self.notice == notice else { return }
-                self.notice = nil
-            }
-        }
-    }
-
     // MARK: Quiet work
 
     /// Whether the ready release can install without asking anyone: the
-    /// running server stays, or restarts keeping its terminals.
+    /// running server stays, or restarts keeping its terminals when allowed to.
     private var installServerReady: Bool {
         guard let prepared, let host else { return false }
         if UpdateDecision.isCompatible(prepared.manifest, with: host.localServerBuild) { return true }
         return host.localServerBuild != nil && host.localServerKeepsTerminals && settings.automaticServerRestart
+    }
+
+    /// Whether quitting installs the ready release, as Settings says.
+    private var installsAtQuit: Bool {
+        guard prepared != nil, let host, host.localServerBuild != nil,
+              settings.automaticInstall || relaunchWhenIdle else { return false }
+        switch installMode() {
+        case .keepServer: return true
+        case .restartServer: return settings.automaticServerRestart
+        case .stopIdleServer: return host.runningSessionCount == 0 && host.runningAgentCount == 0
+        case .endTerminals: return false
+        }
     }
 
     /// The ready release installs by itself, so it goes unmentioned for a while.
@@ -968,17 +1063,13 @@ public final class UpdaterController {
     private func serverQuietObstacle(_ environment: AutomaticInstallEnvironment) -> AutomaticInstallObstacle? {
         guard environment.isPersonAway || !environment.hasOpenWindow else { return .windowVisible }
         guard (host?.workingAgentCount ?? 0) == 0 else { return .workRunning }
-        if let last = lastIdleRestartAttempt, idleRestartRefusals > 0 {
-            let delay = Self.idleRestartDelays[min(idleRestartRefusals - 1, Self.idleRestartDelays.count - 1)]
-            if Date().timeIntervalSince(last) < delay { return .workRunning }
-        }
-        return nil
+        return backoff.waits() ? .workRunning : nil
     }
 
     /// The server said what work keeps it from restarting; ask again later.
     private func serverRefusedRestart(_ work: ServerWork) {
-        lastIdleRestartAttempt = Date()
-        idleRestartRefusals += 1
+        backoff.lastAttempt = Date()
+        backoff.refusals += 1
         serverWork = work
         Log.updates.info("server restart waits for \(UpdateChip.waiting(for: work), privacy: .public)")
         host?.updaterDidChange()
@@ -987,7 +1078,7 @@ public final class UpdaterController {
     /// What keeps an outdated server from restarting in the background now.
     private func serverRestartObstacle() -> AutomaticInstallObstacle? {
         guard settings.automaticServerRestart else { return .automationOff }
-        guard !isBusy, !replacingServer, let host, host.localServerKeepsTerminals,
+        guard !isBusy, !stoppingOutdatedServer, let host, host.localServerKeepsTerminals,
               let version = host.localServerBuild?.version,
               UpdateDecision.isOutdated(serverVersion: version, appVersion: appVersion) else { return .noUpdateReady }
         return serverQuietObstacle(host.automaticInstallEnvironment)
@@ -1005,33 +1096,9 @@ public final class UpdaterController {
 
     private func runQuietWork() {
         if installObstacle() == nil {
-            install(installMode(quiet: true), quiet: true)
+            install(installMode(), quiet: true)
         } else if serverRestartObstacle() == nil {
             restartServerQuietly()
-        }
-    }
-
-    /// Asks the outdated server to restart if no work runs; it says what
-    /// does otherwise, and the next quiet moment asks again.
-    private func restartServerQuietly() {
-        guard let host, !isBusy else { return }
-        lastIdleRestartAttempt = Date()
-        // Busy before asking, so no check or install starts meanwhile.
-        let attempt = beginServerRestart(quiet: true)
-        task = Task { [weak self] in
-            do {
-                guard let work = try await host.restartLocalServerKeepingTerminals(onlyWhenIdle: true) else { return }
-                guard self?.serverRestartAttempt == attempt else { return }
-                self?.cancelServerRestart()
-                self?.serverRefusedRestart(work)
-            } catch {
-                guard self?.serverRestartAttempt == attempt else { return }
-                Log.updates.error("background server restart failed: \(String(describing: error), privacy: .public)")
-                self?.cancelServerRestart()
-                // Asked again later, waiting longer each time, as when busy.
-                self?.idleRestartRefusals += 1
-                self?.lastIdleRestartAttempt = Date()
-            }
         }
     }
 
@@ -1049,17 +1116,17 @@ public final class UpdaterController {
         case restartServer(onlyWhenIdle: Bool)
     }
 
-    private func installMode(quiet: Bool) -> InstallMode {
+    /// How the ready release installs without asking anyone.
+    private func installMode() -> InstallMode {
         guard let prepared, let host, !UpdateDecision.isCompatible(prepared.manifest, with: host.localServerBuild)
         else { return .keepServer }
         return host.localServerKeepsTerminals ? .restartServer(onlyWhenIdle: true) : .stopIdleServer
     }
 
     private func update() {
-        if case .installed = status {
-            if replacedOnDisk, let installation {
-                try? PreparedUpdate.relaunch(installation.bundle, after: getpid())
-            }
+        if case .installed = phase {
+            // Installed already, by this app or by someone replacing Tab.app.
+            pendingRelaunch = .open
             host?.quitForUpdate()
             return
         }
@@ -1074,20 +1141,24 @@ public final class UpdaterController {
         }
     }
 
-    private func installQuietly() {
-        guard installObstacle() == nil else { return }
-        install(installMode(quiet: true), quiet: true)
-    }
-
     /// Installs the ready release as Tab quits, without relaunching it: the
     /// next launch opens the new version. Restarts an outdated server that
     /// keeps its terminals too, when nothing works on it. Returns once done.
     public func prepareForQuit() async {
         guard !isInstalling, let host else { return }
-        if case .downloading = status { task?.cancel(); task = nil; refreshStatus() }
-        if case .checking = status { task?.cancel(); task = nil; refreshStatus() }
-        if prepared != nil, host.localServerBuild != nil, !isBusy, settings.automaticInstall || relaunchWhenIdle {
-            await installNow(installMode(quiet: true), relaunch: .none)
+        switch phase {
+        case .checking(let check):
+            check.task?.cancel()
+            phase = .idle
+        case .downloading(let download):
+            // Its staged copy, if verifying finishes, is discarded.
+            download.task?.cancel()
+            phase = .idle
+        default:
+            break
+        }
+        if !isBusy, installsAtQuit {
+            await installNow(installMode(), relaunch: .none)
             return
         }
         guard serverRestartsItself, !isBusy, let version = host.localServerBuild?.version,
@@ -1103,12 +1174,36 @@ public final class UpdaterController {
         }
     }
 
+    /// Starts the app again as the installed update asked, now that this
+    /// process is about to exit. Call only once quitting is certain.
+    public func relaunchOnTermination() {
+        guard let relaunch = pendingRelaunch, let bundle = installation?.bundle else { return }
+        pendingRelaunch = nil
+        if case .quietly(let presentation) = relaunch { QuietRelaunchMarker.save(presentation, to: files.quietRelaunch) }
+        do {
+            try operations.relaunch(bundle, relaunch)
+        } catch {
+            try? FileManager.default.removeItem(at: files.quietRelaunch)
+            Log.updates.error("could not schedule the relaunch: \(String(describing: error), privacy: .public)")
+        }
+    }
+
+    /// Quitting for an installed update was cancelled, such as by unsaved
+    /// work: nothing relaunches later, and the chip offers the restart.
+    public func terminationCancelled() {
+        pendingRelaunch = nil
+        if case .installed(var installed) = phase, installed.quiet {
+            installed.quiet = false
+            phase = .installed(installed)
+        }
+    }
+
     /// Replaces the app and relaunches.
     private func install(_ mode: InstallMode, quiet: Bool = false) {
         let presentation = host?.automaticInstallEnvironment.presentation ?? .hidden
         let relaunch: PreparedUpdate.Relaunch = quiet ? .quietly(presentation) : .open
         guard beginInstall(quiet: quiet) else { return }
-        task = Task { [weak self] in await self?.performInstall(mode, relaunch: relaunch) }
+        Task { [weak self] in await self?.performInstall(mode, relaunch: relaunch) }
     }
 
     /// Installs now and returns once done, such as while quitting.
@@ -1122,29 +1217,27 @@ public final class UpdaterController {
         guard let prepared, let host, !isBusy, host.localServerBuild != nil else { return false }
         automaticInstaller?.cancelSettle()
         notice = nil
-        quietInstall = quiet
-        status = .installing(version: prepared.version)
+        phase = .installing(Install(version: prepared.version, quiet: quiet))
         return true
     }
 
     private func performInstall(_ mode: InstallMode, relaunch: PreparedUpdate.Relaunch) async {
-        guard let prepared, let host else { return refreshStatus() }
+        guard let prepared, let host else {
+            phase = .idle
+            return
+        }
         let quiet = relaunch != .open
-        let record = record
-        let updatedMarker = updatedMarker
-        let quietRelaunchMarker = quietRelaunchMarker
-        let serverStartupLock = serverStartupLock
+        let files = files
         let operations = operations
         do {
             guard try await host.prepareToQuitForUpdate() else {
-                task = nil
-                refreshStatus()
+                phase = .idle
                 if !quiet { notice = .unsavedEditors }
                 return
             }
             try Task.checkCancellation()
             let lease = try await Task.detached(priority: .userInitiated) {
-                try FileLock.tryLock(serverStartupLock)
+                try FileLock.tryLock(files.serverStartupLock)
             }.value
             defer { lease.unlock() }
             do {
@@ -1152,7 +1245,7 @@ public final class UpdaterController {
             } catch {
                 self.prepared = nil
                 if available == nil { available = prepared.manifest }
-                try? FileManager.default.removeItem(at: record)
+                try? FileManager.default.removeItem(at: files.record)
                 Task.detached(priority: .utility) { prepared.discard() }
                 throw error
             }
@@ -1162,15 +1255,15 @@ public final class UpdaterController {
             case .keepServer:
                 // The server may have been replaced by an older one since the person chose.
                 guard UpdateDecision.isCompatible(prepared.manifest, with: host.localServerBuild) else {
-                    task = nil
-                    refreshStatus()
+                    phase = .idle
+                    // Decide again for the server that runs now.
+                    if !quiet { update() }
                     return
                 }
             case .stopIdleServer:
                 // A terminal started meanwhile: the chip asks again.
                 guard await host.stopLocalServerIfIdle() else {
-                    task = nil
-                    refreshStatus()
+                    phase = .idle
                     if !quiet {
                         notice = .installFailed("The server is busy with terminals or agents, or could not be reached. Try again once it is idle.")
                     }
@@ -1183,41 +1276,35 @@ public final class UpdaterController {
             case .restartServer(let onlyWhenIdle):
                 if !UpdateDecision.isCompatible(prepared.manifest, with: host.localServerBuild) {
                     if let work = try await host.restartLocalServerKeepingTerminals(onlyWhenIdle: onlyWhenIdle) {
-                        task = nil
-                        refreshStatus()
-                        if quiet { serverRefusedRestart(work) } else { serverWork = work }
-                        if !quiet { notice = .confirmUpdateStopping(work) }
+                        phase = .idle
+                        if quiet {
+                            serverRefusedRestart(work)
+                        } else {
+                            serverWork = work
+                            notice = .confirmUpdateStopping(work)
+                        }
                         return
                     }
                     restartedServer = true
                 }
             }
-            let quietMarker = relaunch == .none ? nil : (quiet ? quietRelaunchMarker : nil)
-            let presentation: RelaunchPresentation? = if case .quietly(let shown) = relaunch { shown } else { nil }
             try await Task.detached(priority: .userInitiated) {
-                if let quietMarker, let presentation { QuietRelaunchMarker.save(presentation, to: quietMarker) }
-                do {
-                    try operations.install(prepared, relaunch)
-                } catch {
-                    if let quietMarker { try? FileManager.default.removeItem(at: quietMarker) }
-                    throw error
-                }
-                try? FileManager.default.removeItem(at: record)
-                UpdatedMarker.save(prepared.version, to: updatedMarker)
+                try operations.install(prepared)
+                try? FileManager.default.removeItem(at: files.record)
+                UpdatedMarker.save(prepared.version, to: files.updated)
             }.value
+            phase = .installed(Installed(version: prepared.version, quiet: quiet))
             self.prepared = nil
             available = nil
             relaunchWhenIdle = false
-            task = nil
-            status = .installed(version: prepared.version)
+            pendingRelaunch = relaunch == .none ? nil : relaunch
             // Without a relaunch, nothing would bring the new server up for
             // agents and paired devices while Tab is closed.
             if restartedServer, relaunch == .none { host.startLocalServer() }
             if relaunch != .none { host.quitForUpdate() }
         } catch {
-            task = nil
+            phase = .idle
             Log.updates.error("could not install the update: \(String(describing: error), privacy: .public)")
-            refreshStatus()
             if !quiet {
                 notice = .installFailed(UpdateChip.reason(error))
             }
@@ -1233,186 +1320,72 @@ public final class UpdaterController {
     private func restartServer(keepingTerminals: Bool, onlyWhenIdle: Bool) {
         guard let host, !isBusy else { return }
         notice = nil
-        let attempt = beginServerRestart(quiet: false)
-        task = Task { [weak self] in
+        beginServerRestart(quiet: false) { [weak self] id in
             do {
                 if keepingTerminals {
                     if let work = try await host.restartLocalServerKeepingTerminals(onlyWhenIdle: onlyWhenIdle) {
-                        guard self?.serverRestartAttempt == attempt else { return }
-                        self?.cancelServerRestart()
-                        self?.serverWork = work
-                        self?.notice = .confirmServerRestartStopping(work)
+                        guard let self, self.cancelServerRestart(id) else { return }
+                        self.serverWork = work
+                        self.notice = .confirmServerRestartStopping(work)
                     }
                 } else {
                     try await host.restartLocalServer()
                 }
             } catch {
-                guard !Task.isCancelled, self?.serverRestartAttempt == attempt else { return }
-                self?.serverRestartFailed(UpdateChip.reason(error))
+                self?.serverRestartFailed(UpdateChip.reason(error), id: id)
             }
         }
     }
 
-    /// Waits for the restarted server's new build to answer.
-    @discardableResult
-    private func beginServerRestart(quiet: Bool) -> UUID {
-        let attempt = UUID()
-        serverRestartAttempt = attempt
-        restartingInstance = host?.localServerInstance
-        quietServerRestart = quiet
-        status = .restartingServer
-        serverRestartTimer?.invalidate()
-        serverRestartTimer = Timer.scheduledTimer(withTimeInterval: Self.serverRestartTimeout, repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard self?.serverRestartAttempt == attempt else { return }
-                self?.serverRestartFailed("The server didn’t come back in time.")
+    /// Asks the outdated server to restart if no work runs; it says what
+    /// does otherwise, and the next quiet moment asks again.
+    private func restartServerQuietly() {
+        guard let host, !isBusy else { return }
+        backoff.lastAttempt = Date()
+        beginServerRestart(quiet: true) { [weak self] id in
+            do {
+                guard let work = try await host.restartLocalServerKeepingTerminals(onlyWhenIdle: true) else { return }
+                guard let self, self.cancelServerRestart(id) else { return }
+                self.serverRefusedRestart(work)
+            } catch {
+                guard let self, self.cancelServerRestart(id) else { return }
+                Log.updates.error("background server restart failed: \(String(describing: error), privacy: .public)")
+                // Asked again later, waiting longer each time, as when busy.
+                self.backoff.refusals += 1
+                self.backoff.lastAttempt = Date()
             }
         }
+    }
+
+    /// Shows the restart until the new build answers, or fails it after a while.
+    private func beginServerRestart(quiet: Bool, _ work: @escaping @MainActor (UUID) async -> Void) {
+        var restart = ServerRestart(quiet: quiet, replacing: host?.localServerInstance)
+        let id = restart.id
+        restart.timer = Timer.scheduledTimer(withTimeInterval: Self.serverRestartTimeout, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.serverRestartFailed("The server didn’t come back in time.", id: id)
+            }
+        }
+        restart.task = Task { await work(id) }
+        phase = .restartingServer(restart)
         // A restart quicker than the connection noticed is caught here too.
         reconcile()
-        return attempt
     }
 
-    private func cancelServerRestart() {
-        serverRestartTimer?.invalidate()
-        serverRestartAttempt = nil
-        quietServerRestart = false
-        refreshStatus()
+    /// Ends restart `id` without a word, if it still runs; returns whether it did.
+    @discardableResult
+    private func cancelServerRestart(_ id: UUID) -> Bool {
+        guard case .restartingServer(let restart) = phase, restart.id == id else { return false }
+        restart.timer?.invalidate()
+        phase = .idle
+        return true
     }
 
-    private func serverRestartFailed(_ reason: String) {
-        guard status == .restartingServer else { return }
-        let quiet = quietServerRestart
-        serverRestartTimer?.invalidate()
-        serverRestartAttempt = nil
-        quietServerRestart = false
-        task?.cancel()
-        task = nil
-        refreshStatus()
-        notice = .serverRestartFailed(quiet ? "It was restarting on \(Release.appName) \(appVersion). \(reason)" : reason)
+    private func serverRestartFailed(_ reason: String, id: UUID) {
+        guard case .restartingServer(let restart) = phase, restart.id == id else { return }
+        restart.timer?.invalidate()
+        restart.task?.cancel()
+        phase = .idle
+        notice = .serverRestartFailed(restart.quiet ? "It was restarting on \(Release.appName) \(appVersion). \(reason)" : reason)
     }
-}
-
-/// `updated-to`: the version just installed, so its first launch can say so.
-enum UpdatedMarker {
-    static func save(_ version: String, to url: URL) {
-        try? AtomicFile.write(Data(version.utf8), to: url)
-    }
-
-    /// The version just installed when it is this build, and forgets it.
-    static func take(_ url: URL, current: String = Release.version) -> String? {
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        try? FileManager.default.removeItem(at: url)
-        let version = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        return version == current ? version : nil
-    }
-}
-
-/// `pending-update.json`: the downloaded release, so a restart keeps it.
-enum PendingUpdateRecord {
-    struct Stored: Codable {
-        var manifest: UpdateManifest
-        var staging: String
-        /// Written for older builds, which waited for terminals to end when set.
-        var scheduled: Bool?
-        /// When the download became ready.
-        var preparedAt: Date?
-    }
-
-    static func save(_ update: PreparedUpdate, to url: URL, at date: Date = Date()) {
-        let stored = Stored(manifest: update.manifest, staging: update.staging.path, scheduled: false, preparedAt: date)
-        do {
-            try AtomicFile.write(JSONEncoder().encode(stored), to: url)
-        } catch {
-            Log.updates.error("could not save the pending update: \(error.localizedDescription, privacy: .public)")
-        }
-    }
-
-    /// When the pending update became ready, if the record says.
-    static func preparedAt(_ url: URL) -> Date? {
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        return (try? JSONDecoder().decode(Stored.self, from: data))?.preparedAt
-    }
-
-    /// The pending update when it is still newer than this build and its
-    /// staged app is still intact; anything else is forgotten.
-    static func restore(_ url: URL, installation: Installation) -> PreparedUpdate? {
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        guard let stored = try? JSONDecoder().decode(Stored.self, from: data),
-              ReleaseVersion.isNewer(stored.manifest.version, than: Release.version)
-        else {
-            try? FileManager.default.removeItem(at: url)
-            return nil
-        }
-        let update = PreparedUpdate(manifest: stored.manifest, installation: installation,
-                                    staging: URL(fileURLWithPath: stored.staging, isDirectory: true))
-        do {
-            try update.validate()
-        } catch {
-            update.discard()
-            try? FileManager.default.removeItem(at: url)
-            return nil
-        }
-        return update
-    }
-}
-
-/// `quiet-relaunch`: written right before an automatic relaunch so the
-/// next launch comes back as Tab was — in front, behind other apps, or
-/// hidden — instead of stealing focus.
-public enum QuietRelaunchMarker {
-    public static func save(_ presentation: RelaunchPresentation = .hidden, to url: URL) {
-        try? AtomicFile.write(Data(presentation.rawValue.utf8), to: url)
-    }
-
-    /// How this launch should show itself when it was a quiet relaunch, and
-    /// forgets it. Markers from older builds mean hidden.
-    public static func take(_ url: URL) -> RelaunchPresentation? {
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        try? FileManager.default.removeItem(at: url)
-        let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        return RelaunchPresentation(rawValue: text) ?? .hidden
-    }
-}
-
-/// `update-check-state.json`: remembers when Tab last checked for updates so
-/// Settings can show it across launches.
-enum UpdateCheckState {
-    struct Stored: Codable {
-        var lastCheckDate: Date
-    }
-
-    static func save(_ date: Date, to url: URL) {
-        guard let data = try? JSONEncoder().encode(Stored(lastCheckDate: date)) else { return }
-        try? AtomicFile.write(data, to: url)
-    }
-
-    static func load(from url: URL) -> Date? {
-        guard let data = try? Data(contentsOf: url),
-              let stored = try? JSONDecoder().decode(Stored.self, from: data)
-        else { return nil }
-        return stored.lastCheckDate
-    }
-}
-
-/// External work, separated from orchestration for failure-path tests.
-struct UpdaterOperations {
-    var latest: @Sendable (UpdateDownloader) async throws -> UpdateManifest? = { try await $0.latest() }
-    var downloadAndPrepare: @Sendable (
-        UpdateDownloader, UpdateManifest, Installation,
-        @escaping @Sendable (Double) -> Void, @escaping @Sendable () -> Void
-    ) async throws -> PreparedUpdate = { downloader, manifest, installation, onProgress, onPreparing in
-        try UpdateDownloader.checkSpace(for: manifest, in: [FileManager.default.temporaryDirectory, installation.directory])
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("tab-update-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let archive = try await downloader.download(manifest, into: folder, progress: onProgress)
-        try Task.checkCancellation()
-        onPreparing()
-        return try await Task.detached(priority: .utility) {
-            try installation.prepare(archive: archive, manifest: manifest)
-        }.value
-    }
-    var validate: @Sendable (PreparedUpdate) throws -> Void = { try $0.validate() }
-    var install: @Sendable (PreparedUpdate, PreparedUpdate.Relaunch) throws -> Void = { try $0.install(relaunch: $1) }
 }

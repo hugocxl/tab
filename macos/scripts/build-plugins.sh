@@ -7,6 +7,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CONFIG="${1:-debug}"
 case "$CONFIG" in debug|release) ;; *) echo "Usage: $0 [debug|release]" >&2; exit 1 ;; esac
 source "$ROOT/scripts/swift-settings.sh"
+source "$ROOT/scripts/codesign.sh"
 
 BUILD_NUMBER="$(git -C "$ROOT" rev-list --count HEAD 2>/dev/null || echo 0)"
 VERSION="${RELEASE_VERSION:-$("$ROOT/../scripts/changelog.sh" version)}"
@@ -114,8 +115,8 @@ build_plugin() {
 </plist>
 EOF
     plutil -lint "$bundle/Contents/Info.plist" > /dev/null
-    codesign "${SIGN_ARGS[@]}" "$bundle/Contents/MacOS/$module"
-    codesign "${SIGN_ARGS[@]}" "$bundle"
+    codesign_retry "${SIGN_ARGS[@]}" "$bundle/Contents/MacOS/$module"
+    codesign_retry "${SIGN_ARGS[@]}" "$bundle"
     codesign --verify --deep --strict "$bundle"
 }
 

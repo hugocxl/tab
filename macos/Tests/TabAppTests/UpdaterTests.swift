@@ -11,15 +11,28 @@ final class UpdaterTests: XCTestCase {
         XCTAssertEqual(UpdaterController.checkInterval, 3600)
     }
 
-    private func feed(_ version: String, extra: [String: Any] = [:], url: String? = nil) -> Data {
-        var object: [String: Any] = [
-            "version": version,
-            "url": url ?? "https://github.com/hugocxl/tab/releases/download/v\(version)/Tab-\(version).zip",
+    private static let key = Curve25519.Signing.PrivateKey()
+
+    /// A schema-1 feed signed with the test release key; `asset` changes
+    /// the platform download and `extra` the feed itself.
+    private func feed(_ version: String, asset: [String: Any] = [:], extra: [String: Any] = [:], url: String? = nil) -> Data {
+        var download: [String: Any] = [
+            "url": url ?? "https://github.com/hugocxl/tab/releases/download/v\(version)/Tab-\(version)-arm64.dmg",
             "sha256": String(repeating: "a", count: 64),
             "size": 123,
         ]
+        download.merge(asset) { _, new in new }
+        var object: [String: Any] = ["schema": 1, "version": version, "platforms": ["macos-aarch64": download]]
         object.merge(extra) { _, new in new }
+        if let unsigned = try? JSONSerialization.data(withJSONObject: object),
+           let manifest = try? JSONDecoder().decode(UpdateManifest.self, from: unsigned) {
+            object["signature"] = try! Self.key.signature(for: manifest.signedMessage).base64EncodedString()
+        }
         return try! JSONSerialization.data(withJSONObject: object)
+    }
+
+    private func parse(_ data: Data, current: String = "1.0.0") throws -> UpdateManifest? {
+        try UpdateFeed.parse(data, current: current, systemVersion: sonoma, signedBy: Self.key.publicKey.rawRepresentation)
     }
 
     private let sonoma = OperatingSystemVersion(majorVersion: 14, minorVersion: 2, patchVersion: 0)
@@ -48,21 +61,21 @@ final class UpdaterTests: XCTestCase {
 
     func testBetasUpdateToNewerBetasAndTheirStableReleaseButStableNeverToBetas() throws {
         for version in ["2.0.0-beta.10", "2.1.0-beta.10", "2.0.0", "3.0.0"] {
-            XCTAssertNotNil(try UpdateFeed.parse(feed(version), current: "2.0.0-beta.9", systemVersion: sonoma), version)
+            XCTAssertNotNil(try parse(feed(version), current: "2.0.0-beta.9"), version)
         }
         for version in ["2.0.0-beta.8", "2.0.0-beta.9", "1.9.9"] {
-            XCTAssertNil(try UpdateFeed.parse(feed(version), current: "2.0.0-beta.9", systemVersion: sonoma), version)
+            XCTAssertNil(try parse(feed(version), current: "2.0.0-beta.9"), version)
         }
-        XCTAssertNotNil(try UpdateFeed.parse(feed("2.0.1"), current: "2.0.0", systemVersion: sonoma))
-        XCTAssertNotNil(try UpdateFeed.parse(feed("2.10.0"), current: "2.9.9", systemVersion: sonoma))
+        XCTAssertNotNil(try parse(feed("2.0.1"), current: "2.0.0"))
+        XCTAssertNotNil(try parse(feed("2.10.0"), current: "2.9.9"))
         for version in ["2.0.0", "1.9.9", "2.0.1-beta.10"] {
-            XCTAssertNil(try UpdateFeed.parse(feed(version), current: "2.0.0", systemVersion: sonoma), version)
+            XCTAssertNil(try parse(feed(version), current: "2.0.0"), version)
         }
-        XCTAssertThrowsError(try UpdateFeed.parse(feed("2.0.1"), current: "0.1.0-dev", systemVersion: sonoma)) { error in
+        XCTAssertThrowsError(try parse(feed("2.0.1"), current: "0.1.0-dev")) { error in
             XCTAssertEqual(error as? UpdateError, .notARelease)
         }
         for version in ["2.0.0-alpha.99", "2.0-beta.99", "2.x.0-beta.99", "2.0.0-beta.0", "2.0.0-beta.01"] {
-            XCTAssertThrowsError(try UpdateFeed.parse(feed(version), current: "2.0.0-beta.9", systemVersion: sonoma), version)
+            XCTAssertThrowsError(try parse(feed(version), current: "2.0.0-beta.9"), version)
         }
     }
 
@@ -77,8 +90,17 @@ final class UpdaterTests: XCTestCase {
             manifest.signature = try signer.signature(for: manifest.signedMessage).base64EncodedString()
             return manifest
         }
+        func encode(_ manifest: UpdateManifest) throws -> Data {
+            var object: [String: Any] = [
+                "schema": 1, "version": manifest.version,
+                "platforms": ["macos-aarch64": ["url": manifest.url.absoluteString, "sha256": manifest.sha256, "size": manifest.size ?? 0]],
+            ]
+            object["minimumSystemVersion"] = manifest.minimumSystemVersion
+            object["signature"] = manifest.signature
+            return try JSONSerialization.data(withJSONObject: object)
+        }
         func parse(_ manifest: UpdateManifest) throws -> UpdateManifest? {
-            try UpdateFeed.parse(JSONEncoder().encode(manifest), current: "1.0.0", systemVersion: sonoma,
+            try UpdateFeed.parse(encode(manifest), current: "1.0.0", systemVersion: sonoma,
                                  signedBy: key.publicKey.rawRepresentation)
         }
         XCTAssertEqual(try parse(signed(release, by: key))?.version, "1.1.0")
@@ -92,7 +114,6 @@ final class UpdaterTests: XCTestCase {
             { $0.sha256 = String(repeating: "b", count: 64) },
             { $0.size = 124 },
             { $0.minimumSystemVersion = "13.0" },
-            { $0.url = URL(string: "https://github.com/hugocxl/tab/releases/download/v1.1.0/Tab-1.1.0-arm64.zip")! },
         ]
         for change in tampered {
             var manifest = try signed(release, by: key)
@@ -105,56 +126,59 @@ final class UpdaterTests: XCTestCase {
         renamed.version = "1.2.0"
         XCTAssertThrowsError(try parse(renamed))
         XCTAssertEqual(UpdateFeed.signingKey.count, 32)
-        XCTAssertThrowsError(try UpdateFeed.parse(JSONEncoder().encode(signed(release, by: key)), current: "1.0.0",
+        XCTAssertThrowsError(try UpdateFeed.parse(encode(signed(release, by: key)), current: "1.0.0",
                                                   systemVersion: sonoma, signedBy: Data()))
+        // Pending records keep the flat format; feeds from the network may not use it.
+        XCTAssertThrowsError(try UpdateFeed.parse(JSONEncoder().encode(signed(release, by: key)), current: "1.0.0",
+                                                  systemVersion: sonoma, signedBy: key.publicKey.rawRepresentation)) { error in
+            XCTAssertEqual(error as? UpdateError, .invalidFeed("The update feed can't be read"))
+        }
     }
 
     func testDecodingToleratesUnknownAndMissingOptionalKeys() throws {
-        let data = feed("1.1.0", extra: ["protocolVersion": 1, "notes": "faster", "sha256": String(repeating: "AB", count: 32)])
-        let manifest = try XCTUnwrap(UpdateFeed.parse(data, current: "1.0.0", systemVersion: sonoma))
+        let data = feed("1.1.0", asset: ["sha256": String(repeating: "AB", count: 32), "mirror": "x"],
+                        extra: ["protocolVersion": 1, "notes": "faster"])
+        let manifest = try XCTUnwrap(parse(data))
         XCTAssertEqual(manifest.protocolVersions, [ProtocolVersion(1)])
         XCTAssertEqual(manifest.sha256, String(repeating: "ab", count: 32))
         XCTAssertNil(manifest.minimumSystemVersion)
 
-        let list = try XCTUnwrap(UpdateFeed.parse(feed("1.1.0", extra: ["protocolVersions": [1, 2], "protocolVersion": 9]),
-                                                  current: "1.0.0", systemVersion: sonoma))
+        let list = try XCTUnwrap(parse(feed("1.1.0", extra: ["protocolVersions": [1, 2], "protocolVersion": 9])))
         XCTAssertEqual(list.protocolVersions, [ProtocolVersion(1), ProtocolVersion(2)])
 
-        let bare: [String: Any] = [
-            "version": "1.1.0",
-            "url": "https://github.com/hugocxl/tab/releases/download/v1.1.0/Tab.zip",
-            "sha256": String(repeating: "0", count: 64),
-        ]
-        let minimal = try XCTUnwrap(UpdateFeed.parse(JSONSerialization.data(withJSONObject: bare), current: "1.0.0", systemVersion: sonoma))
+        let minimal = try XCTUnwrap(parse(feed("1.1.0")))
         XCTAssertEqual(minimal.protocolVersions, [])
-        XCTAssertNil(minimal.size)
+        XCTAssertEqual(minimal.size, 123)
 
         let roundTrip = try JSONDecoder().decode(UpdateManifest.self, from: JSONEncoder().encode(list))
         XCTAssertEqual(roundTrip, list)
     }
 
-    func testRejectsForeignLocationsBadChecksumsSizesAndOldSystems() {
+    func testRejectsForeignLocationsBadChecksumsSizesAndOldSystems() throws {
         for url in [
-            "http://github.com/hugocxl/tab/releases/download/v1.1.0/Tab.zip",
-            "https://example.com/Tab.zip",
-            "https://github.com/foreign/tab/releases/download/v1.1.0/Tab.zip",
-            "https://github.com/hugocxl/tab/releases/download/v1.0.9/Tab.zip",
-            "https://github.com/hugocxl/tab/releases/download/v1.1.0/../v1.0.0/Tab.zip",
-            "https://github.com/hugocxl/tab/releases/download/v1.1.0/Tab.pkg",
+            "http://github.com/hugocxl/tab/releases/download/v1.1.0/Tab-1.1.0-arm64.dmg",
+            "https://example.com/Tab-1.1.0-arm64.dmg",
+            "https://github.com/foreign/tab/releases/download/v1.1.0/Tab-1.1.0-arm64.dmg",
+            "https://github.com/hugocxl/tab/releases/download/v1.0.9/Tab-1.1.0-arm64.dmg",
+            "https://github.com/hugocxl/tab/releases/download/v1.1.0/../v1.0.0/Tab-1.1.0-arm64.dmg",
+            "https://github.com/hugocxl/tab/releases/download/v1.1.0/Tab-1.1.0-arm64.pkg",
         ] {
-            XCTAssertThrowsError(try UpdateFeed.parse(feed("1.1.0", url: url), current: "1.0.0", systemVersion: sonoma), url)
+            XCTAssertThrowsError(try parse(feed("1.1.0", url: url)), url)
         }
-        for checksum in ["abcd", String(repeating: "z", count: 64)] {
-            XCTAssertThrowsError(try UpdateFeed.parse(feed("1.1.0", extra: ["sha256": checksum]), current: "1.0.0", systemVersion: sonoma))
+        for checksum in ["abcd", String(repeating: "z", count: 64), ""] {
+            XCTAssertThrowsError(try parse(feed("1.1.0", asset: ["sha256": checksum])), checksum)
         }
+        var unhashed = try JSONSerialization.jsonObject(with: feed("1.1.0")) as! [String: Any]
+        unhashed["platforms"] = ["macos-aarch64": ["url": "https://github.com/hugocxl/tab/releases/download/v1.1.0/Tab-1.1.0-arm64.dmg", "size": 123]]
+        XCTAssertThrowsError(try parse(JSONSerialization.data(withJSONObject: unhashed)), "every feed states its checksum")
         for size in [0, Int64(3) * 1024 * 1024 * 1024] {
-            XCTAssertThrowsError(try UpdateFeed.parse(feed("1.1.0", extra: ["size": size]), current: "1.0.0", systemVersion: sonoma))
+            XCTAssertThrowsError(try parse(feed("1.1.0", asset: ["size": size])))
         }
-        XCTAssertThrowsError(try UpdateFeed.parse(Data("{\"version\":\"1.1.0\"}".utf8), current: "1.0.0", systemVersion: sonoma))
-        XCTAssertThrowsError(try UpdateFeed.parse(feed("1.1.0", extra: ["minimumSystemVersion": "15.1"]), current: "1.0.0", systemVersion: sonoma)) { error in
+        XCTAssertThrowsError(try parse(Data("{\"version\":\"1.1.0\"}".utf8)))
+        XCTAssertThrowsError(try parse(feed("1.1.0", extra: ["minimumSystemVersion": "15.1"]))) { error in
             XCTAssertEqual(error as? UpdateError, .systemTooOld(version: "1.1.0", minimum: "15.1"))
         }
-        XCTAssertNoThrow(try UpdateFeed.parse(feed("1.1.0", extra: ["minimumSystemVersion": "14.2"]), current: "1.0.0", systemVersion: sonoma))
+        XCTAssertNoThrow(try parse(feed("1.1.0", extra: ["minimumSystemVersion": "14.2"])))
     }
 
     func testInstallDecisionTable() {
@@ -310,6 +334,10 @@ final class UpdaterTests: XCTestCase {
         XCTAssertNil(QuietRelaunchMarker.take(url))
         try? Data("1".utf8).write(to: url)
         XCTAssertEqual(QuietRelaunchMarker.take(url), .hidden, "a marker from an older build means hidden")
+        QuietRelaunchMarker.save(.hidden, to: url)
+        XCTAssertNil(QuietRelaunchMarker.take(url, now: Date().addingTimeInterval(QuietRelaunchMarker.maximumAge)),
+                     "a relaunch that never happened doesn't hide a launch the person started")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
     }
 
     func testAutomaticInstallObstacles() {
@@ -442,6 +470,64 @@ final class UpdaterTests: XCTestCase {
         try FileManager.default.createDirectory(at: candidate, withIntermediateDirectories: true)
         installation.cleanUp()
         XCTAssertTrue(FileManager.default.fileExists(atPath: candidate.path))
+    }
+
+    func testCleanupRemovesDownloadsNothingClaimsAndKeepsOtherProfiles() throws {
+        let root = try temporaryFolder()
+        let profile = root.appendingPathComponent("profile").path
+        let otherProfile = root.appendingPathComponent("other-profile")
+        try FileManager.default.createDirectory(at: otherProfile, withIntermediateDirectories: true)
+        let installation = Installation(bundle: root.appendingPathComponent("Tab.app"), team: "TESTTEAM00", owner: profile)
+        func stage(_ name: String, owner: String?, created: Date = Date(), app: Bool = true) throws -> URL {
+            let staging = root.appendingPathComponent(".tab-update-" + name)
+            try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+            if app { try FileManager.default.createDirectory(at: staging.appendingPathComponent("Tab.app"), withIntermediateDirectories: true) }
+            StagingStamp(profile: owner, created: created).save(in: staging)
+            return staging
+        }
+        let pending = try stage("pending", owner: profile)
+        let orphan = try stage("orphan", owner: profile)
+        let partial = try stage("partial", owner: nil, app: false)
+        let another = try stage("another", owner: otherProfile.path)
+        let removedProfile = try stage("removed-profile", owner: root.appendingPathComponent("gone").path)
+        let abandoned = try stage("abandoned", owner: otherProfile.path, created: Date().addingTimeInterval(-Installation.abandonedStagingAge))
+        installation.cleanUp(keeping: pending)
+        let exists = { (url: URL) in FileManager.default.fileExists(atPath: url.path) }
+        XCTAssertTrue(exists(pending))
+        XCTAssertTrue(exists(another), "another profile's download waits for that profile")
+        XCTAssertFalse(exists(orphan), "this profile's download no record claims")
+        XCTAssertFalse(exists(partial), "an extraction cut short")
+        XCTAssertFalse(exists(removedProfile))
+        XCTAssertFalse(exists(abandoned))
+    }
+
+    func testRelaunchHelperOpensTheAppOnlyOnceThisProcessIsGone() throws {
+        let root = try temporaryFolder()
+        let opened = root.appendingPathComponent("opened")
+        let opener = root.appendingPathComponent("open")
+        try "#!/bin/sh\nprintf '%s\\n' \"$@\" > '\(opened.path)'\n".write(to: opener, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: opener.path)
+        let bundle = root.appendingPathComponent("Tab.app")
+        // A process that already exited stands in for this one.
+        let gone = Process()
+        gone.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+        try gone.run()
+        gone.waitUntilExit()
+        let descriptor = try XCTUnwrap(RelaunchHelper.schedule(bundle, .quietly(.hidden), after: gone.processIdentifier, opener: opener.path))
+        Thread.sleep(forTimeInterval: 0.3)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: opened.path), "it waits while this process lives")
+        RelaunchHelper.release(descriptor)
+        for _ in 0..<100 where !FileManager.default.fileExists(atPath: opened.path) { Thread.sleep(forTimeInterval: 0.05) }
+        XCTAssertEqual(try String(contentsOf: opened, encoding: .utf8), "-g\n-j\n-a\n\(bundle.path)\n")
+        XCTAssertNil(try RelaunchHelper.schedule(bundle, .none))
+    }
+
+    func testUpdatesMustBeDeveloperIDSignedAndNotarized() {
+        let requirement = CodeSignature.developerID(team: "ABCDE12345")
+        XCTAssertTrue(CodeSignature.compiles(requirement))
+        XCTAssertTrue(CodeSignature.compiles(requirement + " and identifier \"\(Release.bundleIdentifier)\""))
+        XCTAssertTrue(requirement.contains("notarized"))
+        XCTAssertTrue(requirement.contains("1.2.840.113635.100.6.2.6"), "a Developer ID intermediate, not a development certificate")
     }
 
     func testCleanupKeepsBundlesWhoseServerStillRuns() throws {

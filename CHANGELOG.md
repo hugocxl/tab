@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.156.1 - 2026-12-02
+
+### Changed
+
+- App updates are safer and quieter, with resumable downloads, stricter checks, and status that matches what happens.
+
 ## 0.156.0 - 2026-12-02
 
 ### Added

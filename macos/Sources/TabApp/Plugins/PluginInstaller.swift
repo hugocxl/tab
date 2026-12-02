@@ -207,7 +207,15 @@ public struct PluginInstaller: Sendable {
         return (try? FileManager.default.attributesOfItem(atPath: binary.path))?[.modificationDate] as? Date
     }
 
+    /// Plugins load into the app, so a release build takes only plugins its
+    /// own Developer ID team signed; other builds take any valid signature.
     private func verifyCodeSignature(_ bundleURL: URL) throws {
+        if !isDebugBuild, let team = CodeSignature.teamIdentifier(of: Bundle.main.bundleURL) {
+            guard CodeSignature.isValid(bundleURL, requirement: CodeSignature.developerID(team: team, notarized: false)) else {
+                throw PluginError.invalidBundle("The plugin isn't signed by the same developer as \(Release.appName).")
+            }
+            return
+        }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
         process.arguments = ["--verify", "--deep", "--strict", bundleURL.path]
@@ -270,11 +278,31 @@ public struct PluginInstaller: Sendable {
         return dirs
     }
 
+    /// The largest plugin archive downloaded.
+    public static let maximumDownloadSize = 256 * 1024 * 1024
+
     public static func defaultDownload(_ url: URL) async throws -> Data {
-        let (data, response) = try await URLSession.shared.data(from: url)
+        let (bytes, response) = try await URLSession.shared.bytes(from: url)
+        defer { bytes.task.cancel() }
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw PluginError.downloadFailed("HTTP \(http.statusCode) from \(url.lastPathComponent).")
         }
+        let tooLarge = PluginError.downloadFailed("\(url.lastPathComponent) is larger than a plugin can be.")
+        guard response.expectedContentLength <= Int64(maximumDownloadSize) else { throw tooLarge }
+        var data = Data()
+        if response.expectedContentLength > 0 { data.reserveCapacity(Int(response.expectedContentLength)) }
+        var chunk = [UInt8]()
+        chunk.reserveCapacity(65_536)
+        for try await byte in bytes {
+            chunk.append(byte)
+            if chunk.count == 65_536 {
+                data.append(contentsOf: chunk)
+                chunk.removeAll(keepingCapacity: true)
+                guard data.count <= maximumDownloadSize else { throw tooLarge }
+            }
+        }
+        data.append(contentsOf: chunk)
+        guard data.count <= maximumDownloadSize else { throw tooLarge }
         return data
     }
 }

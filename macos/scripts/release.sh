@@ -16,6 +16,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 source "$ROOT/scripts/swift-settings.sh"
+source "$ROOT/scripts/codesign.sh"
 if [ "$(uname -s)" != Darwin ] || [ "$(uname -m)" != arm64 ]; then
     echo "Error: releases require an Apple silicon Mac and Xcode" >&2
     exit 1
@@ -139,7 +140,7 @@ rm -f "$DMG"
 hdiutil convert "$STAGING/Tab-rw.dmg" -format UDZO -o "$DMG"
 SIGN_ARGS=(--force --sign "$IDENTITY")
 if [ "$IDENTITY" = - ]; then SIGN_ARGS+=(--timestamp=none); else SIGN_ARGS+=(--timestamp --options runtime); fi
-codesign "${SIGN_ARGS[@]}" "$DMG"
+codesign_retry "${SIGN_ARGS[@]}" "$DMG"
 codesign --verify --strict --verbose=2 "$DMG"
 notarize "$DMG"
 staple "$DMG"

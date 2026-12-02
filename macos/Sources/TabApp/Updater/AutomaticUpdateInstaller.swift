@@ -74,9 +74,12 @@ public struct AutomaticInstallEnvironment: Equatable, Sendable {
     /// as away: watching a video or reading a log leaves the input idle.
     public static let longAwayAfter: TimeInterval = 60 * 60
 
-    /// Whether the person can't be using Tab right now.
+    /// Whether the person can't be using Tab right now: it is put away
+    /// (hidden, minimized or closed), the screen is locked, or nobody has
+    /// touched the Mac for a while. A window merely covered by another app
+    /// still counts as in use: the person may switch back to it any moment.
     public var isOutOfSight: Bool {
-        if !isWindowVisible || isScreenLocked { return true }
+        if !hasOpenWindow || isScreenLocked { return true }
         return userIdleTime >= (isAppActive ? Self.longAwayAfter : Self.awayAfter)
     }
 
@@ -172,9 +175,9 @@ final class UserPresence {
 /// server.
 @MainActor
 final class AutomaticUpdateInstaller {
-    /// How long a quiet moment must last before relaunching, so brief app
-    /// switches or hide/unhide gestures never trigger a restart.
-    nonisolated static let defaultSettleDelay: TimeInterval = 5
+    /// How long a quiet moment must last before relaunching, so hiding Tab
+    /// for a moment, or stepping away briefly, never triggers a restart.
+    nonisolated static let defaultSettleDelay: TimeInterval = 60
     /// How often the person's idle time is looked at while work waits for them.
     nonisolated static let idleCheckInterval: TimeInterval = 60
 

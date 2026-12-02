@@ -10,6 +10,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CONFIG="${1:-debug}"
 case "$CONFIG" in debug|release) ;; *) echo "Usage: $0 [debug|release]" >&2; exit 1 ;; esac
+source "$ROOT/scripts/codesign.sh"
 source "$ROOT/scripts/swift-settings.sh"
 BUILD_NUMBER="$(git -C "$ROOT" rev-list --count HEAD 2>/dev/null || echo 0)"
 VERSION="${RELEASE_VERSION:-$("$ROOT/../scripts/changelog.sh" version)}"
@@ -82,9 +83,9 @@ else
     SIGN_ARGS+=(--options runtime --timestamp)
 fi
 for product in tab tabd TabDesktop; do
-    codesign "${SIGN_ARGS[@]}" --entitlements "$ROOT/packaging/Tab.entitlements" "$APP/Contents/MacOS/$product"
+    codesign_retry "${SIGN_ARGS[@]}" --entitlements "$ROOT/packaging/Tab.entitlements" "$APP/Contents/MacOS/$product"
 done
-codesign "${SIGN_ARGS[@]}" --entitlements "$ROOT/packaging/Tab.entitlements" "$APP"
+codesign_retry "${SIGN_ARGS[@]}" --entitlements "$ROOT/packaging/Tab.entitlements" "$APP"
 codesign --verify --deep --strict --verbose=2 "$APP"
 CODESIGN_IDENTITY="${CODESIGN_IDENTITY:--}" "$ROOT/scripts/build-plugins.sh" "$CONFIG" > /dev/null
 echo "$APP"

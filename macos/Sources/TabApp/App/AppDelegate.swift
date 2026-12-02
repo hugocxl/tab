@@ -125,6 +125,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         EditorPaneController.confirmClose(editors, window: controller.window) { [weak self] proceed in
             guard proceed else {
                 self?.terminationPending = false
+                self?.model?.updater.terminationCancelled()
                 return
             }
             self?.finishAfterSavingDrafts()
@@ -147,6 +148,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                 NSApp.terminate(nil)
             } catch {
                 self.terminationPending = false
+                self.model?.updater.terminationCancelled()
                 let alert = NSAlert()
                 alert.messageText = "Your agent drafts could not be saved"
                 alert.informativeText = error.localizedDescription
@@ -180,6 +182,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         model?.saveNow()
         model?.sidebarMemory.saveNow()
         model?.browserProfiles.saveHistories()
+        // Quitting is certain now: an installed update may start the new app once this one is gone.
+        model?.updater.relaunchOnTermination()
         model?.updater.stop()
         socket?.close()
     }

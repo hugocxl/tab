@@ -8,10 +8,12 @@ final class PackagingManifestTests: XCTestCase {
     func testGeneratedManifestIsAcceptedByUpdaterAndHashesFinalBytes() throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
-        XCTAssertEqual(try fixture.generate(), 0)
+        let key = Curve25519.Signing.PrivateKey()
+        XCTAssertEqual(try fixture.generate(signingKey: key.rawRepresentation.base64EncodedString()), 0)
         let data = try Data(contentsOf: fixture.output)
         let manifest = try XCTUnwrap(UpdateFeed.parse(data, current: "0.1.0",
-            systemVersion: OperatingSystemVersion(majorVersion: 27, minorVersion: 0, patchVersion: 0)))
+            systemVersion: OperatingSystemVersion(majorVersion: 27, minorVersion: 0, patchVersion: 0),
+            signedBy: key.publicKey.rawRepresentation))
         XCTAssertEqual(manifest.version, "1.2.3")
         XCTAssertEqual(manifest.url.absoluteString,
             "https://github.com/hugocxl/tab/releases/download/v1.2.3/Tab-1.2.3-arm64.dmg")

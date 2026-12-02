@@ -24,9 +24,14 @@ final class UpdaterProcessTests: XCTestCase {
             "size": 123,
             "sha256": String(repeating: "a", count: 64),
         ]
+        let key = Curve25519.Signing.PrivateKey()
         var feed: [String: Any] = ["schema": 1, "version": "1.1.0", "platforms": ["macos-aarch64": asset]]
-        let data = try JSONSerialization.data(withJSONObject: feed)
-        let manifest = try XCTUnwrap(UpdateFeed.parse(data, current: "1.0.0"))
+        let unsigned = try JSONDecoder().decode(UpdateManifest.self, from: JSONSerialization.data(withJSONObject: feed))
+        feed["signature"] = try key.signature(for: unsigned.signedMessage).base64EncodedString()
+        func parse(_ feed: [String: Any]) throws -> UpdateManifest? {
+            try UpdateFeed.parse(JSONSerialization.data(withJSONObject: feed), current: "1.0.0", signedBy: key.publicKey.rawRepresentation)
+        }
+        let manifest = try XCTUnwrap(parse(feed))
         XCTAssertEqual(manifest.size, 123)
         XCTAssertEqual(manifest.protocolVersions, [])
         XCTAssertEqual(UpdateFeed.urls(channel: .beta).map(\.path), [
@@ -34,10 +39,10 @@ final class UpdaterProcessTests: XCTestCase {
         ])
         XCTAssertEqual(UpdateFeed.urls(channel: .stable).map(\.path), ["/hugocxl/tab/releases/latest/download/update.json"])
         feed["schema"] = 2
-        XCTAssertThrowsError(try UpdateFeed.parse(JSONSerialization.data(withJSONObject: feed), current: "1.0.0"))
+        XCTAssertThrowsError(try parse(feed))
         feed["schema"] = 1
         feed["platforms"] = ["macos-x86_64": asset]
-        XCTAssertThrowsError(try UpdateFeed.parse(JSONSerialization.data(withJSONObject: feed), current: "1.0.0"))
+        XCTAssertThrowsError(try parse(feed))
     }
 
     func testLegacyServerMetadataFallsBackToVersionAndMismatchesStillFail() throws {
@@ -147,8 +152,10 @@ final class UpdaterProcessTests: XCTestCase {
         } catch {
             XCTAssertEqual(error as? UpdateError, .invalidFeed("The update feed is too large"))
         }
-        let download = try await downloader.download(manifest, into: downloads)
+        let fractions = ProgressLog()
+        let download = try await downloader.download(manifest, into: downloads) { fractions.append($0) }
         XCTAssertEqual(try Data(contentsOf: download), try Data(contentsOf: archive))
+        XCTAssertEqual(fractions.values.last, 1, "progress over HTTP")
         manifest.sha256 = String(repeating: "0", count: 64)
         do {
             _ = try await downloader.download(manifest, into: downloads)
@@ -210,8 +217,11 @@ final class UpdaterProcessTests: XCTestCase {
         let downloader = UpdateDownloader(configuration: configuration)
         var manifest = UpdateManifest(version: "1.1.0", url: URL(string: "https://updates.test/release.zip")!,
                                       sha256: hash, size: Int64(data.count))
-        let downloaded = try await downloader.download(manifest, into: root)
+        let fractions = ProgressLog()
+        let downloaded = try await downloader.download(manifest, into: root) { fractions.append($0) }
         XCTAssertEqual(try Data(contentsOf: downloaded), data)
+        XCTAssertEqual(fractions.values.last, 1, "progress reaches the whole download")
+        XCTAssertEqual(fractions.values, fractions.values.sorted(), "progress only moves forward")
         manifest.sha256 = String(repeating: "0", count: 64)
         do {
             _ = try await downloader.download(manifest, into: root)
@@ -229,6 +239,30 @@ final class UpdaterProcessTests: XCTestCase {
             XCTAssertEqual(error as? UpdateError, .sizeMismatch)
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: downloaded.path))
+    }
+
+    /// Runs the install path's checks on a published release:
+    /// `TAB_UPDATE_DMG=/path/Tab-X.Y.Z-arm64.dmg swift test --filter testAPublishedReleaseVerifies`.
+    func testAPublishedReleaseVerifies() throws {
+        guard let path = ProcessInfo.processInfo.environment["TAB_UPDATE_DMG"] else {
+            throw XCTSkip("Set TAB_UPDATE_DMG to a published release disk image")
+        }
+        let image = URL(fileURLWithPath: path)
+        let team = try XCTUnwrap(ProcessInfo.processInfo.environment["TAB_UPDATE_TEAM"] ?? "JFMWLVS6WR")
+        XCTAssertTrue(CodeSignature.isValid(image, requirement: CodeSignature.developerID(team: team), nested: false))
+        XCTAssertFalse(CodeSignature.isValid(image, requirement: CodeSignature.developerID(team: "ABCDE12345"), nested: false))
+        let root = URL(fileURLWithPath: "/tmp/tab-published-\(UUID().uuidString)")
+        let staging = root.appendingPathComponent(".tab-update-published")
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let candidate = staging.appendingPathComponent("Tab.app")
+        try Installation.extract(image, appName: "Tab.app", to: candidate)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: staging.appendingPathComponent("unpacked").path))
+        let release = CodeSignature.developerID(team: team) + " and identifier \"com.hugocorta.tab\""
+        XCTAssertTrue(CodeSignature.isValid(candidate, requirement: release), "signed, notarized and intact once copied out")
+        let info = try XCTUnwrap(NSDictionary(contentsOf: candidate.appendingPathComponent("Contents/Info.plist")) as? [String: Any])
+        let version = try XCTUnwrap(Release.version(ofBundle: info))
+        XCTAssertFalse(try BundledBuild.check(in: candidate.appendingPathComponent("Contents/MacOS"), version: version).protocolVersions.isEmpty)
     }
 
     private func startHTTP(in directory: URL) throws -> (process: Process, url: URL) {
@@ -268,6 +302,13 @@ final class UpdaterProcessTests: XCTestCase {
         process.waitUntilExit()
         throw UpdateError.download("HTTP fixture timed out")
     }
+}
+
+private final class ProgressLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var fractions: [Double] = []
+    var values: [Double] { lock.withLock { fractions } }
+    func append(_ value: Double) { lock.withLock { fractions.append(value) } }
 }
 
 /// Exercises the HTTP stream without requiring a sandbox listener entitlement.

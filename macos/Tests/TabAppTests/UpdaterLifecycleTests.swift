@@ -7,11 +7,12 @@ import XCTest
 @MainActor
 final class UpdaterLifecycleTests: XCTestCase {
     private func fixture(
-        operations: UpdaterOperations = .init(validate: { _ in }, install: { _, _ in }),
+        operations: UpdaterOperations = .init(validate: { _ in }, install: { _ in }),
         settings: UpdateSettings = UpdateSettings(automaticInstall: false, automaticServerRestart: false),
         includePrepared: Bool = true,
         settleDelay: TimeInterval = 0.05,
-        appVersion: String = Release.version
+        appVersion: String = Release.version,
+        clock: @escaping () -> Date = Date.init
     ) throws -> (UpdaterController, UpdateHostFixture, UpdateCallLog, URL) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("tab-update-test-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -26,15 +27,17 @@ final class UpdaterLifecycleTests: XCTestCase {
         let validate = operations.validate
         let install = operations.install
         operations.validate = { update in log.append("validate"); try validate(update) }
-        operations.install = { update, relaunch in
+        operations.install = { update in log.append("install"); try install(update) }
+        operations.relaunch = { _, relaunch in
             switch relaunch {
-            case .open: log.append("install")
-            case .quietly(let presentation): log.append("install-quiet-\(presentation.rawValue)")
-            case .none: log.append("install-at-quit")
+            case .open: log.append("relaunch")
+            case .quietly(let presentation): log.append("relaunch-quiet-\(presentation.rawValue)")
+            case .none: log.append("relaunch-none")
             }
-            try install(update, relaunch)
         }
         let host = UpdateHostFixture(log: log)
+        // The updater holds its host weakly; keep it for the whole test.
+        addTeardownBlock { @MainActor in withExtendedLifetime(host) {} }
         let controller = UpdaterController(
             host: host,
             dirs: TabDirs(root: root),
@@ -43,7 +46,8 @@ final class UpdaterLifecycleTests: XCTestCase {
             settings: settings,
             settleDelay: settleDelay,
             appVersion: appVersion,
-            operations: operations
+            operations: operations,
+            clock: clock
         )
         return (controller, host, log, root)
     }
@@ -82,16 +86,24 @@ final class UpdaterLifecycleTests: XCTestCase {
         try await settled(controller)
         XCTAssertEqual(controller.status, .installed(version: "99.0.0"))
         XCTAssertEqual(log.values, ["save", "validate", "install", "quit"])
+        XCTAssertEqual(controller.pendingRelaunch, .open)
         XCTAssertNil(controller.prepared)
+        // Unsaved work cancelled the quit: nothing relaunches when Tab quits later.
+        controller.terminationCancelled()
+        XCTAssertNil(controller.pendingRelaunch)
+        controller.relaunchOnTermination()
         controller.checkForUpdates()
         controller.handle(.update)
         XCTAssertEqual(log.values, ["save", "validate", "install", "quit", "quit"])
+        XCTAssertEqual(controller.pendingRelaunch, .open)
+        controller.relaunchOnTermination()
+        XCTAssertEqual(log.values.last, "relaunch", "the helper starts only once quitting is certain")
         XCTAssertEqual(host.runningSessionCount, 2)
         XCTAssertFalse(controller.canRestartServer)
     }
 
     func testInvalidStagingOffersRedownloadBeforeStoppingTheServer() async throws {
-        let operations = UpdaterOperations(validate: { _ in throw UpdateError.invalidBundle("Staging was removed") }, install: { _, _ in })
+        let operations = UpdaterOperations(validate: { _ in throw UpdateError.invalidBundle("Staging was removed") }, install: { _ in })
         let (controller, host, log, _) = try fixture(operations: operations)
         host.localServerBuild = BuildInfo(version: "1.0.0", protocolVersions: [ProtocolVersion(2)])
         host.runningSessionCount = 0
@@ -177,7 +189,7 @@ final class UpdaterLifecycleTests: XCTestCase {
         let operations = UpdaterOperations(latest: { _ in
             try? await Task.sleep(for: .milliseconds(100))
             return nil
-        }, validate: { _ in }, install: { _, _ in })
+        }, validate: { _ in }, install: { _ in })
         let (controller, host, log, _) = try fixture(operations: operations)
         controller.checkForUpdates()
         XCTAssertEqual(controller.status, .checking)
@@ -201,7 +213,7 @@ final class UpdaterLifecycleTests: XCTestCase {
                                       staging: installation.directory.appendingPathComponent(".tab-update-auto"))
             },
             validate: { _ in },
-            install: { _, _ in }
+            install: { _ in }
         )
         let (controller, host, _, _) = try fixture(operations: operations, settings: UpdateSettings(automaticDownloads: true), includePrepared: false)
         controller.networkStateDidChange(UpdateNetworkState(isOnline: true, hold: .hotspot))
@@ -240,7 +252,11 @@ final class UpdaterLifecycleTests: XCTestCase {
         for _ in 0..<100 where controller.status != .installed(version: "99.0.0") {
             try await Task.sleep(for: .milliseconds(10))
         }
-        XCTAssertEqual(log.values, ["save", "validate", "install-quiet-hidden", "quit"])
+        XCTAssertEqual(log.values, ["save", "validate", "install", "quit"])
+        XCTAssertEqual(controller.pendingRelaunch, .quietly(.hidden))
+        XCTAssertNil(controller.chip, "a quiet install goes unmentioned while Tab quits")
+        controller.relaunchOnTermination()
+        XCTAssertEqual(log.values.last, "relaunch-quiet-hidden")
         XCTAssertEqual(QuietRelaunchMarker.take(root.appendingPathComponent("quiet-relaunch")), .hidden)
         controller.stop()
     }
@@ -256,7 +272,8 @@ final class UpdaterLifecycleTests: XCTestCase {
         for _ in 0..<100 where controller.status != .installed(version: "99.0.0") {
             try await Task.sleep(for: .milliseconds(10))
         }
-        XCTAssertEqual(log.values, ["save", "validate", "install-quiet-hidden", "quit"])
+        XCTAssertEqual(log.values, ["save", "validate", "install", "quit"])
+        XCTAssertEqual(controller.pendingRelaunch, .quietly(.hidden))
         controller.stop()
     }
 
@@ -297,7 +314,8 @@ final class UpdaterLifecycleTests: XCTestCase {
     func testQuittingInstallsTheReadyUpdateWithoutRelaunchingOrSayingSo() async throws {
         let (controller, host, log, _) = try fixture(settings: UpdateSettings())
         await controller.prepareForQuit()
-        XCTAssertEqual(log.values, ["save", "validate", "install-at-quit"])
+        XCTAssertEqual(log.values, ["save", "validate", "install"])
+        XCTAssertNil(controller.pendingRelaunch, "the next launch opens the new version")
         XCTAssertEqual(controller.status, .installed(version: "99.0.0"))
         XCTAssertNil(controller.chip, "Tab is quitting; nothing to say")
         _ = host
@@ -316,7 +334,7 @@ final class UpdaterLifecycleTests: XCTestCase {
         host.localServerBuild = Self.incompatible
         host.localServerKeepsTerminals = true
         await controller.prepareForQuit()
-        XCTAssertEqual(log.values, ["save", "validate", "restartIfIdle", "install-at-quit", "startServer"])
+        XCTAssertEqual(log.values, ["save", "validate", "restartIfIdle", "install", "startServer"])
     }
 
     func testQuittingWithWorkRunningKeepsTheServerAndTheUpdate() async throws {
@@ -419,10 +437,10 @@ final class UpdaterLifecycleTests: XCTestCase {
                                                    isScreenLocked: true).presentation, .background,
                        "a window covered by the lock screen opens again")
         XCTAssertEqual(AutomaticInstallEnvironment(isWindowVisible: false).presentation, .hidden)
-        XCTAssertEqual(PreparedUpdate.openOptions(.quietly(.hidden)), ["-n", "-g", "-j"])
-        XCTAssertEqual(PreparedUpdate.openOptions(.quietly(.background)), ["-n", "-g"])
-        XCTAssertEqual(PreparedUpdate.openOptions(.open), ["-n"])
-        XCTAssertNil(PreparedUpdate.openOptions(.none))
+        XCTAssertEqual(RelaunchHelper.openOptions(.quietly(.hidden)), ["-g", "-j"])
+        XCTAssertEqual(RelaunchHelper.openOptions(.quietly(.background)), ["-g"])
+        XCTAssertEqual(RelaunchHelper.openOptions(.open), [], "never a second instance")
+        XCTAssertNil(RelaunchHelper.openOptions(.none))
     }
 
     func testAPersonAwayFromAVisibleTabCountsAsAQuietMoment() {
@@ -442,6 +460,146 @@ final class UpdaterLifecycleTests: XCTestCase {
                        "someone watching Tab in front without typing isn't away yet")
         watching.userIdleTime = AutomaticInstallEnvironment.longAwayAfter
         XCTAssertNil(AutomaticUpdateInstaller.quietObstacle(watching))
+        let covered = AutomaticInstallEnvironment(isWindowVisible: false, hasOpenWindow: true)
+        XCTAssertEqual(AutomaticUpdateInstaller.quietObstacle(covered), .windowVisible,
+                       "a window behind another app may be switched back to any moment")
+        XCTAssertNil(AutomaticUpdateInstaller.quietObstacle(AutomaticInstallEnvironment(isWindowVisible: false, hasOpenWindow: false)),
+                     "hidden, minimized or closed")
+        XCTAssertGreaterThanOrEqual(AutomaticUpdateInstaller.defaultSettleDelay, 60)
+    }
+
+    // MARK: Saying only what happens
+
+    func testSettingsAndTheChipPromiseOnlyInstallsThatHappen() async throws {
+        let app = Release.appName
+        let (manual, _, manualLog, _) = try fixture()
+        XCTAssertTrue(manual.summary.detail.contains("Restart \(app) to install it"), manual.summary.detail)
+        await manual.prepareForQuit()
+        XCTAssertTrue(manualLog.values.isEmpty, "with automatic installs off, quitting installs nothing")
+
+        // A new server is needed and restarting it by itself is turned off:
+        // nothing installs while away, and quitting doesn't restart it either.
+        let (held, host, heldLog, _) = try fixture(settings: UpdateSettings(automaticInstall: true, automaticServerRestart: false))
+        host.localServerBuild = Self.incompatible
+        host.localServerKeepsTerminals = true
+        let chip = try XCTUnwrap(held.chip)
+        XCTAssertFalse(chip.message.contains("while you’re away"), chip.message)
+        XCTAssertTrue(chip.message.contains("Restart to finish updating"), chip.message)
+        XCTAssertTrue(held.summary.detail.contains("Restart \(app) to install it"), held.summary.detail)
+        await held.prepareForQuit()
+        XCTAssertTrue(heldLog.values.isEmpty)
+        XCTAssertNotNil(held.prepared)
+
+        let (automatic, _, _, _) = try fixture(settings: UpdateSettings())
+        XCTAssertTrue(automatic.summary.detail.contains("while you’re away"), automatic.summary.detail)
+    }
+
+    // MARK: Failing in the background
+
+    private func failingDownloads(_ error: Error) throws -> (UpdaterController, UpdateCallLog) {
+        let manifest = UpdateManifest(version: "99.0.0", url: URL(string: "https://example.com/update.zip")!,
+                                      sha256: String(repeating: "a", count: 64), protocolVersions: [ProtocolVersion(1)])
+        let attempts = UpdateCallLog()
+        let operations = UpdaterOperations(
+            latest: { _ in manifest },
+            downloadAndPrepare: { _, _, _, _, _ in
+                attempts.append("download")
+                throw error
+            },
+            validate: { _ in },
+            install: { _ in }
+        )
+        let (controller, _, _, _) = try fixture(operations: operations, settings: UpdateSettings(automaticDownloads: true),
+                                               includePrepared: false)
+        addTeardownBlock { @MainActor in controller.stop() }
+        return (controller, attempts)
+    }
+
+    private func settle(_ controller: UpdaterController, attempts: UpdateCallLog, count: Int) async throws {
+        for _ in 0..<200 where attempts.values.count < count || controller.status != .available(version: "99.0.0") {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    func testABrokenReleaseIsSaidOnceAndNotDownloadedAgainByItself() async throws {
+        let (controller, attempts) = try failingDownloads(UpdateError.checksumMismatch)
+        controller.checkForUpdates()
+        try await settle(controller, attempts: attempts, count: 1)
+        XCTAssertEqual(attempts.values, ["download"])
+        XCTAssertTrue(controller.chip?.message.contains("Couldn’t download") == true, controller.chip?.message ?? "no chip")
+        controller.networkStateDidChange(UpdateNetworkState(isOnline: true, hold: .hotspot))
+        controller.networkStateDidChange(.unconstrained)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(attempts.values, ["download"], "it would only fail again")
+        controller.handle(.download)
+        try await settle(controller, attempts: attempts, count: 2)
+        XCTAssertEqual(attempts.values, ["download", "download"], "the person may always try again")
+    }
+
+    func testPassingFailuresRetryQuietlyButAFullDiskIsSaidAtOnce() async throws {
+        let (offline, offlineAttempts) = try failingDownloads(URLError(.timedOut))
+        offline.checkForUpdates()
+        try await settle(offline, attempts: offlineAttempts, count: 1)
+        XCTAssertEqual(offlineAttempts.values, ["download"])
+        XCTAssertFalse(offline.chip?.message.contains("Couldn’t download") == true, "one timeout retries without a word")
+
+        let (full, fullAttempts) = try failingDownloads(UpdateError.notEnoughSpace(needed: 1_000_000))
+        full.checkForUpdates()
+        try await settle(full, attempts: fullAttempts, count: 1)
+        XCTAssertTrue(full.chip?.message.contains("free disk space") == true, full.chip?.message ?? "no chip")
+    }
+
+    func testADownloadCancelledWhileVerifyingDiscardsWhatItStaged() async throws {
+        let manifest = UpdateManifest(version: "99.0.0", url: URL(string: "https://example.com/update.zip")!,
+                                      sha256: String(repeating: "a", count: 64), protocolVersions: [ProtocolVersion(1)])
+        let operations = UpdaterOperations(
+            latest: { _ in manifest },
+            downloadAndPrepare: { _, manifest, installation, _, _ in
+                try? await Task.sleep(for: .milliseconds(100))
+                let staging = installation.directory.appendingPathComponent(".tab-update-late")
+                try FileManager.default.createDirectory(at: staging.appendingPathComponent("Tab.app"), withIntermediateDirectories: true)
+                return PreparedUpdate(manifest: manifest, installation: installation, staging: staging)
+            },
+            validate: { _ in },
+            install: { _ in }
+        )
+        let (controller, _, _, root) = try fixture(operations: operations, settings: UpdateSettings(automaticDownloads: true),
+                                                   includePrepared: false)
+        controller.checkForUpdates()
+        for _ in 0..<100 where controller.status != .downloading(version: "99.0.0", progress: nil) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        await controller.prepareForQuit()
+        let staging = root.appendingPathComponent(".tab-update-late")
+        // The late download finishes, then its staged copy is discarded under the replacement lock.
+        let lock = root.appendingPathComponent(".tab-bundle-update.lock")
+        for _ in 0..<200 where !FileManager.default.fileExists(atPath: lock.path) || FileManager.default.fileExists(atPath: staging.path) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: lock.path), "the late download was discarded")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: staging.path), "nothing would ever install or remove it")
+        XCTAssertNil(controller.prepared)
+        controller.stop()
+    }
+
+    func testBackgroundChecksFailingForADayAreSaidOnce() async throws {
+        final class Clock: @unchecked Sendable { var now = Date() }
+        let clock = Clock()
+        let operations = UpdaterOperations(latest: { _ in throw URLError(.cannotFindHost) }, validate: { _ in }, install: { _ in })
+        let (controller, _, _, _) = try fixture(operations: operations, includePrepared: false, clock: { clock.now })
+        func checkInBackground() async throws {
+            controller.cameForward()
+            for _ in 0..<100 where controller.status == .checking { try await Task.sleep(for: .milliseconds(10)) }
+        }
+        try await checkInBackground()
+        XCTAssertNil(controller.chip, "one failed check says nothing")
+        clock.now += UpdaterController.checkFailureNoticeDelay
+        try await checkInBackground()
+        XCTAssertTrue(controller.chip?.message.contains("Couldn’t check for updates") == true, controller.chip?.message ?? "no chip")
+        controller.dismissChip()
+        try await checkInBackground()
+        XCTAssertNil(controller.chip, "said once, not every hour")
+        controller.stop()
     }
 }
 

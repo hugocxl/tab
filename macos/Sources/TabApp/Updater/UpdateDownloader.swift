@@ -6,13 +6,16 @@ import TabCore
 /// (with its proxy when the proxy is used for the whole app).
 public struct UpdateDownloader: Sendable {
     public let session: URLSession
+    /// Partial downloads that can continue where they stopped.
+    private let partials = PartialDownloads()
 
     /// - Parameter configuration: such as one carrying the app's proxy.
     public init(configuration: URLSessionConfiguration = .ephemeral) {
         let configuration = configuration.copy() as? URLSessionConfiguration ?? .ephemeral
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-        configuration.timeoutIntervalForRequest = 30
-        configuration.timeoutIntervalForResource = 600
+        // A stalled connection fails soon; a slow one may take its time.
+        configuration.timeoutIntervalForRequest = 60
+        configuration.timeoutIntervalForResource = 6 * 60 * 60
         configuration.httpAdditionalHeaders = (configuration.httpAdditionalHeaders ?? [:])
             .merging(["User-Agent": "Tab/\(Release.version)"]) { _, new in new }
         session = URLSession(configuration: configuration, delegate: UpdateRedirectPolicy(), delegateQueue: nil)
@@ -22,13 +25,18 @@ public struct UpdateDownloader: Sendable {
         self.session = session
     }
 
+    /// Lets running transfers finish and releases the session.
+    public func invalidate() {
+        session.finishTasksAndInvalidate()
+    }
+
     /// The newest release that replaces this build, if any, across `feedURLs`.
     /// A feed that can't be read or trusted only fails the check when every
     /// feed fails.
     public func latest(
         current: String = Release.version,
         feedURLs: [URL] = UpdateFeed.urls,
-        signingKey: Data? = UpdateFeed.signingKey
+        signingKey: Data = UpdateFeed.signingKey
     ) async throws -> UpdateManifest? {
         var newest: UpdateManifest?
         var failure: Error?
@@ -55,6 +63,9 @@ public struct UpdateDownloader: Sendable {
         let (bytes, response) = try await session.bytes(for: request)
         defer { bytes.task.cancel() }
         try Self.checkStatus(response)
+        if response.expectedContentLength > Int64(UpdateFeed.maximumFeedSize) {
+            throw UpdateError.invalidFeed("The update feed is too large")
+        }
         var data = Data()
         for try await byte in bytes {
             guard data.count < UpdateFeed.maximumFeedSize else { throw UpdateError.invalidFeed("The update feed is too large") }
@@ -63,49 +74,40 @@ public struct UpdateDownloader: Sendable {
         return data
     }
 
-    /// Streams a bounded release into `directory`, then verifies its size
-    /// and checksum. No partial or rejected download is kept. `progress`
-    /// hears the fraction downloaded, once per whole percent, when the size
-    /// is known.
+    /// Downloads a bounded release into `directory`, then verifies its size
+    /// and checksum. A transfer cut short is kept in memory so the next try
+    /// continues it; no partial or rejected file is left in `directory`.
+    /// `progress` hears the fraction downloaded, once per whole percent, when
+    /// the size is known.
     public func download(_ manifest: UpdateManifest, into directory: URL,
                          progress: (@Sendable (Double) -> Void)? = nil) async throws -> URL {
         let destination = directory.appendingPathComponent("update." + manifest.url.pathExtension.lowercased())
-        var complete = false
-        defer { if !complete { try? FileManager.default.removeItem(at: destination) } }
         try? FileManager.default.removeItem(at: destination)
-        guard FileManager.default.createFile(atPath: destination.path, contents: nil) else {
-            throw UpdateError.download("Could not create the download file")
-        }
-        let output = try FileHandle(forWritingTo: destination)
-        defer { try? output.close() }
-        let (bytes, response) = try await session.bytes(for: URLRequest(url: manifest.url))
-        defer { bytes.task.cancel() }
-        try Self.checkStatus(response)
         let limit = min(manifest.size ?? UpdateFeed.maximumDownloadSize, UpdateFeed.maximumDownloadSize)
-        let expected = manifest.size ?? (response.expectedContentLength > 0 ? response.expectedContentLength : nil)
-        var reported = -1
-        var count: Int64 = 0
-        var buffer = Data()
-        for try await byte in bytes {
-            count += 1
-            guard count <= limit else { throw UpdateError.sizeMismatch }
-            buffer.append(byte)
-            if buffer.count == 65_536 {
-                try output.write(contentsOf: buffer)
-                buffer.removeAll(keepingCapacity: true)
-                if let progress, let expected {
-                    let percent = Int(min(count * 100 / max(expected, 1), 100))
-                    if percent != reported {
-                        reported = percent
-                        progress(Double(percent) / 100)
-                    }
-                }
+        let observer = DownloadObserver(limit: limit, expected: manifest.size, progress: progress)
+        let key = PartialDownloads.key(manifest)
+        let temporary: URL
+        let response: URLResponse
+        do {
+            if let resume = partials.take(key) {
+                (temporary, response) = try await session.download(resumeFrom: resume, delegate: observer)
+            } else {
+                (temporary, response) = try await session.download(for: URLRequest(url: manifest.url), delegate: observer)
             }
+        } catch {
+            if observer.exceededLimit { throw UpdateError.sizeMismatch }
+            if let resume = (error as? URLError)?.downloadTaskResumeData { partials.keep(resume, for: key) }
+            throw error
         }
-        try output.write(contentsOf: buffer)
-        try output.synchronize()
-        try Self.verify(destination, sha256: manifest.sha256, size: manifest.size)
-        complete = true
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        try Self.checkStatus(response)
+        do {
+            try FileManager.default.moveItem(at: temporary, to: destination)
+            try Self.verify(destination, sha256: manifest.sha256, size: manifest.size)
+        } catch {
+            try? FileManager.default.removeItem(at: destination)
+            throw error
+        }
         return destination
     }
 
@@ -115,11 +117,7 @@ public struct UpdateDownloader: Sendable {
         let actualSize = (attributes?[.size] as? NSNumber)?.int64Value ?? -1
         if let size, actualSize != size { throw UpdateError.sizeMismatch }
         guard actualSize <= UpdateFeed.maximumDownloadSize else { throw UpdateError.sizeMismatch }
-        guard !expected.isEmpty else {
-            guard size != nil else { throw UpdateError.checksumMismatch }
-            return
-        }
-        guard try sha256(of: file) == expected.lowercased() else { throw UpdateError.checksumMismatch }
+        guard !expected.isEmpty, try sha256(of: file) == expected.lowercased() else { throw UpdateError.checksumMismatch }
     }
 
     /// The file's SHA-256 as lowercase hex, read in chunks.
@@ -169,6 +167,72 @@ public struct UpdateDownloader: Sendable {
         guard (200..<300).contains(http.statusCode) else {
             throw UpdateError.download("the server answered \(http.statusCode)")
         }
+    }
+}
+
+/// Resume data of downloads cut short, one per release.
+private final class PartialDownloads: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: (key: String, data: Data)?
+
+    static func key(_ manifest: UpdateManifest) -> String { manifest.url.absoluteString + "#" + manifest.sha256 }
+
+    func keep(_ data: Data, for key: String) { lock.withLock { stored = (key, data) } }
+
+    /// The resume data for `key`, once; anything for another release is dropped.
+    func take(_ key: String) -> Data? {
+        lock.withLock {
+            defer { stored = nil }
+            return stored?.key == key ? stored?.data : nil
+        }
+    }
+}
+
+/// Reports a download's progress and stops it once it outgrows its limit.
+///
+/// The async download API doesn't pass a task delegate the bytes written,
+/// so this watches the task it is handed as it is created.
+private final class DownloadObserver: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private let limit: Int64
+    private let expected: Int64?
+    private let progress: (@Sendable (Double) -> Void)?
+    private var reported = -1
+    private var exceeded = false
+    private var observation: NSKeyValueObservation?
+
+    init(limit: Int64, expected: Int64?, progress: (@Sendable (Double) -> Void)?) {
+        self.limit = limit
+        self.expected = expected
+        self.progress = progress
+    }
+
+    deinit { observation?.invalidate() }
+
+    var exceededLimit: Bool { lock.withLock { exceeded } }
+
+    func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) {
+        let observation = task.observe(\.countOfBytesReceived, options: [.new]) { [weak self] task, _ in
+            self?.received(task.countOfBytesReceived, expected: task.countOfBytesExpectedToReceive, task: task)
+        }
+        lock.withLock { self.observation = observation }
+    }
+
+    private func received(_ bytes: Int64, expected reportedTotal: Int64, task: URLSessionTask) {
+        if bytes > limit {
+            lock.withLock { exceeded = true }
+            task.cancel()
+            return
+        }
+        let total = expected ?? (reportedTotal > 0 ? reportedTotal : nil)
+        guard let progress, let total else { return }
+        let percent = Int(min(bytes * 100 / max(total, 1), 100))
+        let changed: Bool = lock.withLock {
+            guard percent > reported else { return false }
+            reported = percent
+            return true
+        }
+        if changed { progress(Double(percent) / 100) }
     }
 }
 

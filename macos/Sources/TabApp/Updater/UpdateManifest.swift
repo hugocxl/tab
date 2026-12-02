@@ -4,14 +4,13 @@ import TabCore
 import TabProtocol
 
 /// A release from the schema-1 `update.json` format, selecting the
-/// `macos-aarch64` platform asset. The earlier flat Tab format remains
-/// readable for existing pending records and feeds.
+/// `macos-aarch64` platform asset. Pending-update records keep the earlier
+/// flat format, which feeds from the network may no longer use.
 public struct UpdateManifest: Codable, Equatable, Sendable {
     public var version: String
     /// The signed app as a `.zip` (or `.dmg`) in the release's own assets.
     public var url: URL
-    /// The SHA-256 of the download, lowercase hex. Empty when the macOS
-    /// platform feed relies on size and Developer ID signature verification.
+    /// The SHA-256 of the download, lowercase hex.
     public var sha256: String
     /// The download's size in bytes, when the feed states it.
     public var size: Int64?
@@ -63,7 +62,8 @@ public struct UpdateManifest: Codable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         version = try container.decode(String.self, forKey: .version)
-        if container.contains(.schema) || container.contains(.platforms) {
+        let isFeed = decoder.userInfo[Self.feedKey] as? Bool == true
+        if isFeed || container.contains(.schema) || container.contains(.platforms) {
             guard try container.decode(Int.self, forKey: .schema) == 1 else {
                 throw UpdateError.invalidFeed("Unsupported update feed")
             }
@@ -72,7 +72,8 @@ public struct UpdateManifest: Codable, Equatable, Sendable {
                 throw UpdateError.invalidFeed("No update for this platform")
             }
             url = asset.url
-            sha256 = asset.sha256?.lowercased() ?? ""
+            guard let checksum = asset.sha256 else { throw UpdateError.invalidFeed("Invalid update checksum") }
+            sha256 = checksum.lowercased()
             size = asset.size
             guard url.absoluteString == "\(UpdateFeed.releases)/v\(version)/Tab-\(version)-arm64.dmg" else {
                 throw UpdateError.invalidFeed("Unexpected update download location")
@@ -92,6 +93,10 @@ public struct UpdateManifest: Codable, Equatable, Sendable {
         }
         signature = try container.decodeIfPresent(String.self, forKey: .signature)
     }
+
+    /// Set in a decoder's `userInfo` for feeds from the network, which must
+    /// use schema 1.
+    static let feedKey = CodingUserInfoKey(rawValue: "TabUpdateFeed")!
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
@@ -130,19 +135,21 @@ public enum UpdateFeed {
     public static let maximumDownloadSize: Int64 = 2 * 1024 * 1024 * 1024
 
     /// The release that replaces `current`, or `nil` when the feed's release
-    /// doesn't replace it. Throws when the feed is broken, isn't signed by
-    /// `signingKey` (when given), or points anywhere but the release's own
+    /// doesn't replace it. Throws when the feed is broken, isn't a schema-1
+    /// feed signed by `signingKey`, or points anywhere but the release's own
     /// assets.
     public static func parse(
         _ data: Data,
         current: String,
         systemVersion: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion,
-        signedBy signingKey: Data? = nil
+        signedBy signingKey: Data
     ) throws -> UpdateManifest? {
         guard data.count <= maximumFeedSize else { throw UpdateError.invalidFeed("The update feed is too large") }
         let manifest: UpdateManifest
         do {
-            manifest = try JSONDecoder().decode(UpdateManifest.self, from: data)
+            let decoder = JSONDecoder()
+            decoder.userInfo[UpdateManifest.feedKey] = true
+            manifest = try decoder.decode(UpdateManifest.self, from: data)
         } catch let error as UpdateError {
             throw error
         } catch {
@@ -155,7 +162,7 @@ public enum UpdateFeed {
             throw UpdateError.notARelease
         }
         guard next.isNewer(than: installed) else { return nil }
-        if let signingKey { try verifySignature(manifest, key: signingKey) }
+        try verifySignature(manifest, key: signingKey)
         try validate(manifest)
         if let minimum = manifest.minimumSystemVersion {
             guard let required = parseSystemVersion(minimum) else {
@@ -187,15 +194,15 @@ public enum UpdateFeed {
         else {
             throw UpdateError.invalidFeed("Unexpected update download location")
         }
-        guard (manifest.sha256.isEmpty && manifest.size != nil)
-            || (manifest.sha256.count == 64 && manifest.sha256.utf8.allSatisfy({
-                (48...57).contains($0) || (97...102).contains($0) || (65...70).contains($0)
-            })) else {
-            throw UpdateError.invalidFeed("Invalid update checksum")
-        }
+        guard isChecksum(manifest.sha256) else { throw UpdateError.invalidFeed("Invalid update checksum") }
         if let size = manifest.size, size <= 0 || size > maximumDownloadSize {
             throw UpdateError.invalidFeed("Invalid update download size")
         }
+    }
+
+    /// Whether `text` is a SHA-256 in lowercase hex.
+    static func isChecksum(_ text: String) -> Bool {
+        text.utf8.count == 64 && text.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
     }
 
     static func parseSystemVersion(_ text: String) -> OperatingSystemVersion? {
