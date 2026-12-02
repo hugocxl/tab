@@ -2796,6 +2796,15 @@ extension AgentPaneController {
         return AgentSavedDraft(text: surface.composer.attributedString(), attachments: draftAttachments,
                                submission: lastSubmission, answers: questionDrafts, reviewComments: reviewComments)
     }
+    /// Puts `text` in the composer as a draft to read and send, as a prompt link asks.
+    func prefill(_ text: String) {
+        surface.composer.string = text
+        surface.refreshComposer()
+        saveDraft(immediate: true)
+        updateControls()
+        focusContent()
+    }
+
     func saveDraft(immediate: Bool = false) {
         guard !restoringDraft, let store = draftStore else { return }
         draftSaveTask?.cancel()

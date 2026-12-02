@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.173.0 - 2026-12-02
+
+### Added
+
+- Prompt links like tab://new?prompt= open a new agent with the prompt as a draft, never sending it.
+
 ## 0.172.0 - 2026-12-02
 
 ### Added

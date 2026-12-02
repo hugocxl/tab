@@ -11,6 +11,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var windowController: MainWindowController?
     private var socket: AppSocketHandler?
     private var pendingFolders: [String] = []
+    /// Prompt links that opened Tab before its model was ready.
+    private var pendingLinks: [URL] = []
     private var terminating = false
 
     public init(dirs: TabDirs, folder: String?) {
@@ -66,6 +68,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             pendingFolders = []
             NSApp.activate(ignoringOtherApps: true)
         }
+        for link in pendingLinks { model.openPromptLink(link) }
+        pendingLinks = []
     }
 
     /// What this build can offer in its menus.
@@ -94,9 +98,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         handle(url)
     }
 
-    /// `tab://pair` opens the pairing code in Settings → Mobile.
+    /// `tab://pair` opens the pairing code in Settings → Mobile; `tab://new?prompt=…`
+    /// opens a new agent pane with the prompt as an unsent draft.
     private func handle(_ url: URL) {
         guard url.scheme == "tab" else { return }
+        if url.host == "new" {
+            guard let model else { return pendingLinks.append(url) }
+            if !model.openPromptLink(url) { model.presenter?.showToast("That link has no prompt to open.", style: .error) }
+            return
+        }
         if url.host == "pair" || url.path.hasPrefix("/pair") {
             windowController?.showSettings(.mobile)
         }
