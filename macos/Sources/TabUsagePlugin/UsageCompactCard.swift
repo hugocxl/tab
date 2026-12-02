@@ -314,10 +314,8 @@ final class UsageCompactCardController: NSViewController {
             view.removeFromSuperview()
         }
         let now = Date()
-        let ordered = config.order == .urgency
-            ? UsageMath.byUrgency(reply.providers, lowThreshold: config.lowThreshold)
-            : reply.providers
-        for limits in ordered {
+        // The server's order, as the panel shows it: rows never swap places between readings.
+        for limits in reply.providers {
             let row = UsageCompactRow(
                 limits: limits,
                 figure: config.figure,
@@ -337,7 +335,7 @@ final class UsageCompactCardController: NSViewController {
 
 /// One compressed account row in the left-sidebar floating card:
 /// provider logo, account name, headline figure & reset countdown, and a status bar.
-/// An account with a session limit shows it beside its longest-lasting limit, in two columns.
+/// An account with a session limit shows it beside its next limit, in two columns.
 @MainActor
 final class UsageCompactRow: UsageClickable {
     let limits: AgentUsageLimits
@@ -359,12 +357,14 @@ final class UsageCompactRow: UsageClickable {
         theme: AppTheme
     ) {
         self.limits = limits
-        let headline = UsageMath.headline(limits)
+        // Picked by position, never by usage, so a row's figures keep their places between readings.
+        let windows = UsageMath.ordered(limits.windows)
+        let headline = windows.first
         self.headline = headline
         let tone = headline.map { UsageMath.tone($0, lowThreshold: lowThreshold) }
         self.tone = tone
-        if let session = UsageMath.headline(limits.windows.filter { $0.kind == .session }),
-           let other = UsageMath.headline(limits.windows.filter { $0.kind != .session }) {
+        if let session = windows.first, session.kind == .session,
+           let other = windows.first(where: { $0.kind != .session }) {
             columns = [session, other]
         } else {
             columns = []
@@ -379,8 +379,8 @@ final class UsageCompactRow: UsageClickable {
         }
         let columnBars = columns.map(makeBar)
         self.columnBars = columnBars
-        if !columns.isEmpty, let headline {
-            bar = columns.firstIndex(of: headline).map { columnBars[$0] } ?? columnBars.first
+        if !columns.isEmpty {
+            bar = columnBars.first
         } else {
             bar = headline.map(makeBar)
         }

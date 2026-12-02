@@ -6,7 +6,8 @@ import TabProtocol
 
 /// The AI Usage panel: one card per signed-in agent account with its
 /// plan and every limit, each with its bar, reset and pace. The footer's filter narrows by name, plan or account and
-/// its menu picks a provider, the order and the figure. Reads the current
+/// its menu picks a provider and the figure. Accounts keep the server's order
+/// and limits `UsageMath.ordered`, so nothing moves between readings. Reads the current
 /// project's server, and again on the configured schedule while it shows.
 @MainActor
 final class UsagePanelController: NSViewController {
@@ -25,7 +26,6 @@ final class UsagePanelController: NSViewController {
     private(set) var filter: AgentChatProvider?
     /// The footer filter's text, matched against names, plans and accounts.
     private(set) var query = ""
-    private(set) var order = UsageConfig().order
     private(set) var figure = UsageConfig().figure
     /// The providers of the last reading, in the order the menu lists them.
     private var kinds: [(kind: AgentChatProvider, count: Int)] = []
@@ -119,7 +119,6 @@ final class UsagePanelController: NSViewController {
     func apply(_ next: UsageConfig) {
         let previous = config
         config = next
-        if next.order != previous.order { order = next.order }
         if next.figure != previous.figure { figure = next.figure }
         if next.refreshMinutes != previous.refreshMinutes { tick() }
         render()
@@ -202,17 +201,12 @@ final class UsagePanelController: NSViewController {
         render()
     }
 
-    func setOrder(_ order: UsageConfig.Order) {
-        self.order = order
-        render()
-    }
-
     func setFigure(_ figure: UsageConfig.Figure) {
         self.figure = figure
         render()
     }
 
-    /// The filter glyph's menu: the providers to show, then the order and the figure.
+    /// The filter glyph's menu: the providers to show, then the figure.
     func filterMenu() -> NSMenu {
         let menu = NSMenu()
         if let project, let serverName = resolve(project.id)?.serverName {
@@ -228,9 +222,6 @@ final class UsagePanelController: NSViewController {
             item.image = AgentLogo.image(for: kind.activityProvider, size: 14, theme: theme)
             menu.addItem(item)
         }
-        menu.addItem(.separator())
-        menu.addItem(Self.item("Most Urgent First", checked: order == .urgency) { [weak self] in self?.setOrder(.urgency) })
-        menu.addItem(Self.item("By Provider", checked: order == .provider) { [weak self] in self?.setOrder(.provider) })
         menu.addItem(.separator())
         menu.addItem(Self.item("Show Used", checked: figure == .used) { [weak self] in self?.setFigure(.used) })
         menu.addItem(Self.item("Show Left", checked: figure == .left) { [weak self] in self?.setFigure(.left) })
@@ -307,7 +298,6 @@ final class UsagePanelController: NSViewController {
         let reply: AgentUsageLimitsReply
         let filter: AgentChatProvider?
         let query: String
-        let order: UsageConfig.Order
         let figure: UsageConfig.Figure
         let lowThreshold: Int
         let minute: Int
@@ -315,7 +305,7 @@ final class UsagePanelController: NSViewController {
 
     private func populate(_ reply: AgentUsageLimitsReply) {
         let now = Date()
-        let next = Shown(reply: reply, filter: filter, query: query, order: order, figure: figure,
+        let next = Shown(reply: reply, filter: filter, query: query, figure: figure,
                          lowThreshold: config.lowThreshold, minute: Int(now.timeIntervalSince1970 / 60))
         guard next != shown else { return }
         shown = next
@@ -335,11 +325,10 @@ final class UsagePanelController: NSViewController {
         }
         if let filter, !kinds.contains(where: { $0.kind == filter }) { self.filter = nil }
         let matching = reply.providers.filter { (filter == nil || $0.provider == filter) && Self.matches($0, query) }
-        let ordered = order == .urgency ? UsageMath.byUrgency(matching, lowThreshold: config.lowThreshold) : matching
-        for limits in ordered {
+        for limits in matching {
             add(UsageAccountCard(limits: limits, figure: figure, lowThreshold: config.lowThreshold, now: now, theme: theme))
         }
-        if ordered.isEmpty {
+        if matching.isEmpty {
             showPlaceholder("No accounts match the filter.", detail: "Try another provider or search.", icon: .search)
             // Kept, so the message is not built again until the inputs change.
             shown = next
@@ -394,7 +383,7 @@ final class UsageAccountCard: NSView {
                                      bottom: Metrics.border + 10, right: Metrics.border + 10)
 
     let limits: AgentUsageLimits
-    /// The limit rows, in the order the provider reports them.
+    /// The limit rows, in `UsageMath.ordered` order.
     private(set) var rows: [UsageLimitRow] = []
 
     /// The provider's short name: "Claude", "Codex", "Antigravity".
@@ -441,7 +430,7 @@ final class UsageAccountCard: NSView {
             warning.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             body.append(warning)
         }
-        for window in limits.windows {
+        for window in UsageMath.ordered(limits.windows) {
             let row = UsageLimitRow(window: window, figure: figure, lowThreshold: lowThreshold, now: now, theme: theme)
             rows.append(row)
             body.append(row)

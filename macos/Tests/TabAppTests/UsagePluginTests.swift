@@ -96,19 +96,22 @@ final class UsagePluginTests: XCTestCase {
         let card = UsageCompactCardController(theme: theme, store: store) { _ in (server, nil) }
         card.show(project: (ProjectId(), identity))
         try await settle { !card.rows.isEmpty }
-        XCTAssertEqual(card.rows.map { $0.limits.providerId }, ["claude-side", "codex", "claude", "grok"])
-        XCTAssertEqual(card.rows.first?.tone, .low)
-        XCTAssertEqual(card.rows.first?.bar?.fraction, 0.86)
-        XCTAssertEqual(card.rows.first?.columnBars.map(\.marker), [0.6, 0.5])
-        XCTAssertEqual(card.rows[1].bar?.marker, 0.69)
+        // Accounts keep the server's order and limits their kind's, whatever is used:
+        // the side account reports Weekly first and is closest to a limit, yet stays second, Session first.
+        XCTAssertEqual(card.rows.map { $0.limits.providerId }, ["claude", "claude-side", "codex", "grok"])
+        XCTAssertEqual(card.rows[1].columns.map(\.label), ["Session", "Weekly"])
+        XCTAssertEqual(card.rows[1].tone, .fine)
+        XCTAssertEqual(card.rows[1].bar?.fraction, 0.4)
+        XCTAssertEqual(card.rows[1].columnBars.map(\.marker), [0.6, 0.5])
+        XCTAssertEqual(card.rows[2].bar?.marker, 0.69)
         XCTAssertNil(card.rows.last?.bar)
         // Accounts with a session limit show it beside their other limit.
-        XCTAssertEqual(card.rows.map { $0.columns.map(\.kind) }, [[.session, .weekly], [], [.session, .weekly], []])
+        XCTAssertEqual(card.rows.map { $0.columns.map(\.kind) }, [[.session, .weekly], [.session, .weekly], [], []])
         XCTAssertGreaterThan(card.preferredHeight(forWidth: 250), 120)
 
-        card.apply(UsageConfig(order: .provider, figure: .left))
+        card.apply(UsageConfig(figure: .left))
         XCTAssertEqual(card.rows.map { $0.limits.providerId }, ["claude", "claude-side", "codex", "grok"])
-        XCTAssertEqual(card.rows[1].bar?.fraction, 0.14)
+        XCTAssertEqual(card.rows[1].bar?.fraction, 0.6)
         XCTAssertEqual(card.rows[1].columnBars.map(\.marker), [0.4, 0.5])
         XCTAssertEqual(card.rows[2].bar?.marker, 0.31)
 
@@ -118,28 +121,37 @@ final class UsagePluginTests: XCTestCase {
         XCTAssertEqual(panel.cards.count, 4)
     }
 
-    func testPanelShowsOneCardPerAccountClosestToItsLimitFirst() async throws {
-        let (controller, _) = makePanel(Self.sample(now: Date()))
+    func testPanelShowsOneCardPerAccountInAFixedOrder() async throws {
+        let (controller, server) = makePanel(Self.sample(now: Date()))
         try await settle { !controller.cards.isEmpty }
-        XCTAssertEqual(controller.cards.map { $0.limits.providerId }, ["claude-side", "codex", "claude", "grok"])
-        let side = try XCTUnwrap(controller.cards.first)
-        XCTAssertEqual(side.rows.map(\.usage.label), ["Weekly", "Session"])
-        XCTAssertEqual(side.rows.first?.tone, .low)
-        XCTAssertEqual(side.rows.first?.bar.fraction, 0.86)
+        XCTAssertEqual(controller.cards.map { $0.limits.providerId }, ["claude", "claude-side", "codex", "grok"])
+        let side = controller.cards[1]
+        XCTAssertEqual(side.rows.map(\.usage.label), ["Session", "Weekly"])
+        XCTAssertEqual(side.rows.last?.tone, .low)
+        XCTAssertEqual(side.rows.last?.bar.fraction, 0.86)
         XCTAssertEqual(controller.filterMenu().items.map(\.title).prefix(4), ["All Providers  4", "Claude  2", "Codex  1", "Grok  1"])
         XCTAssertEqual(controller.cards.last?.limits.failure, "Grok is not signed in. Run `grok login` and try again.")
+
+        // A reading where another account nears its limit moves nothing.
+        var next = Self.sample(now: Date())
+        next.providers[2].windows[0].usedPercent = 99
+        next.providers[1].windows.append(.init(id: "monthly_spend", kind: .monthly, label: "Monthly spend", usedPercent: 100))
+        next.providers[1].windows.insert(.init(id: "seven_day_opus", kind: .weekly, label: "Weekly · Opus", usedPercent: 99), at: 0)
+        server.usageLimits = next
+        controller.refresh(force: true)
+        try await settle { controller.cards.count == 4 && controller.cards[1].rows.count == 4 }
+        XCTAssertEqual(controller.cards.map { $0.limits.providerId }, ["claude", "claude-side", "codex", "grok"])
+        XCTAssertEqual(controller.cards[1].rows.map(\.usage.label), ["Session", "Weekly · Opus", "Weekly", "Monthly spend"])
     }
 
     func testFilterMenuTextAndDetailsChangeTheCards() async throws {
         let (controller, _) = makePanel(Self.sample(now: Date()))
         try await settle { !controller.cards.isEmpty }
         controller.setFilter(.claude)
-        XCTAssertEqual(controller.cards.map { $0.limits.providerId }, ["claude-side", "claude"])
-        controller.setOrder(.provider)
         XCTAssertEqual(controller.cards.map { $0.limits.providerId }, ["claude", "claude-side"])
         controller.setFigure(.left)
-        XCTAssertEqual(controller.cards.last?.rows.first?.bar.fraction, 0.14)
-        XCTAssertEqual(controller.cards.last?.rows.map(\.usage.label), ["Weekly", "Session"])
+        XCTAssertEqual(controller.cards.last?.rows.first?.bar.fraction, 0.6)
+        XCTAssertEqual(controller.cards.last?.rows.map(\.usage.label), ["Session", "Weekly"])
         controller.setFilter(nil)
         XCTAssertEqual(controller.cards.count, 4)
         // The text matches names, plans and accounts.
@@ -190,11 +202,10 @@ final class UsagePluginTests: XCTestCase {
 
     func testSettingsChooseTheScheduleAndDefaults() throws {
         let decoded = try JSONDecoder().decode(UsageConfig.self, from: Data(#"{"refreshMinutes":-3,"order":"sideways","lowThreshold":99}"#.utf8))
-        XCTAssertEqual(decoded, UsageConfig(refreshMinutes: 0, order: .urgency, figure: .used, lowThreshold: 90))
+        XCTAssertEqual(decoded, UsageConfig(refreshMinutes: 0, figure: .used, lowThreshold: 90))
         XCTAssertEqual(UsageConfig.refreshTitle(5), "Every 5 minutes")
         let controller = UsagePanelController(theme: AppTheme(systemIsDark: true)) { _ in nil }
-        controller.apply(UsageConfig(refreshMinutes: 15, order: .provider, figure: .left))
-        XCTAssertEqual(controller.order, .provider)
+        controller.apply(UsageConfig(refreshMinutes: 15, figure: .left))
         XCTAssertEqual(controller.figure, .left)
     }
 

@@ -60,27 +60,20 @@ enum UsageMath {
         return .fine
     }
 
-    /// The window an account's card leads with: the one closest to its limit, the
-    /// longer one when two are as close, since it takes longer to come back.
-    static func headline(_ limits: AgentUsageLimits) -> AgentUsageWindow? {
-        headline(limits.windows)
-    }
-
-    static func headline(_ windows: [AgentUsageWindow]) -> AgentUsageWindow? {
-        windows.max { a, b in
-            a.usedPercent != b.usedPercent ? a.usedPercent < b.usedPercent
-                : (a.windowDurationMinutes ?? 0) < (b.windowDurationMinutes ?? 0)
+    /// An account's limits in the one order every surface shows them: shortest window
+    /// first (session, weekly, monthly, then others), keeping the provider's order within each.
+    /// Never by usage, so figures keep their places from one reading to the next.
+    static func ordered(_ windows: [AgentUsageWindow]) -> [AgentUsageWindow] {
+        func rank(_ kind: AgentUsageWindow.Kind) -> Int {
+            switch kind {
+            case .session: return 0
+            case .weekly: return 1
+            case .monthly: return 2
+            case .unknown: return 3
+            }
         }
-    }
-
-    /// Orders accounts closest to their limits first; accounts that could not be read go last.
-    static func byUrgency(_ accounts: [AgentUsageLimits], lowThreshold: Int) -> [AgentUsageLimits] {
-        func rank(_ limits: AgentUsageLimits) -> (Int, Double) {
-            guard let window = headline(limits) else { return (Int.max, 0) }
-            return (tone(window, lowThreshold: lowThreshold).rawValue, -window.usedPercent)
-        }
-        return accounts.enumerated().sorted { a, b in
-            let (x, y) = (rank(a.element), rank(b.element))
+        return windows.enumerated().sorted { a, b in
+            let (x, y) = (rank(a.element.kind), rank(b.element.kind))
             return x != y ? x < y : a.offset < b.offset
         }.map(\.element)
     }

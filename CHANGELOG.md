@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.155.8 - 2026-12-02
+
+### Fixed
+
+- AI usage accounts and limits now keep the same order in the sidebar card and panel instead of moving as usage changes.
+
 ## 0.155.7 - 2026-12-02
 
 ### Fixed

@@ -22,11 +22,6 @@ struct UsageSettingsView: View {
             }
 
             Section {
-                Picker("Order", selection: binding(\.order)) {
-                    Text("Closest to its limit first").tag(UsageConfig.Order.urgency)
-                    Text("By provider").tag(UsageConfig.Order.provider)
-                }
-                .listRowBackground(theme?.card)
                 Picker("Show", selection: binding(\.figure)) {
                     Text("What is used").tag(UsageConfig.Figure.used)
                     Text("What is left").tag(UsageConfig.Figure.left)
@@ -39,7 +34,7 @@ struct UsageSettingsView: View {
                 }
                 .listRowBackground(theme?.card)
             } header: {
-                header("Display", detail: "The panel's own buttons change the order and figures until Tab restarts; these are what it starts with.")
+                header("Display", detail: "Accounts and their limits always keep the same order. The panel's own menu changes the figures until Tab restarts; this is what it starts with.")
             }
         }
         .formStyle(.grouped)

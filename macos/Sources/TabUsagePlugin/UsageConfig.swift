@@ -6,14 +6,6 @@ public struct UsageConfig: Codable, Equatable, Sendable {
     /// How often the panel reads the limits again while it shows.
     public static let refreshChoices = [0, 1, 2, 5, 10, 15, 30, 60]
 
-    /// How the panel orders the accounts.
-    public enum Order: String, Codable, CaseIterable, Sendable {
-        /// The account closest to its limit first.
-        case urgency
-        /// In the order the server lists its providers.
-        case provider
-    }
-
     /// Whether figures count what is used or what is left.
     public enum Figure: String, Codable, CaseIterable, Sendable {
         case used
@@ -22,19 +14,17 @@ public struct UsageConfig: Codable, Equatable, Sendable {
 
     /// Minutes between readings while the panel shows; 0 reads only on request.
     public var refreshMinutes: Int
-    public var order: Order
     public var figure: Figure
     /// The share left, in percent, under which an account reads as running low.
     public var lowThreshold: Int
 
-    public init(refreshMinutes: Int = 5, order: Order = .urgency, figure: Figure = .used, lowThreshold: Int = 30) {
+    public init(refreshMinutes: Int = 5, figure: Figure = .used, lowThreshold: Int = 30) {
         self.refreshMinutes = refreshMinutes
-        self.order = order
         self.figure = figure
         self.lowThreshold = lowThreshold
     }
 
-    private enum CodingKeys: String, CodingKey { case refreshMinutes, order, figure, lowThreshold }
+    private enum CodingKeys: String, CodingKey { case refreshMinutes, figure, lowThreshold }
 
     /// Missing keys and unknown choices fall back to the defaults, so newer or
     /// hand-edited files still load.
@@ -42,7 +32,6 @@ public struct UsageConfig: Codable, Equatable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let defaults = UsageConfig()
         refreshMinutes = max((try? container.decodeIfPresent(Int.self, forKey: .refreshMinutes)) ?? nil ?? defaults.refreshMinutes, 0)
-        order = (try? container.decodeIfPresent(Order.self, forKey: .order)) ?? nil ?? defaults.order
         figure = (try? container.decodeIfPresent(Figure.self, forKey: .figure)) ?? nil ?? defaults.figure
         let threshold = (try? container.decodeIfPresent(Int.self, forKey: .lowThreshold)) ?? nil ?? defaults.lowThreshold
         lowThreshold = min(max(threshold, 10), 90)
