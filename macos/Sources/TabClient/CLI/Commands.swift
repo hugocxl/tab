@@ -756,11 +756,31 @@ enum CLICommands {
                       json: a.json)
             },
             CLICommandSpec("pane new agent", ["[--project PROJECT] [--worktree NAME] [--provider PROVIDER] [--model MODEL] [--effort EFFORT] [--access ask|auto|full] [--edge EDGE] [--beside PANE] [-- MESSAGE...]",
+                                              "--compare PROVIDER,PROVIDER... --worktree NAME [--project PROJECT] [--access ask|auto|full] -- MESSAGE...",
                                               "--fork [AGENT] [--project PROJECT] [--worktree NAME] [--access ask|auto|full] [--edge EDGE] [--beside PANE] [-- MESSAGE...]"],
                            "Start an agent conversation in a new pane, or copy one with --fork; prints its ID",
-                           words: 0 ... 1, values: ["--project", "--provider", "--worktree"] + startOptions + placementOptions,
+                           words: 0 ... 1, values: ["--project", "--provider", "--worktree", "--compare"] + startOptions + placementOptions,
                            flags: ["--fork"], json: true, literal: true, place: .app) { a in
                 let start = try agentStart(a, worktree: true)
+                if let compare = a.value("--compare") {
+                    let providers = compare.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                    guard providers.count >= 2, providers.count <= 6, Set(providers).count == providers.count else {
+                        throw CLIError("--compare takes two to six different providers, such as claude,codex")
+                    }
+                    guard providers.allSatisfy(AgentProviderConfig.isValidID) else {
+                        throw CLIError("--compare takes provider IDs from Settings › Agents or kinds such as claude or codex")
+                    }
+                    guard start.worktree != nil else { throw CLIError("--compare gives each agent a worktree; name them with --worktree") }
+                    guard !a.flag("--fork"), a.value("--provider") == nil, a.value("--model") == nil, a.value("--effort") == nil,
+                          a.words.isEmpty else {
+                        throw CLIError("--compare chooses each agent's provider; leave out --fork, --provider, --model and --effort")
+                    }
+                    guard let text = try message(a) else { throw CLIError("--compare needs the message after --") }
+                    var pane = try placed(a, CLIPane(placement: .pane, project: a.value("--project"),
+                                                     content: .agent(provider: nil, message: text), start: start))
+                    pane.compare = providers
+                    return .pane(pane, json: a.json)
+                }
                 guard a.flag("--fork") else {
                     guard a.words.isEmpty else { throw a.usage }
                     return .pane(try placed(a, CLIPane(placement: .pane, project: a.value("--project"),

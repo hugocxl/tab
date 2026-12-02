@@ -8,6 +8,21 @@ import TabProtocol
 enum Panes {
     static func run(_ pane: CLIPane, json: Bool) async throws {
         guard !App.overSSH else { throw CLIError("panes open in the app on this Mac, not over SSH") }
+        if !pane.compare.isEmpty, case .agent(_, let message) = pane.content, let base = pane.start.worktree {
+            // The same agent once per provider, each in a worktree of its own.
+            for provider in pane.compare {
+                var one = pane
+                one.compare = []
+                one.content = .agent(provider: provider, message: message)
+                one.start.worktree = "\(base)-\(provider)"
+                do {
+                    try await run(one, json: json)
+                } catch {
+                    throw CLIError("\(provider): \(CLI.message(error))")
+                }
+            }
+            return
+        }
         if case .browser(let url, let profile) = pane.content {
             let environment = ProcessInfo.processInfo.environment
             let caller = (environment["TAB_AGENT_ID"] ?? environment["TAB_SESSION_ID"]).flatMap(SessionId.init(string:))

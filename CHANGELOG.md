@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.171.0 - 2026-12-02
+
+### Added
+
+- New agents can compare providers, sending one prompt to each in a worktree of its own with --compare.
+
 ## 0.170.0 - 2026-12-02
 
 ### Added

@@ -204,6 +204,9 @@ public struct CLIPane: Hashable, Sendable {
     public var beside: String?
     /// How a new or forked agent's conversation starts.
     public var start: CLIAgentStart
+    /// Providers that each get the same new agent, in a worktree of its own named after
+    /// `start.worktree` and the provider, so their work can be compared.
+    public var compare: [String] = []
 
     public init(placement: AppPane.Placement, project: String?, content: Content, edge: Direction? = nil,
                 beside: String? = nil, start: CLIAgentStart = CLIAgentStart()) {

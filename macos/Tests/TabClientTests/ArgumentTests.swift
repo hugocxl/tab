@@ -212,6 +212,21 @@ final class ArgumentTests: XCTestCase {
             assertRefused(words)
         }
         XCTAssertEqual(AgentAccessMode.allCases.map(\.cliName), ["auto", "ask", "full"])
+
+        // One prompt to several providers, each in a worktree of its own.
+        let compared = try pane(["pane", "new", "agent", "--compare", "claude, codex", "--worktree", "cache", "--", "Cache", "it"])
+        XCTAssertEqual(compared.compare, ["claude", "codex"])
+        XCTAssertEqual(compared.content, .agent(provider: nil, message: "Cache it"))
+        XCTAssertEqual(compared.start.worktree, "cache")
+        for words in [
+            ["pane", "new", "agent", "--compare", "claude", "--worktree", "w", "--", "go"],
+            ["pane", "new", "agent", "--compare", "claude,claude", "--worktree", "w", "--", "go"],
+            ["pane", "new", "agent", "--compare", "claude,codex", "--", "go"],
+            ["pane", "new", "agent", "--compare", "claude,codex", "--worktree", "w"],
+            ["pane", "new", "agent", "--compare", "claude,codex", "--worktree", "w", "--model", "x", "--", "go"],
+        ] {
+            assertRefused(words)
+        }
     }
 
     func testSessionCommandsDefaultToTheCallingTerminal() throws {
