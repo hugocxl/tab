@@ -63,6 +63,9 @@ public final class ServerModel: Identifiable {
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var failures = 0
     @ObservationIgnored private var retryTask: Task<Void, Never>?
+    /// The attempt under way, cancelled when another replaces it or the app leaves.
+    @ObservationIgnored private var connectTask: Task<Void, Never>?
+    @ObservationIgnored private var attemptStarted: Date?
     @ObservationIgnored private var probing = false
     @ObservationIgnored private var refreshingTabs = false
     @ObservationIgnored private var tabsDirty = false
@@ -123,6 +126,8 @@ public final class ServerModel: Identifiable {
     public func start() {
         guard !active else { return }
         active = true
+        // Coming back often means another network: start over without the old backoff.
+        failures = 0
         connect()
     }
 
@@ -130,6 +135,9 @@ public final class ServerModel: Identifiable {
     public func suspend() {
         active = false
         retryTask?.cancel()
+        connectTask?.cancel()
+        connectTask = nil
+        attemptStarted = nil
         generation += 1
         client?.close()
         client = nil
@@ -153,11 +161,17 @@ public final class ServerModel: Identifiable {
     public func networkChanged() {
         guard active else { return }
         guard client != nil, status == .connected else {
+            // An attempt begun moments ago already uses the new network;
+            // the monitor reports one change several times.
+            if let attemptStarted, Date().timeIntervalSince(attemptStarted) < Self.freshAttempt { return }
             retryNow()
             return
         }
         probeConnection()
     }
+
+    /// How young an attempt is when a network change leaves it running.
+    static let freshAttempt: TimeInterval = 1
 
     /// Pings the server: a connection that answers gets interrupted messages
     /// sent again; one that doesn't is replaced.
@@ -180,6 +194,10 @@ public final class ServerModel: Identifiable {
 
     private func connect() {
         retryTask?.cancel()
+        // An attempt still trying the old network's addresses only holds this one up.
+        connectTask?.cancel()
+        connectTask = nil
+        attemptStarted = nil
         generation += 1
         let attempt = generation
         if case .needsPairing = status { return }
@@ -190,13 +208,22 @@ public final class ServerModel: Identifiable {
         }
         let server = server
         let clientId = clientId
-        Task {
+        attemptStarted = Date()
+        connectTask = Task {
+            defer {
+                if attempt == generation {
+                    connectTask = nil
+                    attemptStarted = nil
+                }
+            }
             do {
                 let (client, host) = try await Connector.connect(server, token: token, clientId: clientId)
                 guard attempt == generation, active else {
                     client.close()
                     return
                 }
+                connectTask = nil
+                attemptStarted = nil
                 store.remember(host: host, for: server.id)
                 self.server.lastHost = host
                 await connected(client, attempt: attempt)
@@ -243,7 +270,7 @@ public final class ServerModel: Identifiable {
             try await readTabs()
             try await readActivity()
         } catch {
-            guard attempt == generation else { return }
+            // Cut off, or the server failed to answer: a stale connection must not stay open either.
             client.close()
             return
         }

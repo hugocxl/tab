@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.155.3 - 2026-12-02
+
+### Changed
+
+- The iOS app drops a stale connection attempt when the network changes and starts fresh on return.
+
 ## 0.155.2 - 2026-12-02
 
 ### Fixed
