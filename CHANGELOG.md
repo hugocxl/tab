@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.176.0 - 2026-12-03
+
+### Changed
+
+- Tab has a new app icon on Mac, iPhone and iPad.
+
 ## 0.175.6 - 2026-12-03
 
 ### Changed
