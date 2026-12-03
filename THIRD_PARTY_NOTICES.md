@@ -127,17 +127,6 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-## Geist (website)
-
-The website uses Geist and Geist Mono through the @hugocxl design system, which
-the site build copies from the `@hugocxl/design-system` npm package.
-
-Source: https://github.com/vercel/geist-font
-
-The fonts are distributed under the SIL Open Font License 1.1. The full
-copyright and license text accompanies them in `system/fonts/Geist-LICENSE.txt`
-in that package and on the published site.
-
 ## Tab for iPhone and iPad
 
 - Terminal themes in `shared/Sources/TabCommon/Resources/Themes` are the

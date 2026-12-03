@@ -1,6 +1,6 @@
 // Build the GitHub Pages site from website/ into website/_site/.
-// Pages follow the @hugocxl design system, copied from the @hugocxl/design-system
-// package, with Stroke icons from @hugocxl/icons and vectors from
+// Pages follow @hugocxl/design, whose stylesheet and scripts are copied from the
+// package into design/, with Stroke icons from @hugocxl/icons and vectors from
 // @hugocxl/vectors inlined at build time. The changelog page and the version
 // come from CHANGELOG.md.
 import { cpSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -12,7 +12,8 @@ const read = (path) => readFileSync(path, "utf8");
 const escape = (text) =>
   String(text).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 
-const designSystem = dirname(createRequire(import.meta.url).resolve("@hugocxl/design-system/package.json"));
+const design = join(dirname(createRequire(import.meta.url).resolve("@hugocxl/design/package.json")), "dist");
+const designFiles = ["design.css", "theme.js", "design.js"];
 
 // ─── Artwork: Stroke icons and vectors, inlined per DESIGN.md ──────────
 // The names come from {{icon NAME}} and {{vector NAME}} in the templates.
@@ -103,9 +104,9 @@ function render(template, page) {
 
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
-cpSync(join(designSystem, "system"), `${out}/system`, { recursive: true, filter: (path) => !path.endsWith(".DS_Store") });
+mkdirSync(`${out}/design`);
+for (const file of designFiles) cpSync(join(design, file), `${out}/design/${file}`);
 cpSync("assets", `${out}/assets`, { recursive: true, filter: (path) => !path.endsWith(".DS_Store") });
-cpSync("site.css", `${out}/site.css`);
 for (const page of ["index.html", "docs.html", "changelog.html"]) {
   writeFileSync(`${out}/${page}`, render(read(page), page));
 }

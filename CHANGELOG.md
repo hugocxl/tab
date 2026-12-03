@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.175.0 - 2026-12-03
+
+### Changed
+
+- The Tab website now uses the @hugocxl/design system with the system font, and no longer loads custom fonts or sounds.
+
 ## 0.174.1 - 2026-12-02
 
 ### Fixed
