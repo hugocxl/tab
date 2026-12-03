@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.177.0 - 2026-12-03
+
+### Changed
+
+- Tab is back to its previous app icon, the white ghost on black.
+
 ## 0.176.1 - 2026-12-03
 
 ### Fixed
