@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.175.5 - 2026-12-03
+
+### Fixed
+
+- The iOS app keeps slow connections, holds them through a brief absence and sends messages typed while reconnecting.
+
 ## 0.175.4 - 2026-12-03
 
 ### Fixed

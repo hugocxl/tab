@@ -167,6 +167,36 @@ public final class ServerClient: @unchecked Sendable {
         return reply
     }
 
+    /// How many waits in a row `answers` gives a write that hasn't finished.
+    static let stalledWrites = 4
+
+    /// Whether the server still answers. Pings it and waits `timeout` for the
+    /// reply; a reply that is late while bytes keep arriving, or behind a
+    /// write still going out, only means the link is busy, such as with a
+    /// long conversation on a slow network, so it asks again. False once
+    /// nothing moved for a whole wait, or the connection closed.
+    public func answers(within timeout: TimeInterval) async -> Bool {
+        var stalled = 0
+        while isConnected {
+            let asked = ProcessInfo.processInfo.systemUptime
+            do {
+                _ = try await request(.ping, timeout: timeout)
+                return true
+            } catch ClientError.timeout {
+                if connection.lastRead > asked {
+                    stalled = 0
+                } else if connection.isWriting, stalled < Self.stalledWrites {
+                    stalled += 1
+                } else {
+                    return false
+                }
+            } catch {
+                return false
+            }
+        }
+        return false
+    }
+
     // MARK: Session channels
 
     /// Sends input to an attached session; the server encodes keys, mouse,

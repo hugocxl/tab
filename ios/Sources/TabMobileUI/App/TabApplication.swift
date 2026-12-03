@@ -20,6 +20,9 @@ public final class TabApplication: NSObject {
 
     /// How long a departing app keeps its connections to deliver what's on its way.
     static let backgroundGrace: Duration = .seconds(8)
+    /// How long a departing app keeps its connections anyway, so a glance at
+    /// another app or a locked screen comes back to live ones.
+    static let backgroundLinger: Duration = .seconds(20)
 
     private override init() {
         super.init()
@@ -84,7 +87,10 @@ public final class TabApplication: NSObject {
             return
         }
         Task {
+            let left = ContinuousClock.now
             await model.finishWork(timeout: Self.backgroundGrace)
+            let remaining = Self.backgroundLinger - (ContinuousClock.now - left)
+            if remaining > .zero { try? await Task.sleep(for: remaining) }
             letGo(current)
         }
     }

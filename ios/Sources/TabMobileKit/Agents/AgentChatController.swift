@@ -28,6 +28,8 @@ public final class AgentChatController {
     /// A message is on its way and the server hasn't taken it yet.
     public private(set) var submitting = false
     public private(set) var error: String?
+    /// A sent message waits for the Mac to be back; `error` then says so, and isn't a failure.
+    public private(set) var waitingToSend = false
     /// Changes when the draft changes other than by typing, such as when it's
     /// restored or a sent message leaves it; the composer then reloads it.
     public private(set) var draftGeneration = 0
@@ -48,7 +50,10 @@ public final class AgentChatController {
     /// The server predates queued prompts, so messages go by `send`.
     @ObservationIgnored private var sendsDirectly = false
     /// A message the connection dropped under, sent again as it was once the server is back.
-    @ObservationIgnored private var interrupted: Submission?
+    @ObservationIgnored private var interrupted: Submission? {
+        didSet { if waitingToSend != (interrupted != nil) { waitingToSend = interrupted != nil } }
+    }
+    static let waitingMessage = "Reconnecting to the Mac. Your message will send as soon as it's back."
     @ObservationIgnored private static let log = Logger(subsystem: "com.hugocorta.tabios", category: "agent")
 
     init(session: SessionId, project: ProjectId, provider: AgentChatProvider, server: ServerModel?,
@@ -137,6 +142,7 @@ public final class AgentChatController {
     func resendInterrupted() {
         guard let interrupted, !busy else { return }
         self.interrupted = nil
+        if error == Self.waitingMessage { error = nil }
         submit(interrupted)
     }
 
@@ -377,13 +383,19 @@ public final class AgentChatController {
     /// Submits `submission`. When the connection drops under it, it goes
     /// again, with the same id, once the server is back.
     private func submit(_ submission: Submission) {
+        guard server?.client != nil else {
+            // Not connected right now, such as just back in the app: it goes once the Mac answers.
+            interrupted = submission
+            error = Self.waitingMessage
+            return
+        }
         let prompt = submission.prompt
         submitting = true
         run(sendsDirectly ? legacySend(prompt) : .submit(session: session, prompt: prompt), fallback: legacySend(prompt),
             onConnectionLoss: { [weak self] in
                 guard let self else { return }
                 interrupted = submission
-                error = "Lost the connection to the Mac. Your message will send when it's back."
+                error = Self.waitingMessage
                 // A request that went unanswered on a connection that looks open:
                 // find out whether it still works.
                 server?.probeConnection()
@@ -399,6 +411,9 @@ public final class AgentChatController {
             self?.submitting = false
             self?.server?.workMayHaveSettled()
         }
+        // A connection that died quietly, such as while the phone slept, is
+        // found within seconds instead of when the message times out.
+        server?.probeConnection()
     }
 
     /// The same message for a server that predates queued prompts.
@@ -534,7 +549,7 @@ public final class AgentChatController {
             return
         }
         guard let client = server?.client else {
-            error = "Not connected."
+            error = "Not connected to the Mac right now. Try again in a moment."
             return
         }
         busy = true
@@ -580,7 +595,7 @@ public final class AgentChatController {
             return
         }
         guard let client = server?.client else {
-            error = "Not connected."
+            error = "Not connected to the Mac right now. Try again in a moment."
             finally?()
             return
         }

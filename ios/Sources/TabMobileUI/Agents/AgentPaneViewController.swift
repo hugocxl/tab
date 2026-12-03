@@ -251,8 +251,12 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate 
     }
 
     private func applyNotice(enabled: Bool) -> Bool {
-        if let message = problem ?? controller.error {
+        if let message = problem {
             return notice.show(message)
+        }
+        if let message = controller.error {
+            // A message waiting for the Mac is on its way, not a failure.
+            return notice.show(message, isWarning: controller.waitingToSend)
         }
         if let scheduled = controller.scheduledRetry, let when = scheduled.scheduledAt {
             let formatted = DateFormatter.localizedString(from: when, dateStyle: .none, timeStyle: .short)

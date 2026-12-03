@@ -321,6 +321,16 @@ public final class FrameConnection: @unchecked Sendable {
     private let stateLock = NSLock()
     private var reader: FrameReader
     private var started = false
+    private var readAt = ProcessInfo.processInfo.systemUptime
+    private var writing = false
+
+    /// When bytes last arrived from the peer, as system uptime; when the
+    /// connection was made until any do.
+    public var lastRead: TimeInterval { stateLock.withLock { readAt } }
+
+    /// Whether a write is waiting on the stream now, such as a large message
+    /// on a slow link.
+    public var isWriting: Bool { stateLock.withLock { writing } }
 
     /// - Parameter maxFrame: the largest payload accepted from the peer, e.g.
     ///   smaller before a phone authenticates.
@@ -372,6 +382,7 @@ public final class FrameConnection: @unchecked Sendable {
                 try reader.finish()
                 return nil
             }
+            stateLock.withLock { readAt = ProcessInfo.processInfo.systemUptime }
             chunk.withUnsafeBytes { reader.append(UnsafeRawBufferPointer(rebasing: $0[0 ..< count])) }
         }
     }
@@ -380,6 +391,8 @@ public final class FrameConnection: @unchecked Sendable {
     public func send(encoded data: Data) throws {
         writeLock.lock()
         defer { writeLock.unlock() }
+        stateLock.withLock { writing = true }
+        defer { stateLock.withLock { writing = false } }
         try stream.write(data)
     }
 

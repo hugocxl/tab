@@ -134,7 +134,15 @@ public final class ServerModel: Identifiable {
 
     /// Connects, and keeps reconnecting until `suspend`.
     public func start() {
-        guard !active else { return }
+        guard !active else {
+            // Back before the connection was let go: it may have died meanwhile.
+            if client != nil {
+                probeConnection()
+            } else if connectTask == nil {
+                retryNow()
+            }
+            return
+        }
         active = true
         // Coming back often means another network: start over without the old backoff.
         failures = 0
@@ -176,8 +184,9 @@ public final class ServerModel: Identifiable {
         connect()
     }
 
-    /// How long the server gets to answer a ping after the network changed.
-    static let probeTimeout: TimeInterval = 3
+    /// How long the server gets to answer a ping, or to send anything at
+    /// all, before its connection counts as dead.
+    static let probeTimeout: TimeInterval = 4
 
     /// The network changed: connects now if offline, and otherwise pings the
     /// server, replacing a connection the old network left dead rather than
@@ -199,20 +208,20 @@ public final class ServerModel: Identifiable {
 
     /// Pings the server: a connection that answers gets interrupted messages
     /// sent again and terminals whose attach went unanswered attached again;
-    /// one that doesn't is replaced.
+    /// one that doesn't is replaced. A slow answer on a link that is busy,
+    /// such as with a long conversation on mobile data, is still an answer.
     func probeConnection() {
         guard let client, status == .connected, !probing else { return }
         probing = true
         Task {
             defer { probing = false }
-            do {
-                _ = try await client.request(.ping, timeout: Self.probeTimeout)
-                guard self.client === client else { return }
+            let answers = await client.answers(within: Self.probeTimeout)
+            guard self.client === client else { return }
+            if answers {
                 for agent in agents.values { agent.resendInterrupted() }
                 for terminal in terminals.values { terminal.connectionRestored(client) }
-            } catch {
+            } else {
                 // Closing reports `disconnected`, which connects again.
-                guard self.client === client else { return }
                 client.close()
             }
         }
@@ -310,8 +319,10 @@ public final class ServerModel: Identifiable {
         }
         do {
             try await readCatalog()
-            try await readTabs()
-            try await readActivity()
+            // Together, so a reconnect on a slow link is ready a round trip sooner.
+            async let tabsRead: Void = readTabs()
+            async let activityRead: Void = readActivity()
+            _ = try await (tabsRead, activityRead)
         } catch {
             // Cut off, or the server failed to answer: a stale connection must not stay open either.
             if attempt == generation { setupFailure = (error as? ClientError)?.description ?? error.localizedDescription }
