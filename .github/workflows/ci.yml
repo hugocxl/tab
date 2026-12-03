@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   validate:
-    uses: hugocxl/stack/.github/workflows/reusable-ci.yml@8aa351ccea5f209a5524bf7e8c31d58f05391183 # main, 2026-12-02
+    uses: hugocxl/workflows/.github/workflows/reusable-ci.yml@64b974e80d49daadab9276c5e1061319e452f4dc # main, 2026-12-02
     with:
       setup-command: |
         command -v rg > /dev/null || brew install ripgrep

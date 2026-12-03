@@ -20,7 +20,7 @@ let package = Package(
     ],
     dependencies: [
         .package(path: "../shared"),
-        .package(url: "https://github.com/hugocxl/stack.git", from: "0.1.4"),
+        .package(url: "https://github.com/hugocxl/icons.git", from: "1.0.0"),
     ],
     targets: [
         // Ghostty's VT library, built by scripts/build-ghostty.sh.
@@ -67,7 +67,7 @@ let package = Package(
         .target(
             name: "TabApp",
             dependencies: ["TabClient", "TabCore", "TabSimulators", tabProtocol,
-                           .product(name: "Icons", package: "stack")],
+                           .product(name: "Icons", package: "icons")],
             swiftSettings: swift5
         ),
         .executableTarget(

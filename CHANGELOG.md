@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.175.1 - 2026-12-03
+
+### Changed
+
+- Tab gets its icons from the new hugocxl/icons package and its build pipeline from hugocxl/workflows.
+
 ## 0.175.0 - 2026-12-03
 
 ### Changed

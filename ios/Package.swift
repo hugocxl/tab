@@ -17,14 +17,14 @@ let package = Package(
     dependencies: [
         // The protocol and client shared with the Mac app.
         .package(path: "../shared"),
-        .package(url: "https://github.com/hugocxl/stack.git", from: "0.1.11"),
+        .package(url: "https://github.com/hugocxl/icons.git", from: "1.0.0"),
     ],
     targets: [
         // Connections, pairing, tabs, terminals and agent chats, without UIKit.
         .target(name: "TabMobileKit", dependencies: [tabProtocol, tabCommon, tabConnection], swiftSettings: swift5),
         // The UIKit app: tab list, terminal and agent panes, pairing.
         .target(name: "TabMobileUI", dependencies: ["TabMobileKit", tabProtocol, tabCommon, tabConnection,
-                                                     .product(name: "Icons", package: "stack")], swiftSettings: swift5),
+                                                     .product(name: "Icons", package: "icons")], swiftSettings: swift5),
         .testTarget(name: "TabMobileKitTests", dependencies: ["TabMobileKit"], swiftSettings: swift5),
         .testTarget(name: "TabMobileUITests", dependencies: ["TabMobileUI"], swiftSettings: swift5),
     ]

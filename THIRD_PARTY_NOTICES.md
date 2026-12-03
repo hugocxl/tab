@@ -68,7 +68,7 @@ SOFTWARE.
 ## @hugocxl/icons
 
 Tab's AI provider logos and file-type icons, on the Mac and on iPhone and iPad, come from @hugocxl/icons, the
-`Icons` library of the hugocxlStack Swift package: https://github.com/hugocxl/stack.
+`Icons` library of the hugocxl/icons Swift package: https://github.com/hugocxl/icons.
 The set adapts `@pierre/icons`, Pierre's file icons, Simple Icons, LobeHub Icons
 and Devicon; its `NOTICE` and `THIRD_PARTY_LICENSES.md` ship inside the package's
 resource bundle.
