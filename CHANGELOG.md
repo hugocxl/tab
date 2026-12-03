@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.175.2 - 2026-12-03
+
+### Fixed
+
+- Inline code on the website shows in the monospace font.
+
 ## 0.175.1 - 2026-12-03
 
 ### Changed
