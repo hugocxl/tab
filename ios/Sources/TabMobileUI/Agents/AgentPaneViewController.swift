@@ -20,7 +20,6 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate 
     private var expandedItems: Set<String> = []
     private var stepPositions: [String: StepPosition] = [:]
     /// Rendered Markdown by item id, redone only when the text changes.
-    private var rendered: [String: (text: String, value: NSAttributedString)] = [:]
     private let composer = AgentComposerView()
     private let panelsScroll = UIScrollView()
     private let panels = UIStackView()
@@ -496,7 +495,17 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate 
         }
         let assistant = UICollectionView.CellRegistration<AssistantMessageCell, String> { [weak self] cell, _, id in
             guard let self, case .assistant(let item)? = rows[id] else { return }
-            cell.configure(render(item))
+            cell.onResize = { [weak self] in self?.resizeRows() }
+            cell.configure(item.text)
+        }
+        let plan = UICollectionView.CellRegistration<PlanCell, String> { [weak self] cell, _, id in
+            guard let self, case .plan(let item)? = rows[id] else { return }
+            cell.onResize = { [weak self] in self?.resizeRows() }
+            cell.configure(item)
+        }
+        let todo = UICollectionView.CellRegistration<TodoCell, String> { [weak self] cell, _, id in
+            guard case .todo(_, let list)? = self?.rows[id] else { return }
+            cell.configure(list)
         }
         let tool = UICollectionView.CellRegistration<ToolCell, String> { [weak self] cell, _, id in
             guard let self, case .tool(let item)? = rows[id] else { return }
@@ -504,6 +513,7 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate 
         }
         let thinking = UICollectionView.CellRegistration<ThinkingCell, String> { [weak self] cell, _, id in
             guard let self, case .thinking(let item)? = rows[id] else { return }
+            cell.onResize = { [weak self] in self?.resizeRows() }
             cell.configure(item, expanded: expandedItems.contains(id))
         }
         let approval = UICollectionView.CellRegistration<ApprovalCell, String> { [weak self] cell, _, id in
@@ -537,6 +547,8 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate 
             case .work?: view.dequeueConfiguredReusableCell(using: work, for: path, item: id)
             case .working?: view.dequeueConfiguredReusableCell(using: working, for: path, item: id)
             case .changes?: view.dequeueConfiguredReusableCell(using: changes, for: path, item: id)
+            case .plan?: view.dequeueConfiguredReusableCell(using: plan, for: path, item: id)
+            case .todo?: view.dequeueConfiguredReusableCell(using: todo, for: path, item: id)
             case .notice?, nil: view.dequeueConfiguredReusableCell(using: notice, for: path, item: id)
             }
         }
@@ -561,11 +573,12 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate 
         return nil
     }
 
-    private func render(_ item: AgentChatItem) -> NSAttributedString {
-        if let cached = rendered[item.id], cached.text == item.text { return cached.value }
-        let value = MarkdownRenderer.render(item.text)
-        rendered[item.id] = (item.text, value)
-        return value
+    /// A fold inside a message opened or closed: the rows take their new heights.
+    private func resizeRows() {
+        UIView.animate(withDuration: 0.25) {
+            self.collectionView.collectionViewLayout.invalidateLayout()
+            self.collectionView.layoutIfNeeded()
+        }
     }
 
     /// Where each tool step sits in its run of steps, which share one card.
@@ -679,6 +692,9 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate 
         let text: String?
         switch row {
         case .user(let item)?, .assistant(let item)?: text = item.text
+        case .plan(let item)?: text = item.detail ?? item.text
+        case .todo(_, let list)?:
+            text = list.steps.map { ($0.status == .completed ? "- [x] " : "- [ ] ") + $0.text }.joined(separator: "\n")
         case .tool(let item)?: text = item.tool?.output ?? item.detail ?? item.tool?.summary
         case .thinking(let item)?: text = item.detail
         default: text = nil

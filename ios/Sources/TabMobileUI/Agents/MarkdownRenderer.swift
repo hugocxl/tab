@@ -1,14 +1,19 @@
 import UIKit
 
-/// Renders an agent's Markdown into attributed text for a `UITextView`:
-/// headings, paragraphs, lists, quotes, code blocks, emphasis, inline code,
-/// strikethrough and links, sized with Dynamic Type.
+/// Renders Markdown text into attributed text for a `UITextView`: headings,
+/// paragraphs, lists with task checkboxes, emphasis, inline code,
+/// strikethrough, links and images as links, sized with Dynamic Type. Code
+/// blocks, tables, quotes and rules are split off first by `MarkdownBlock`
+/// and drawn by `MarkdownView`; the renderer still draws them plainly when
+/// given them.
 enum MarkdownRenderer {
-    static func render(_ markdown: String, textColor: UIColor = .label) -> NSAttributedString {
+    static func render(_ markdown: String, textColor: UIColor = .label,
+                       textStyle: UIFont.TextStyle = .body) -> NSAttributedString {
+        let base = UIFont.preferredFont(forTextStyle: textStyle)
         let options = AttributedString.MarkdownParsingOptions(
             allowsExtendedAttributes: true, interpretedSyntax: .full, failurePolicy: .returnPartiallyParsedIfPossible)
         guard let parsed = try? AttributedString(markdown: markdown, options: options) else {
-            return NSAttributedString(string: markdown, attributes: [.font: bodyFont, .foregroundColor: textColor])
+            return NSAttributedString(string: markdown, attributes: [.font: base, .foregroundColor: textColor])
         }
         let output = NSMutableAttributedString()
         var gaps: [(location: Int, height: CGFloat)] = []
@@ -19,22 +24,30 @@ enum MarkdownRenderer {
             let block = components.first?.identity
             let isCode = components.contains { if case .codeBlock = $0.kind { return true } else { return false } }
             if let previousBlock, block != previousBlock {
-                output.append(NSAttributedString(string: "\n", attributes: [.font: bodyFont]))
-                gaps.append((output.length, gap(after: previousComponents, before: components)))
+                output.append(NSAttributedString(string: "\n", attributes: [.font: base]))
+                gaps.append((output.length, gap(after: previousComponents, before: components, base: base)))
             }
+            var text = String(parsed[run.range].characters)
             if block != previousBlock, let prefix = listPrefix(components) {
-                output.append(NSAttributedString(string: prefix, attributes: [
-                    .font: bodyFont, .foregroundColor: UIColor.secondaryLabel,
-                    .paragraphStyle: paragraph(components),
-                ]))
+                let style = paragraph(components)
+                if let task = taskMarker(text) {
+                    // "- [x] Done" draws a checkbox in place of the bullet.
+                    text.removeFirst(task.length)
+                    output.append(checkbox(task.checked, font: base, color: textColor, paragraph: style))
+                    output.append(NSAttributedString(string: "\t", attributes: [.font: base, .paragraphStyle: style]))
+                } else {
+                    output.append(NSAttributedString(string: prefix, attributes: [
+                        .font: base, .foregroundColor: UIColor.secondaryLabel, .paragraphStyle: style,
+                    ]))
+                }
             }
             previousBlock = block
             previousComponents = components
 
-            var text = String(parsed[run.range].characters)
             if isCode, text.hasSuffix("\n") { text.removeLast() }
             output.append(NSAttributedString(string: text, attributes: attributes(run, components: components,
-                                                                                  textColor: textColor)))
+                                                                                  textColor: textColor, base: base,
+                                                                                  textStyle: textStyle)))
         }
         for gap in gaps where gap.location < output.length {
             space(output, paragraphAt: gap.location, before: gap.height)
@@ -42,13 +55,11 @@ enum MarkdownRenderer {
         return output
     }
 
-    private static var bodyFont: UIFont { UIFont.preferredFont(forTextStyle: .body) }
-
     /// The space above a block, in step with the desktop's: more above
     /// headings, less between the items of one list, and none inside a block.
     private static func gap(after previous: [PresentationIntent.IntentType],
-                            before next: [PresentationIntent.IntentType]) -> CGFloat {
-        let size = bodyFont.pointSize
+                            before next: [PresentationIntent.IntentType], base: UIFont) -> CGFloat {
+        let size = base.pointSize
         if next.contains(where: { if case .header = $0.kind { return true } else { return false } }) {
             return (size * 1.4).rounded()
         }
@@ -78,18 +89,33 @@ enum MarkdownRenderer {
         }
     }
 
+    static func monospacedFont(for textStyle: UIFont.TextStyle, scale: CGFloat = 0.9) -> UIFont {
+        let size = UIFont.preferredFont(forTextStyle: textStyle).pointSize * scale
+        return .monospacedSystemFont(ofSize: size.rounded(), weight: .regular)
+    }
+
     private static func attributes(_ run: AttributedString.Runs.Run, components: [PresentationIntent.IntentType],
-                                   textColor: UIColor) -> [NSAttributedString.Key: Any] {
-        var font = bodyFont
+                                   textColor: UIColor, base: UIFont,
+                                   textStyle: UIFont.TextStyle) -> [NSAttributedString.Key: Any] {
+        var font = base
         var color = textColor
         var attributes: [NSAttributedString.Key: Any] = [:]
         for component in components {
             switch component.kind {
             case .header(let level):
-                let style: UIFont.TextStyle = level == 1 ? .title2 : level == 2 ? .title3 : .headline
-                font = UIFont.preferredFont(forTextStyle: style).withTraits(.traitBold)
+                if textStyle == .body {
+                    let style: UIFont.TextStyle = switch level {
+                    case 1: .title2
+                    case 2: .title3
+                    case 3: .headline
+                    default: .subheadline
+                    }
+                    font = UIFont.preferredFont(forTextStyle: style).withTraits(.traitBold)
+                } else {
+                    font = base.withTraits(.traitBold)
+                }
             case .codeBlock:
-                font = UIFontMetrics(forTextStyle: .body).scaledFont(for: .monospacedSystemFont(ofSize: 14, weight: .regular))
+                font = monospacedFont(for: textStyle)
                 attributes[.backgroundColor] = UIColor.secondarySystemFill
             case .blockQuote:
                 color = .secondaryLabel
@@ -99,18 +125,41 @@ enum MarkdownRenderer {
         }
         if let inline = run.inlinePresentationIntent {
             if inline.contains(.code) {
-                font = UIFontMetrics(forTextStyle: .body).scaledFont(for: .monospacedSystemFont(ofSize: 15, weight: .regular))
+                font = monospacedFont(for: textStyle, scale: 0.92)
                 attributes[.backgroundColor] = UIColor.tertiarySystemFill
             }
             if inline.contains(.stronglyEmphasized) { font = font.withTraits(.traitBold) }
             if inline.contains(.emphasized) { font = font.withTraits(.traitItalic) }
             if inline.contains(.strikethrough) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
         }
-        if let link = run.link { attributes[.link] = link }
+        if let link = run.link ?? run.imageURL { attributes[.link] = link }
         attributes[.font] = font
         attributes[.foregroundColor] = color
         attributes[.paragraphStyle] = paragraph(components)
         return attributes
+    }
+
+    /// `[ ] ` or `[x] ` opening a list item.
+    private static func taskMarker(_ text: String) -> (checked: Bool, length: Int)? {
+        let head = text.prefix(4)
+        guard head.count == 4, head.hasPrefix("["), head.dropFirst(2).hasPrefix("] ") else { return nil }
+        switch head.dropFirst().first {
+        case " ": return (false, 4)
+        case "x", "X": return (true, 4)
+        default: return nil
+        }
+    }
+
+    private static func checkbox(_ checked: Bool, font: UIFont, color: UIColor,
+                                 paragraph: NSParagraphStyle) -> NSAttributedString {
+        let configuration = UIImage.SymbolConfiguration(font: font, scale: .small)
+        let symbol = UIImage(systemName: checked ? "checkmark.square.fill" : "square", withConfiguration: configuration)?
+            .withTintColor(checked ? .tintColor : .secondaryLabel, renderingMode: .alwaysOriginal)
+        guard let symbol else { return NSAttributedString(string: checked ? "☑" : "☐", attributes: [.font: font]) }
+        let text = NSMutableAttributedString(attachment: NSTextAttachment(image: symbol))
+        text.addAttributes([.font: font, .foregroundColor: color, .paragraphStyle: paragraph],
+                           range: NSRange(location: 0, length: text.length))
+        return text
     }
 
     /// "• " or "3. " at the start of a list item, nested lists indented.
@@ -125,7 +174,10 @@ enum MarkdownRenderer {
         let ordered = components.dropFirst(itemIndex + 1).first.map {
             if case .orderedList = $0.kind { return true } else { return false }
         } ?? false
-        return ordered ? "\(ordinal).\t" : "•\t"
+        let depth = components.filter {
+            if case .unorderedList = $0.kind { return true } else { return false }
+        }.count
+        return ordered ? "\(ordinal).\t" : (depth > 1 ? "◦\t" : "•\t")
     }
 
     private static func paragraph(_ components: [PresentationIntent.IntentType]) -> NSParagraphStyle {

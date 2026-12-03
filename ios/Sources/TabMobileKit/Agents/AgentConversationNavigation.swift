@@ -45,39 +45,6 @@ public enum AgentPromptNavigation {
     }
 }
 
-/// The steps of a `todo_list` item, as Claude and Codex report them.
-public struct AgentTodoList: Equatable, Sendable {
-    public enum Status: String, Sendable { case pending, running, completed }
-
-    public struct Step: Equatable, Sendable {
-        public var id: String
-        public var text: String
-        public var status: Status
-    }
-
-    public var steps: [Step]
-
-    public init?(detail: String?) {
-        guard let data = detail?.data(using: .utf8),
-              let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let rawSteps = object["steps"] as? [Any] else { return nil }
-        var steps: [Step] = []
-        for raw in rawSteps {
-            guard let step = raw as? [String: Any],
-                  let id = step["id"] as? String, !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  let text = step["text"] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  let status = (step["status"] as? String).flatMap(Status.init(rawValue:)) else { return nil }
-            steps.append(Step(id: id, text: text, status: status))
-        }
-        self.steps = steps
-    }
-
-    public var completedCount: Int { steps.filter { $0.status == .completed }.count }
-
-    /// Such as "2 of 5 done".
-    public var progress: String { "\(completedCount) of \(steps.count) done" }
-}
-
 /// The latest unfinished task list, shown above the composer. It decodes the
 /// list only when its item changes, not on every streamed token.
 public struct AgentTaskProgress: Sendable {

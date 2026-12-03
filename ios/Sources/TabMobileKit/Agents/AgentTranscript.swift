@@ -17,6 +17,10 @@ public enum TranscriptRow: Hashable, Sendable, Identifiable {
     case changes(turn: String, checkpoint: AgentTurnCheckpoint)
     /// The agent is working on `turn`; its time leaves out waits for the user.
     case working(turn: AgentChatTurn?)
+    /// A proposed plan, as Markdown with its status.
+    case plan(AgentChatItem)
+    /// The agent's task list; only a turn's latest one shows.
+    case todo(AgentChatItem, AgentTodoList)
 
     /// Which cell shows the row.
     public var kind: Int {
@@ -30,12 +34,15 @@ public enum TranscriptRow: Hashable, Sendable, Identifiable {
         case .work: 6
         case .working: 7
         case .changes: 8
+        case .plan: 9
+        case .todo: 10
         }
     }
 
     public var id: String {
         switch self {
-        case .user(let item), .assistant(let item), .tool(let item), .thinking(let item), .approval(let item):
+        case .user(let item), .assistant(let item), .tool(let item), .thinking(let item), .approval(let item),
+             .plan(let item), .todo(let item, _):
             item.id
         case .notice(let item, _): item.id
         case .work(let turn, _, _, _): "work-\(turn)"
@@ -55,6 +62,7 @@ public enum AgentTranscript {
         var rows: [TranscriptRow] = []
         var currentTurn: AgentChatTurn?
         var folded: (index: Int, steps: Int)?
+        let latestTodos = latestTodoLists(snapshot.items)
 
         for item in snapshot.items {
             if item.kind == .user {
@@ -82,6 +90,14 @@ public enum AgentTranscript {
                 rows.append(.work(turn: turn.userItemID, steps: 0, duration: turn.completedAt.map {
                     turn.workingTime(at: $0)
                 }, expanded: true))
+            }
+            if item.workContext?.itemType == "todo_list", item.kind == .tool {
+                // A turn rewrites its list as it goes; earlier versions leave.
+                guard latestTodos.contains(item.id) else { continue }
+                if let list = AgentTodoList(detail: item.detail) {
+                    rows.append(.todo(item, list))
+                    continue
+                }
             }
             if let row = row(for: item) { rows.append(row) }
         }
@@ -130,6 +146,7 @@ public enum AgentTranscript {
             case "reasoning": return .thinking(item)
             case "error": return .notice(item, isError: true)
             case "compaction", "system_notice": return .notice(item, isError: false)
+            case "proposed_plan": return .plan(item)
             default: return .tool(item)
             }
         }
@@ -138,6 +155,22 @@ public enum AgentTranscript {
     /// Tool items that read as messages, never folded away.
     private static func isCard(_ item: AgentChatItem) -> Bool {
         ["error", "compaction", "system_notice", "proposed_plan", "todo_list"].contains(item.workContext?.itemType ?? "")
+    }
+
+    /// The last todo list of each turn.
+    private static func latestTodoLists(_ items: [AgentChatItem]) -> Set<String> {
+        var latest: Set<String> = []
+        var current: String?
+        for item in items {
+            if item.kind == .user {
+                if let current { latest.insert(current) }
+                current = nil
+            } else if item.kind == .tool, item.workContext?.itemType == "todo_list" {
+                current = item.id
+            }
+        }
+        if let current { latest.insert(current) }
+        return latest
     }
 
     private static func stepCount(_ snapshot: AgentChatSnapshot, turn: String) -> Int {

@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.175.6 - 2026-12-03
+
+### Changed
+
+- Agent replies on iPhone and iPad show code blocks, tables, quotes, folds, task lists, plans and todo lists properly.
+
 ## 0.175.5 - 2026-12-03
 
 ### Fixed

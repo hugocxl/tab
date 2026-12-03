@@ -105,4 +105,36 @@ final class AgentTranscriptTests: XCTestCase {
         let rows = AgentTranscript.rows(snapshot(items, turns: [turn]), expanded: [])
         XCTAssertEqual(rows, [.user(items[0]), .notice(error, isError: true)])
     }
+
+    func testPlansShowAsPlanCards() {
+        var plan = AgentChatItem(id: "p", kind: .tool, text: "Plan")
+        plan.detail = "# Ship it"
+        plan.workContext = AgentChatWorkContext(itemType: "proposed_plan", planStatus: "active")
+        let items = [AgentChatItem(id: "u", kind: .user, text: "plan"), plan]
+        let turn = AgentChatTurn(userItemID: "u", startedAt: start, completedAt: start, status: .idle)
+        XCTAssertEqual(AgentTranscript.rows(snapshot(items, turns: [turn]), expanded: []), [.user(items[0]), .plan(plan)])
+    }
+
+    func testOnlyEachTurnsLatestTodoListShows() throws {
+        func todo(_ id: String, done: Bool) -> AgentChatItem {
+            var item = AgentChatItem(id: id, kind: .tool, text: "Todo")
+            item.detail = #"{"steps":[{"id":"1","text":"Build","status":"\#(done ? "completed" : "running")"}]}"#
+            item.workContext = AgentChatWorkContext(itemType: "todo_list")
+            return item
+        }
+        let items = [AgentChatItem(id: "u1", kind: .user, text: "a"), todo("t1", done: false), todo("t2", done: true),
+                     AgentChatItem(id: "u2", kind: .user, text: "b"), todo("t3", done: false)]
+        let rows = AgentTranscript.rows(snapshot(items, turns: []), expanded: [])
+        XCTAssertEqual(rows.map(\.id), ["u1", "t2", "u2", "t3"])
+        guard case .todo(_, let list) = rows[1] else { return XCTFail("expected a todo card") }
+        XCTAssertEqual(list.progress, "1 of 1 done")
+    }
+
+    func testTodoListThatDoesNotDecodeStaysAToolStep() {
+        var broken = AgentChatItem(id: "t", kind: .tool, text: "Todo")
+        broken.detail = "not json"
+        broken.workContext = AgentChatWorkContext(itemType: "todo_list")
+        let rows = AgentTranscript.rows(snapshot([AgentChatItem(id: "u", kind: .user, text: "a"), broken], turns: []), expanded: [])
+        XCTAssertEqual(rows.map(\.kind), [0, 2])
+    }
 }

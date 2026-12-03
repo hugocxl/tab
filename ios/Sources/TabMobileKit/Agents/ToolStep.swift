@@ -83,7 +83,7 @@ public struct ToolStep: Hashable, Sendable {
     }
 
     /// A URL's host, or the query as it is.
-    static func site(_ text: String) -> String {
+    public static func site(_ text: String) -> String {
         guard let url = URL(string: text), let host = url.host() else { return text }
         return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
     }

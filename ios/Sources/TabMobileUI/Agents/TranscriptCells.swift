@@ -148,25 +148,252 @@ final class MessageImagesView: UIView {
 
 /// The agent's reply, as Markdown across the full width.
 final class AssistantMessageCell: UICollectionViewCell {
-    private let text = TranscriptTextView()
+    private let body = MarkdownView()
+    var onResize: (() -> Void)? {
+        get { body.onResize }
+        set { body.onResize = newValue }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         let column = ReadableColumn.guide(in: contentView)
-        text.translatesAutoresizingMaskIntoConstraints = false
-        contentView.addSubview(text)
+        body.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(body)
         NSLayoutConstraint.activate([
-            text.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 8),
-            text.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -8),
-            text.leadingAnchor.constraint(equalTo: column.leadingAnchor),
-            text.trailingAnchor.constraint(equalTo: column.trailingAnchor),
+            body.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 8),
+            body.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -8),
+            body.leadingAnchor.constraint(equalTo: column.leadingAnchor),
+            body.trailingAnchor.constraint(equalTo: column.trailingAnchor),
         ])
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    func configure(_ rendered: NSAttributedString) {
-        text.attributedText = rendered
+    func configure(_ markdown: String) {
+        body.show(markdown)
+    }
+}
+
+/// A proposed plan: a card with its status and a Copy button over the plan's Markdown.
+final class PlanCell: UICollectionViewCell {
+    private let status = PaddedLabel()
+    private let copy = UIButton(type: .system)
+    private let body = MarkdownView()
+    private var markdown = ""
+    var onResize: (() -> Void)? {
+        get { body.onResize }
+        set { body.onResize = newValue }
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        let column = ReadableColumn.guide(in: contentView)
+        let card = UIView()
+        card.backgroundColor = .secondarySystemBackground
+        card.layer.cornerRadius = 18
+        card.layer.cornerCurve = .continuous
+        card.translatesAutoresizingMaskIntoConstraints = false
+
+        let icon = UIImageView(image: AppIcon.fileText.systemImage)
+        icon.tintColor = .secondaryLabel
+        icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(textStyle: .subheadline)
+        icon.setContentHuggingPriority(.required, for: .horizontal)
+        let title = UILabel()
+        title.text = "Plan"
+        title.font = .preferredFont(forTextStyle: .headline)
+        title.adjustsFontForContentSizeCategory = true
+        title.setContentHuggingPriority(.required, for: .horizontal)
+        status.font = .preferredFont(forTextStyle: .caption1).withTraits(.traitBold)
+        status.adjustsFontForContentSizeCategory = true
+        status.setContentHuggingPriority(.required, for: .horizontal)
+        copy.setImage(AppIcon.copy.systemImage, for: .normal)
+        copy.setPreferredSymbolConfiguration(UIImage.SymbolConfiguration(textStyle: .footnote), forImageIn: .normal)
+        copy.tintColor = .secondaryLabel
+        copy.accessibilityLabel = "Copy Plan"
+        copy.addAction(UIAction { [weak self] _ in self?.copyPlan() }, for: .primaryActionTriggered)
+        copy.setContentHuggingPriority(.required, for: .horizontal)
+        let header = UIStackView(arrangedSubviews: [icon, title, status, UIView(), copy])
+        header.spacing = 8
+        header.alignment = .center
+        let divider = UIView()
+        divider.backgroundColor = .separator
+        let stack = UIStackView(arrangedSubviews: [header, divider, body])
+        stack.axis = .vertical
+        stack.spacing = 12
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(card)
+        card.addSubview(stack)
+        NSLayoutConstraint.activate([
+            card.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 8),
+            card.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -8),
+            card.leadingAnchor.constraint(equalTo: column.leadingAnchor),
+            card.trailingAnchor.constraint(equalTo: column.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 12),
+            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -16),
+            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -16),
+            divider.heightAnchor.constraint(equalToConstant: 1 / max(1, traitCollection.displayScale)),
+            copy.widthAnchor.constraint(greaterThanOrEqualToConstant: 32),
+            copy.heightAnchor.constraint(greaterThanOrEqualToConstant: 32),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    func configure(_ item: AgentChatItem) {
+        markdown = (item.detail ?? item.text).trimmingCharacters(in: .whitespacesAndNewlines)
+        let state = AgentPlanStatus(item.workContext?.planStatus)
+        let color: UIColor = switch state {
+        case .proposed, .active: .tintColor
+        case .completed: .systemGreen
+        case .superseded: .secondaryLabel
+        }
+        status.text = state.title
+        status.textColor = color
+        status.backgroundColor = color.withAlphaComponent(0.14)
+        status.accessibilityLabel = "Plan status: \(state.title)"
+        let streaming = !item.isComplete || item.workContext?.sourceStatus == "running"
+        copy.isEnabled = !streaming && !markdown.isEmpty
+        body.show(markdown.isEmpty ? "_Writing the plan…_" : markdown)
+    }
+
+    private func copyPlan() {
+        UIPasteboard.general.string = markdown + "\n"
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        copy.setImage(AppIcon.check.systemImage, for: .normal)
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1.5))
+            self?.copy.setImage(AppIcon.copy.systemImage, for: .normal)
+        }
+    }
+}
+
+/// The agent's task list: one glyph per step, done steps struck through, and
+/// the progress in the header.
+final class TodoCell: UICollectionViewCell {
+    private let progress = UILabel()
+    private let explanation = UILabel()
+    private let steps = UIStackView()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        let column = ReadableColumn.guide(in: contentView)
+        let card = UIView()
+        card.backgroundColor = .secondarySystemBackground
+        card.layer.cornerRadius = 18
+        card.layer.cornerCurve = .continuous
+        card.translatesAutoresizingMaskIntoConstraints = false
+        let icon = UIImageView(image: AppIcon.listTodo.systemImage)
+        icon.tintColor = .secondaryLabel
+        icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(textStyle: .subheadline)
+        icon.setContentHuggingPriority(.required, for: .horizontal)
+        let title = UILabel()
+        title.text = "Tasks"
+        title.font = .preferredFont(forTextStyle: .headline)
+        title.adjustsFontForContentSizeCategory = true
+        title.setContentHuggingPriority(.required, for: .horizontal)
+        progress.font = .preferredFont(forTextStyle: .footnote)
+        progress.adjustsFontForContentSizeCategory = true
+        progress.textColor = .secondaryLabel
+        progress.textAlignment = .right
+        let header = UIStackView(arrangedSubviews: [icon, title, progress])
+        header.spacing = 8
+        header.alignment = .center
+        explanation.font = .preferredFont(forTextStyle: .footnote)
+        explanation.adjustsFontForContentSizeCategory = true
+        explanation.textColor = .secondaryLabel
+        explanation.numberOfLines = 0
+        steps.axis = .vertical
+        steps.spacing = 8
+        let stack = UIStackView(arrangedSubviews: [header, explanation, steps])
+        stack.axis = .vertical
+        stack.spacing = 10
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(card)
+        card.addSubview(stack)
+        NSLayoutConstraint.activate([
+            card.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 8),
+            card.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -8),
+            card.leadingAnchor.constraint(equalTo: column.leadingAnchor),
+            card.trailingAnchor.constraint(equalTo: column.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 14),
+            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -14),
+            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -16),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    func configure(_ list: AgentTodoList) {
+        progress.text = list.progress
+        explanation.text = list.explanation
+        explanation.isHidden = list.explanation == nil
+        steps.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        for step in list.steps {
+            steps.addArrangedSubview(Self.row(step))
+        }
+    }
+
+    private static func row(_ step: AgentTodoList.Step) -> UIView {
+        let glyph = UIImageView()
+        glyph.preferredSymbolConfiguration = UIImage.SymbolConfiguration(textStyle: .subheadline)
+        glyph.setContentHuggingPriority(.required, for: .horizontal)
+        glyph.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let label = UILabel()
+        label.numberOfLines = 0
+        label.adjustsFontForContentSizeCategory = true
+        var attributes: [NSAttributedString.Key: Any] = [.font: UIFont.preferredFont(forTextStyle: .subheadline)]
+        switch step.status {
+        case .pending:
+            glyph.image = AppIcon.circle.systemImage
+            glyph.tintColor = .tertiaryLabel
+            attributes[.foregroundColor] = UIColor.label
+        case .running:
+            glyph.image = AppIcon.circleDashed.systemImage
+            glyph.tintColor = .tintColor
+            glyph.addSymbolEffect(.rotate, options: .repeat(.continuous))
+            attributes[.foregroundColor] = UIColor.label
+            attributes[.font] = UIFont.preferredFont(forTextStyle: .subheadline).withTraits(.traitBold)
+        case .completed:
+            glyph.image = AppIcon.circleCheck.systemImage
+            glyph.tintColor = .systemGreen
+            attributes[.foregroundColor] = UIColor.secondaryLabel
+            attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+        }
+        label.attributedText = NSAttributedString(string: step.text, attributes: attributes)
+        let row = UIStackView(arrangedSubviews: [glyph, label])
+        row.spacing = 10
+        row.alignment = .firstBaseline
+        row.isAccessibilityElement = true
+        row.accessibilityLabel = step.text
+        row.accessibilityValue = switch step.status {
+        case .pending: "To do"
+        case .running: "In progress"
+        case .completed: "Done"
+        }
+        return row
+    }
+}
+
+/// A label with room around its text, as a status pill.
+final class PaddedLabel: UILabel {
+    var insets = UIEdgeInsets(top: 2, left: 8, bottom: 2, right: 8)
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        layer.cornerRadius = 9
+        layer.cornerCurve = .continuous
+        clipsToBounds = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func drawText(in rect: CGRect) { super.drawText(in: rect.inset(by: insets)) }
+
+    override var intrinsicContentSize: CGSize {
+        let size = super.intrinsicContentSize
+        return CGSize(width: size.width + insets.left + insets.right, height: size.height + insets.top + insets.bottom)
     }
 }
 
@@ -226,7 +453,7 @@ final class ToolCell: UICollectionViewCell {
         status.setContentHuggingPriority(.required, for: .horizontal)
         status.setContentCompressionResistancePriority(.required, for: .horizontal)
 
-        detail.numberOfLines = 40
+        detail.numberOfLines = 0
         detail.adjustsFontForContentSizeCategory = true
         detail.translatesAutoresizingMaskIntoConstraints = false
         detailBox.backgroundColor = .tertiarySystemFill
@@ -349,27 +576,103 @@ final class ToolCell: UICollectionViewCell {
         }
     }
 
-    /// For a command, the command and then its output; a diff with colored
-    /// lines for edits; otherwise the output.
+    /// The most lines an open step shows; the rest is counted.
+    static let detailLineLimit = 60
+
+    /// For a command, the command and then its output; for an edit, the
+    /// file and its diff with tinted lines; otherwise the output, or the
+    /// tool's input when it has none.
     private static func detail(_ item: AgentChatItem, step: ToolStep) -> NSAttributedString? {
         let tool = item.tool
         let mono = UIFontMetrics(forTextStyle: .caption1).scaledFont(for: .monospacedSystemFont(ofSize: 12, weight: .regular))
         let result = NSMutableAttributedString()
-        if let diff = tool?.fileChangeDetails?.diff ?? tool?.fileChanges?.compactMap(\.diff).first, !diff.isEmpty {
-            for line in diff.split(separator: "\n", omittingEmptySubsequences: false).prefix(80) {
-                let color: UIColor = line.hasPrefix("+") ? .systemGreen : line.hasPrefix("-") ? .systemRed : .secondaryLabel
-                result.append(NSAttributedString(string: line + "\n", attributes: [.font: mono, .foregroundColor: color]))
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byCharWrapping
+        let changes = tool?.fileChanges ?? []
+        let diff = tool?.fileChangeDetails?.diff ?? changes.compactMap(\.diff).first
+        if let diff, !diff.isEmpty {
+            if let path = tool?.fileChangeDetails?.fileName ?? changes.first?.path {
+                result.append(NSAttributedString(string: path + "\n", attributes: [
+                    .font: UIFont.preferredFont(forTextStyle: .caption1).withTraits(.traitBold),
+                    .foregroundColor: UIColor.label, .paragraphStyle: paragraph,
+                ]))
+            }
+            let lines = diff.split(separator: "\n", omittingEmptySubsequences: false).filter {
+                !($0.hasPrefix("diff --git") || $0.hasPrefix("index ") || $0.hasPrefix("+++ ") || $0.hasPrefix("--- "))
+            }
+            for line in lines.prefix(detailLineLimit) {
+                var attributes: [NSAttributedString.Key: Any] = [.font: mono, .paragraphStyle: paragraph]
+                switch line.first {
+                case "+":
+                    attributes[.foregroundColor] = UIColor.systemGreen
+                    attributes[.backgroundColor] = UIColor.systemGreen.withAlphaComponent(0.12)
+                case "-":
+                    attributes[.foregroundColor] = UIColor.systemRed
+                    attributes[.backgroundColor] = UIColor.systemRed.withAlphaComponent(0.12)
+                case "@": attributes[.foregroundColor] = UIColor.systemBlue
+                default: attributes[.foregroundColor] = UIColor.secondaryLabel
+                }
+                result.append(NSAttributedString(string: line + "\n", attributes: attributes))
+            }
+            appendMore(lines.count - detailLineLimit, to: result)
+            if changes.count > 1 {
+                result.append(NSAttributedString(string: "\n+ \(changes.count - 1) more files", attributes: [
+                    .font: UIFont.preferredFont(forTextStyle: .caption1), .foregroundColor: UIColor.secondaryLabel,
+                ]))
             }
             return result
         }
         if let command = step.command {
-            result.append(NSAttributedString(string: "$ " + command, attributes: [.font: mono, .foregroundColor: UIColor.label]))
+            result.append(NSAttributedString(string: "$ " + command, attributes: [
+                .font: mono.withTraits(.traitBold), .foregroundColor: UIColor.label, .paragraphStyle: paragraph,
+            ]))
         }
-        let output = (tool?.output ?? item.detail ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if let results = tool?.fileSearchDetails?.results, !results.isEmpty {
+            for (index, match) in results.prefix(detailLineLimit / 2).enumerated() {
+                if index > 0 { result.append(NSAttributedString(string: "\n")) }
+                let place = match.line.map { "\(match.fileName):\($0)" } ?? match.fileName
+                result.append(NSAttributedString(string: place, attributes: [
+                    .font: mono.withTraits(.traitBold), .foregroundColor: UIColor.label, .paragraphStyle: paragraph,
+                ]))
+                if let preview = match.preview?.trimmingCharacters(in: .whitespaces), !preview.isEmpty {
+                    result.append(NSAttributedString(string: "\n" + preview, attributes: [
+                        .font: mono, .foregroundColor: UIColor.secondaryLabel, .paragraphStyle: paragraph,
+                    ]))
+                }
+            }
+            appendMore(results.count - detailLineLimit / 2, to: result, noun: "result")
+            return result
+        }
+        if let pages = tool?.webResults, !pages.isEmpty {
+            let body = UIFont.preferredFont(forTextStyle: .footnote)
+            for (index, page) in pages.prefix(10).enumerated() {
+                if index > 0 { result.append(NSAttributedString(string: "\n\n", attributes: [.font: body])) }
+                var title: [NSAttributedString.Key: Any] = [.font: body.withTraits(.traitBold), .foregroundColor: UIColor.label]
+                if let url = page.url.flatMap(URL.init(string:)) { title[.link] = url }
+                result.append(NSAttributedString(string: page.title ?? page.url ?? "Result", attributes: title))
+                if let url = page.url {
+                    result.append(NSAttributedString(string: "\n" + ToolStep.site(url), attributes: [
+                        .font: UIFont.preferredFont(forTextStyle: .caption1), .foregroundColor: UIColor.tintColor,
+                    ]))
+                }
+                if let snippet = page.snippet?.trimmingCharacters(in: .whitespacesAndNewlines), !snippet.isEmpty {
+                    result.append(NSAttributedString(string: "\n" + snippet.prefix(280), attributes: [
+                        .font: UIFont.preferredFont(forTextStyle: .caption1), .foregroundColor: UIColor.secondaryLabel,
+                    ]))
+                }
+            }
+            appendMore(pages.count - 10, to: result, noun: "result")
+            return result
+        }
+        var output = (tool?.output ?? item.detail ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if output.isEmpty, step.command == nil, let input = prettyInput(tool?.input) { output = input }
         if !output.isEmpty {
             if result.length > 0 { result.append(NSAttributedString(string: "\n\n", attributes: [.font: mono])) }
-            result.append(NSAttributedString(string: String(output.prefix(6000)),
-                                             attributes: [.font: mono, .foregroundColor: UIColor.secondaryLabel]))
+            let lines = output.prefix(12_000).split(separator: "\n", omittingEmptySubsequences: false)
+            result.append(NSAttributedString(string: lines.prefix(detailLineLimit).joined(separator: "\n"), attributes: [
+                .font: mono, .foregroundColor: UIColor.secondaryLabel, .paragraphStyle: paragraph,
+            ]))
+            appendMore(lines.count - detailLineLimit, to: result)
         }
         if let code = tool?.exitCode, code != 0 {
             result.append(NSAttributedString(string: "\n\nExit code \(code)", attributes: [
@@ -378,27 +681,91 @@ final class ToolCell: UICollectionViewCell {
         }
         return result.length == 0 ? nil : result
     }
+
+    private static func appendMore(_ hidden: Int, to text: NSMutableAttributedString, noun: String = "line") {
+        guard hidden > 0 else { return }
+        let more = "\n… \(hidden) more \(noun)\(hidden == 1 ? "" : "s")" + (noun == "line" ? " · Long press to copy all" : "")
+        text.append(NSAttributedString(string: more,
+                                       attributes: [.font: UIFont.preferredFont(forTextStyle: .caption1),
+                                                    .foregroundColor: UIColor.tertiaryLabel]))
+    }
+
+    /// A tool's JSON input as indented `key: value` lines.
+    private static func prettyInput(_ input: String?) -> String? {
+        guard let input, let data = input.data(using: .utf8),
+              let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], !object.isEmpty else { return nil }
+        return object.keys.sorted().map { key in
+            let value = object[key]
+            let text: String
+            if let string = value as? String {
+                text = string
+            } else if let value, JSONSerialization.isValidJSONObject(value),
+                      let data = try? JSONSerialization.data(withJSONObject: value, options: [.prettyPrinted, .sortedKeys]) {
+                text = String(decoding: data, as: UTF8.self)
+            } else {
+                text = value.map { "\($0)" } ?? "null"
+            }
+            return "\(key): \(text)"
+        }.joined(separator: "\n")
+    }
 }
 
-/// The agent's reasoning, collapsed to a line until tapped.
+/// The agent's reasoning, collapsed to a line until tapped; open, it reads
+/// as quiet Markdown under a rule.
 final class ThinkingCell: UICollectionViewCell {
+    private let icon = UIImageView(image: AppIcon.lightbulb.systemImage)
     private let label = UILabel()
+    private let chevron = UIImageView()
+    private let body = MarkdownView()
+    private let bar = UIView()
+    var onResize: (() -> Void)? {
+        get { body.onResize }
+        set { body.onResize = newValue }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         let column = ReadableColumn.guide(in: contentView)
-        label.numberOfLines = 0
+        icon.tintColor = .secondaryLabel
+        icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(textStyle: .footnote)
+        icon.setContentHuggingPriority(.required, for: .horizontal)
         label.font = .preferredFont(forTextStyle: .footnote)
         label.adjustsFontForContentSizeCategory = true
         label.textColor = .secondaryLabel
-        label.translatesAutoresizingMaskIntoConstraints = false
-        contentView.addSubview(label)
+        label.lineBreakMode = .byTruncatingTail
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        chevron.tintColor = .tertiaryLabel
+        chevron.preferredSymbolConfiguration = UIImage.SymbolConfiguration(textStyle: .caption1, scale: .small)
+        chevron.setContentHuggingPriority(.required, for: .horizontal)
+        let header = UIStackView(arrangedSubviews: [icon, label, chevron])
+        header.spacing = 6
+        header.alignment = .center
+        bar.backgroundColor = .separator
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        body.translatesAutoresizingMaskIntoConstraints = false
+        let quote = UIView()
+        quote.addSubview(bar)
+        quote.addSubview(body)
+        let stack = UIStackView(arrangedSubviews: [header, quote])
+        stack.axis = .vertical
+        stack.spacing = 8
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(stack)
         NSLayoutConstraint.activate([
-            label.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 6),
-            label.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -6),
-            label.leadingAnchor.constraint(equalTo: column.leadingAnchor),
-            label.trailingAnchor.constraint(equalTo: column.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 6),
+            stack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -6),
+            stack.leadingAnchor.constraint(equalTo: column.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: column.trailingAnchor),
+            bar.leadingAnchor.constraint(equalTo: quote.leadingAnchor, constant: 7),
+            bar.topAnchor.constraint(equalTo: quote.topAnchor),
+            bar.bottomAnchor.constraint(equalTo: quote.bottomAnchor),
+            bar.widthAnchor.constraint(equalToConstant: 2),
+            body.topAnchor.constraint(equalTo: quote.topAnchor),
+            body.bottomAnchor.constraint(equalTo: quote.bottomAnchor),
+            body.leadingAnchor.constraint(equalTo: bar.trailingAnchor, constant: 12),
+            body.trailingAnchor.constraint(equalTo: quote.trailingAnchor),
         ])
+        isAccessibilityElement = false
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -408,12 +775,18 @@ final class ThinkingCell: UICollectionViewCell {
         let head = NSMutableAttributedString(string: item.isComplete ? "Thought" : "Thinking…", attributes: [
             .font: UIFont.preferredFont(forTextStyle: .footnote).withTraits(.traitBold),
         ])
-        if !thought.isEmpty {
-            head.append(NSAttributedString(string: expanded ? "\n" + thought : "  " + thought.prefix(80)
-                .replacingOccurrences(of: "\n", with: " ")))
+        if !thought.isEmpty, !expanded {
+            head.append(NSAttributedString(string: "  " + thought.prefix(120)
+                .replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "**", with: "")))
         }
         label.attributedText = head
-        label.numberOfLines = expanded ? 0 : 1
+        chevron.image = UIImage(systemName: expanded ? "chevron.up" : "chevron.down")
+        chevron.isHidden = thought.isEmpty
+        body.superview?.isHidden = !expanded || thought.isEmpty
+        if expanded, !thought.isEmpty { body.show(thought, textColor: .secondaryLabel, textStyle: .footnote) }
+        accessibilityElements = [label, body]
+        label.accessibilityTraits = .button
+        label.accessibilityHint = expanded ? "Hides the reasoning" : "Shows the reasoning"
     }
 }
 

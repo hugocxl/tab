@@ -54,54 +54,6 @@ final class AgentTypedCardClassifier {
     }
 }
 
-/// A todo list decoded from `{ "steps": [{ "id", "text", "status" }], "explanation"? }`.
-/// One invalid step invalidates the list, so the item falls back to generic tool output.
-struct AgentTodoList: Equatable {
-    enum Status: String { case pending, running, completed }
-
-    struct Step: Equatable {
-        var id: String
-        var text: String
-        var status: Status
-    }
-
-    var steps: [Step]
-    var explanation: String?
-
-    init?(detail: String?) {
-        guard let data = detail?.data(using: .utf8),
-              let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let rawSteps = object["steps"] as? [Any] else { return nil }
-        var steps: [Step] = []
-        for raw in rawSteps {
-            guard let step = raw as? [String: Any],
-                  let id = step["id"] as? String, !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  let text = step["text"] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  let status = (step["status"] as? String).flatMap(Status.init(rawValue:)) else { return nil }
-            steps.append(Step(id: id, text: text, status: status))
-        }
-        self.steps = steps
-        let explanation = (object["explanation"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.explanation = explanation?.isEmpty == false ? explanation : nil
-    }
-
-    var completedCount: Int { steps.filter { $0.status == .completed }.count }
-
-    /// The header's progress, such as "2 of 5 done".
-    var progress: String { "\(completedCount) of \(steps.count) done" }
-}
-
-/// The presentation state of a proposed plan; an absent or unknown status is a proposal.
-enum AgentPlanStatus: String, Equatable {
-    case proposed, active, completed, superseded
-
-    init(_ raw: String?) {
-        self = raw.flatMap(AgentPlanStatus.init(rawValue:)) ?? .proposed
-    }
-
-    var title: String { rawValue.capitalized }
-}
-
 /// Markdown export and workspace file naming for proposed plans.
 enum AgentPlanExport {
     /// The plan as saved or copied: trimmed, ending in one newline.
