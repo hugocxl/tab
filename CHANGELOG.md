@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.175.3 - 2026-12-03
+
+### Fixed
+
+- Tab resolves its icons from the new hugocxl/icons package at version 1.0.0.
+
 ## 0.175.2 - 2026-12-03
 
 ### Fixed

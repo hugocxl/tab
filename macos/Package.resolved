@@ -1,13 +1,13 @@
 {
-  "originHash" : "7a53ac28a96f1762bac8dcbfb9c905daefd8addfa2d695a45187fa76ae1ffd96",
+  "originHash" : "6859a6125caa97e2daba1556663eee1863bfee23cd69584fcee0514e97469355",
   "pins" : [
     {
-      "identity" : "stack",
+      "identity" : "icons",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/hugocxl/stack.git",
+      "location" : "https://github.com/hugocxl/icons.git",
       "state" : {
-        "revision" : "c2c1f397f165e88b9bd45731b38bd00a260a43a4",
-        "version" : "0.1.11"
+        "revision" : "f03e692afec8b51a4a925e4c42a60dd55d3f6a33",
+        "version" : "1.0.0"
       }
     }
   ],
