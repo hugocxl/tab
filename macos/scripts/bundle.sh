@@ -47,7 +47,6 @@ for product in TabDesktop tabd tab; do
     (cd "$ROOT" && swift build "${SWIFT_FLAGS[@]}" -c "$CONFIG" --product "$product")
 done
 BIN="$(cd "$ROOT" && swift build "${SWIFT_FLAGS[@]}" -c "$CONFIG" --show-bin-path)"
-swift "$ROOT/scripts/build-icon.swift"
 APP="$ROOT/build/$CONFIG/$FILE_NAME.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
@@ -65,6 +64,8 @@ done
 for bundle in "$BIN"/*.bundle; do
     [ -d "$bundle" ] && cp -R "$bundle" "$APP/Contents/Resources/"
 done
+# packaging/AppIcon*.icns, .png and .svg come from the @hugocxl app icon generator:
+# hugocxl/design app-icons/generate.py install tab
 cp "$ROOT/packaging/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 # Settings → Changelog reads the repository's changelog from the bundle.
 cp "$ROOT/../CHANGELOG.md" "$APP/Contents/Resources/CHANGELOG.md"
