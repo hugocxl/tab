@@ -19,7 +19,7 @@ concurrency:
 jobs:
   deploy:
     if: github.ref == 'refs/heads/main'
-    uses: hugocxl/workflows/.github/workflows/reusable-pages.yml@64b974e80d49daadab9276c5e1061319e452f4dc # main, 2026-12-02
+    uses: hugocxl/workflows/.github/workflows/reusable-pages.yml@50895a87ff71390f69d79b3f2d3c3cb7a4605cea # main, 2026-12-02
     permissions:
       contents: read
       pages: write
