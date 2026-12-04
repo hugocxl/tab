@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.182.0 - 2026-12-04
+
+### Changed
+
+- The iPhone and iPad app is set up in App Store Connect as Tab: ADE.
+
 ## 0.181.0 - 2026-12-04
 
 ### Changed

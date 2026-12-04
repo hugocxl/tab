@@ -1,6 +1,6 @@
 # Tab for iPhone and iPad
 
-Native iOS/iPadOS client for Tab (UIKit, iOS 27+, Liquid Glass), published on the App Store. The Mac app and its server live in `../macos`. Paths and commands below are relative to `ios/`; read the root `AGENTS.md` first.
+Native iOS/iPadOS client for Tab (UIKit, iOS 27+, Liquid Glass), published on the App Store as "Tab: ADE" (bundle ID `com.hugocxl.tab`). The Mac app and its server live in `../macos`. Paths and commands below are relative to `ios/`; read the root `AGENTS.md` first.
 
 ## Commands
 
