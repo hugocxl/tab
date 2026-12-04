@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.181.0 - 2026-12-04
+
+### Changed
+
+- Continuous integration follows the latest shared workflows.
+
 ## 0.180.0 - 2026-12-04
 
 ### Changed
