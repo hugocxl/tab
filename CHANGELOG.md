@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.179.0 - 2026-12-04
+
+### Changed
+
+- Every push to main ships as a new release.
+
 ## 0.178.0 - 2026-12-03
 
 ### Changed

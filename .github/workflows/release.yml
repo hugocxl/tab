@@ -18,7 +18,7 @@ jobs:
       contents: write
     # Pinned: this job holds the signing, notarization and update-feed keys.
     # Review hugocxl/workflows' changes before moving the pin to a newer commit.
-    uses: hugocxl/workflows/.github/workflows/reusable-release-macos.yml@e09f5c5e6adbfcdf70fa6d777274fb46fd507bfe # main, 2026-12-02
+    uses: hugocxl/workflows/.github/workflows/reusable-release-macos.yml@baee73ee3a484d656d1b270ae134c43f13990408 # main, 2026-12-04
     with:
       app-name: Tab
       deployment-target: '27.0'
