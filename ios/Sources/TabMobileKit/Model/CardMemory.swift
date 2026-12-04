@@ -39,10 +39,10 @@ final class CardMemory {
         }
     }
 
-    private nonisolated static let log = Logger(subsystem: "com.hugocorta.tabios", category: "card-memory")
+    private nonisolated static let log = Logger(subsystem: "com.hugocxl.tab", category: "card-memory")
     private let file: URL?
     /// Writes in order, so an older save never lands after a newer one.
-    private let writer = DispatchQueue(label: "com.hugocorta.tabios.card-memory", qos: .utility)
+    private let writer = DispatchQueue(label: "com.hugocxl.tab.card-memory", qos: .utility)
     private(set) var contents: Contents
     private var saveScheduled = false
 

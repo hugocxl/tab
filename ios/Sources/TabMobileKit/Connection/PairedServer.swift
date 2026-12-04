@@ -47,7 +47,7 @@ public final class PairedServerStore: @unchecked Sendable {
     private let lock = NSLock()
 
     public init(directory: URL = PairedServerStore.defaultDirectory,
-                tokens: TokenVault = Keychain(service: "com.hugocorta.tabios.device-token")) {
+                tokens: TokenVault = Keychain(service: "com.hugocxl.tab.device-token")) {
         self.directory = directory
         file = directory.appendingPathComponent("servers.json")
         self.tokens = tokens

@@ -54,7 +54,7 @@ public final class AgentChatController {
         didSet { if waitingToSend != (interrupted != nil) { waitingToSend = interrupted != nil } }
     }
     static let waitingMessage = "Reconnecting to the Mac. Your message will send as soon as it's back."
-    @ObservationIgnored private static let log = Logger(subsystem: "com.hugocorta.tabios", category: "agent")
+    @ObservationIgnored private static let log = Logger(subsystem: "com.hugocxl.tab", category: "agent")
 
     init(session: SessionId, project: ProjectId, provider: AgentChatProvider, server: ServerModel?,
          drafts: AgentDraftStore?) {

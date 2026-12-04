@@ -25,7 +25,7 @@ final class SimulatorScreenView: UIView, SimulatorDisplay, UIKeyInput {
     }
 
     private let video = CALayer()
-    private let decoding = DispatchQueue(label: "com.hugocorta.tab.simulator.decode", qos: .userInteractive)
+    private let decoding = DispatchQueue(label: "com.hugocxl.tab.simulator.decode", qos: .userInteractive)
     private var decoder: SimulatorVideoDecoder?
     /// Counts streams, so a picture from the last one is dropped.
     private var generation = 0

@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.180.0 - 2026-12-04
+
+### Changed
+
+- The iPhone and iPad app uses the com.hugocxl.tab identifier.
+
 ## 0.179.0 - 2026-12-04
 
 ### Changed

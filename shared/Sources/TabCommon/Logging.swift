@@ -4,7 +4,7 @@ import os
 /// The Mac app's TabCore adds its own areas in an extension.
 public enum Log {
     #if os(iOS)
-    public static let subsystem = "com.hugocorta.tabios"
+    public static let subsystem = "com.hugocxl.tab"
     #else
     public static let subsystem = "com.hugocorta.tab"
     #endif
