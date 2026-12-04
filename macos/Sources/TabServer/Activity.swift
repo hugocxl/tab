@@ -95,7 +95,7 @@ final class Activity: @unchecked Sendable {
         return record(AgentActivity(session: session, project: snapshot.project,
                                     provider: snapshot.provider.activityProvider, state: state, title: title,
                                     condition: condition, subtasks: Self.subtasks(snapshot), parent: snapshot.parent,
-                                    note: snapshot.statusNote),
+                                    note: snapshot.statusNote, attention: snapshot.attention?.reason),
                       completed: previous?.state == .working && state == .idle && !stopped)
     }
 
@@ -161,6 +161,9 @@ final class Activity: @unchecked Sendable {
         if activity.state == .blocked, previous?.state != .blocked || previous?.provider != activity.provider
             || failed && previous?.condition != .failed {
             kind = failed ? .failed : .attention
+        } else if activity.attention == .failed, previous?.attention != .failed {
+            // A turn that failed while its provider carried on ends idle, not blocked.
+            kind = .failed
         } else if completed {
             kind = .completed
         }

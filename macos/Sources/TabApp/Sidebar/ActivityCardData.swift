@@ -436,6 +436,14 @@ struct ActivityCardData: Equatable {
         case .some: return .done
         case nil: break
         }
+        // What the conversation itself says it still wants, which outlasts a restart and an
+        // event already read elsewhere: a turn nobody has looked at since it failed or finished.
+        switch agent?.attention {
+        case .needsApproval?, .needsInput?: if notifications.showsInTabs(.blocked) { return .blocked }
+        case .failed?: if notifications.showsInTabs(.error) { return .error }
+        case .finished?: if notifications.showsInTabs(.done) { return .done }
+        default: break
+        }
         if agent?.condition == .background && notifications.showsInTabs(.working) { return .background }
         return .idle
     }

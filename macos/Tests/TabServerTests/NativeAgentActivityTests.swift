@@ -112,6 +112,30 @@ final class NativeAgentActivityTests: XCTestCase {
         XCTAssertEqual(activity.snapshot().events.map(\.kind), [.failed])
     }
 
+    /// A turn that fails while its provider carries on ends idle; what the conversation
+    /// says of it, that it failed and nobody has looked, reaches the sidebar and the CLI.
+    func testAFailedTurnThatEndsIdleIsAFailureUntilSeen() throws {
+        let activity = Activity()
+        var chat = AgentChatSnapshot(session: SessionId(), project: ProjectId(), provider: .claude,
+                                     status: .working, items: [.init(kind: .user, text: "Run it")])
+        activity.updateChat(chat)
+        chat.status = .idle
+        chat.attention = AgentAttention(reason: .failed, since: Date(), revision: 3)
+        activity.updateChat(chat)
+        XCTAssertEqual(activity.snapshot().events.map(\.kind), [.failed], "not a completion")
+        XCTAssertEqual(activity.snapshot().agents.first?.attention, .failed)
+        // Marking the conversation seen ends it.
+        chat.attention = nil
+        activity.updateChat(chat)
+        XCTAssertNil(activity.snapshot().agents.first?.attention)
+
+        // An older server's record, without the field, still reads; a newer reason round-trips.
+        let old = Data(#"{"session":"\#(chat.session)","project":"\#(chat.project)","provider":"claude","state":"idle"}"#.utf8)
+        XCTAssertNil(try JSONDecoder().decode(AgentActivity.self, from: old).attention)
+        let newer = Data(#"{"session":"\#(chat.session)","project":"\#(chat.project)","provider":"claude","state":"idle","attention":"later"}"#.utf8)
+        XCTAssertEqual(try JSONDecoder().decode(AgentActivity.self, from: newer).attention?.rawValue, "later")
+    }
+
     func testUsageLimitAndPausedQueueHoldTheChatUp() {
         let activity = Activity()
         var chat = claudeChat(status: .working)

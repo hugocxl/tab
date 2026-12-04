@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.184.0 - 2026-12-05
+
+### Added
+
+- The sidebar and the agent list of the command line show why an agent wants you, until you have looked.
+
 ## 0.183.0 - 2026-12-05
 
 ### Changed

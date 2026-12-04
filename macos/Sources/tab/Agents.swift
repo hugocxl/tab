@@ -184,6 +184,8 @@ enum Agents {
             "project": .string(projects.first { $0.id == agent.project }?.name ?? agent.project.description),
             "title": agent.title.map(JSONValue.string) ?? .null,
             "status": agent.note.map(JSONValue.string) ?? .null,
+            // Why it wants the user: needsApproval, needsInput, finished or failed; null when it doesn't.
+            "attention": agent.attention.map { .string($0.rawValue) } ?? .null,
         ])
     }
 

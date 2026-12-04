@@ -117,10 +117,14 @@ public struct AgentActivity: Hashable, Codable, Sendable {
     /// The status the agent posted about its work; see `AgentChatSnapshot.statusNote`.
     /// Older servers and terminal agents leave it out.
     public var note: String?
+    /// Why the conversation wants the person, if it does: it waits for an approval or an
+    /// answer, or a turn finished or failed and nobody has looked since; see
+    /// `AgentChatSnapshot.attention`. Older servers and terminal agents leave it out.
+    public var attention: AgentAttention.Reason?
 
     public init(session: SessionId, project: ProjectId, provider: AgentProvider, state: AgentState, title: String? = nil,
                 workingSince: UInt64? = nil, condition: AgentCondition? = nil, subtasks: [AgentSubtask]? = nil,
-                parent: SessionId? = nil, note: String? = nil) {
+                parent: SessionId? = nil, note: String? = nil, attention: AgentAttention.Reason? = nil) {
         self.session = session
         self.project = project
         self.provider = provider
@@ -131,6 +135,7 @@ public struct AgentActivity: Hashable, Codable, Sendable {
         self.subtasks = subtasks
         self.parent = parent
         self.note = note
+        self.attention = attention
     }
 }
 

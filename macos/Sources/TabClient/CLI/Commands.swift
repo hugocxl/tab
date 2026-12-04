@@ -487,7 +487,7 @@ enum CLICommands {
                 return manage(a, .agent(.send(agent: a.word(0), text: text)))
             },
             CLICommandSpec("agent list", ["[--children]"],
-                           "The open agent conversations and the agent that started each; --children, only yours",
+                           "The open agent conversations and the agent that started each; --children, only yours; --json adds why one wants the user",
                            flags: ["--children"], json: true) { a in
                 manage(a, .agent(.list(children: a.flag("--children"))))
             },
