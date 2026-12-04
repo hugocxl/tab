@@ -37,6 +37,8 @@ final class SettingsModel: ObservableObject {
     /// A provider page's unsaved new variable and custom model.
     var variableName = ""
     var variableValue = ""
+    /// The Add Provider dialog while it is open, whose result follows the store's checks.
+    weak var addProviderSheet: AddProviderSheet?
     var customModelID = ""
     var nameSheet: NamePromptSheet?
     /// The bundled changelog, read when its page first opens.
@@ -56,7 +58,10 @@ final class SettingsModel: ObservableObject {
     init(store: SettingsStore) {
         self.store = store
         store.changes
-            .sink { [weak self] in self?.scheduleReload() }
+            .sink { [weak self] in
+                self?.scheduleReload()
+                self?.addProviderSheet?.resultChanged()
+            }
             .store(in: &observations)
         Publishers.Merge3(store.theme.$palette.dropFirst().map { _ in () },
                           store.theme.$interface.dropFirst().map { _ in () },

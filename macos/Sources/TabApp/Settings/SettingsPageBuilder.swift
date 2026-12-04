@@ -155,12 +155,13 @@ final class SettingsPageBuilder {
         label: String? = nil,
         monospaced: Bool = false,
         enabled: Bool = true,
+        secret: Bool = false,
         change: ((String) -> Void)? = nil,
         commit: @escaping (String) -> Void
     ) -> SettingControl {
         let spec = TextSpec(
             id: id, value: value, placeholder: placeholder, label: label ?? items[id]?.label ?? id,
-            width: width, multiline: multiline, monospaced: monospaced, enabled: enabled, change: change, commit: commit
+            width: width, multiline: multiline, monospaced: monospaced, enabled: enabled, secret: secret, change: change, commit: commit
         )
         fields[id] = spec
         return .text(spec)

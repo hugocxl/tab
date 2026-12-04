@@ -33,7 +33,7 @@ extension SettingsModel {
                 },
             ])
             // One status, and the one action that moves the provider on, beside it.
-            let status = AgentProviderStatusPresentation.make(provider, health: health, run: run, checking: store.checkingAgentProviders)
+            let status = providerStatus(provider, health: health, run: run)
             var trailing: [SettingControl] = [.status(status.title, Self.tone(status.level))]
             if let action = statusAction(b, status, provider: provider, health: health) { trailing.append(action) }
             trailing.append(actions)
@@ -92,10 +92,19 @@ extension SettingsModel {
         guard window?.attachedSheet == nil, let state = store.agentProviders, store.canAddAgentProvider() else { return }
         let computer = store.agentComputer.isLocal ? nil : store.agentComputerName
         let sheet = AddProviderSheet(state: state, probe: { [store] in await store.probeAgentProvider($0) },
-                                     computer: computer) { [weak self] config, integrate in
-            guard let self, let id = store.addAgentProvider(config, integrate: integrate) else { return }
-            openProvider(id)
+                                     computer: computer) { [store] config, integrate in
+            store.addAgentProvider(config, integrate: integrate) != nil
         }
+        sheet.addError = { [store] in store.errors["agent-providers"] }
+        sheet.status = { [weak self] provider in
+            guard let self, let state = store.agentProviders else { return nil }
+            // Until Settings has checked it or follows its sign-in, the form's own check says more.
+            guard state.health(provider.id) != nil || store.agentSignIns[provider.id] != nil else { return nil }
+            return providerStatus(provider, health: state.health(provider.id), run: state.maintenance(provider.id))
+        }
+        sheet.signIn = { [store] provider, command in store.signInAgentProvider(provider.id, command: command) }
+        sheet.finished = { [weak self] provider in self?.openProvider(provider.id) }
+        addProviderSheet = sheet
         sheet.present(on: window)
     }
 
@@ -206,7 +215,7 @@ extension SettingsModel {
                                 update: @escaping (String, @escaping (inout AgentProviderConfig) -> Void) -> Void) {
         for (index, variable) in provider.environment.enumerated() {
             let value = b.field("agent-provider-variables/\(index)", variable.value, placeholder: "Value", label: "\(variable.name) value",
-                                monospaced: true) { text in
+                                monospaced: true, secret: Self.isSecretVariable(variable.name)) { text in
                 update("agent-provider-variables") { config in
                     guard config.environment.indices.contains(index) else { return }
                     config.environment[index].value = text
@@ -225,7 +234,7 @@ extension SettingsModel {
             self?.draft(\.variableName, text)
         } commit: { [weak self] in self?.variableName = $0 }
         let value = b.field("agent-provider-variable-value", variableValue, placeholder: "Value", width: 160, label: "Variable value",
-                            monospaced: true,
+                            monospaced: true, secret: Self.isSecretVariable(variableName),
                             change: { [weak self] in self?.variableValue = $0 }) { [weak self] in self?.variableValue = $0 }
         let trimmed = variableName.trimmingCharacters(in: .whitespaces)
         let add = b.button("Add", enabled: !trimmed.isEmpty) { [weak self] in
@@ -394,18 +403,30 @@ extension SettingsModel {
         }
     }
 
+    /// The provider's state with its next action; a sign-in under way in a terminal comes first.
+    func providerStatus(_ provider: AgentProviderConfig, health: AgentProviderHealth?,
+                        run: AgentProviderMaintenance?) -> AgentProviderStatusPresentation {
+        if run?.isRunning != true, let signIn = store.agentSignIns[provider.id] {
+            return signIn.presentation(provider, follows: store.followsAgentSignIns)
+        }
+        return AgentProviderStatusPresentation.make(provider, health: health, run: run, checking: store.checkingAgentProviders)
+    }
+
     /// The provider's one status with its action, then the version, sign-in and the latest
     /// install or update in detail.
     private func buildStatus(_ b: SettingsPageBuilder, provider: AgentProviderConfig, health: AgentProviderHealth?,
                              run: AgentProviderMaintenance?) {
         let id = provider.id
         let running = run?.isRunning == true
-        let status = AgentProviderStatusPresentation.make(provider, health: health, run: run, checking: store.checkingAgentProviders)
+        let status = providerStatus(provider, health: health, run: run)
         var controls: [SettingControl] = [.status(status.title, Self.tone(status.level))]
         if let action = statusAction(b, status, provider: provider, health: health) { controls.append(action) }
         // Sign-in happens in a terminal the page can't watch closely, so checking again is always at hand.
-        if status.action == .signIn {
+        if status.action == .signIn || store.agentSignIns[id] != nil {
             controls.append(b.button("Check Again", enabled: !store.checkingAgentProviders) { [store] in store.checkAgentProviders() })
+        }
+        if store.agentSignIns[id] != nil {
+            controls.append(b.button("Stop Waiting") { [store] in store.cancelAgentSignIn(id) })
         }
         b.row("agent-provider-status", .row(controls), description: status.detail.isEmpty ? nil : status.detail)
         guard provider.enabled, let health else {
@@ -457,11 +478,19 @@ extension SettingsModel {
     /// Opens a terminal running the provider's sign-in in its own config folder.
     private func signInButton(_ b: SettingsPageBuilder, _ health: AgentProviderHealth) -> SettingControl? {
         guard let command = health.signInCommand else { return nil }
+        let id = health.provider
         return b.button("Sign In…", help: "Runs \(command) in a new terminal tab") { [weak self] in
             guard let self else { return }
-            store.host?.openTerminal(command: command, on: store.agentComputer)
+            // The store waits for it, so the status is right when Settings is opened again.
+            store.signInAgentProvider(id, command: command)
             window?.close()
         }
+    }
+
+    /// Whether a variable holds a credential, which the page masks until revealed.
+    nonisolated static func isSecretVariable(_ name: String) -> Bool {
+        let upper = name.uppercased()
+        return ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "AUTH"].contains { upper.contains($0) }
     }
 
     static func argumentsDescription(_ kind: AgentChatProvider) -> String {

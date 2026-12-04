@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.184.1 - 2026-12-05
+
+### Changed
+
+- Adding a provider ends with its status and sign-in, checks a custom command first, and masks saved keys.
+
 ## 0.184.0 - 2026-12-05
 
 ### Added

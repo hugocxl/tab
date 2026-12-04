@@ -500,6 +500,7 @@ private struct TextFieldView: View {
     let spec: TextSpec
     @ObservedObject var model: SettingsModel
     @State private var text: String
+    @State private var revealed = false
     @FocusState private var focused: Bool
 
     init(spec: TextSpec, model: SettingsModel) {
@@ -509,8 +510,36 @@ private struct TextFieldView: View {
     }
 
     var body: some View {
-        TextField(spec.label, text: $text, prompt: Text(spec.placeholder), axis: spec.multiline ? .vertical : .horizontal)
-            .lineLimit(spec.multiline ? 4...10 : 1...1)
+        if spec.secret {
+            HStack(spacing: 6) {
+                field
+                Button {
+                    commit()
+                    revealed.toggle()
+                } label: {
+                    Image(.eye, size: 13).accessibilityLabel(revealed ? "Hide \(spec.label)" : "Show \(spec.label)")
+                }
+                .buttonStyle(.borderless)
+                .foregroundStyle(revealed ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                .help(revealed ? "Hide" : "Show")
+            }
+        } else {
+            field
+        }
+    }
+
+    @ViewBuilder
+    private var input: some View {
+        if spec.secret && !revealed {
+            SecureField(spec.label, text: $text, prompt: Text(spec.placeholder))
+        } else {
+            TextField(spec.label, text: $text, prompt: Text(spec.placeholder), axis: spec.multiline ? .vertical : .horizontal)
+                .lineLimit(spec.multiline ? 4...10 : 1...1)
+        }
+    }
+
+    private var field: some View {
+        input
             .textFieldStyle(.roundedBorder)
             .multilineTextAlignment(.leading)
             .labelsHidden()

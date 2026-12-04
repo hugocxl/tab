@@ -1,6 +1,7 @@
 import AppKit
 import TabCore
 import TabProtocol
+import TabClient
 import XCTest
 @testable import TabApp
 
@@ -214,9 +215,112 @@ final class AddProviderTests: XCTestCase {
         XCTAssertTrue(store.copyableAgentProviders.isEmpty, "nothing to copy into this Mac itself")
     }
 
+    /// Adding ends on a result, not a closed sheet: what the provider can do now, the action
+    /// that fixes it, and the provider's page once the result is dismissed.
+    func testAddingShowsTheResultAndOpensThePageOnDone() {
+        let state = AgentProvidersState(settings: AgentProviderSettings(), kinds: [.claude])
+        var saved: [AgentProviderConfig] = [], opened: [String] = [], signIns: [String] = []
+        var status: AgentProviderStatusPresentation?
+        let sheet = AddProviderSheet(state: state, probe: nil, detected: [.claude: "/opt/homebrew/bin/claude"]) { config, _ in
+            saved.append(config)
+            return true
+        }
+        sheet.status = { _ in status }
+        sheet.signIn = { _, command in signIns.append(command) }
+        sheet.finished = { opened.append($0.id) }
+        sheet.next()
+        sheet.next()
+        sheet.next()
+        XCTAssertEqual(saved.map(\.id), ["claude"])
+        XCTAssertEqual(sheet.step, .done, "the sheet stays to say what happened")
+        XCTAssertEqual(sheet.resultTitle, "Claude Code was added")
+
+        status = AgentProviderStatusPresentation(level: .blocked, title: "Needs sign-in", detail: "Claude Code isn't signed in here.",
+                                                 action: .signIn)
+        sheet.resultChanged()
+        XCTAssertEqual(sheet.resultTitle, "Claude Code was added, but it can't start yet")
+        XCTAssertEqual(sheet.resultDetail, "Needs sign-in. Claude Code isn't signed in here.")
+        XCTAssertEqual(sheet.resultSignInCommand, AgentChatProvider.claude.spec.signInCommand)
+
+        status = AgentSignIn(replacing: nil).presentation(.builtIn(.claude), follows: true)
+        sheet.resultChanged()
+        XCTAssertEqual(sheet.resultTitle, "Claude Code was added. Waiting for sign-in…")
+        XCTAssertNil(sheet.resultSignInCommand, "the sign-in under way isn't offered again")
+
+        status = AgentProviderStatusPresentation(level: .ready, title: "Ready", detail: "Signed in as me@example.com")
+        sheet.resultChanged()
+        XCTAssertEqual(sheet.resultTitle, "Claude Code is ready")
+        sheet.next()
+        XCTAssertEqual(opened, ["claude"], "Done opens the provider's page")
+    }
+
+    /// A provider that can't be saved keeps the form open with the reason.
+    func testAProviderThatCannotBeSavedKeepsTheForm() {
+        let state = AgentProvidersState(settings: AgentProviderSettings(), kinds: [.claude])
+        let sheet = AddProviderSheet(state: state, probe: nil, detected: [:]) { _, _ in false }
+        sheet.addError = { "Remove a provider before adding another." }
+        sheet.next()
+        sheet.next()
+        sheet.next()
+        XCTAssertEqual(sheet.step, .config)
+        XCTAssertNil(sheet.added)
+    }
+
+    /// A custom agent's command is checked where it runs before it is added.
+    func testACustomAgentsCommandIsCheckedBeforeItIsAdded() {
+        var draft = AddProviderSheet.Draft(kind: .acp, settings: AgentProviderSettings())
+        XCTAssertEqual(AddProviderSheet.status(draft, health: nil, checking: true).text, "", "nothing to check until a command is typed")
+        draft.executable = "qwen"
+        XCTAssertEqual(AddProviderSheet.status(draft, health: nil, checking: true).text, "Checking qwen…")
+        let missing = AgentProviderHealth(provider: "acp", installed: false, checkedAt: Date())
+        let status = AddProviderSheet.status(draft, health: missing, checking: false)
+        XCTAssertTrue(status.problem)
+        XCTAssertTrue(status.text.hasPrefix("qwen wasn't found."), status.text)
+        let found = AgentProviderHealth(provider: "acp", installed: true, checkedAt: Date(), executablePath: "/opt/homebrew/bin/qwen")
+        XCTAssertEqual(AddProviderSheet.status(draft, health: found, checking: false).text, "Found at /opt/homebrew/bin/qwen.")
+    }
+
+    /// A sign-in started from Settings is waited for until a check finds the provider signed
+    /// in, with no timer: the server says when its providers change.
+    func testASignInFromSettingsIsFollowedUntilTheProviderIsSignedIn() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("tab-providers-signin-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let host = PreviewSettingsHost()
+        let signedOut = AgentProviderHealth(provider: "claude", installed: true, version: "2.1.323", auth: .signedOut, checkedAt: Date(),
+                                            signInCommand: "claude auth login")
+        host.providers = AgentProvidersState(settings: AgentProviderSettings(providers: [.builtIn(.claude)]), health: [signedOut])
+        let store = SettingsStore(dirs: TabDirs(root: root), configFile: root.appendingPathComponent("user-settings.json"), host: host,
+                                  theme: AppTheme(catalog: ThemeCatalog(entries: []), systemIsDark: true))
+        let page = SettingsModel(store: store)
+        page.select(.agents)
+        for _ in 0..<100 where store.agentProviders?.health("claude") == nil { try await Task.sleep(nanoseconds: 20_000_000) }
+
+        store.signInAgentProvider("claude")
+        XCTAssertEqual(host.terminalCommands, ["claude auth login"])
+        XCTAssertEqual(page.providerStatus(.builtIn(.claude), health: signedOut, run: nil).title, "Waiting for sign-in…")
+
+        let signedIn = AgentProviderHealth(provider: "claude", installed: true, version: "2.1.323", auth: .signedIn,
+                                           email: "me@example.com", checkedAt: Date())
+        host.providers.health = [signedIn]
+        store.agentProvidersChanged(on: .local)
+        for _ in 0..<100 where store.agentSignIns["claude"] != nil { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertNil(store.agentSignIns["claude"], "the wait ends by itself")
+        XCTAssertEqual(page.providerStatus(.builtIn(.claude), health: signedIn, run: nil).level, .ready)
+    }
+
+    func testCredentialVariablesAreMaskedUntilRevealed() {
+        for name in ["ANTHROPIC_API_KEY", "GH_TOKEN", "client_secret", "DB_PASSWORD", "ANTHROPIC_AUTH_TOKEN"] {
+            XCTAssertTrue(SettingsModel.isSecretVariable(name), name)
+        }
+        for name in ["ANTHROPIC_BASE_URL", "CLAUDE_CONFIG_DIR", "HTTPS_PROXY"] {
+            XCTAssertFalse(SettingsModel.isSecretVariable(name), name)
+        }
+    }
+
     func testAProviderForAnotherComputerIsntSuggestedFromThisMac() {
         let state = AgentProvidersState(settings: AgentProviderSettings())
-        let sheet = AddProviderSheet(state: state, probe: nil, computer: "mini") { _, _ in }
+        let sheet = AddProviderSheet(state: state, probe: nil, computer: "mini") { _, _ in true }
         XCTAssertTrue(sheet.detected.isEmpty, "this Mac's CLIs say nothing of the other computer's")
         let missing = AgentProviderHealth(provider: "codex", installed: false, checkedAt: Date())
         XCTAssertEqual(AgentProviderUnavailability(.builtIn(.codex), health: missing, computer: "mini")?.reason,

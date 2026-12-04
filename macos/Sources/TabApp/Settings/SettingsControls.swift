@@ -142,6 +142,8 @@ struct TextSpec {
     var multiline = false
     var monospaced = false
     var enabled = true
+    /// Holds a credential: masked until revealed with the button beside it.
+    var secret = false
     /// Called on every keystroke, for drafts that other controls read.
     var change: ((String) -> Void)?
     var commit: (String) -> Void

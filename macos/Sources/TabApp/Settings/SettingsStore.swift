@@ -52,7 +52,11 @@ public final class SettingsStore {
     /// The computer whose coding agents Settings › Agents shows: this Mac or a remote server.
     public private(set) var agentComputer: ServerId = .local
     /// `agentComputer`'s coding agents; `nil` until read.
-    public private(set) var agentProviders: AgentProvidersState?
+    public private(set) var agentProviders: AgentProvidersState? {
+        didSet { followAgentSignIns() }
+    }
+    /// Sign-ins started from Settings that no check has seen finish yet, by provider.
+    public private(set) var agentSignIns: [String: AgentSignIn] = [:]
     /// This Mac's providers while another computer's are shown, to copy from; `nil` until read.
     public private(set) var localAgentProviders: [AgentProviderConfig]?
     private var lastAgentComputers: [AgentComputer] = []
@@ -282,6 +286,7 @@ public final class SettingsStore {
     public func selectAgentComputer(_ server: ServerId) {
         guard server != agentComputer, server.isLocal || agentComputers.contains(where: { $0.id == server }) else { return }
         agentComputer = server
+        agentSignIns = [:]
         agentProviders = nil
         localAgentProviders = nil
         agentModels = [:]
@@ -379,6 +384,47 @@ public final class SettingsStore {
             recheckAgentProviders = false
             changed()
             if recheck { checkAgentProviders() }
+        }
+    }
+
+    /// Whether the shown computer's server says by itself when a sign-in finishes.
+    public var followsAgentSignIns: Bool { host?.agentProviderEvents(on: agentComputer) == true }
+
+    /// Runs `command` in a terminal to sign `id` in, and waits for it: its status says so
+    /// until a check finds it signed in, which the server starts when the sign-in changes
+    /// the provider's folder. `command` is given for a provider not checked yet, such as one
+    /// just added whose form's check found it.
+    public func signInAgentProvider(_ id: String, command: String? = nil) {
+        guard let host, agentProviders?.settings.provider(id) != nil else { return }
+        let health = agentProviders?.health(id)
+        guard let command = command ?? health?.signInCommand else { return }
+        // Who is signed in now, as when switching accounts: the wait ends when that changes.
+        let current = health.flatMap { $0.auth == .signedIn ? $0.email ?? $0.account ?? "" : nil }
+        agentSignIns[id] = AgentSignIn(replacing: current)
+        host.openTerminal(command: command, on: agentComputer)
+        changed()
+    }
+
+    /// Stops waiting for a sign-in; whatever runs in the terminal goes on.
+    public func cancelAgentSignIn(_ id: String) {
+        guard agentSignIns.removeValue(forKey: id) != nil else { return }
+        changed()
+    }
+
+    /// Ends the waits whose provider is now signed in, or is gone, and says so.
+    private func followAgentSignIns() {
+        for (id, signIn) in agentSignIns {
+            guard let provider = agentProviders?.settings.provider(id) else {
+                agentSignIns[id] = nil
+                continue
+            }
+            guard let health = agentProviders?.health(id), health.installed, health.auth == .signedIn,
+                  signIn.replacing == nil || (health.email ?? health.account ?? "") != signIn.replacing else { continue }
+            agentSignIns[id] = nil
+            let who = health.email.map { " as \($0)" } ?? ""
+            NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
+                                 userInfo: [.announcement: "\(provider.title) is signed in\(who).",
+                                            .priority: NSAccessibilityPriorityLevel.high.rawValue])
         }
     }
 
@@ -1065,5 +1111,21 @@ public final class SettingsStore {
             settings = next
             applySettings()
         }
+    }
+}
+
+/// A sign-in running in a terminal, which Settings waits for.
+public struct AgentSignIn: Equatable, Sendable {
+    /// Who was signed in when it started, as when switching accounts; nil when no one was.
+    public var replacing: String?
+
+    /// What the provider's status says while it lasts. `follows` is whether the server
+    /// says by itself when the sign-in finishes.
+    public func presentation(_ provider: AgentProviderConfig, follows: Bool) -> AgentProviderStatusPresentation {
+        let name = provider.kind == .acp ? provider.title : provider.kind.name
+        return .init(level: .pending, title: "Waiting for sign-in…",
+                     detail: follows ? "Finish signing in in the terminal tab that opened. This updates when \(name) is signed in."
+                                     : "Finish signing in in the terminal tab that opened, then choose Check Again.",
+                     isBusy: true)
     }
 }

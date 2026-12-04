@@ -3,21 +3,23 @@ import TabClient
 import TabCore
 import TabProtocol
 
-/// The Add Provider dialog in three steps: the kind of agent, the provider's label, ID
-/// and accent color, then how it runs and signs in. What the computer's server finds, such
-/// as the installed CLI and who it is signed in as, fills in and checks the form as it
-/// goes. Another provider of a kind gets a folder of its own, so it can sign in to
+/// The Add Provider dialog: the kind of agent, the provider's label, ID and accent color,
+/// how it runs and signs in, then the result: ready, or what is wrong and the action that
+/// fixes it. What the computer's server finds, such as the installed CLI and who it is
+/// signed in as, fills in and checks the form as it goes, a custom agent's command
+/// included. Another provider of a kind gets a folder of its own, so it can sign in to
 /// another account.
 @MainActor
 final class AddProviderSheet: SheetWindow {
     enum Step: Int, CaseIterable {
-        case provider, identity, config
+        case provider, identity, config, done
 
         var title: String {
             switch self {
             case .provider: "Provider"
             case .identity: "Identity"
             case .config: "Config"
+            case .done: "Done"
             }
         }
     }
@@ -167,7 +169,18 @@ final class AddProviderSheet: SheetWindow {
     private let state: AgentProvidersState
     private var settings: AgentProviderSettings { state.settings }
     private let kinds: [AgentChatProvider]
-    private let add: (AgentProviderConfig, Bool) -> Void
+    /// Saves the provider; false when it can't be, with the reason from `addError`.
+    private let add: (AgentProviderConfig, Bool) -> Bool
+    /// Why the last add failed.
+    var addError: () -> String? = { nil }
+    /// The added provider's status as Settings has it, once it has checked it or follows its sign-in.
+    var status: (AgentProviderConfig) -> AgentProviderStatusPresentation? = { _ in nil }
+    /// Runs the added provider's sign-in command in a terminal; Settings follows it to the end.
+    var signIn: ((AgentProviderConfig, String) -> Void)?
+    /// Follows with the added provider once the result is dismissed, such as to open its page.
+    var finished: ((AgentProviderConfig) -> Void)?
+    /// The provider added, which the result step describes.
+    private(set) var added: AgentProviderConfig?
     /// The remote computer the provider is for, by name; nil for this Mac.
     private let computer: String?
     /// Where the CLI runs, as the dialog words it, such as "this Mac".
@@ -190,6 +203,7 @@ final class AddProviderSheet: SheetWindow {
     private let steps = NSStackView()
     private let body = NSStackView()
     private let errorLabel = DialogParts.note("", color: AppTheme.shared.danger)
+    private let introLabel = DialogParts.note("")
     private let backButton = PillButton("Cancel")
     private let nextButton = PillButton("Next", style: .primary)
     private var tiles: [AgentChatProvider: ProviderTile] = [:]
@@ -198,10 +212,10 @@ final class AddProviderSheet: SheetWindow {
     private let statusLabel = DialogParts.note("")
     private let warningLabel = DialogParts.note("", color: AppTheme.shared.warning)
     private let executableNote = DialogParts.note("")
-    private weak var executableField: InsetTextField?
+    private(set) weak var executableField: InsetTextField?
 
     init(state: AgentProvidersState, probe: Probe?, detected: [AgentChatProvider: String]? = nil, computer: String? = nil,
-         add: @escaping (AgentProviderConfig, Bool) -> Void) {
+         add: @escaping (AgentProviderConfig, Bool) -> Bool) {
         self.state = state
         kinds = state.kinds
         self.probe = probe
@@ -229,9 +243,10 @@ final class AddProviderSheet: SheetWindow {
         let intro = state.settings.providers.isEmpty
             ? "Choose the coding agent to use in agent panes. Tab fills in what it finds on \(place); you can change any of it now or later."
             : "Add another coding agent, or another account of one you already use, such as a work and a personal subscription."
+        introLabel.stringValue = intro
         let rows: [NSView] = [
             DialogParts.title("Add Provider"),
-            DialogParts.note(intro),
+            introLabel,
             steps, body, errorLabel,
             DialogParts.buttons(trailing: [backButton, nextButton]),
         ]
@@ -242,7 +257,11 @@ final class AddProviderSheet: SheetWindow {
         }
         backButton.onPress = { [weak self] in self?.back() }
         nextButton.onPress = { [weak self] in self?.next() }
-        onCancel = { [weak self] in self?.dismiss() }
+        // Once the provider is added, Escape closes the result as Done does.
+        onCancel = { [weak self] in
+            guard let self else { return }
+            if step == .done { next() } else { dismiss() }
+        }
         onDefault = { [weak self] in self?.next() }
         show(.provider)
         probeKinds()
@@ -337,7 +356,8 @@ final class AddProviderSheet: SheetWindow {
         config.name = nil
         config.accentColor = nil
         draftHealth = checked[config]
-        guard let probe, draftHealth == nil, draft.kind.spec.executable != nil, draft.configError() == nil,
+        // A custom agent's command is checked too, so a mistyped one shows before it is added.
+        guard let probe, draftHealth == nil, draft.configError() == nil,
               (try? config.validate()) != nil else { return refreshFindings() }
         draftProbe = Task { [weak self] in
             try? await Task.sleep(for: delay)
@@ -348,7 +368,7 @@ final class AddProviderSheet: SheetWindow {
             guard let health else { return self.probeUnavailable() }
             self.checked[config] = health
             self.draftHealth = health
-            self.refreshFindings()
+            if self.step == .done { self.resultChanged() } else { self.refreshFindings() }
         }
         refreshFindings()
     }
@@ -359,9 +379,13 @@ final class AddProviderSheet: SheetWindow {
         step = next
         errorLabel.isHidden = true
         backButton.title = step == .provider ? "Cancel" : "Back"
-        nextButton.title = step == .config ? "Add Provider" : "Next"
+        // The provider is saved by then: there is nothing to go back to or cancel.
+        backButton.isHidden = step == .done
+        // The result stands alone: what to choose no longer applies.
+        introLabel.isHidden = step == .done
+        nextButton.title = step == .config ? "Add Provider" : step == .done ? "Done" : "Next"
         steps.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        for item in Step.allCases {
+        for item in Step.allCases where item != .done {
             let done = item.rawValue < step.rawValue
             let label = makeLabel("\(done ? "✓" : String(item.rawValue + 1))  \(item.title)",
                                   font: item == step ? AppFont.bodyMedium : AppFont.body,
@@ -374,6 +398,7 @@ final class AddProviderSheet: SheetWindow {
         case .provider: views = providerStep()
         case .identity: views = identityStep()
         case .config: views = configStep()
+        case .done: views = resultStep()
         }
         for view in views {
             body.addArrangedSubview(view)
@@ -381,15 +406,15 @@ final class AddProviderSheet: SheetWindow {
             view.widthAnchor.constraint(equalTo: body.widthAnchor).isActive = true
         }
         if step == .config { checkDraft(after: .zero) }
-        fitContent()
+        if step == .done { resultChanged() } else { fitContent() }
     }
 
     private func back() {
-        guard let previous = Step(rawValue: step.rawValue - 1) else { return dismiss() }
+        guard step != .done, let previous = Step(rawValue: step.rawValue - 1) else { return dismiss() }
         show(previous)
     }
 
-    private func next() {
+    func next() {
         switch step {
         case .provider:
             show(.identity)
@@ -398,9 +423,102 @@ final class AddProviderSheet: SheetWindow {
             show(.config)
         case .config:
             if let error = draft.configError() ?? draft.identityError(settings) { return fail(error) }
+            let config = draft.config
+            guard add(config, draft.installIntegration) else { return fail(addError() ?? "The provider couldn't be added.") }
+            added = config
+            show(.done)
+        case .done:
+            // A sign-in under way goes on; the provider's page shows it to the end.
             dismiss()
-            add(draft.config, draft.installIntegration)
+            if let added { finished?(added) }
         }
+    }
+
+    // MARK: Result
+
+    private let resultTitleLabel = makeLabel("", font: AppFont.bodyMedium)
+    private var announcedResult = ""
+    private let resultDetailLabel = DialogParts.note("")
+    private let resultNextLabel = DialogParts.note("")
+    private let resultSignInButton = PillButton("Sign In…")
+
+    private func resultStep() -> [NSView] {
+        resultTitleLabel.lineBreakMode = .byWordWrapping
+        resultTitleLabel.maximumNumberOfLines = 0
+        resultSignInButton.onPress = { [weak self] in
+            guard let self, let added, let command = resultSignInCommand else { return }
+            signIn?(added, command)
+            resultChanged()
+        }
+        return [resultTitleLabel, resultDetailLabel, DialogParts.row([resultSignInButton, DialogParts.spacer()]), resultNextLabel]
+    }
+
+    /// What the added provider can do now, as its page shows it, with the action that fixes
+    /// it: Settings' own view once it has checked it, else the form's last check.
+    var result: AgentProviderStatusPresentation? {
+        guard let added else { return nil }
+        if let status = status(added) { return status }
+        if draftProbe != nil { return AgentProviderStatusPresentation.make(added, health: nil, checking: true) }
+        guard var health = draftHealth else {
+            return .init(level: .pending, title: "Added", detail: "Tab checks it in a moment; its page shows what it finds.")
+        }
+        health.provider = added.id
+        return AgentProviderStatusPresentation.make(added, health: health)
+    }
+
+    /// The result's headline, such as "Claude Code is ready".
+    var resultTitle: String {
+        guard let added, let result else { return "" }
+        switch result.level {
+        case .ready: return "\(added.title) is ready"
+        case .attention: return "\(added.title) is ready, and an update is available"
+        case .pending:
+            if result.title.hasPrefix("Waiting") { return "\(added.title) was added. \(result.title)" }
+            return result.isBusy ? "\(added.title) was added. Checking it…" : "\(added.title) was added"
+        case .blocked, .off: return "\(added.title) was added, but it can't start yet"
+        }
+    }
+
+    /// The line under the headline: why, and what to do, without repeating the headline.
+    var resultDetail: String {
+        guard let result else { return "" }
+        if result.level == .ready || result.level == .pending || result.detail.isEmpty { return result.detail }
+        return "\(result.title). \(result.detail)"
+    }
+
+    /// What happens after Done, given the result's action.
+    var resultNext: String {
+        switch result?.action {
+        case .signIn?: "Sign in now, or later from its settings, which open next."
+        case .install?: "Its settings open next. Choose Install there."
+        case .update?: "Its settings open next. Choose Update there."
+        case .checkAgain?: "Its settings open next. Fix the command or variables there, then check again."
+        case .turnOn?, nil: "Its settings open next. You can change anything there later."
+        }
+    }
+
+    /// The sign-in the result offers: its command as the form's check found it.
+    var resultSignInCommand: String? {
+        guard result?.action == .signIn else { return nil }
+        return draftHealth?.signInCommand ?? added?.kind.spec.signInCommand
+    }
+
+    /// Shows the result again, as when Settings finished checking the provider or its sign-in ended.
+    func resultChanged() {
+        guard step == .done, let result else { return }
+        resultTitleLabel.stringValue = resultTitle
+        resultDetailLabel.stringValue = resultDetail
+        resultDetailLabel.isHidden = resultDetail.isEmpty
+        resultDetailLabel.textColor = result.level == .blocked ? AppTheme.shared.warning : AppTheme.shared.fgMuted
+        resultSignInButton.superview?.isHidden = resultSignInCommand == nil || signIn == nil
+        resultNextLabel.stringValue = resultNext
+        fitContent()
+        // Said once per outcome, not each time Settings reads the providers again.
+        let announcement = "\(resultTitle). \(result.detail)"
+        guard announcement != announcedResult else { return }
+        announcedResult = announcement
+        NSAccessibility.post(element: self, notification: .announcementRequested,
+                             userInfo: [.announcement: announcement, .priority: NSAccessibilityPriorityLevel.high.rawValue])
     }
 
     private func fail(_ message: String) {
@@ -456,7 +574,7 @@ final class AddProviderSheet: SheetWindow {
         return parts.joined(separator: " · ")
     }
 
-    private func choose(_ kind: AgentChatProvider) {
+    func choose(_ kind: AgentChatProvider) {
         if kind != draft.kind {
             draft.reset(kind, settings: settings)
             draftHealth = nil
@@ -538,7 +656,7 @@ final class AddProviderSheet: SheetWindow {
     private func configStep() -> [NSView] {
         let spec = draft.kind.spec
         var views: [NSView] = []
-        if spec.executable != nil { views.append(statusLabel) }
+        views.append(statusLabel)
         if !spec.apiKeyVariables.isEmpty { views += signIn(spec) }
         if let variable = spec.homeVariable {
             let home = InsetTextField(value: draft.home, placeholder: spec.defaultHome ?? "", label: "\(variable) folder",
@@ -650,6 +768,7 @@ final class AddProviderSheet: SheetWindow {
 
     /// The line on top of the config step: what the server found of the CLI and its sign-in.
     static func status(_ draft: Draft, health: AgentProviderHealth?, checking: Bool) -> (text: String, problem: Bool) {
+        guard draft.kind.spec.executable != nil else { return customStatus(draft, health: health, checking: checking) }
         let name = draft.kind.name
         guard let health else { return (checking ? "Checking \(name)…" : "", false) }
         guard health.installed else {
@@ -671,6 +790,17 @@ final class AddProviderSheet: SheetWindow {
         case .unknown:
             return ("\(version) · Tab can't tell whether it is signed in.", false)
         }
+    }
+
+    /// The same line for a custom agent: whether its command was found where the agent runs.
+    private static func customStatus(_ draft: Draft, health: AgentProviderHealth?, checking: Bool) -> (text: String, problem: Bool) {
+        let command = draft.executable.trimmingCharacters(in: .whitespaces)
+        guard !command.isEmpty else { return ("", false) }
+        guard let health else { return (checking ? "Checking \(command)…" : "", false) }
+        guard health.installed else {
+            return ("\(command) wasn't found. Check the command, or add it now and fix it from its page.", true)
+        }
+        return (health.executablePath.map { "Found at \($0)." } ?? "Found.", false)
     }
 
     /// Why the form may not be the separate account it is meant to be, or nil.
