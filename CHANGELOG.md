@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.185.0 - 2026-12-05
+
+### Changed
+
+- Claude Code no longer inherits API keys from your shell, so your subscription is used unless the provider sets a key.
+
 ## 0.184.1 - 2026-12-05
 
 ### Changed

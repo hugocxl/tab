@@ -35,9 +35,14 @@ enum AgentLaunchEnvironment {
     /// Credentials that switch Claude Code from the user's subscription to paid API access.
     static let billingCredentials: Set<String> = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"]
 
-    /// `inherited` without session markers.
+    /// `inherited` without session markers and, unless the user routes Claude through a gateway
+    /// of their own (`ANTHROPIC_BASE_URL`), where those credentials are the only way to sign in,
+    /// without billing credentials.
     static func sanitized(_ inherited: [String: String]) -> [String: String] {
-        inherited.filter { name, _ in !sessionMarkers.contains(name) }
+        let usesGateway = inherited["ANTHROPIC_BASE_URL"]?.isEmpty == false
+        return inherited.filter { name, _ in
+            !sessionMarkers.contains(name) && (usesGateway || !billingCredentials.contains(name))
+        }
     }
 
     /// The billing credentials `sanitized(_:)` holds back from `inherited`, by name, in order.

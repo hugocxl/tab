@@ -143,7 +143,28 @@ final class AgentProcessHardeningTests: XCTestCase {
 
     // MARK: Launch environment
 
+    func testInheritedSessionMarkersAndBillingCredentialsAreRemoved() {
+        let inherited = ["CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "parent", "CLAUDE_CODE_MESSAGING_SOCKET": "/tmp/s",
+                         "CLAUDE_EFFORT": "high", "CODEX_THREAD_ID": "t", "TAB_SESSION_ID": "tab",
+                         "ANTHROPIC_API_KEY": "sk-ant-inherited", "ANTHROPIC_AUTH_TOKEN": "token", "CLAUDE_CODE_OAUTH_TOKEN": "oauth",
+                         "CLAUDE_CONFIG_DIR": "/h/.claude-work", "CLAUDE_CODE_USE_BEDROCK": "1", "GEMINI_API_KEY": "g",
+                         "HTTPS_PROXY": "http://proxy", "PATH": "/usr/bin"]
+        XCTAssertEqual(AgentLaunchEnvironment.sanitized(inherited),
+                       ["CLAUDE_CONFIG_DIR": "/h/.claude-work", "CLAUDE_CODE_USE_BEDROCK": "1", "GEMINI_API_KEY": "g",
+                        "HTTPS_PROXY": "http://proxy", "PATH": "/usr/bin"])
+        let gateway = AgentLaunchEnvironment.sanitized(["ANTHROPIC_BASE_URL": "https://gateway", "ANTHROPIC_AUTH_TOKEN": "token"])
+        XCTAssertEqual(gateway["ANTHROPIC_AUTH_TOKEN"], "token", "A gateway's token is how the user signs in there")
+    }
 
+    /// A key the provider is configured with, or the host passes, survives the scrub.
+    func testAConfiguredAPIKeyIsKept() {
+        let base = AgentProcess.environment(inherited: ["ANTHROPIC_API_KEY": "sk-ant-inherited", "CLAUDECODE": "1"])
+        XCTAssertNil(base["ANTHROPIC_API_KEY"])
+        XCTAssertNil(base["CLAUDECODE"])
+        var config = AgentProviderConfig.builtIn(.claude)
+        config.environment = [AgentProviderVariable(name: "ANTHROPIC_API_KEY", value: "sk-ant-configured")]
+        XCTAssertEqual(AgentProviderLaunch.environment(config, base: base)["ANTHROPIC_API_KEY"], "sk-ant-configured")
+    }
 
     func testLoginShellVariablesWinAndItsPathComesFirst() {
         let merged = AgentLoginEnvironment.merged(
@@ -270,6 +291,26 @@ final class AgentProcessHardeningTests: XCTestCase {
         defer { kill(-parent.processIdentifier, SIGKILL); parent.waitUntilExit() }
         XCTAssertTrue(waitUntil { AgentProcessGroup.hasOtherMembers(leader: parent.processIdentifier) })
         XCTAssertFalse(AgentProcessGroup.hasOtherMembers(leader: getpid()), "Never the host's own group")
+    }
+
+    /// A Claude Code sign-in failure says when the user's shell set a key Tab held back,
+    /// and how to use it, without passing the key on.
+    func testASignInFailureExplainsAKeyHeldBackFromTheShell() {
+        let shell = ["ANTHROPIC_API_KEY": "sk-ant-api03-from-profile", "PATH": "/usr/bin"]
+        XCTAssertNil(AgentLaunchEnvironment.sanitized(shell)["ANTHROPIC_API_KEY"], "The key is still held back")
+        XCTAssertEqual(AgentLaunchEnvironment.withheldCredentials(shell), ["ANTHROPIC_API_KEY"])
+        let advice = AgentLaunchEnvironment.withheldCredentialAdvice(failure: "Invalid API key · Please run /login", inherited: shell)
+        XCTAssertTrue(advice?.contains("ANTHROPIC_API_KEY from your shell") == true, advice ?? "")
+        XCTAssertTrue(advice?.contains("under Variables") == true, advice ?? "")
+        XCTAssertFalse(advice?.contains("sk-ant") == true, "The key itself is never shown")
+
+        XCTAssertNil(AgentLaunchEnvironment.withheldCredentialAdvice(failure: "Rate limit reached", inherited: shell),
+                     "Only a sign-in failure")
+        XCTAssertNil(AgentLaunchEnvironment.withheldCredentialAdvice(failure: "Not logged in", inherited: ["PATH": "/usr/bin"]),
+                     "Only when a key was held back")
+        let gateway = shell.merging(["ANTHROPIC_BASE_URL": "https://gateway.example"]) { _, new in new }
+        XCTAssertNil(AgentLaunchEnvironment.withheldCredentialAdvice(failure: "Not logged in", inherited: gateway),
+                     "A gateway's key is passed on, so nothing was held back")
     }
 
 
