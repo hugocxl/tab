@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.178.0 - 2026-12-03
+
+### Changed
+
+- The website has the new dark look of @hugocxl/design.
+
 ## 0.177.0 - 2026-12-03
 
 ### Changed
