@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.183.0 - 2026-12-05
+
+### Changed
+
+- Agent behaviour is checked against replayed Claude, Codex and ACP sessions before each release.
+
 ## 0.182.1 - 2026-12-05
 
 ### Changed
