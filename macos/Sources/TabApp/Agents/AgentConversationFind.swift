@@ -82,9 +82,30 @@ extension AgentPaneView {
             bar.frame = NSRect(x: 0, y: 0, width: bounds.width, height: AgentConversationFindBar.height)
             bar.isHidden = false
             showFindCounter()
+            setFindInset(true)
             paintFindMatches()
         }
         bar.focus()
+    }
+
+    /// Gives the conversation's first row room below the open bar, which floats over the
+    /// transcript's top: read from the start, the first message isn't under it. Rows below
+    /// the top keep their place on screen.
+    private func setFindInset(_ open: Bool) {
+        let inset = open ? max(0, AgentConversationFindBar.height - 20) : 0
+        guard transcript.topInset != inset else { return }
+        let clip = transcriptScroll.contentView.bounds
+        // At the top of a conversation longer than the view; one read from its end stays there.
+        let atTop = clip.minY <= 1 && clip.maxY < transcript.frame.height - 1
+        preserveScroll {
+            transcript.topInset = inset
+            transcript.reflow(viewportWidth: transcriptScroll.contentSize.width)
+        }
+        // Reading from the start, the start stays in view, now below the bar.
+        if atTop, transcriptScroll.contentView.bounds.minY > 0 {
+            transcriptScroll.contentView.scroll(to: .zero)
+            transcriptScroll.reflectScrolledClipView(transcriptScroll.contentView)
+        }
     }
 
     private func makeFindBar() -> AgentConversationFindBar {
@@ -105,6 +126,7 @@ extension AgentPaneView {
         transcript.onViewportSettled = nil
         findHighlighter.clear()
         findBar?.isHidden = true
+        setFindInset(false)
         window?.makeFirstResponder(composer)
     }
 

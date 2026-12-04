@@ -184,6 +184,13 @@ enum AgentProviderRequests {
             guard let schema = params["requestedSchema"] as? [String: Any] else {
                 throw Unsupported(reason: "\(server) sent a form without a schema.")
             }
+            // A form with nothing to fill in is a question of going ahead or not.
+            if schema["type"] as? String == "object", (schema["properties"] as? [String: Any])?.isEmpty ?? true {
+                let allow = AgentApprovalDecision(id: "accept", kind: .allowOnce, title: "Allow", consequence: "Tells \(server) to go ahead.")
+                let request = AgentApprovalRequest(kind: "elicitation", summary: message, requested: requested,
+                                                   decisions: [allow, decline, cancel], origin: origin)
+                return Presented(request: request, offered: ["accept": "accept", "decline": "decline", "cancel": "cancel"])
+            }
             let (form, fields) = try elicitationForm(schema, message: message ?? "\(server) asks for information")
             let submit = AgentApprovalDecision(id: "accept", kind: .submit, title: "Submit",
                                                consequence: "\(server) receives your answers.")
@@ -314,9 +321,11 @@ enum AgentProviderRequests {
         var decisions: [AgentApprovalDecision] = [
             .init(id: "deny", kind: .decline, title: "Deny", consequence: "Claude doesn't run \(display) and carries on."),
         ]
-        if AgentApprovalScope.canAlwaysAllow(tool) {
-            decisions.append(.init(id: "allowAlways", kind: .allowAlways, title: "Always Allow",
-                                   consequence: "\(display) runs without asking for the rest of this conversation."))
+        // Offered only for the narrow grant the server would keep, and named for it, so every
+        // client, the phone and older apps included, shows exactly what the button allows.
+        if let grant = AgentRuntime.proposedGrant(request) {
+            decisions.append(.init(id: "allowAlways", kind: .allowAlways, title: "Always allow " + grant.summary,
+                                   consequence: "Allows \(grant.summary) without asking for the rest of this conversation."))
         }
         decisions.append(.init(id: "allow", kind: .allowOnce, title: "Allow", consequence: "Claude runs \(display) this time."))
         var requested: [AgentApprovalRequest.Field] = [.init(label: "Tool", value: display)]

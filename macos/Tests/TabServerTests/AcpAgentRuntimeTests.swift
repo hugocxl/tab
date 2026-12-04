@@ -125,7 +125,10 @@ final class AcpAgentRuntimeTests: XCTestCase {
         XCTAssertEqual(answers.count, 2)
         XCTAssertEqual(answers[0]["id"] as? String, "perm-1", "a string ID goes back as a string")
         XCTAssertEqual((answers[0]["result"] as? [String: Any])?["outcome"] as? [String: String],
-                       ["outcome": "selected", "optionId": "always"])
+                       ["outcome": "selected", "optionId": "yes"],
+                       "a standing allow is answered once: the agent never keeps it")
+        XCTAssertEqual(recorder.grants, [.command("rm -rf build", tool: AgentRuntime.codexCommandTool)],
+                       "the grant stays in the server, for this exact command")
         XCTAssertEqual(answers[1]["id"] as? Int, 7)
         XCTAssertEqual((answers[1]["result"] as? [String: Any])?["outcome"] as? [String: String],
                        ["outcome": "selected", "optionId": "ok"], "Auto access allows reading without asking")
@@ -345,9 +348,8 @@ extension AcpAgentRuntimeTests {
         try await wait(for: recorder) { recorder.transcript["acp-permission:perm-warn"] != nil }
 
         let perm = try XCTUnwrap(recorder.transcript["acp-permission:perm-warn"])
-        let always = try XCTUnwrap(perm.approval?.decisions.first { $0.kind == .allowForSession })
-        XCTAssertTrue(always.consequence?.contains("Runs arbitrary shell commands without asking.") == true,
-                      "agy.security.warning is surfaced in the approval consequence")
+        XCTAssertNil(perm.approval?.decisions.first { $0.kind == .allowForSession || $0.kind == .allowAlways },
+                     "an always-allow Tab can't keep as a narrow grant isn't offered, whatever the agent warns about it")
         try await runtime.decide(request: "acp-permission:perm-warn", decision: "once", answers: nil)
 
         try await wait(for: recorder) { recorder.transcript["acp-elicitation:elic-1"] != nil }

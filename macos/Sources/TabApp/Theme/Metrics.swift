@@ -52,6 +52,11 @@ public enum AppFont {
         .systemFont(ofSize: size, weight: weight)
     }
 
+    /// Text whose digits keep one width, such as a count or a running time.
+    public static func digits(_ size: CGFloat, weight: NSFont.Weight = .regular) -> NSFont {
+        .monospacedDigitSystemFont(ofSize: size, weight: weight)
+    }
+
     public static func mono(_ size: CGFloat = 12, weight: NSFont.Weight = .regular) -> NSFont {
         .monospacedSystemFont(ofSize: size, weight: weight)
     }

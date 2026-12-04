@@ -155,6 +155,43 @@ enum AgentErrorPresentation {
         return clipped.isEmpty ? "Agent failed" : clipped
     }
 
+    /// What a failure says, readable first: a provider's JSON error body becomes its message,
+    /// and a long log keeps its first lines; `detail` is the whole text, for "Show details",
+    /// when the summary leaves some out.
+    static func readable(_ text: String) -> (summary: String, detail: String?) {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let open = text.firstIndex(of: "{"), let close = text.lastIndex(of: "}"), open < close,
+           let data = String(text[open...close]).data(using: .utf8),
+           let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+           let message = jsonMessage(object) {
+            let trim = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ":-–"))
+            let lead = text[..<open].trimmingCharacters(in: trim)
+            let summary = lead.isEmpty ? message : lead.hasSuffix(message) ? lead : lead + ": " + message
+            return (summary, text)
+        }
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        guard lines.count > summaryLines || text.count > summaryCharacters else { return (text, nil) }
+        var summary = lines.prefix(summaryLines).joined(separator: "\n")
+        if summary.count > summaryCharacters { summary = String(summary.prefix(summaryCharacters)) }
+        return (summary.trimmingCharacters(in: .whitespacesAndNewlines) + "…", text)
+    }
+
+    static let summaryLines = 6
+    static let summaryCharacters = 600
+
+    /// The human message in a provider's error body: `{"error":{"message":…}}`, `{"message":…}`
+    /// or `{"error":"…"}`, with the error's type when it adds something.
+    private static func jsonMessage(_ object: [String: Any]) -> String? {
+        if let error = object["error"] as? [String: Any], let message = jsonMessage(error) { return message }
+        for key in ["message", "detail", "error_description", "error"] {
+            if let message = object[key] as? String, !message.trimmingCharacters(in: .whitespaces).isEmpty {
+                let type = (object["type"] as? String).flatMap { $0 == "error" ? nil : $0.replacingOccurrences(of: "_", with: " ") }
+                return message + (type.map { " (" + $0 + ")" } ?? "")
+            }
+        }
+        return nil
+    }
+
     static func looksLikeStackTrace(_ text: String) -> Bool {
         if text.contains("Traceback (most recent call last)") { return true }
         let frames = text.split(separator: "\n").filter { line in

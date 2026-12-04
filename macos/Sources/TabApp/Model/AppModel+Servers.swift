@@ -362,6 +362,8 @@ extension AppModel {
                 simulatorsChanged(server)
             case .tabs:
                 Task { await refreshTabs(server) }
+            case .agentProviders:
+                agentProvidersChangedAction?(server)
             case .unknown: break
             }
         case .sessionMetadata(let session, let metadata):

@@ -69,6 +69,9 @@ final class AgentChatEndToEndTests: XCTestCase {
         process.executableURL = executable
         var environment = ProcessInfo.processInfo.environment
         environment["TAB_DIR"] = root.path
+        // The server must run the providers this test put on PATH, never the developer's own:
+        // without this it would read the login shell's PATH, which comes first.
+        environment["TAB_LOGIN_SHELL_ENVIRONMENT"] = "0"
         // Only the child receives this PATH. Both provider names are shadowed even
         // when real agents are installed, and the scripts never execute agent tools.
         environment["PATH"] = root.appendingPathComponent("bin").path + ":/usr/bin:/bin"

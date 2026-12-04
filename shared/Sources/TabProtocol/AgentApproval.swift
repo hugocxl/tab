@@ -22,6 +22,9 @@ public struct AgentApprovalDecision: Codable, Hashable, Sendable, Identifiable {
         public static let allowAlways = Kind(rawValue: "allowAlways")
         /// Refuses this request; the agent carries on without it.
         public static let decline = Kind(rawValue: "decline")
+        /// Refuses this request and matching ones from now on, such as ACP's `reject_always`.
+        /// A plain Deny never picks it. Clients that predate it show its title like any decision.
+        public static let declineAlways = Kind(rawValue: "declineAlways")
         /// Refuses this request and stops the response.
         public static let cancel = Kind(rawValue: "cancel")
         /// Sends the answers of a form.
@@ -117,15 +120,32 @@ public struct AgentApprovalRequest: Codable, Hashable, Sendable {
     public var decisions: [AgentApprovalDecision]
     public var origin: AgentRequestOrigin?
     public var outcome: Outcome?
+    /// The transcript item of the tool call the request is about, such as `acp-tool:<toolCallId>`,
+    /// when the provider names one. Absent from servers that predate it.
+    public var toolItemID: String?
+    /// The edits the tool call would make, as the provider previewed them, so the card can
+    /// show the diff before the user decides. At most `maxFileChanges`. Absent from servers
+    /// that predate it.
+    public var fileChanges: [AgentToolActivity.FileChange]?
 
     public init(kind: String, summary: String? = nil, requested: [Field] = [], decisions: [AgentApprovalDecision],
-                origin: AgentRequestOrigin? = nil, outcome: Outcome? = nil) {
+                origin: AgentRequestOrigin? = nil, outcome: Outcome? = nil, toolItemID: String? = nil,
+                fileChanges: [AgentToolActivity.FileChange]? = nil) {
         self.kind = kind; self.summary = summary; self.requested = requested; self.decisions = decisions
-        self.origin = origin; self.outcome = outcome
+        self.origin = origin; self.outcome = outcome; self.toolItemID = toolItemID; self.fileChanges = fileChanges
     }
+
+    /// The most previewed file changes a request carries.
+    public static let maxFileChanges = 16
 
     public func decision(_ id: String) -> AgentApprovalDecision? { decisions.first { $0.id == id } }
     public func first(_ kind: AgentApprovalDecision.Kind) -> AgentApprovalDecision? { decisions.first { $0.kind == kind } }
+
+    /// The one decision of `kind`, when the provider offered exactly one; shortcuts bind only to it.
+    public func only(_ kind: AgentApprovalDecision.Kind) -> AgentApprovalDecision? {
+        let matching = decisions.filter { $0.kind == kind }
+        return matching.count == 1 ? matching.first : nil
+    }
 
     public var transcriptByteCount: Int {
         256 + kind.utf8.count + (summary?.utf8.count ?? 0)
@@ -134,11 +154,18 @@ public struct AgentApprovalRequest: Codable, Hashable, Sendable {
             + (origin.map { 128 + $0.providerRequestID.utf8.count + ($0.threadID?.utf8.count ?? 0) + ($0.childAgentID?.utf8.count ?? 0)
                 + ($0.childToolUseID?.utf8.count ?? 0) + ($0.childTitle?.utf8.count ?? 0) } ?? 0)
             + (outcome.map { 64 + ($0.decision?.utf8.count ?? 0) + $0.title.utf8.count } ?? 0)
+            + (toolItemID?.utf8.count ?? 0)
+            + (fileChanges ?? []).reduce(0) { $0 + 64 + $1.path.utf8.count + ($1.diff?.utf8.count ?? 0) + ($1.kind?.utf8.count ?? 0) }
     }
 
     public func validate() throws(ErrorCode) {
-        guard transcriptByteCount <= 64 * 1024, decisions.count <= 16, requested.count <= 64,
+        // Previewed diffs have their own bound below; the rest keeps the card's.
+        let previews = (fileChanges ?? []).reduce(0, { $0 + ($1.diff?.utf8.count ?? 0) })
+        guard transcriptByteCount <= 64 * 1024 + previews,
+              decisions.count <= 16, requested.count <= 64,
               Set(decisions.map(\.id)).count == decisions.count else { throw .badRequest }
+        guard (toolItemID?.utf8.count ?? 0) <= 1024, (fileChanges?.count ?? 0) <= Self.maxFileChanges,
+              (fileChanges ?? []).allSatisfy({ !$0.path.isEmpty && $0.path.utf8.count <= 8192 && ($0.diff?.utf8.count ?? 0) <= 256 * 1024 }) else { throw .badRequest }
         for decision in decisions {
             try Validation.message(decision.id, limit: 256)
             try Validation.message(decision.title, limit: 256)

@@ -208,9 +208,13 @@ public enum Topic: OpenEnum {
     case simulators
     /// A tab, pane or layout changed.
     case tabs
+    /// The server's coding agents changed, or what its checks found of them did, as when a
+    /// sign-in or an install finished; read `readAgentProviders` again. Sent by servers with
+    /// `Feature.agentProviderEvents`.
+    case agentProviders
     case unknown(String)
 
-    public static let knownCases: [Topic] = [.catalog, .sessions, .activity, .remoteAccess, .simulators, .tabs]
+    public static let knownCases: [Topic] = [.catalog, .sessions, .activity, .remoteAccess, .simulators, .tabs, .agentProviders]
 
     public var rawValue: String {
         switch self {
@@ -220,6 +224,7 @@ public enum Topic: OpenEnum {
         case .remoteAccess: "remoteAccess"
         case .simulators: "simulators"
         case .tabs: "tabs"
+        case .agentProviders: "agentProviders"
         case .unknown(let value): value
         }
     }

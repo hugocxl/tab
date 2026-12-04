@@ -207,7 +207,9 @@ extension AgentPaneController {
             composerWork.imports[id]?.cancel()
             composerWork.optimization = nil
         }
-        dismissNotice()
+        // With no notice of its own showing, the card is a failure's banner: closing it
+        // leaves the failure in the transcript.
+        if notice == nil, failureBanner != nil { dismissFailureBanner() } else { dismissNotice() }
     }
 
     // MARK: Send Now

@@ -81,11 +81,23 @@ public struct Feature: RawRepresentable, Hashable, Codable, Sendable {
     /// `automation` requests: prompts the server sends to new agents on a schedule.
     public static let automations = Feature(rawValue: "automations")
 
+    /// Conversations take `setNativePermissionMode`: a provider's own permission mode,
+    /// such as Claude Code's Accept edits, beside the access mode.
+    public static let agentNativePermissionModes = Feature(rawValue: "agentNativePermissionModes")
+
+    /// Conversations take `stopTask`, which stops one background task or agent.
+    public static let agentTaskStop = Feature(rawValue: "agentTaskStop")
+
+    /// The server sends `changed(topic: .agentProviders)` when its coding agents or their
+    /// checks change, so clients read them again instead of asking on a timer.
+    public static let agentProviderEvents = Feature(rawValue: "agentProviderEvents")
+
     /// Features this build's server supports.
     public static let all: [Feature] = [.terminalInput, .sessionEnvironment, .fileSearch, .fileByteRanges, .pullRequestPreview,
                                         .fileWriteParents, .agentStateReports, .tunnels, .simulators, .fileRoots,
                                         .panePositioning, .gitGraph, .agentLineage, .restartKeepingTerminals,
-                                        .mobilePush, .gitDrafts, .automations]
+                                        .mobilePush, .gitDrafts, .automations, .agentNativePermissionModes, .agentTaskStop,
+                                        .agentProviderEvents]
 }
 
 /// What kind of program a client is.

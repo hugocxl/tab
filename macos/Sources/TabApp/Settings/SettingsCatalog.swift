@@ -189,9 +189,11 @@ public enum SettingsCatalog {
         // Agents
         SettingItem("agent-computer", "Computer", "Whose coding agents to manage: this Mac's, or a remote server's. Each computer runs its own.", .agents, "Providers"),
         SettingItem("agent-providers", "Providers", "The coding agents and accounts you added. Agent panes, the model menu and AI usage offer only these.", .agents, "Providers"),
+        SettingItem("agent-check-providers", "Check providers", "Looks for each provider's CLI and sign-in again. A sign-in or install that finishes is noticed by itself.", .agents, "Providers"),
         SettingItem("agent-add-provider", "Add provider", "Claude Code, Codex, Antigravity CLI, Gemini CLI, OpenCode, Grok, Kiro or any agent that speaks the Agent Client Protocol. Add one again for another account, such as work and personal.", .agents, "Providers"),
         SettingItem("agent-copy-providers", "Copy providers", "Adds this Mac's providers to the remote server shown, so they aren't set up again by hand.", .agents, "Providers"),
         SettingItem("agent-provider-enabled", "Provider", "", .agents, "Provider", subpage: .agentProvider),
+        SettingItem("agent-provider-status", "Status", "Whether this provider can run conversations, and the step that fixes it when it can't.", .agents, "Provider", subpage: .agentProvider),
         SettingItem("agent-provider-version", "Version", "The installed version, the latest release and the oldest one Tab works with.", .agents, "Provider", subpage: .agentProvider),
         SettingItem("agent-provider-sign-in", "Sign-in", "", .agents, "Provider", subpage: .agentProvider),
         SettingItem("agent-provider-name", "Name", "Shown in the model menu, AI usage and on agent panes.", .agents, "General", subpage: .agentProvider),

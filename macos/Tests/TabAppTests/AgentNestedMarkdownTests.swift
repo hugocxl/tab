@@ -22,6 +22,8 @@ final class AgentNestedMarkdownTests: XCTestCase {
         > A quoted explanation.
 
         More context below the fold.
+
+        \(String(repeating: "A further paragraph, so the message is long enough to fold.\n\n", count: 12))
         """
         let row = AgentMessageRow(frame: .zero)
         row.update([AgentChatItem(id: "user", kind: .user, text: source)])

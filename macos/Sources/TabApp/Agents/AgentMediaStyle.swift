@@ -16,9 +16,9 @@ enum AgentMediaStyle {
     static let compactWidth: CGFloat = 260
 
     /// The fill of cards, and of image tiles before their image arrives.
-    static func fill(_ theme: AppTheme) -> NSColor { theme.fg.withAlphaComponent(0.055) }
+    static func fill(_ theme: AppTheme) -> NSColor { theme.fg(alpha: 0.055) }
     /// The fill of a card's icon box.
-    static func iconFill(_ theme: AppTheme) -> NSColor { theme.fg.withAlphaComponent(0.06) }
+    static func iconFill(_ theme: AppTheme) -> NSColor { theme.fg(alpha: 0.06) }
     /// The edge of an image frame.
     static func hairline(_ theme: AppTheme) -> NSColor { theme.border.withAlphaComponent(0.7) }
 

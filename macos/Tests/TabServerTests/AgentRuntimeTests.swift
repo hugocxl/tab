@@ -588,25 +588,35 @@ final class AgentRuntimeTests: XCTestCase {
         XCTAssertEqual((message["request"] as? [String: Any])?["subtype"] as? String, "interrupt")
     }
 
-    func testClaudeErrorResultWithoutAStopFailsTheTurn() async throws {
+    func testClaudeErrorResultFailsTheTurnButKeepsClaudeAndItsAgentsRunning() async throws {
         let recorder = AgentRuntimeRecorder()
-        let failed = expectation(description: "error result")
-        recorder.observe = { event in
-            if case .status(.failed) = event { failed.fulfill() }
-        }
         let fixture = try AgentRuntimeFixture("""
         take
         emit '{"type":"control_response","response":{"subtype":"success","request_id":"1"}}'
         take
-        emit '{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["fixture failure"]}'
+        emit '{"type":"system","subtype":"task_started","task_id":"bg","task_type":"local_agent","description":"Survey","is_backgrounded":true,"tool_use_id":"toolu_bg"}'
+        emit '{"type":"result","subtype":"success","is_error":true,"api_error_status":529,"result":"API Error: 529 {\\"type\\":\\"error\\",\\"error\\":{\\"type\\":\\"overloaded_error\\",\\"message\\":\\"Overloaded\\"}}"}'
+        take
+        emit '{"type":"result","subtype":"success","is_error":false,"result":"Done"}'
         hold
         """)
         defer { fixture.remove() }
         let runtime = fixture.runtime(.claude, recorder: recorder)
         defer { runtime.stop() }
         try await runtime.send(text: "hello", model: nil)
-        await fulfillment(of: [failed], timeout: 5)
-        XCTAssertEqual(recorder.failures, ["fixture failure"])
+        try await waitUntil { recorder.statuses.last == .idle }
+        XCTAssertTrue(recorder.runtimeFailures.isEmpty)
+        let failure = try XCTUnwrap(recorder.turnFailures.first)
+        XCTAssertEqual(failure.kind, .overloaded)
+        XCTAssertEqual(failure.recovery, .retry)
+        XCTAssertEqual(failure.message, "Claude Code's service is overloaded or unavailable right now.")
+        XCTAssertTrue(failure.detail?.contains("overloaded_error") == true, "the provider's words stay behind the message")
+        XCTAssertEqual(recorder.subagentLists.last?.map(\.status), [.running], "its background agent runs on")
+
+        try await runtime.send(text: "again", model: nil)
+        try await waitUntil { recorder.statuses.count == 4 }
+        XCTAssertEqual(recorder.statuses, [.working, .idle, .working, .idle])
+        XCTAssertEqual(try fixture.launches().count, 1, "the same Claude takes the next message")
     }
 
     func testStartupTimeoutAndStopCancelPendingSend() async throws {
@@ -636,7 +646,8 @@ final class AgentRuntimeTests: XCTestCase {
     }
 
     func testExitReportsDrainedStderrAndMalformedJSONFails() async throws {
-        for script in ["take\nprintf 'Sign in with codex login' >&2\nexit 7", "take\nemit 'not-json'\nhold"] {
+        // A line that opens an object and isn't one is damaged protocol; stray text is skipped.
+        for script in ["take\nprintf 'Sign in with codex login' >&2\nexit 7", "take\nemit 'stray notice'\nemit '{not-json'\nhold"] {
             let fixture = try AgentRuntimeFixture(script)
             defer { fixture.remove() }
             let recorder = AgentRuntimeRecorder()
@@ -644,9 +655,11 @@ final class AgentRuntimeTests: XCTestCase {
             defer { runtime.stop() }
             do { try await runtime.send(text: "hello", model: nil); XCTFail("Expected startup failure") }
             catch {
-                XCTAssertTrue(error.localizedDescription.contains(script.contains("exit 7") ? "Sign in with codex login" : "Invalid Codex protocol"))
+                // The stderr stays behind the message, as the failure's diagnostic.
+                XCTAssertTrue(recorder.failures.first?.contains(script.contains("exit 7") ? "Sign in with codex login" : "Invalid Codex protocol") == true)
             }
             XCTAssertEqual(recorder.failures.count, 1)
+            if script.contains("exit 7") { XCTAssertEqual(recorder.runtimeFailures.first?.kind, .authenticationRequired) }
         }
     }
 
@@ -667,45 +680,51 @@ final class AgentRuntimeTests: XCTestCase {
         }
     }
 
-    func testClaudeModelAndEffortChangesRestartSameRuntimeWithResumeAndNilReloadsDefaults() async throws {
-        let fixture = try AgentRuntimeFixture(#"""
-        take
-        id=$(printf '%s' "$line" | /usr/bin/sed -E 's/.*"request_id":"([^"]+)".*/\1/')
-        emit "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"$id\",\"response\":{}}}"
-        take
-        emit '{"type":"system","subtype":"init","session_id":"stable-session"}'
-        emit '{"type":"assistant","message":{"id":"answer","content":[{"type":"text","text":"Done"}]}}'
-        emit '{"type":"result","subtype":"success","is_error":false,"result":"Done"}'
-        hold
-        """#)
-        defer { fixture.remove() }
+    func testClaudeModelAndEffortChangeInPlaceAndFallBackToARestartWhenRefused() async throws {
         let recorder = AgentRuntimeRecorder()
-        let runtime = fixture.runtime(.claude, recorder: recorder, resume: "original-session")
+        let fixture = try AgentRuntimeFixture("""
+        take
+        emit '{"type":"control_response","response":{"subtype":"success","request_id":"1"}}'
+        take
+        emit '{"type":"system","subtype":"init","session_id":"s1"}'
+        emit '{"type":"result","subtype":"success","is_error":false,"result":"one"}'
+        take
+        emit '{"type":"control_response","response":{"subtype":"success","request_id":"2"}}'
+        take
+        emit '{"type":"control_response","response":{"subtype":"success","request_id":"3"}}'
+        take
+        emit '{"type":"result","subtype":"success","is_error":false,"result":"two"}'
+        take
+        emit '{"type":"control_response","response":{"subtype":"error","request_id":"4","error":"Unknown subtype"}}'
+        hold
+        """)
+        defer { fixture.remove() }
+        let runtime = fixture.runtime(.claude, recorder: recorder, timeout: 1)
         defer { runtime.stop() }
-        let choices: [(String?, AgentReasoningEffort?)] = [
-            ("claude-opus-5-5", .low), ("claude-sonnet-5-5", .medium), (nil, nil)
-        ]
-        for (model, effort) in choices {
-            let idle = expectation(description: "turn completed")
-            recorder.observe = { event in if case .status(.idle) = event { idle.fulfill() } }
-            try await runtime.send(text: "continue", model: model, reasoningEffort: effort)
-            await fulfillment(of: [idle], timeout: 5)
+        try await runtime.send(text: "first", model: "model-a")
+        try await waitUntil { recorder.statuses.last == .idle }
+        try await runtime.send(text: "second", model: "model-b", reasoningEffort: .high)
+        try await waitUntil { recorder.statuses.filter { $0 == .idle }.count == 2 }
+        let requests = try fixture.messages().compactMap { $0["request"] as? [String: Any] }
+        XCTAssertEqual(requests.compactMap { $0["subtype"] as? String }, ["initialize", "set_model", "apply_flag_settings"])
+        XCTAssertEqual(requests[1]["model"] as? String, "model-b")
+        XCTAssertEqual((requests[2]["settings"] as? [String: Any])?["effortLevel"] as? String, "high")
+        XCTAssertEqual(try fixture.launches().count, 1, "a model change keeps the process")
+
+        // A CLI that refuses restarts with the new choice, resuming its session.
+        // The relaunched fixture replays its script, so its handshake never completes here.
+        _ = try? await runtime.send(text: "third", model: "model-c", reasoningEffort: .high)
+        try await waitUntil { (try? fixture.launches().count) == 2 }
+        let relaunch = try XCTUnwrap(fixture.launches().last)
+        XCTAssertTrue(relaunch.contains("--resume\ns1\n") && relaunch.contains("--model\nmodel-c\n"), relaunch)
+    }
+
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        for _ in 0..<500 {
+            if condition() { return }
+            try await Task.sleep(for: .milliseconds(10))
         }
-        let launches = try fixture.launches()
-        XCTAssertEqual(launches.count, 3)
-        guard launches.count == 3 else { return }
-        XCTAssertTrue(launches[0].contains("--model\nclaude-opus-5-5\n"))
-        XCTAssertTrue(launches[0].contains("--effort\nlow\n"))
-        XCTAssertTrue(launches[0].contains("--resume\noriginal-session\n"))
-        XCTAssertTrue(launches[1].contains("--model\nclaude-sonnet-5-5\n"))
-        XCTAssertTrue(launches[1].contains("--effort\nmedium\n"))
-        for launch in launches.dropFirst() { XCTAssertTrue(launch.contains("--resume\nstable-session\n")) }
-        XCTAssertFalse(launches[2].contains("--effort"))
-        XCTAssertFalse(launches[2].contains("--model"))
-        let users = try fixture.messages().filter { $0["type"] as? String == "user" }
-        XCTAssertEqual(users.count, 3)
-        for user in users.dropFirst() { XCTAssertEqual(user["session_id"] as? String, "stable-session") }
-        XCTAssertTrue(recorder.failures.isEmpty, "Retired process exit must not fail the replacement process")
+        XCTFail("Condition never held")
     }
 
     func testClaudeForkForksOnlyUntilItsNewSessionIsKnown() async throws {
@@ -990,13 +1009,24 @@ final class AgentRuntimeRecorder: @unchecked Sendable {
         lock.unlock()
         observe?(event)
     }
-    private var snapshot: [AgentRuntimeEvent] {
+    var snapshot: [AgentRuntimeEvent] {
         lock.lock()
         defer { lock.unlock() }
         return events
     }
     var statuses: [AgentChatStatus] { snapshot.compactMap { if case .status(let value) = $0 { return value }; return nil } }
-    var failures: [String] { snapshot.compactMap { if case .failure(let value) = $0 { return value }; return nil } }
+    var failures: [String] {
+        snapshot.compactMap {
+            switch $0 {
+            case .failure(let value): value
+            case .runtimeFailed(let failure), .turnFailed(let failure): failure.message + (failure.detail.map { "\n" + $0 } ?? "")
+            default: nil
+            }
+        }
+    }
+    var runtimeFailures: [AgentTurnFailure] { snapshot.compactMap { if case .runtimeFailed(let value) = $0 { return value }; return nil } }
+    var turnFailures: [AgentTurnFailure] { snapshot.compactMap { if case .turnFailed(let value) = $0 { return value }; return nil } }
+    var grants: [AgentApprovalGrant] { snapshot.compactMap { if case .approvalGrant(let value) = $0 { return value }; return nil } }
     var sessions: [String] { snapshot.compactMap { if case .providerSession(let value) = $0 { return value }; return nil } }
     var messages: [String] { snapshot.compactMap { if case .providerMessage(let value) = $0 { return value }; return nil } }
     var contextUsage: [AgentContextUsage] { snapshot.compactMap { if case .contextUsage(let value) = $0 { return value }; return nil } }

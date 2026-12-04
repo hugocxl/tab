@@ -9,11 +9,14 @@ public struct AgentTodoList: Hashable, Sendable {
         public var id: String
         public var text: String
         public var status: Status
+        /// ACP's `high`, `medium` or `low`, when the agent ranks its steps.
+        public var priority: String?
 
-        public init(id: String, text: String, status: Status) {
+        public init(id: String, text: String, status: Status, priority: String? = nil) {
             self.id = id
             self.text = text
             self.status = status
+            self.priority = priority
         }
     }
 
@@ -30,7 +33,7 @@ public struct AgentTodoList: Hashable, Sendable {
                   let id = step["id"] as? String, !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   let text = step["text"] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   let status = (step["status"] as? String).flatMap(Status.init(rawValue:)) else { return nil }
-            steps.append(Step(id: id, text: text, status: status))
+            steps.append(Step(id: id, text: text, status: status, priority: step["priority"] as? String))
         }
         self.steps = steps
         let explanation = (object["explanation"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -124,7 +124,7 @@ final class AgentMarkdownWhitespaceTests: XCTestCase {
       },
       {
         "source": "\u4e2d\u6587\n\u4e2d\u6587",
-        "visible": "\u4e2d\u6587 \u4e2d\u6587",
+        "visible": "\u4e2d\u6587\u4e2d\u6587",
         "height": 22.75
       },
       {

@@ -151,8 +151,14 @@ extension AgentSessions {
         switch request {
         case .subagentSteps, .toolOutput, .earlier, .subagentEarlier, .searchEarlier, .readSince, .fork:
             return
-        case .revert, .rewind, .retryCheckpoint, .reopen, .setRetention, .delete:
+        case .revert, .rewind, .retryCheckpoint, .reopen, .setRetention, .delete, .markSeen, .setNativePermissionMode:
+            // An agent never widens what a conversation may do without asking, nor says the
+            // user has seen something.
             throw ServiceError(.unauthorized, "Only the user can do that, in the agent's pane.")
+        case .stopTask(let id, _):
+            guard let caller, id == caller || ancestors(of: id).contains(caller) else {
+                throw ServiceError(.unauthorized, "Only the user, or the agent that started that agent, can do that.")
+            }
         case .setStatus(let id, _):
             // An agent posts its own status, and may for the agents it started.
             guard let caller, id == caller || ancestors(of: id).contains(caller) else {

@@ -79,18 +79,19 @@ final class AgentInteractionContractTests: XCTestCase {
         // Numeric 7 and string "7" are different requests.
         let permissions = try XCTUnwrap(state["7"]?.approval)
         XCTAssertEqual(permissions.kind, "permissions")
-        XCTAssertEqual(permissions.decisions.map(\.id), ["turn", "session", "decline"])
-        XCTAssertEqual(permissions.decisions.map(\.title), ["Allow for this turn", "Allow for this session", "Decline"])
+        // Codex's own standing choices aren't offered: it would keep them where Ask in Tab can't end them.
+        XCTAssertEqual(permissions.decisions.map(\.id), ["turn", "decline"])
+        XCTAssertEqual(permissions.decisions.map(\.title), ["Allow for this turn", "Decline"])
         XCTAssertTrue(permissions.requested.contains(.init(label: "Network", value: "Internet access")))
         XCTAssertTrue(permissions.requested.contains(.init(label: "Write", value: "/repo/build")))
         XCTAssertEqual(permissions.summary, "Needs the network")
         XCTAssertEqual(permissions.origin?.numericID, true)
         let noOneTime = try XCTUnwrap(state["7#string"]?.approval)
-        XCTAssertEqual(noOneTime.decisions.map(\.kind), [.allowForSession, .decline])
+        XCTAssertEqual(noOneTime.decisions.map(\.kind), [.decline], "With no one-time allow to answer with, nothing can be kept in Tab either")
         XCTAssertNil(noOneTime.origin?.numericID)
         XCTAssertEqual(state["8"]?.approval?.decisions.map(\.kind), [.cancel])
-        XCTAssertEqual(state["9"]?.approval?.decisions.map(\.id), ["accept", "acceptForSession", "decline", "cancel"],
-                       "No offered list means the schema's whole set")
+        XCTAssertEqual(state["9"]?.approval?.decisions.map(\.id), ["accept", "decline", "cancel"],
+                       "No offered list means the schema's set, less the standing allow for file changes")
         let form = try XCTUnwrap(state["elic-1"]?.questionnaire)
         XCTAssertEqual(form.questions.map(\.id), ["notify", "plan", "seats"])
         XCTAssertEqual(form.questions.first { $0.id == "plan" }?.options.map(\.label), ["Pro", "Free"])
@@ -103,14 +104,14 @@ final class AgentInteractionContractTests: XCTestCase {
         XCTAssertEqual(try response(fixture, id: 10)?["error"].map { _ in true }, true)
         XCTAssertEqual(try response(fixture, id: 11)?["error"].map { _ in true }, true)
 
-        try await runtime.decide(request: "7", decision: "session", answers: nil)
+        try await runtime.decide(request: "7", decision: "turn", answers: nil)
         do {
             try await runtime.approve(request: "7#string", allow: true)
             XCTFail("A request without one-time acceptance can't be allowed once")
         } catch { XCTAssertTrue(error.localizedDescription.contains("one-time")) }
         try await runtime.decide(request: "7#string", decision: "decline", answers: nil)
         try await runtime.approve(request: "8", allow: false) // Deny on a cancel-only request cancels.
-        try await runtime.decide(request: "9", decision: "acceptForSession", answers: nil)
+        try await runtime.decide(request: "9", decision: "accept", answers: nil)
         do {
             try await runtime.decide(request: "elic-1", decision: "accept", answers: ["plan": ["Pro"], "seats": ["three"]])
             XCTFail("A typed field rejects a wrong value")
@@ -125,11 +126,11 @@ final class AgentInteractionContractTests: XCTestCase {
         try await wait(recorder, "turn end") { _ in recorder.statuses.last == .idle }
 
         let granted = try XCTUnwrap(try response(fixture, id: 7)?["result"] as? [String: Any])
-        XCTAssertEqual(granted["scope"] as? String, "session")
+        XCTAssertEqual(granted["scope"] as? String, "turn")
         XCTAssertEqual(((granted["permissions"] as? [String: Any])?["network"] as? [String: Any])?["enabled"] as? Bool, true)
         XCTAssertEqual((try response(fixture, id: "7")?["result"] as? [String: Any])?["decision"] as? String, "decline")
         XCTAssertEqual((try response(fixture, id: 8)?["result"] as? [String: Any])?["decision"] as? String, "cancel")
-        XCTAssertEqual((try response(fixture, id: 9)?["result"] as? [String: Any])?["decision"] as? String, "acceptForSession")
+        XCTAssertEqual((try response(fixture, id: 9)?["result"] as? [String: Any])?["decision"] as? String, "accept")
         let accepted = try XCTUnwrap(try response(fixture, id: "elic-1")?["result"] as? [String: Any])
         XCTAssertEqual(accepted["action"] as? String, "accept")
         let content = try XCTUnwrap(accepted["content"] as? [String: Any])
@@ -143,16 +144,54 @@ final class AgentInteractionContractTests: XCTestCase {
 
         // The card's history agrees with what was sent.
         let settled = recorder.transcript
-        XCTAssertEqual(settled["7"]?.approval?.outcome?.decision, "session")
-        XCTAssertEqual(settled["7"]?.text, "Approved for this session")
+        XCTAssertEqual(settled["7"]?.approval?.outcome?.decision, "turn")
+        XCTAssertEqual(settled["7"]?.text, "Approved")
         XCTAssertEqual(settled["7#string"]?.approval?.outcome?.decision, "decline")
         XCTAssertEqual(settled["8"]?.approval?.outcome?.kind, .cancel)
         XCTAssertEqual(settled["8"]?.text, "Declined and stopped the response")
-        XCTAssertEqual(settled["9"]?.approval?.outcome?.title, "Allow for this session")
+        XCTAssertEqual(settled["9"]?.approval?.outcome?.title, "Allow once")
         XCTAssertEqual(settled["elic-1"]?.approval?.outcome?.kind, .submit)
         XCTAssertEqual(settled["12"]?.approval?.outcome?.decision, "decline")
         XCTAssertEqual(settled["14"]?.approval?.outcome?.decision, "cancel")
         XCTAssertEqual(settled["7"]?.approval?.requested, permissions.requested, "What was asked stays with the answer")
+    }
+
+    /// A standing allow for a Codex command is answered once, and the grant stays in Tab:
+    /// the prefix Codex proposed when the strict matcher offers it, else the exact command.
+    func testCodexStandingApprovalIsKeptInTabAndAnswersTheNextMatchingCommand() async throws {
+        let recorder = AgentRuntimeRecorder()
+        let fixture = try AgentRuntimeFixture(Self.codexHandshake + """
+
+        emit '{"id":21,"method":"item/commandExecution/requestApproval","params":{"threadId":"thread","turnId":"turn","itemId":"c1","command":"git status --short","availableDecisions":["accept","acceptForSession",{"acceptWithExecpolicyAmendment":{"execpolicy_amendment":["git","status"]}},"decline"]}}'
+        take
+        emit '{"id":22,"method":"item/commandExecution/requestApproval","params":{"threadId":"thread","turnId":"turn","itemId":"c2","command":"git status -b","availableDecisions":["accept","acceptForSession","decline"]}}'
+        take
+        emit '{"id":23,"method":"item/commandExecution/requestApproval","params":{"threadId":"thread","turnId":"turn","itemId":"c3","command":"git status; rm -rf ~","availableDecisions":["accept","acceptForSession","decline"]}}'
+        take
+        emit '{"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"turn","status":"completed"}}}'
+        hold
+        """)
+        defer { fixture.remove() }
+        let runtime = fixture.runtime(.codex, recorder: recorder)
+        defer { runtime.stop() }
+        try await runtime.setAccess(.ask)
+        try await runtime.send(text: "Go", model: "test-model")
+        try await wait(recorder, "the first card") { $0["21"] != nil }
+        let card = try XCTUnwrap(recorder.transcript["21"])
+        XCTAssertEqual(card.approval?.decisions.map(\.id), ["accept", AgentRuntime.heldStandingDecision, "decline"])
+        XCTAssertEqual(card.grant, AgentApprovalGrant.commandPrefix("git status", tool: AgentRuntime.codexCommandTool))
+        try await runtime.decide(request: "21", decision: AgentRuntime.heldStandingDecision, answers: nil)
+        // The same prefix with plain options runs unasked; a command that hides another asks.
+        try await wait(recorder, "the third card") { $0["23"] != nil }
+        XCTAssertEqual(recorder.grants, [AgentApprovalGrant.commandPrefix("git status", tool: AgentRuntime.codexCommandTool)].compactMap { $0 })
+        XCTAssertEqual(recorder.transcript["22"]?.approval?.outcome?.source, .automatic)
+        XCTAssertEqual(recorder.transcript["23"]?.isComplete, false)
+        try await runtime.decide(request: "23", decision: "decline", answers: nil)
+        try await wait(recorder, "turn end") { _ in recorder.statuses.last == .idle }
+        XCTAssertEqual((try response(fixture, id: 21)?["result"] as? [String: Any])?["decision"] as? String, "accept",
+                       "Codex is answered once; it never learns of the standing approval")
+        XCTAssertEqual((try response(fixture, id: 22)?["result"] as? [String: Any])?["decision"] as? String, "accept")
+        XCTAssertEqual((try response(fixture, id: 23)?["result"] as? [String: Any])?["decision"] as? String, "decline")
     }
 
     func testCodexDisconnectEndsPendingRequestsAndRefusesLateAnswers() async throws {
@@ -274,7 +313,8 @@ final class AgentInteractionContractTests: XCTestCase {
         let runtime = fixture.runtime(.codex, recorder: recorder)
         defer { runtime.stop() }
         try await runtime.send(text: "Go", model: "test-model")
-        try await wait(recorder, "the failure") { _ in recorder.statuses.last == .failed }
+        // The turn fails; Codex and its thread carry on for the next message.
+        try await wait(recorder, "the failure") { _ in recorder.turnFailures.first?.kind == .usageLimit && recorder.statuses.last == .idle }
         let limited = recorder.activities.compactMap { $0 }.last
         XCTAssertEqual(limited?.kind, .rateLimited)
         XCTAssertEqual(limited?.resumesAt, Date(timeIntervalSince1970: 1_950_000_000))

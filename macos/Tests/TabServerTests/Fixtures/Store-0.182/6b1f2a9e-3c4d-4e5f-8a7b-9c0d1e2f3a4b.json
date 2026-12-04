@@ -1,0 +1,119 @@
+{
+  "alwaysAllowedTools": [
+    "Bash",
+    "Read"
+  ],
+  "directory": "/tmp",
+  "hasSuccessfulTurn": true,
+  "snapshot": {
+    "accessMode": "fullAccess",
+    "items": [
+      {
+        "createdAt": 818114046.648663,
+        "id": "B3DF8C29-FA82-49AC-B950-82265625C78C",
+        "isComplete": true,
+        "kind": "user",
+        "text": "List the files",
+        "updatedAt": 818114046.648663,
+        "workContext": {
+          "itemType": "user_message",
+          "runID": "native-turn:B3DF8C29-FA82-49AC-B950-82265625C78C"
+        }
+      },
+      {
+        "createdAt": 818114046.68054,
+        "id": "assistant-1",
+        "isComplete": true,
+        "kind": "assistant",
+        "text": "Here are the files.",
+        "updatedAt": 818114046.68054,
+        "workContext": {
+          "itemType": "assistant_message",
+          "runID": "native-turn:B3DF8C29-FA82-49AC-B950-82265625C78C"
+        }
+      },
+      {
+        "createdAt": 818114046.680742,
+        "id": "tool-1",
+        "isComplete": true,
+        "kind": "tool",
+        "text": "ls",
+        "tool": {
+          "exitCode": 0,
+          "input": "ls",
+          "name": "Bash",
+          "output": "README.md\n",
+          "status": "completed"
+        },
+        "updatedAt": 818114046.680742,
+        "workContext": {
+          "itemType": "dynamic_tool",
+          "runID": "native-turn:B3DF8C29-FA82-49AC-B950-82265625C78C"
+        }
+      },
+      {
+        "createdAt": 818114046.681444,
+        "id": "045CE815-548E-4AB1-86C9-625C94BB2E17",
+        "isComplete": true,
+        "kind": "user",
+        "text": "Now explain them",
+        "updatedAt": 818114046.681444,
+        "workContext": {
+          "itemType": "user_message",
+          "runID": "native-turn:045CE815-548E-4AB1-86C9-625C94BB2E17"
+        }
+      },
+      {
+        "id": "2895A4FB-F4B2-4421-8250-E082399A4478",
+        "isComplete": true,
+        "kind": "notice",
+        "text": "Agent interrupted."
+      }
+    ],
+    "project": "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
+    "provider": "claude",
+    "providerSession": "0f6a3c1e-claude-session",
+    "queuePaused": true,
+    "queuedPrompts": [
+      {
+        "attachments": [],
+        "id": "7d8e9f0a-1b2c-4d3e-8f4a-5b6c7d8e9f0a",
+        "revision": 0,
+        "state": "queued",
+        "text": "Then summarize"
+      }
+    ],
+    "revision": 13,
+    "session": "6b1f2a9e-3c4d-4e5f-8a7b-9c0d1e2f3a4b",
+    "status": "idle",
+    "turns": [
+      {
+        "checkpointStatus": {
+          "reason": "This folder isn't in a Git repository, so Tab can't record the files a turn changes.",
+          "retryable": false,
+          "state": "untracked"
+        },
+        "completedAt": 818114046.680947,
+        "outcome": "completed",
+        "rewindable": true,
+        "startedAt": 818114046.648754,
+        "status": "idle",
+        "userItemID": "B3DF8C29-FA82-49AC-B950-82265625C78C"
+      },
+      {
+        "checkpointStatus": {
+          "reason": "This folder isn't in a Git repository, so Tab can't record the files a turn changes.",
+          "retryable": false,
+          "state": "untracked"
+        },
+        "completedAt": 818114046.706768,
+        "outcome": "interrupted",
+        "rewindable": false,
+        "startedAt": 818114046.681451,
+        "status": "idle",
+        "userItemID": "045CE815-548E-4AB1-86C9-625C94BB2E17"
+      }
+    ]
+  },
+  "turnForkPoints": {}
+}

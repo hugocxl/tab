@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.182.1 - 2026-12-05
+
+### Changed
+
+- Agents ask before risky actions, explain failures, stop cleanly and never lose a conversation to a bad save.
+
 ## 0.182.0 - 2026-12-04
 
 ### Changed

@@ -58,6 +58,10 @@ extension AgentSessions {
                   !entry.submitting, !entry.steering, entry.deliveryID == nil,
                   entry.interrupting == nil, entry.approving.isEmpty,
                   entry.snapshot.subagents?.contains(where: { $0.status == .running }) != true else { return }
+            // Retiring the provider ends its whole process group, and with it a dev server
+            // the person asked for; it is checked again after another spell, so it retires
+            // once that work ends. The cost is an idle agent's memory.
+            if runtime.runsOtherProcesses { return self.scheduleIdleRetire(entry) }
             self.retireRuntime(entry)
         }
         entry.idleRetireTimer = timer
@@ -69,8 +73,18 @@ extension AgentSessions {
         entry.idleRetireTimer = nil
     }
 
+    /// Holds `entry`'s queue for a stop: saved when it can be, else only in memory, as a
+    /// stop must never depend on the queue's storage.
+    func pauseQueueForStop(_ entry: Entry) {
+        do { try mutateInbox(entry) { $0.paused = true } } catch {
+            entry.inbox.paused = true
+            entry.snapshot.queuePaused = true
+            touch(entry)
+        }
+    }
+
     func mutateInbox(_ entry: Entry, _ change: (inout AgentPromptInbox) throws -> Void) throws {
-        if let error = entry.inboxError { throw AgentRuntimeError("Queue storage is unavailable: " + error) }
+        if let blocked = entry.inboxBlocked { throw AgentRuntimeError("Queue storage is unavailable: " + blocked) }
         var next = entry.inbox
         try change(&next)
         entry.inbox = next
@@ -79,23 +93,34 @@ extension AgentSessions {
         if next.paused || !next.records.contains(where: { $0.display?.state == .queued && $0.notBefore != nil }) {
             cancelInboxWake(entry)
         }
-        touch(entry)
-        persist(entry)
-        let file = root.appendingPathComponent("inbox/" + entry.snapshot.session.description + ".json")
+        let file = inboxFile(entry.snapshot.session)
         let savedInbox = next
+        entry.inboxSaves &+= 1
+        let sequence = entry.inboxSaves
         writer.async { [self] in
-            do { try savedInbox.save(file) }
-            catch {
+            do {
+                try savedInbox.save(file)
+                queue.async {
+                    entry.inboxSaved = max(entry.inboxSaved, sequence)
+                    entry.inboxError = nil
+                }
+            } catch {
                 let message = "Queue could not be saved: " + error.localizedDescription
+                ServerLog.error("agent queue save failed: \(entry.snapshot.session): \(error)")
                 queue.async { [self] in
+                    // A later save holds the whole queue, and reports its own outcome.
+                    guard entry.inboxSaves == sequence else { return }
+                    let reported = entry.inboxError != nil
                     entry.inboxError = message
                     entry.inbox.paused = true
                     entry.snapshot.queuePaused = true
-                    entry.snapshot.items.append(AgentChatItem(kind: .notice, text: message))
+                    if !reported { entry.snapshot.items.append(AgentChatItem(kind: .notice, text: message)) }
                     touch(entry)
                 }
             }
         }
+        touch(entry)
+        persist(entry)
     }
 
     /// `byParent`: the agent that started this conversation asked, so the work is reported to it.
@@ -238,6 +263,7 @@ extension AgentSessions {
             inbox.records[index].display?.error = nil
             inbox.records[index].display?.revision += 1
         }
+        let marked = entry.inboxSaves
         let attemptID = UUID().uuidString
         entry.deliveryID = attemptID
         entry.deliveryCancelled = false
@@ -285,7 +311,7 @@ extension AgentSessions {
         writer.async { [self] in
             queue.async { [self] in
                 do {
-                    if let error = entry.inboxError { throw AgentRuntimeError(error) }
+                    guard entry.inboxSaved >= marked else { throw AgentRuntimeError(entry.inboxError ?? "Queue could not be saved.") }
                     guard !stopping, entry.snapshot.status != .closed, entry.deliveryID == attemptID, !entry.deliveryCancelled else {
                         throw AgentDeliveryNotStarted()
                     }

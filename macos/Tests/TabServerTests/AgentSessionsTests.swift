@@ -46,6 +46,11 @@ private final class FakeAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         try await approve(request: request, allow: allow)
     }
     func setAlwaysAllowed(_ tools: Set<String>) async throws { lock.withLock { allowedTools = tools } }
+    private var heldGrants: [AgentApprovalGrant]?
+    var grants: [AgentApprovalGrant]? { lock.withLock { heldGrants } }
+    func setApprovalGrants(_ grants: [AgentApprovalGrant]) async throws {
+        lock.withLock { heldGrants = grants; allowedTools = Set(grants.filter { $0.rule == nil }.map(\.tool)) }
+    }
     private var chosen: [String] = []
     var decisions: [String] { lock.withLock { chosen } }
     func decide(request: String, decision: String, answers: [String: [String]]?) async throws {
@@ -1461,7 +1466,12 @@ final class AgentSessionsTests: XCTestCase {
         XCTAssertTrue(plans.contains { $0.detail?.contains("[Earlier text truncated]") == true })
         XCTAssertTrue(plans.allSatisfy { ($0.detail?.utf8.count ?? 0) <= 16 * 1024 })
         let failure = try XCTUnwrap(snapshot.items.last { $0.workContext?.itemType == "error" })
-        XCTAssertEqual(failure.text, "Observed provider disconnect")
+        XCTAssertEqual(failure.text, "Codex couldn't finish this response: Observed provider disconnect",
+                       "The headline is Tab's sentence with the provider's first line")
+        XCTAssertEqual(failure.detail, "Observed provider disconnect", "The provider's own words are the diagnostic")
+        XCTAssertEqual(failure.failure?.kind, .unknown)
+        XCTAssertEqual(failure.failure?.recovery, .retry)
+        XCTAssertEqual(snapshot.turns?.last?.failure, failure.failure, "The failed turn carries the same typed failure")
         XCTAssertEqual(failure.workContext?.sourceStatus, "failed")
         XCTAssertNotNil(failure.createdAt)
         XCTAssertNotNil(failure.workContext?.runID)
@@ -2156,7 +2166,7 @@ extension AgentSessionsTests {
         XCTAssertEqual(repeated.items.first { $0.id == "questions" }?.text, "Answered")
     }
 
-    func testAlwaysAllowedToolsOutliveRestartUntilAskIsChosen() async throws {
+    func testScopedGrantsLastTheSessionAndOldWholeToolGrantsOfCommandsEnd() async throws {
         let root = try root(), box = AgentRuntimeBox()
         let factory: AgentSessions.Factory = { _, _, _, callback in
             let runtime = FakeAgentRuntime(callback)
@@ -2177,15 +2187,35 @@ extension AgentSessionsTests {
             XCTFail("A question is never allowed for the rest of the conversation")
         } catch {}
         _ = try await sessions.handle(.approve(session: id, request: "bash", allow: true, always: true))
+        // The runtime reports how far the grant reaches: here one command.
+        box.runtime?.callback(.approvalGrant(AgentApprovalGrant(tool: "Bash", rule: "ls")))
+        _ = try await sessions.handle(.setAccess(session: id, mode: .standard))
+        try await waitUntil { box.runtime?.grants == [AgentApprovalGrant(tool: "Bash", rule: "ls")] }
         sessions.shutdown()
+
+        // A record from a build that granted whole tools, Bash among them.
+        let file = root.appendingPathComponent(id.description + ".json")
+        var saved = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        saved["alwaysAllowedTools"] = ["Bash", "Read"]
+        try JSONSerialization.data(withJSONObject: saved).write(to: file)
 
         let restored = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: factory)
         defer { restored.shutdown() }
-        _ = try await restored.handle(.send(session: id, text: "again", model: nil))
-        XCTAssertEqual(box.runtime?.alwaysAllowed, ["Bash"])
+        let reopened = try await restored.handle(.send(session: id, text: "again", model: nil))
+        try await waitUntil { box.runtime?.grants != nil }
+        XCTAssertEqual(box.runtime?.grants, [AgentApprovalGrant(tool: "Read")],
+                       "a scoped grant lasts the session; an old whole-tool grant of Bash is dropped, and Read's is kept")
+        XCTAssertTrue(reopened.items.contains { $0.text.hasPrefix("Always Allow for Bash no longer applies") })
         _ = try await restored.handle(.setAccess(session: id, mode: .ask))
-        try await Task.sleep(for: .milliseconds(50))
-        XCTAssertEqual(box.runtime?.alwaysAllowed, [])
+        try await waitUntil { box.runtime?.grants == [] }
+    }
+
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        for _ in 0..<300 {
+            if condition() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("Condition never held")
     }
 
     /// T1 and T5: an agent's steps publish a content revision when they change in place,

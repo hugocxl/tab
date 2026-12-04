@@ -34,11 +34,14 @@ public final class ServerLog: @unchecked Sendable {
     }
 
     public static func info(_ message: String) {
+        // Provider output and failures reach the log; keys and tokens in them never do.
+        let message = AgentRedaction.redact(message)
         Log.server.info("\(message, privacy: .public)")
         shared.write(.info, message)
     }
 
     public static func error(_ message: String) {
+        let message = AgentRedaction.redact(message)
         Log.server.error("\(message, privacy: .public)")
         shared.write(.error, message)
     }

@@ -194,7 +194,8 @@ extension AgentSessions {
     /// started gets its plain prompt again. `pressed`: the user just asked, so earlier
     /// resumes that made no progress don't hold it back. Call on `queue`.
     func scheduleUsageResume(_ entry: Entry, pressed: Bool = false) {
-        guard !stopping, !entry.archived, entry.snapshot.autoResume == true, entry.snapshot.status == .failed,
+        guard !stopping, !entry.archived, entry.snapshot.autoResume == true,
+              entry.snapshot.status == .failed || entry.snapshot.status == .idle,
               let turn = entry.snapshot.turns?.last, turn.outcome == .failed,
               let resets = turn.rateLimit?.resetsAt, resets > now(),
               resets.timeIntervalSince(now()) <= AgentUsageResume.maxWait,

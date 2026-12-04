@@ -30,6 +30,9 @@ final class ServerParityEndToEndTests: XCTestCase {
         }
         environment = ProcessInfo.processInfo.environment
         environment["TAB_DIR"] = profile.path
+        // The server must run the providers this test put on PATH, never the developer's own:
+        // without this it would read the login shell's PATH, which comes first.
+        environment["TAB_LOGIN_SHELL_ENVIRONMENT"] = "0"
         environment["TAB_SERVER_BIN"] = products.appendingPathComponent("tabd").path
         environment["HOME"] = root.appendingPathComponent("home").path
         environment["TMPDIR"] = root.appendingPathComponent("tmp").path + "/"

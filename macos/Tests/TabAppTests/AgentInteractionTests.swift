@@ -224,9 +224,10 @@ final class AgentInteractionTests: XCTestCase {
             requested: [.init(label: "Network", value: "Internet access")],
             decisions: [.init(id: "turn", kind: .allowOnce, title: "Allow for this turn")],
             origin: .init(providerRequestID: "22", threadID: "child-b", childAgentID: "child-b", childToolUseID: "spawn-b", childTitle: "Run the tests"))
-        let text = AgentApprovalPresentation.details(request)
-        XCTAssertTrue(text.contains("Asked by agent: Run the tests"))
-        XCTAssertTrue(text.contains("Network: Internet access"))
+        let card = AgentApprovalPresentation.make(AgentChatItem(id: "a", kind: .approval, text: "Permissions", isComplete: false, approval: request))
+        XCTAssertTrue(card.rows.contains { $0.label == "Asked by" && $0.value.hasPrefix("Agent Run the tests") })
+        XCTAssertTrue(card.rows.contains { $0.label == "Network" && $0.value == "Internet access" })
+        XCTAssertEqual(card.message, "Needs the network", "The provider's reason is the card's own words")
         XCTAssertEqual(AgentApprovalPresentation.pendingTitle(request), "Approval needed · agent “Run the tests”")
         XCTAssertNil(AgentApprovalPresentation.shortcutDecision(request, allow: false))
     }

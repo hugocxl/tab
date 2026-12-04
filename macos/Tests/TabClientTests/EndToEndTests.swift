@@ -191,6 +191,9 @@ final class EndToEndTests: XCTestCase {
             process.arguments = arguments
             var environment = ProcessInfo.processInfo.environment
             environment["TAB_DIR"] = root.path
+            // The server must run the providers this test put on PATH, never the developer's own:
+            // without this it would read the login shell's PATH, which comes first.
+            environment["TAB_LOGIN_SHELL_ENVIRONMENT"] = "0"
             environment["TAB_SERVER_BIN"] = products.appendingPathComponent(Executable.server).path
             environment[DesktopSession.anySessionVariable] = "1"
             environment.removeValue(forKey: "TAB_SESSION_ID")

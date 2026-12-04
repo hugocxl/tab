@@ -108,7 +108,7 @@ let package = Package(
         .testTarget(name: "TabCoreTests", dependencies: ["TabCore"], swiftSettings: swift5),
         .testTarget(name: "TabSimulatorsTests", dependencies: ["TabSimulators", tabProtocol], swiftSettings: swift5),
         .testTarget(name: "TabTerminalTests", dependencies: ["TabTerminal"], swiftSettings: swift5),
-        .testTarget(name: "TabServerTests", dependencies: ["TabServer"], swiftSettings: swift5),
+        .testTarget(name: "TabServerTests", dependencies: ["TabServer"], resources: [.copy("Fixtures")], swiftSettings: swift5),
         .testTarget(name: "TabClientTests", dependencies: ["TabClient", "TabServer"], swiftSettings: swift5),
         .testTarget(name: "TabAppTests", dependencies: ["TabApp", "TabServer", "TabExplorerPlugin", "TabDiffPlugin", "TabUsagePlugin",
                                                        "TabGitGraphPlugin", "TabQuickShotPlugin"], swiftSettings: swift5),

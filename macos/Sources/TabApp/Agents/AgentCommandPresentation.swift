@@ -27,7 +27,7 @@ enum AgentCommandPresentation {
 
     static func source(_ activity: AgentToolActivity, theme: AppTheme) -> NSAttributedString {
         let command = command(activity)
-        let content = text(command, color: theme.fg.withAlphaComponent(0.85))
+        let content = text(command, color: theme.fg(alpha: 0.85))
         let highlighter = SyntaxHighlighter(language: .shell)
         highlighter.setText(command)
         for token in highlighter.tokens where NSMaxRange(token.range) <= content.length {

@@ -4,9 +4,15 @@ import TabProtocol
 
 /// NDJSON transport over a process group. Event-driven `DispatchSourceRead` drains both pipes
 /// without per-process OS threads; stdout EOF precedes exit delivery.
+///
+/// The provider runs as the leader of its own process group, and every way it ends (stop,
+/// restart, idle retirement, failure, deinit, or exiting by itself) ends the whole group, so
+/// the shells, dev servers and MCP servers it started don't outlive it.
 internal final class AgentProcess: @unchecked Sendable {
     // Eight 10 MiB tool images expand to about 107 MiB of base64, plus metadata.
     static let maxLineBytes = 128 * 1024 * 1024
+    /// How long a stopped provider, and what it started, has before it is killed; tests stretch it.
+    nonisolated(unsafe) static var stopGrace: TimeInterval = 1
     struct Launch: Sendable {
         var executable: URL
         var arguments: [String]
@@ -22,8 +28,12 @@ internal final class AgentProcess: @unchecked Sendable {
     private let exitState: ProcessExitState
     private let lock = NSLock()
 
-    static func environment() -> [String: String] {
-        var environment = ProcessInfo.processInfo.environment
+    /// The environment a provider CLI starts from: `inherited`, by default the server's
+    /// completed by the user's login shell, without what would change the agent's identity or
+    /// billing (see `AgentLaunchEnvironment`), and with the agent PATH. A provider's own
+    /// variables from Settings › Agents are applied on top of it.
+    static func environment(inherited: [String: String]? = nil) -> [String: String] {
+        var environment = AgentLaunchEnvironment.sanitized(inherited ?? AgentLoginEnvironment.shared.inherited())
         environment["PATH"] = path(inherited: environment["PATH"] ?? "", home: NSHomeDirectory())
         return environment
     }
@@ -36,7 +46,7 @@ internal final class AgentProcess: @unchecked Sendable {
     static func path(inherited: String, home: String) -> String {
         let entries = inherited.split(separator: ":").map(String.init)
         var paths = entries.filter { !systemPaths.contains($0) }
-        paths += ["\(home)/.local/bin", "\(home)/.npm-global/bin",
+        paths += ["\(home)/.local/bin", "\(home)/.claude/local", "\(home)/Library/pnpm", "\(home)/.npm-global/bin",
                   "\(home)/.cargo/bin", "\(home)/.volta/bin", "\(home)/.bun/bin",
                   "\(home)/.asdf/shims", "\(home)/.local/share/mise/shims", "\(home)/.yarn/bin",
                   "/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin"]
@@ -55,15 +65,18 @@ internal final class AgentProcess: @unchecked Sendable {
     static func resolve(_ name: String, environment: [String: String]) throws -> URL {
         for directory in (environment["PATH"] ?? "").split(separator: ":") {
             let path = URL(fileURLWithPath: String(directory)).appendingPathComponent(name)
-            if FileManager.default.isExecutableFile(atPath: path.path) { return path }
+            // A folder with the execute bit, such as one named after the CLI, isn't it.
+            var info = stat()
+            if FileManager.default.isExecutableFile(atPath: path.path), stat(path.path, &info) == 0,
+               (info.st_mode & S_IFMT) == S_IFREG { return path }
         }
         let kind = AgentChatProvider.allCases.first { $0.spec.executable == name }
         let install = " Install \(kind?.name ?? name)" + (kind?.spec.installCommand.map { " with `\($0)`," } ?? ",")
         throw AgentRuntimeError("\(name) was not found.\(install) sign in, and make sure it is on PATH (for example ~/.local/bin or /opt/homebrew/bin), or set its full path in Settings › Agents.")
     }
 
-    init(launch: Launch, directory: String, onLine: @escaping @Sendable (Data) -> Void,
-         onExit: @escaping @Sendable (Int32, String) -> Void) throws {
+    init(launch: Launch, directory: String, maxLineBytes: Int = AgentProcess.maxLineBytes, ledger: AgentProcessLedger? = nil,
+         onLine: @escaping @Sendable (Data) -> Void, onExit: @escaping @Sendable (Int32, String) -> Void) throws {
         var stdinPipe: [Int32] = [-1, -1]
         var stdoutPipe: [Int32] = [-1, -1]
         var stderrPipe: [Int32] = [-1, -1]
@@ -133,8 +146,13 @@ internal final class AgentProcess: @unchecked Sendable {
         }
 
         self.stdinFD = stdinPipe[1]
-        let exitState = ProcessExitState(pid: childPID)
+        processIdentifier = childPID
+        // Read right after launch, while the child can't yet have been reaped.
+        let group = AgentProcessGroup(leader: childPID)
+        let exitState = ProcessExitState(group: group, ledger: ledger)
         self.exitState = exitState
+        // Kept until the group is gone, so a server that crashes meanwhile ends it on its next start.
+        ledger?.launched(group)
 
         // A conversation's provider: what it runs calls Tab as that conversation.
         let agent = launch.environment["TAB_AGENT_ID"].flatMap(SessionId.init(string:))
@@ -164,7 +182,8 @@ internal final class AgentProcess: @unchecked Sendable {
                         stderrWaitTimer = nil
                         guard !deliveredExit else { return }
                         deliveredExit = true
-                        onExit(status, stderr.text)
+                        // Failure text built from stderr is shown, kept and logged.
+                        onExit(status, AgentRedaction.redact(stderr.text))
                     }
                     stderrWaitTimer = timer
                     timer.resume()
@@ -174,7 +193,7 @@ internal final class AgentProcess: @unchecked Sendable {
             stderrWaitTimer?.cancel()
             stderrWaitTimer = nil
             deliveredExit = true
-            onExit(status, stderr.text)
+            onExit(status, AgentRedaction.redact(stderr.text))
         }
 
         // Stderr reader.
@@ -214,9 +233,9 @@ internal final class AgentProcess: @unchecked Sendable {
                     buffer.append(contentsOf: bytes.prefix(count))
                     while let newline = buffer[buffer.index(buffer.startIndex, offsetBy: searchedThrough)...].firstIndex(of: 10) {
                         let length = buffer.distance(from: buffer.startIndex, to: newline)
-                        if length > Self.maxLineBytes {
+                        if length > maxLineBytes {
                             oversized = true
-                            exitState.terminateProcessGroup()
+                            exitState.end(byItself: true)
                             outSource.cancel()
                             return
                         }
@@ -226,9 +245,9 @@ internal final class AgentProcess: @unchecked Sendable {
                         if !line.isEmpty { onLine(line) }
                     }
                     searchedThrough = buffer.count
-                    if buffer.count > Self.maxLineBytes {
+                    if buffer.count > maxLineBytes {
                         oversized = true
-                        exitState.terminateProcessGroup()
+                        exitState.end(byItself: true)
                         outSource.cancel()
                         return
                     }
@@ -340,6 +359,16 @@ internal final class AgentProcess: @unchecked Sendable {
         }
     }
 
+    /// Closes the provider's input, an end of file a CLI may exit on by itself once it read
+    /// what came before, such as a request to close its session. `stop()` still ends it.
+    func closeInput() {
+        lock.withLock {
+            guard !stopped, stdinFD >= 0 else { return }
+            Darwin.close(stdinFD)
+            stdinFD = -1
+        }
+    }
+
     func stop() {
         let shouldSignal = lock.withLock { () -> Bool in
             guard !stopped else { return false }
@@ -350,95 +379,140 @@ internal final class AgentProcess: @unchecked Sendable {
             }
             return true
         }
-        if shouldSignal {
-            exitState.stop(queue: ioQueue)
-        }
+        // One that already exited had its group ended then.
+        if shouldSignal { exitState.end(byItself: false) }
     }
 
-    /// Stops the process group and waits up to `timeout` for it to exit, escalating to SIGKILL
-    /// before returning if the timeout expires first.
+    /// Stops the process group and waits up to `timeout` for the provider and everything it
+    /// started to exit, killing what is left before returning, so nothing of it outlives a
+    /// server about to exit and take the scheduled escalation with it.
     func stopAndWait(timeout: TimeInterval = 1.5) {
         stop()
         exitState.wait(timeout: timeout)
     }
 
+    /// Its process's identifier.
+    let processIdentifier: Int32
+
+    /// Whether it was asked to stop, by its runtime or by itself, while it may still run:
+    /// until it has exited it may still change files.
+    var isStopping: Bool { exitState.isStopping }
+
+    /// Whether the provider, or anything left in its group, still runs.
+    var isAlive: Bool { exitState.isAlive }
+
+    /// Whether the provider itself still runs.
+    var isRunning: Bool { exitState.leaderRunning }
+
+    /// Waits until the stopped provider and its group have exited, killing them once `grace` passes.
+    func waitForExit(grace: TimeInterval = 1) { exitState.wait(timeout: grace) }
+
     deinit { stop() }
 }
 
+/// How a provider's process group ends: asked first, killed once `AgentProcess.stopGrace`
+/// has passed, the leader and then whatever it left behind.
 private final class ProcessExitState: @unchecked Sendable {
-    private let pid: pid_t
+    private let group: AgentProcessGroup
+    private let ledger: AgentProcessLedger?
     private let lock = NSLock()
     private let exitGroup = DispatchGroup()
     private var exited = false
-    private var killTimer: DispatchSourceTimer?
+    private var ending = false
 
-    init(pid: pid_t) {
-        self.pid = pid
+    init(group: AgentProcessGroup, ledger: AgentProcessLedger?) {
+        self.group = group
+        self.ledger = ledger
         exitGroup.enter()
     }
 
+    private var hasExited: Bool { lock.withLock { exited } }
+    var isStopping: Bool { lock.withLock { ending && !exited } }
+    var isAlive: Bool { !hasExited || group.hasMembers }
+    var leaderRunning: Bool { !hasExited }
+
+    /// The leader was reaped: what it left running in its group is ended too, so a descendant
+    /// holding its output can't keep running after the provider it worked for.
     func markExited() {
-        let shouldLeave = lock.withLock { () -> Bool in
+        let first = lock.withLock { () -> Bool in
             guard !exited else { return false }
             exited = true
-            killTimer?.cancel()
-            killTimer = nil
             return true
         }
-        if shouldLeave { exitGroup.leave() }
+        guard first else { return }
+        group.leaderExited()
+        exitGroup.leave()
+        endRemainder()
     }
 
-    func terminateProcessGroup() {
-        _ = Darwin.kill(-pid, SIGTERM)
-        _ = Darwin.kill(pid, SIGTERM)
+    /// The ledger forgets the group once nothing of it is left.
+    private func endRemainder() {
+        guard group.hasMembers else { ledger?.ended(group); return }
+        group.send(SIGTERM, leaderRunning: false)
+        DispatchQueue.global().asyncAfter(deadline: .now() + AgentProcess.stopGrace) { [group, ledger] in
+            if group.hasMembers { group.send(SIGKILL, leaderRunning: false) }
+            // Killed, or out of reach: either way no longer this provider's to end.
+            ledger?.ended(group)
+        }
     }
 
-    func killProcessGroup() {
-        _ = Darwin.kill(-pid, SIGKILL)
-        _ = Darwin.kill(pid, SIGKILL)
-    }
-
-    func stop(queue: DispatchQueue) {
-        let shouldSignal = lock.withLock { () -> Bool in
+    /// Asks the provider and its group to end, and kills them once the grace has passed if
+    /// they took no notice. `byItself`: the transport ended it, as for a line past the limit.
+    func end(byItself: Bool) {
+        let running = lock.withLock { () -> Bool in
             guard !exited else { return false }
-            if killTimer == nil {
-                let timer = DispatchSource.makeTimerSource(queue: queue)
-                timer.schedule(deadline: .now() + 1.0)
-                timer.setEventHandler { [self] in
-                    let stillAlive = lock.withLock { !exited }
-                    if stillAlive { killProcessGroup() }
-                }
-                killTimer = timer
-                timer.resume()
-            }
+            ending = true
             return true
         }
-        if shouldSignal { terminateProcessGroup() }
+        guard running else { return }
+        group.send(SIGTERM, leaderRunning: true)
+        DispatchQueue.global().asyncAfter(deadline: .now() + AgentProcess.stopGrace) { [self] in
+            let leaderRunning = !hasExited
+            if leaderRunning || group.hasMembers { group.send(SIGKILL, leaderRunning: leaderRunning) }
+        }
     }
 
     func wait(timeout: TimeInterval) {
         if exitGroup.wait(timeout: .now() + timeout) == .timedOut {
-            let stillAlive = lock.withLock { !exited }
-            if stillAlive {
-                killProcessGroup()
-                _ = exitGroup.wait(timeout: .now() + 0.5)
-            }
+            group.send(SIGKILL, leaderRunning: !hasExited)
+            _ = exitGroup.wait(timeout: .now() + 0.5)
         }
+        // What the provider started gets the same bounded wait, then the kill.
+        let deadline = Date().addingTimeInterval(min(timeout, AgentProcess.stopGrace))
+        while group.hasMembers, Date() < deadline { usleep(10_000) }
+        guard group.hasMembers else { return }
+        group.send(SIGKILL, leaderRunning: false)
+        let reaped = Date().addingTimeInterval(0.5)
+        while group.hasMembers, Date() < reaped { usleep(10_000) }
     }
 }
 
-private final class AgentProcessStderr: @unchecked Sendable {
+/// The tail of a provider's stderr.
+final class AgentProcessStderr: @unchecked Sendable {
     private let lock = NSLock()
+    private let limit: Int
     private var data = Data()
+    private var cut = false
+
+    init(limit: Int = 8_192) { self.limit = limit }
+
     func append(_ chunk: Data) {
         lock.lock()
         defer { lock.unlock() }
         data.append(chunk)
-        if data.count > 8_192 { data = Data(data.suffix(8_192)) }
+        if data.count > limit {
+            data = Data(data.suffix(limit))
+            cut = true
+        }
     }
+
+    /// The lines kept, without a first one cut short, which may hold a broken character or
+    /// the tail of a secret whose recognisable start was dropped.
     var text: String {
         lock.lock()
         defer { lock.unlock() }
-        return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        var kept = data[...]
+        if cut, let newline = kept.firstIndex(of: 10) { kept = kept[kept.index(after: newline)...] }
+        return String(decoding: kept, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

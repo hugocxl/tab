@@ -24,25 +24,33 @@ extension SettingsModel {
             let run = state?.maintenance(provider.id)
             let open = SettingControl.disclosure { [weak self] in self?.openProvider(provider.id) }
             let actions = SettingControl.actions("\(provider.title) Actions", [
-                ButtonSpec(title: "Edit") { [weak self] in self?.openProvider(provider.id) },
+                ButtonSpec(title: "Show Settings") { [weak self] in self?.openProvider(provider.id) },
+                ButtonSpec(title: provider.enabled ? "Turn Off" : "Turn On") { [store] in
+                    store.updateAgentProvider(provider.id, row: "agent-provider-enabled") { $0.enabled = !provider.enabled }
+                },
                 ButtonSpec(title: "Remove…", style: .destructive) { [weak self] in
                     self?.confirmRemoveProvider(provider, goBackAfter: false)
                 },
             ])
-            let badge = Self.badge(provider, health: health, run: run)
-            var trailing: [SettingControl] = []
-            if let badge { trailing.append(.label(badge, .badge)) }
+            // One status, and the one action that moves the provider on, beside it.
+            let status = AgentProviderStatusPresentation.make(provider, health: health, run: run, checking: store.checkingAgentProviders)
+            var trailing: [SettingControl] = [.status(status.title, Self.tone(status.level))]
+            if let action = statusAction(b, status, provider: provider, health: health) { trailing.append(action) }
             trailing.append(actions)
             trailing.append(open)
-            b.item("agent-providers", key: provider.id, label: Self.listTitle(provider, health: health),
-                   description: Self.status(provider, health: health, run: run),
+            b.item("agent-providers", key: provider.id, label: provider.title,
+                   description: status.detail.isEmpty ? nil : status.detail,
                    icon: AgentLogo.image(for: provider, lightBackground: light),
                    .row(trailing))
         }
-        if store.checkingAgentProviders && !settings.providers.isEmpty {
-            b.note("agent-providers", "Checking provider status…")
-        }
         if let error = store.errors["agent-providers"] { b.note("agent-providers", error, error: true) }
+        if state != nil {
+            let checking = store.checkingAgentProviders
+            b.row("agent-check-providers", b.button(checking ? "Checking…" : "Check Now", enabled: !checking && !settings.providers.isEmpty,
+                                                    help: "Looks for each provider's CLI and sign-in again") { [store] in
+                store.checkAgentProviders()
+            }, description: checking ? "Checking providers…" : AgentProviderStatusPresentation.lastChecked(state))
+        }
         b.row("agent-add-provider", b.button("Add Provider…", enabled: state != nil) { [weak self] in self?.showAddProvider() })
         buildCopyProviders(b)
 
@@ -72,8 +80,7 @@ extension SettingsModel {
     }
 
     private func confirmRemoveProvider(_ provider: AgentProviderConfig, goBackAfter: Bool) {
-        confirm("Remove “\(provider.title)”?",
-                "Its settings are deleted. Conversations that use it stay in their panes but can't continue.",
+        confirm("Remove “\(provider.title)”?", AgentProviderStatusPresentation.removalConsequence(provider),
                 "Remove") { [weak self] in
             self?.store.removeAgentProvider(provider.id)
             if goBackAfter { self?.goBack() }
@@ -354,11 +361,53 @@ extension SettingsModel {
 
     // MARK: Status
 
-    /// The version, install and update controls, sign-in and the latest install or update.
+    /// How a status reads in a row: ready, wanting attention, blocked, or neither yet.
+    static func tone(_ level: AgentProviderStatusPresentation.Level) -> SettingControl.StatusTone {
+        switch level {
+        case .ready: .success
+        case .attention: .warning
+        case .blocked: .danger
+        case .pending, .off: .neutral
+        }
+    }
+
+    /// The button for a status's one action; nil when there is nothing to do, or it can't be done here.
+    private func statusAction(_ b: SettingsPageBuilder, _ status: AgentProviderStatusPresentation, provider: AgentProviderConfig,
+                              health: AgentProviderHealth?) -> SettingControl? {
+        let id = provider.id
+        switch status.action {
+        case .signIn?:
+            return health.flatMap { signInButton(b, $0) }
+        case .install?:
+            return b.button("Install") { [store] in store.maintainAgentProvider(id, action: .install) }
+        case .update?:
+            let title = health?.versionAdvisory?.latestVersion.map { "Update to \($0)" } ?? "Update"
+            return b.button(title) { [store] in store.maintainAgentProvider(id, action: .update) }
+        case .checkAgain?:
+            return b.button("Check Again", enabled: !store.checkingAgentProviders) { [store] in store.checkAgentProviders() }
+        case .turnOn?:
+            return b.button("Turn On") { [store] in
+                store.updateAgentProvider(id, row: "agent-provider-enabled") { $0.enabled = true }
+            }
+        case nil:
+            return nil
+        }
+    }
+
+    /// The provider's one status with its action, then the version, sign-in and the latest
+    /// install or update in detail.
     private func buildStatus(_ b: SettingsPageBuilder, provider: AgentProviderConfig, health: AgentProviderHealth?,
                              run: AgentProviderMaintenance?) {
         let id = provider.id
         let running = run?.isRunning == true
+        let status = AgentProviderStatusPresentation.make(provider, health: health, run: run, checking: store.checkingAgentProviders)
+        var controls: [SettingControl] = [.status(status.title, Self.tone(status.level))]
+        if let action = statusAction(b, status, provider: provider, health: health) { controls.append(action) }
+        // Sign-in happens in a terminal the page can't watch closely, so checking again is always at hand.
+        if status.action == .signIn {
+            controls.append(b.button("Check Again", enabled: !store.checkingAgentProviders) { [store] in store.checkAgentProviders() })
+        }
+        b.row("agent-provider-status", .row(controls), description: status.detail.isEmpty ? nil : status.detail)
         guard provider.enabled, let health else {
             b.row("agent-provider-version", nil, description: provider.enabled ? "Not checked yet" : "Off")
             b.row("agent-provider-sign-in", nil, description: provider.enabled ? "Not checked yet" : "Off")

@@ -37,9 +37,7 @@ final class AgentCommandDiscovery: @unchecked Sendable {
                 discovery.continuation = continuation
                 discovery.queue.asyncAfter(deadline: .now() + 8) { discovery.finish(Result()) }
                 do {
-                    var environment = environment
-                    environment.removeValue(forKey: "CLAUDECODE")
-                    environment.removeValue(forKey: "TAB_SESSION_ID")
+                    let environment = AgentLaunchEnvironment.withoutSessionMarkers(environment)
                     let executable = try AgentProcess.resolve(provider == .claude ? "claude" : "codex", environment: environment)
                     let arguments = provider == .codex ? ["app-server"] : ["--print", "--verbose", "--input-format", "stream-json",
                         "--output-format", "stream-json", "--no-session-persistence", "--tools", ""]

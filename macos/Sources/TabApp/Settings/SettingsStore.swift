@@ -402,9 +402,28 @@ public final class SettingsStore {
         }
     }
 
-    /// Reads the providers every second and a half while an install or update runs.
+    /// The shown computer's server said its providers, or what its checks found, changed:
+    /// reads them again. A sign-in finished in a terminal, or an install or update that
+    /// ended, shows this way without asking on a timer.
+    public func agentProvidersChanged(on server: ServerId) {
+        guard let host, server == agentComputer, agentProviders != nil else { return }
+        let edits = agentProviderEdits
+        let wasRunning = agentProviders?.maintenance.contains(where: \.isRunning) == true
+        Task { [weak self] in
+            guard let state = try? await host.agentProviders(on: server), let self, agentComputer == server else { return }
+            acceptAgentProviders(state, editsAtStart: edits)
+            changed()
+            // The CLI may list other models now, and report usage where it was missing.
+            if wasRunning, !state.maintenance.contains(where: \.isRunning) {
+                for id in agentModels.keys { loadAgentModels(id) }
+            }
+        }
+    }
+
+    /// Reads the providers every second and a half while an install or update runs, on a
+    /// server that doesn't say when they change.
     private func followMaintenance() {
-        guard maintenanceFollower == nil, let host else { return }
+        guard maintenanceFollower == nil, let host, !host.agentProviderEvents(on: agentComputer) else { return }
         let server = agentComputer
         maintenanceFollower = Task { [weak self] in
             defer { self?.maintenanceFollower = nil }

@@ -42,6 +42,11 @@ enum AgentFont {
         AppFont.system(AgentTextScale.size(size), weight: weight)
     }
 
+    /// Text whose digits keep one width, such as a running time.
+    static func digits(_ size: CGFloat, weight: NSFont.Weight = .regular) -> NSFont {
+        .monospacedDigitSystemFont(ofSize: AgentTextScale.size(size), weight: weight)
+    }
+
     static func mono(_ size: CGFloat = 12, weight: NSFont.Weight = .regular) -> NSFont {
         AppFont.mono(AgentTextScale.size(size), weight: weight)
     }

@@ -185,10 +185,16 @@ public final class AppTheme: ObservableObject {
 
     public var bg: NSColor { palette.bg.nsColor.withAlphaComponent(glassEnabled ? 0.12 : 1) }
     public var fg: NSColor { palette.fg.nsColor }
-    public var fgMuted: NSColor { palette.fgMuted.nsColor }
-    public var fgDim: NSColor { palette.fgDim.nsColor }
+    public var fgMuted: NSColor {
+        increasesContrast ? palette.fg.blended(over: palette.fgMuted, amount: 0.5).nsColor : palette.fgMuted.nsColor
+    }
+    public var fgDim: NSColor { increasesContrast ? palette.fgMuted.nsColor : palette.fgDim.nsColor }
+    /// The system's Increase Contrast is on: muted text, hairlines and faint fills draw stronger.
+    var increasesContrast: Bool { accessibility.increaseContrast }
     public var surface: NSColor { palette.surface.nsColor.withAlphaComponent(glassEnabled ? 0.28 : palette.surface.alpha) }
-    public var border: NSColor { palette.border.nsColor }
+    public var border: NSColor {
+        increasesContrast ? palette.fg.blended(over: palette.border, amount: 0.35).nsColor : palette.border.nsColor
+    }
     public var hover: NSColor { palette.hover.nsColor }
     public var accent: NSColor { palette.accent.nsColor }
     public var accentSoft: NSColor { palette.accentSoft.nsColor }
@@ -204,7 +210,7 @@ public final class AppTheme: ObservableObject {
     public var diffHunk: NSColor { palette.diffHunk.nsColor }
 
     /// The foreground at `alpha`.
-    public func fg(alpha: CGFloat) -> NSColor { palette.fg.withAlpha(alpha).nsColor }
+    public func fg(alpha: CGFloat) -> NSColor { palette.fg.withAlpha(increasesContrast ? min(alpha * 2, 1) : alpha).nsColor }
 
     /// Pane cards: lighter than the window in dark themes, and the theme's own
     /// background in light ones, where the window darkens instead.

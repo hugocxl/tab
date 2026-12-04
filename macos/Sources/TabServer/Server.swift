@@ -196,6 +196,18 @@ public final class Server: @unchecked Sendable {
             self?.agentSleepAssertion.hold(working)
         }
         agentTitles.onChange = { [weak self] in self?.agents.publishActivity() }
+        agents.titles = agentTitles
+        // Providers a server that crashed left running, with what they started, are ended
+        // now; the ones this server starts are noted until they end.
+        let ledger = AgentProcessLedger(directory: dirs.root.appendingPathComponent("agent-processes", isDirectory: true))
+        agents.processLedger = ledger
+        DispatchQueue.global(qos: .utility).async { AgentProcessLedger.endOrphans(in: ledger.directory) }
+        // Asked once, in the background, so the first agent starts with the user's shell PATH,
+        // proxy and certificate variables.
+        AgentLoginEnvironment.shared.prepare()
+        agentProviders.onStateChange = { [weak self] revision in
+            self?.broadcast(.changed(topic: .agentProviders, revision: revision))
+        }
         agents.publishActivity()
         agents.changed = { [weak self] session, revision in
             self?.broadcast(.agentChatChanged(session: session, revision: revision))

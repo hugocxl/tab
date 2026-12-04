@@ -20,6 +20,13 @@ final class AgentProviderStore: @unchecked Sendable {
     private var maintenanceChain: Task<Void, Never>?
     /// Runs after the providers change, so cached model lists are dropped.
     var onChange: (@Sendable () -> Void)?
+    /// Called when the providers, or what their checks found, change, so the server tells its clients.
+    var onStateChange: (@Sendable (UInt64) -> Void)?
+    private var stateRevision: UInt64 = 0
+    /// What is watched for a sign-in or an install to finish, touched only on `watchQueue`.
+    private var watcher: AgentPathWatcher?
+    private var watchedProviders: [String: Set<String>] = [:]
+    private let watchQueue = DispatchQueue(label: "tab.agents.providers.watch", qos: .utility)
 
     /// How long an install or update may run.
     static let maintenanceTimeout: TimeInterval = 30 * 60
@@ -65,7 +72,7 @@ final class AgentProviderStore: @unchecked Sendable {
     /// Validates, saves, then uses `settings` for conversations that start from now on.
     func write(_ settings: AgentProviderSettings) throws -> AgentProvidersState {
         do {
-            try settings.validate()
+            try settings.validate(replacing: self.settings)
         } catch {
             throw ServiceError(.badRequest, "The agent providers are invalid")
         }
@@ -77,24 +84,50 @@ final class AgentProviderStore: @unchecked Sendable {
             } catch {
                 throw ServiceError(.persistenceFailed, "Could not save the agent providers: \(error.localizedDescription)")
             }
-            let changed = Dictionary(uniqueKeysWithValues: current.providers.map { ($0.id, $0) })
-            current = settings
-            // A provider whose CLI or account may differ is checked again.
-            health = health.filter { id, _ in
-                guard let next = settings.provider(id), let previous = changed[id] else { return false }
-                return next.enabled && Self.runsTheSameCLI(previous, next)
-            }
-            maintenance = maintenance.filter { id, run in run.isRunning || settings.provider(id) != nil }
-            return settings.providers.contains { next in
-                changed[next.id].map { !Self.runsTheSameCLI($0, next) } ?? true
-            }
+            return adopt(settings)
         }
         if cliChanged { onChange?() }
+        publish()
         return state()
+    }
+
+    /// Makes `settings` current; true when a provider's CLI or account may now differ. Call with `lock` held.
+    private func adopt(_ settings: AgentProviderSettings) -> Bool {
+        let changed = Dictionary(uniqueKeysWithValues: current.providers.map { ($0.id, $0) })
+        current = settings
+        // A provider whose CLI or account may differ is checked again.
+        health = health.filter { id, _ in
+            guard let next = settings.provider(id), let previous = changed[id] else { return false }
+            return next.enabled && Self.runsTheSameCLI(previous, next)
+        }
+        maintenance = maintenance.filter { id, run in run.isRunning || settings.provider(id) != nil }
+        return settings.providers.contains { next in
+            changed[next.id].map { !Self.runsTheSameCLI($0, next) } ?? true
+        }
+    }
+
+    /// Reads the file again after something outside this store changed it, such as another
+    /// app sharing it; this store's own saves read back the same and change nothing.
+    func reloadFromDisk() {
+        guard let data = try? Data(contentsOf: url),
+              let settings = try? JSONDecoder().decode(AgentProviderSettings.self, from: data),
+              (try? settings.validate()) != nil else { return }
+        let outcome: (different: Bool, cliChanged: Bool) = lock.withLock {
+            guard settings != current else { return (false, false) }
+            return (true, adopt(settings))
+        }
+        guard outcome.different else { return }
+        if outcome.cliChanged { onChange?() }
+        publish()
+        // A provider added there is checked as one added here would be.
+        _ = refreshingState()
     }
 
     /// The state, starting a check in the background when a provider was never checked
     /// or its last check is older than the interval, so every reader sees fresh states.
+    /// Nothing checks on a timer: a sign-in or install is noticed in the provider's folders,
+    /// and this re-check on reading catches the rest, such as a new release, the next time
+    /// settings or a conversation look.
     func refreshingState() -> AgentProvidersState {
         let state = state()
         let interval = TimeInterval(state.settings.healthCheckInterval)
@@ -113,12 +146,7 @@ final class AgentProviderStore: @unchecked Sendable {
             if let running { return running }
             let providers = current.providers.filter(\.enabled)
             let task = Task.detached { [weak self] in
-                await withTaskGroup(of: AgentProviderHealth?.self) { group in
-                    for provider in providers {
-                        group.addTask { await self?.checked(provider) }
-                    }
-                    for await result in group { if let result { self?.record(result) } }
-                }
+                await self?.checkAndRecord(providers)
                 self?.lock.withLock { self?.running = nil }
             }
             running = task
@@ -128,6 +156,87 @@ final class AgentProviderStore: @unchecked Sendable {
         return state()
     }
 
+    /// Checks only the enabled providers with these IDs, as when a change in one's folders
+    /// suggests it was just signed in or installed.
+    func check(_ ids: Set<String>) async -> AgentProvidersState {
+        let providers = lock.withLock { current.providers.filter { $0.enabled && ids.contains($0.id) } }
+        if !providers.isEmpty { await checkAndRecord(providers) }
+        return state()
+    }
+
+    /// Checks `providers` side by side, keeps what each check found, and tells followers once.
+    private func checkAndRecord(_ providers: [AgentProviderConfig]) async {
+        var moved = false
+        await withTaskGroup(of: AgentProviderHealth.self) { group in
+            for provider in providers {
+                group.addTask { await self.checked(provider) }
+            }
+            for await result in group { moved = record(result) || moved }
+        }
+        // A provider now signed in or installed lists other models than before.
+        if moved { onChange?() }
+        publish()
+    }
+
+    // MARK: Following changes
+
+    /// Tells the server's clients the state changed, and watches what the new state calls for.
+    private func publish() {
+        let revision = lock.withLock { () -> UInt64 in stateRevision += 1; return stateRevision }
+        onStateChange?(revision)
+        rewatch()
+    }
+
+    private func rewatch() {
+        watchQueue.async { [weak self] in self?.updateWatcher() }
+    }
+
+    /// What is watched now, for tests.
+    var watchedPaths: [String: Set<String>] { watchQueue.sync { watchedProviders } }
+
+    /// Runs on `watchQueue`.
+    private func updateWatcher() {
+        let state = lock.withLock {
+            AgentProvidersState(settings: current, health: current.providers.compactMap { health[$0.id] })
+        }
+        let targets = Self.watchTargets(state, environment: baseEnvironment())
+        watchedProviders = targets
+        guard watcher?.paths != targets.keys.sorted() else { return }
+        watcher?.cancel()
+        watcher = targets.isEmpty ? nil : AgentPathWatcher(paths: Array(targets.keys)) { [weak self] changed in
+            self?.watchQueue.async { self?.pathsChanged(changed) }
+        }
+    }
+
+    /// Runs on `watchQueue`.
+    private func pathsChanged(_ paths: Set<String>) {
+        let ids = paths.reduce(into: Set<String>()) { $0.formUnion(watchedProviders[$1] ?? []) }
+        guard !ids.isEmpty else { return }
+        Task.detached { [weak self] in _ = await self?.check(ids) }
+    }
+
+    /// The paths to watch, each with the providers it concerns: where one that needs signing
+    /// in keeps its sign-in, and the folders on PATH for one not installed. A signed-in
+    /// provider isn't watched, as its CLI rewrites those files whenever it runs; a sign-out
+    /// shows at its next check, or when a conversation says so.
+    static func watchTargets(_ state: AgentProvidersState, environment: [String: String]) -> [String: Set<String>] {
+        var targets: [String: Set<String>] = [:]
+        for provider in state.settings.providers where provider.enabled {
+            guard let health = state.health(provider.id) else { continue }
+            let paths: [String]
+            if !health.installed {
+                let launch = AgentProviderLaunch.environment(provider, base: environment)
+                let explicit = provider.executable.map(AgentProviderLaunch.expand).flatMap { $0.contains("/") ? [$0] : nil } ?? []
+                paths = explicit + (launch["PATH"] ?? "").split(separator: ":").map(String.init).filter { $0.hasPrefix("/") }
+            } else if health.auth == .signedOut {
+                paths = AgentProviderLaunch.signInLocations(provider, environment: environment)
+            } else {
+                continue
+            }
+            for path in paths { targets[(path as NSString).standardizingPath, default: []].insert(provider.id) }
+        }
+        return targets
+    }
     /// Checks `provider` as `check` would, saved or not, changing nothing: the Add Provider
     /// dialog's view of what it is filling in.
     func probe(_ provider: AgentProviderConfig) async -> AgentProviderHealth {
@@ -144,10 +253,16 @@ final class AgentProviderStore: @unchecked Sendable {
         return health
     }
 
-    private func record(_ result: AgentProviderHealth) {
+    /// Keeps a check's result; true when the provider was installed, signed in or out, or changed version since.
+    @discardableResult
+    private func record(_ result: AgentProviderHealth) -> Bool {
         lock.withLock {
-            guard current.provider(result.provider) != nil else { return }
+            guard current.provider(result.provider) != nil else { return false }
+            let before = health[result.provider]
             health[result.provider] = result
+            guard let before else { return false }
+            return before.installed != result.installed || before.auth != result.auth || before.email != result.email
+                || before.version != result.version
         }
     }
 
@@ -251,6 +366,7 @@ final class AgentProviderStore: @unchecked Sendable {
             return task
         }
         _ = task
+        publish()
         return state()
     }
 
@@ -310,12 +426,14 @@ final class AgentProviderStore: @unchecked Sendable {
         return (.unchanged, "\(provider) is still\(version.isEmpty ? " the same version" : version). The update may need to be run in a terminal.")
     }
 
+    /// Changes a run's progress and tells followers, so settings show each step as it happens.
     private func update(_ id: String, _ change: (inout AgentProviderMaintenance) -> Void) {
         lock.withLock {
             guard var run = maintenance[id] else { return }
             change(&run)
             maintenance[id] = run
         }
+        publish()
     }
 
     /// The end of a command's output that fits the reply.
@@ -407,7 +525,14 @@ final class AgentProviderStore: @unchecked Sendable {
         case .acp:
             break
         }
-        if health.auth == .signedOut { health.message = signInMessage(provider) }
+        if health.auth == .signedOut {
+            health.message = signInMessage(provider)
+            // A key the user's shell sets is held back; say so, or they'd think it was used.
+            if provider.kind == .claude, environment["ANTHROPIC_API_KEY"]?.isEmpty != false,
+               let name = AgentLaunchEnvironment.withheldCredentials(AgentLoginEnvironment.shared.inherited()).first {
+                health.message = (health.message ?? "") + " \(name) from your shell isn't used, so it can't bill the API in place of a subscription; add it under Variables to use it."
+            }
+        }
         health.status = health.derivedStatus
         return health
     }
@@ -578,6 +703,34 @@ enum AgentProviderLaunch {
     static func homeArguments(_ provider: AgentProviderConfig) -> [String] {
         guard provider.supportsShadowHome, let shadow = provider.shadowHome.map(expand), !shadow.isEmpty else { return [] }
         return CodexShadowHome.arguments(shadow: URL(fileURLWithPath: shadow, isDirectory: true))
+    }
+
+    /// The files and folders `provider`'s CLI writes when it signs in, where Tab knows
+    /// them; empty for a CLI that keeps its sign-in only where Tab can't watch.
+    static func signInLocations(_ provider: AgentProviderConfig, environment base: [String: String]) -> [String] {
+        let home = NSHomeDirectory()
+        switch provider.kind {
+        case .claude:
+            // Claude Code keeps its account in `.claude.json`, beside its folder unless
+            // CLAUDE_CONFIG_DIR moves it inside, and its token in the keychain or `.credentials.json`.
+            let folder = effectiveHome(provider)
+            let config = folder ?? expand("~/.claude")
+            return [config, config + "/.credentials.json", folder.map { $0 + "/.claude.json" } ?? home + "/.claude.json"]
+        case .codex:
+            let folder = effectiveHome(provider) ?? expand("~/.codex")
+            return [folder, folder + "/auth.json"]
+        case .gemini:
+            let launch = environment(provider, base: base)
+            let root = (launch["GEMINI_CLI_HOME"].flatMap { $0.isEmpty ? nil : expand($0) } ?? home) + "/.gemini"
+            return [root, root + "/oauth_creds.json", root + "/google_accounts.json", root + "/settings.json"]
+        case .openCode:
+            let data = base["XDG_DATA_HOME"].flatMap { $0.isEmpty ? nil : expand($0) } ?? home + "/.local/share"
+            return [data + "/opencode", data + "/opencode/auth.json"]
+        case .grok:
+            return [effectiveHome(provider) ?? expand("~/.grok")]
+        case .antigravity, .kiro, .acp:
+            return []
+        }
     }
 
     /// The command line that signs `provider` in, in its own home folder.

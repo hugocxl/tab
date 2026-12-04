@@ -786,7 +786,7 @@ final class SyntaxLanguageCoverageTests: XCTestCase {
     func testFenceAliases() {
         let table: [SyntaxLanguage: [String]] = [
             .javaScript: ["js", "javascript", "mjs", "cjs"], .typeScript: ["ts", "typescript"],
-            .shell: ["sh", "shell", "bash", "zsh", "fish", "console", "shellsession"], .yaml: ["yml", "yaml"],
+            .shell: ["sh", "shell", "bash", "zsh", "fish"], .console: ["console", "shellsession", "terminal"], .yaml: ["yml", "yaml"],
             .objectiveC: ["objc", "objective-c", "objectivec"], .cpp: ["c++", "cpp", "cc", "cxx"],
             .csharp: ["c#", "cs", "csharp"], .fsharp: ["f#", "fsharp"], .python: ["py", "python", "python3"],
             .ruby: ["rb", "ruby"], .rust: ["rs", "rust"], .go: ["golang", "go"], .kotlin: ["kt", "kotlin", "kts"],

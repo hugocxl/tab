@@ -80,6 +80,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, A
         model.presenter = self
         model.showSettingsAction = { [weak self] category in self?.showSettings(category) }
         model.addAgentProviderAction = { [weak self] server in self?.showAddAgentProvider(on: server) }
+        model.agentProvidersChangedAction = { [weak self] server in
+            guard let self else { return }
+            settingsStore.agentProvidersChanged(on: server)
+            settingsHost.agentProvidersDidChange(on: server)
+        }
         model.showAgentProvidersAction = { [weak self] server, provider in self?.showAgentProviders(on: server, provider: provider) }
         model.changes.sink { [weak self] changes in self?.modelChanged(changes) }.store(in: &subscriptions)
         model.theme.$palette.sink { [weak workspace] palette in workspace?.appearance = AppTheme.nsAppearance(palette) }

@@ -102,6 +102,8 @@ public final class AppModel {
     public var showSettingsAction: ((SettingsCategory?) -> Void)?
     /// Opens Settings › Agents on a computer's providers with the Add Provider dialog.
     public var addAgentProviderAction: ((ServerId) -> Void)?
+    /// A server said its coding agents, or what its checks found of them, changed.
+    public var agentProvidersChangedAction: ((ServerId) -> Void)?
     /// Opens Settings › Agents on a computer's providers, or on one provider's page.
     public var showAgentProvidersAction: ((ServerId, String?) -> Void)?
     /// Readies a hidden tab's panes; set by the window.

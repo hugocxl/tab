@@ -92,9 +92,17 @@ public final class SettingsHostImpl: SettingsHost {
         agentProvidersDidChange(on: server)
         return state
     }
+    public func agentProviderEvents(on server: ServerId) -> Bool {
+        (try? client(server))?.supports(.agentProviderEvents) ?? false
+    }
     public func agentProvidersDidChange(on server: ServerId) {
         model.notify(.settings)
         model.plugins.dispatchAgentProvidersChanged(server)
+        // Open conversations on that computer read their providers again, and say so
+        // while a new one is being set up.
+        for (id, controller) in model.panes.all where model.state.paneServer(id) == server {
+            (controller as? AgentPaneController)?.providerSettingsChanged()
+        }
     }
     public func checkAgentProviders(on server: ServerId) async throws -> AgentProvidersState {
         try await client(server).checkAgentProviders()
