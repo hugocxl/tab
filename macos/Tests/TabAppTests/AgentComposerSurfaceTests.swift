@@ -353,7 +353,7 @@ final class AgentComposerSurfaceTests: XCTestCase {
         XCTAssertEqual(surface.transcriptScroll.contentView.bounds.minY, reading, accuracy: 1)
     }
 
-    func testAnchoredPromptGivesWayToTheEndOnceToolOrReasoningWorkAppears() {
+    func testAnchoredPromptStaysAtTheTopWhenToolOrReasoningWorkAppears() {
         let surface = surface()
         let history = (0..<20).map { AgentChatItem(id: "old-\($0)", kind: .assistant, text: "Earlier answer \($0).\n\nWith a paragraph.") }
         var snapshot = AgentChatSnapshot(session: SessionId(), project: ProjectId(), provider: .claude, items: history)
@@ -363,12 +363,12 @@ final class AgentComposerSurfaceTests: XCTestCase {
         snapshot.items.append(AgentChatItem(id: "prompt", kind: .user, text: "Do the work"))
         surface.render(snapshot)
         XCTAssertEqual(surface.anchoredPromptID, "prompt")
+        let held = surface.transcriptScroll.contentView.bounds.minY
         snapshot.items.append(AgentChatItem(id: "think", kind: .tool, text: "Thinking", isComplete: false,
                                             workContext: AgentChatWorkContext(itemType: "reasoning")))
         surface.render(snapshot)
-        XCTAssertNil(surface.anchoredPromptID, "Thinking is work to watch, so the end is followed")
-        XCTAssertTrue(surface.isAtBottom)
-        XCTAssertEqual(surface.transcript.endSpace, 0)
+        XCTAssertEqual(surface.anchoredPromptID, "prompt", "Work below the prompt doesn't pull the view back to the end")
+        XCTAssertEqual(surface.transcriptScroll.contentView.bounds.minY, held, accuracy: 1)
     }
 
     func testAnchoredPromptStaysForAProseAnswer() {

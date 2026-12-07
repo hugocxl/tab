@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.185.2 - 2026-12-07
+
+### Fixed
+
+- A message you send stays at the top of the agent conversation instead of jumping back once the agent starts working.
+
 ## 0.185.1 - 2026-12-07
 
 ### Fixed

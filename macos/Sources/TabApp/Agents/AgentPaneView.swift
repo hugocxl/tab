@@ -1076,12 +1076,6 @@ final class AgentPaneView: ThemedView {
             anchoredPromptID = prompt
             followingEnd = false
         }
-        // Once the turn starts working (tools, thinking, a request), its live end matters more
-        // than where the prompt sat: follow it.
-        if let prompt = anchoredPromptID, hasWorkActivity(after: prompt, in: shown) {
-            releasePromptAnchor()
-            followingEnd = true
-        }
         self.snapshot = snapshot
         taskProgress.update(snapshot)
         let progressHidden = taskProgressLine.isHidden
@@ -1175,19 +1169,6 @@ final class AgentPaneView: ThemedView {
         guard (1...3).contains(added), let prompt = items.suffix(added).last(where: { $0.kind == .user }),
               !renderedItems.contains(where: { $0.id == prompt.id }) else { return nil }
         return prompt.id
-    }
-
-    /// Whether the turn that began at `promptID` has work to watch: a tool call, thinking or
-    /// a request waiting for an answer. A prose answer alone keeps the prompt held.
-    private func hasWorkActivity(after promptID: String, in items: [AgentChatItem]) -> Bool {
-        guard let index = items.lastIndex(where: { $0.id == promptID }) else { return false }
-        return items[(index + 1)...].contains { item in
-            switch item.kind {
-            case .tool: return AgentWorkPresentation.isToolCall(item) || item.workContext?.itemType == "reasoning"
-            case .approval: return !item.isComplete
-            default: return false
-            }
-        }
     }
 
     /// The reader scrolls up: stop following the end before the view moves, so streaming
