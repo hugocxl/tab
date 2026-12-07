@@ -726,4 +726,19 @@ final class AgentTitlesRecordTests: XCTestCase {
         titles.record(nil, for: snapshot)
         XCTAssertNil(titles.title(for: snapshot, directory: root.path))
     }
+
+    /// The server's `onChange` syncs onto the agent sessions' queue, which is where titles are
+    /// recorded; notifying in place deadlocked and crashed the server on every reported title.
+    func testRecordingFromTheQueueOnChangeSyncsOntoDoesNotDeadlock() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("tab-titles-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let titles = AgentTitles(history: AgentHistory(claude: root.appendingPathComponent("claude"), codex: root.appendingPathComponent("codex")))
+        let sessions = DispatchQueue(label: "test.agents.sessions")
+        let notified = expectation(description: "the title change is announced")
+        titles.onChange = { sessions.sync { notified.fulfill() } }
+        var snapshot = AgentChatSnapshot(session: SessionId(), project: ProjectId(), provider: .openCode)
+        snapshot.providerSession = "ses-1"
+        sessions.async { titles.record("Implement user authentication", for: snapshot) }
+        wait(for: [notified], timeout: 5)
+    }
 }

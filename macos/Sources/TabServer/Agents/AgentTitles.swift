@@ -11,7 +11,7 @@ final class AgentTitles: @unchecked Sendable {
     private let lock = NSLock()
     private var titles: [String: String] = [:]
     private var statuses: [String: AgentChatStatus] = [:]
-    /// Called outside the lock after a lookup finds a new title.
+    /// Called on this type's own queue, outside the lock, after a title changes.
     var onChange: (@Sendable () -> Void)?
 
     /// Providers write a title a little after the turn that earns it.
@@ -56,7 +56,9 @@ final class AgentTitles: @unchecked Sendable {
             if let title { return titles.updateValue(title, forKey: key) != title }
             return titles.removeValue(forKey: key) != nil
         }
-        if changed { onChange?() }
+        // Callers report titles from the agent sessions' queue, which `onChange` syncs onto,
+        // so the notice goes out from this queue instead.
+        if changed { queue.async { [self] in onChange?() } }
     }
 
     private func look(key: String, id: String?, provider: AgentChatProvider, session: String, directory: String) {

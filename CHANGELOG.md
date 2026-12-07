@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.185.1 - 2026-12-07
+
+### Fixed
+
+- The server no longer crashes over and over when an Antigravity or other ACP agent names its conversation.
+
 ## 0.185.0 - 2026-12-05
 
 ### Changed
