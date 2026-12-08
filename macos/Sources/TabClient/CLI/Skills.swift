@@ -80,7 +80,8 @@ public enum AgentSkill {
     - Branch this conversation into agent panes the user can talk to.
     - Create a Git worktree for a task.
 
-    Don't use it for work a plain command can do in your own shell.
+    Don't use it for work a plain command can do in your own shell, nor for
+    helper agents the user won't talk to: those are your own subagents.
 
     ## Where you run
 
@@ -227,7 +228,14 @@ public enum AgentSkill {
 
     ## Delegate to agents
 
-    To split a task across agents, start one per part. A new agent (without
+    Delegating doesn't need a pane. Each agent you start opens a pane beside
+    yours and crowds the user's tab, so for parts of your own task the user
+    won't talk to, such as research, reviews or pieces you'll check and merge
+    yourself, use your own subagent or task tools instead. Start agent panes
+    only when the user asks for them, will want to watch or talk to them, or a
+    part needs a provider your own tools can't use.
+
+    Then start one per part. A new agent (without
     `--fork`) sees only its message, so write it as a complete brief: the goal,
     the files and commands that matter, what is done already, what to leave
     alone, and what to report back. Give each agent that changes files its own

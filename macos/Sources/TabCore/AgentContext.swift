@@ -206,6 +206,11 @@ public struct AgentContext: Hashable, Sendable {
         """
         guard case .agentPane = place else { return general }
         return general + "\n\n" + """
+        Delegating doesn't need a pane. For parts of your own task the user won't talk to, such as research, \
+        reviews or pieces you'll check and merge yourself, use your own subagent or task tools. Start an agent \
+        pane only when the user asks for one, will want to watch or talk to it, or it needs a provider your own \
+        tools can't use; every one opens beside yours and crowds the user's tab.
+
         Agents you start with `tab pane new agent` are yours. A new one sees only its message, so make it \
         self-contained; give each one that changes files its own worktree with `--worktree <name>`. When work \
         you sent one ends, fails or waits for the user, Tab sends you its report as your next message, so end \

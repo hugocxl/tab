@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.187.0 - 2026-12-08
+
+### Changed
+
+- Agents keep helper work in their own subagents and open agent panes only when you'll want to see or talk to them.
+
 ## 0.186.0 - 2026-12-08
 
 ### Changed
