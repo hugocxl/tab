@@ -97,6 +97,12 @@ actor AgentModelCatalogService {
         let appData = provider == .antigravity && !AntigravityAppData.movesAppData(config.arguments)
             ? AntigravityAppData.root(home: home) : nil
         let home = home
+        // What an ACP agent's sessions reported per model, which discovery adds to.
+        let learned = provider.spec.wire == .acp && provider != .antigravity && provider != .kiro
+            ? cacheDirectory.map { AcpLearnedModelOptionsStore(directory: $0, settings: [config.id, config.executable ?? ""] + config.arguments) }
+            : nil
+        let favorites = config.models.favorites
+        let hidden = Set(config.models.hidden)
         let task = Task.detached { [launchEnvironment] () -> AgentModelCatalogReply in
             do {
                 let arguments: [String]
@@ -125,12 +131,18 @@ actor AgentModelCatalogService {
                                                         prefix: override?.arguments ?? [], directory: directory.path,
                                                         environment: environment, timeout: timeout)
                 }
+                if provider == .acp, FxAcp.isFx(config) {
+                    // fx saves every `fx acp` session and can't delete one, so its own commands list its models.
+                    return await FxAcp.discoverModels(executable: launch.executable.path, prefix: override?.arguments ?? [],
+                                                      directory: directory.path, environment: environment, timeout: timeout)
+                }
                 if provider.spec.wire == .acp {
                     // Node CLIs such as Gemini load their settings before they answer.
                     return await AcpModelDiscovery.discover(launch: launch, directory: directory.path,
                                                             timeout: max(timeout, Self.acpTimeout), provider: provider,
                                                             environment: environment,
-                                                            appData: appData)
+                                                            appData: appData, learned: learned,
+                                                            favorites: favorites, hidden: hidden)
                 }
                 return await AgentModelCatalogDiscovery.discover(provider: provider, launch: launch,
                     directory: directory.path, timeout: timeout,
@@ -570,11 +582,27 @@ private final class AcpModelDiscovery: @unchecked Sendable {
     /// The session this opened, and when, so only a session made after the start is removed.
     private var sessionID: String?
     private let started = Date()
+    /// Per-model options: those learned so far, and the models this discovery switches
+    /// through to learn more before it puts the session's own model back.
+    private var learned: AcpLearnedModelOptionsStore?
+    private var favorites: [String] = []
+    private var hidden: Set<String> = []
+    private var sessionOptions = AcpSessionOptions()
+    private var toLearn: [String] = []
+    private var learning: String?
+    private var originalModel: String?
+    private static let learnRequest = 99
+    private static let restoreRequest = 98
 
     static func discover(launch: AgentProcess.Launch, directory: String, timeout: TimeInterval,
-                         provider: AgentChatProvider, environment: [String: String], appData: URL? = nil) async -> AgentModelCatalogReply {
+                         provider: AgentChatProvider, environment: [String: String], appData: URL? = nil,
+                         learned: AcpLearnedModelOptionsStore? = nil, favorites: [String] = [],
+                         hidden: Set<String> = []) async -> AgentModelCatalogReply {
         let discovery = AcpModelDiscovery()
         discovery.directory = directory
+        discovery.learned = learned
+        discovery.favorites = favorites
+        discovery.hidden = hidden
         discovery.provider = provider
         discovery.environment = environment
         discovery.appData = appData
@@ -609,6 +637,13 @@ private final class AcpModelDiscovery: @unchecked Sendable {
             if AcpAuthentication.asksForBrowser(data) { finish() }
             return
         }
+        if message["method"] as? String == "session/update", message["id"] == nil,
+           let update = (message["params"] as? [String: Any])?["update"] as? [String: Any],
+           update["sessionUpdate"] as? String == "config_option_update" {
+            // A model switch's options can come as an update rather than in its answer.
+            sessionOptions.update(["configOptions": update["configOptions"] ?? []])
+            return
+        }
         if message["method"] != nil {
             // Refuse anything the agent asks; this session never runs a prompt.
             if let id = message["id"] {
@@ -617,6 +652,15 @@ private final class AcpModelDiscovery: @unchecked Sendable {
             return
         }
         let error = message["error"] as? [String: Any]
+        if let id = message["id"] as? Int, id == Self.learnRequest || id == Self.restoreRequest {
+            // A model the agent won't switch to is skipped; the rest go on.
+            if let result = message["result"] as? [String: Any], result["configOptions"] != nil || result["models"] != nil {
+                sessionOptions.update(AcpWire.normalizeSessionSetup(result))
+            }
+            if id == Self.learnRequest, error == nil { learnCurrent(expecting: learning) }
+            if id == Self.learnRequest { learnNext() } else { closeSession() }
+            return
+        }
         if message["id"] as? Int == 2, let error, !authenticated, (error["code"] as? NSNumber)?.intValue == -32000,
            let method = AcpAuthentication.method(methods, provider: provider, environment: environment) {
             // Signed in as the runtime would be, then asked again.
@@ -634,28 +678,78 @@ private final class AcpModelDiscovery: @unchecked Sendable {
             case 1:
                 generation = AcpWire.generation(result)
                 let result = AcpWire.normalizeInitialize(result)
+                learned?.setVersion((result["agentInfo"] as? [String: Any])?["version"] as? String)
                 capabilities = result["agentCapabilities"] as? [String: Any] ?? [:]
                 methods = result["authMethods"] as? [[String: Any]] ?? []
                 try write(2, "session/new", ["cwd": directory, "mcpServers": [Any]()])
             case 3:
                 try write(2, "session/new", ["cwd": directory, "mcpServers": [Any]()])
             case 2:
-                models = AcpSessionOptions(AcpWire.normalizeSessionSetup(result)).descriptors()
-                let session = (capabilities["sessionCapabilities"] as? [String: Any]) ?? [:]
+                sessionOptions = AcpSessionOptions(AcpWire.normalizeSessionSetup(result))
+                models = sessionOptions.descriptors()
                 sessionID = result["sessionId"] as? String
-                if let sessionID, session["delete"] != nil || session["close"] != nil {
-                    try write(4, session["delete"] != nil ? "session/delete" : "session/close", ["sessionId": sessionID])
-                } else {
-                    finish()
+                learnCurrent(expecting: nil)
+                if let learned, sessionID != nil, sessionOptions.option("model") != nil || !sessionOptions.models.isEmpty {
+                    // Favorites first, a few at a time: each switch is a request the menu waits on.
+                    toLearn = AcpLearnedModelOptions.batch(AcpLearnedModelOptions.modelsToDiscover(
+                        models, favorites: favorites, hidden: hidden, learned: learned.learned, current: sessionOptions.model))
+                    originalModel = sessionOptions.model
                 }
+                learnNext()
             default:
                 finish()
             }
         } catch { finish() }
     }
 
+    /// Notes the options the session reports for its model, once it runs the one asked for.
+    private func learnCurrent(expecting model: String?) {
+        guard let learned, let current = AcpLearnedModelOptions.current(sessionOptions),
+              model == nil || current.model == model else { return }
+        learned.learn(model: current.model, options: current.options, source: .discovered)
+    }
+
+    /// Switches the session to the next model to learn, or, with none left, back to its own.
+    private func learnNext() {
+        guard let sessionID else { return closeSession() }
+        if toLearn.isEmpty {
+            learning = nil
+            guard let originalModel, sessionOptions.model != originalModel else { return closeSession() }
+            self.originalModel = nil
+            return (try? writeModel(originalModel, id: Self.restoreRequest, session: sessionID)) ?? closeSession()
+        }
+        let model = toLearn.removeFirst()
+        learning = model
+        do { try writeModel(model, id: Self.learnRequest, session: sessionID) } catch { closeSession() }
+    }
+
+    private func writeModel(_ model: String, id: Int, session: String) throws {
+        if let option = sessionOptions.option("model") {
+            try write(id, "session/set_config_option", ["sessionId": session, "configId": option.id, "value": model])
+        } else {
+            try write(id, "session/set_model", ["sessionId": session, "modelId": model])
+        }
+        // The answer may not say the model changed; the switch it asked for did.
+        if let index = sessionOptions.configOptions.firstIndex(where: { $0.id == sessionOptions.option("model")?.id }) {
+            sessionOptions.configOptions[index].current = model
+        } else {
+            sessionOptions.currentModel = model
+        }
+    }
+
+    /// Deletes or closes the session where the agent can, then finishes.
+    private func closeSession() {
+        let session = (capabilities["sessionCapabilities"] as? [String: Any]) ?? [:]
+        if let sessionID, session["delete"] != nil || session["close"] != nil {
+            if (try? write(4, session["delete"] != nil ? "session/delete" : "session/close", ["sessionId": sessionID])) == nil { finish() }
+        } else {
+            finish()
+        }
+    }
+
     private func finish() {
         guard let continuation else { return }
+        if let learned { models = AcpLearnedModelOptions.apply(learned.learned, to: models) }
         self.continuation = nil
         process?.stop()
         process = nil

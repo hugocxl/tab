@@ -44,6 +44,12 @@ Tab includes rules and rendering adapted from T3 Code:
 - Antigravity's error, quota-reset and broken-session patterns, its subagent and
   swarm record reading, and its MCP startup check (`AntigravityTurnOutcome.swift`,
   `AntigravityChildWork.swift`, `AntigravityMCPStartup.swift`).
+- The ACP registry's validation, search ranking and install rules, the per-agent ACP
+  habits (Copilot, Devin, Claude ACP, Kimi Code, Mistral Vibe, Factory Droid, OMP,
+  OpenCode, Hermes, GLM), learned per-model options, session pages, MCP-over-ACP and MCP
+  tool identity, and Vercel fx's model, mode, subagent and `SKILL.md` rules
+  (`AcpRegistryService.swift`, `AcpRegistryInstaller.swift`, `AcpRegistryQuirks.swift`,
+  `AcpLearnedModelOptions.swift`, `AcpMcpBridge.swift`, `FxAcpSupport.swift`).
 
 Source: https://github.com/pingdotgg/t3code
 Reference revision: `e5909e53c32a9d5b51caf6352d1f17fd73e86db7` (Antigravity ports:

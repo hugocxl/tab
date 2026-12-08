@@ -204,7 +204,8 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
     /// notices, compaction entities and identified plans; reading files in the conversation's
     /// folder, writing them unless `writes` is off, and running commands as its policy allows.
     /// Kiro also hears that Tab opts in to its hooks; see `KiroAcp.clientCapabilitiesMeta`.
-    static func clientCapabilities(provider: AgentChatProvider = .acp, writes: Bool = true) -> [String: Any] {
+    static func clientCapabilities(provider: AgentChatProvider = .acp, writes: Bool = true,
+                                   meta: [String: Any]? = nil) -> [String: Any] {
         var capabilities: [String: Any] = [
             "fs": ["readTextFile": true, "writeTextFile": writes],
             "terminal": true,
@@ -213,16 +214,18 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
             "plan": [String: Any](),
         ]
         if provider == .kiro { capabilities["_meta"] = KiroAcp.clientCapabilitiesMeta }
+        // Agents with habits of their own, such as Copilot and Devin, opt in to more.
+        if let meta { capabilities["_meta"] = (capabilities["_meta"] as? [String: Any] ?? [:]).merging(meta) { _, new in new } }
         return capabilities
     }
 
     /// What every `initialize` sends an agent, a conversation's and a model discovery's
     /// alike: the protocol version, the client capabilities and who it is, in both
     /// generations' fields at once, so one handshake reaches a v1 or a v2 agent.
-    static func initializeParams(provider: AgentChatProvider = .acp, writes: Bool = true) -> [String: Any] {
+    static func initializeParams(provider: AgentChatProvider = .acp, writes: Bool = true, meta: [String: Any]? = nil) -> [String: Any] {
         let info: [String: Any] = ["name": "tab", "title": "Tab", "version": Release.version]
         return ["protocolVersion": AcpWire.offeredVersion,
-                "clientCapabilities": clientCapabilities(provider: provider, writes: writes),
+                "clientCapabilities": clientCapabilities(provider: provider, writes: writes, meta: meta),
                 "clientInfo": info, "info": info,
                 "capabilities": ["elicitation": ["form": [String: Any](), "url": [String: Any]()]]]
     }
@@ -321,6 +324,29 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
     /// Steers Kiro queued that it hasn't given the model yet.
     private var kiroSteers: Set<String> = []
 
+    // A custom ACP agent's own habits; see `AcpQuirks`, `FxAcp` and `AcpMcpBridge`.
+    private(set) var quirks = AcpQuirks()
+    /// The agent is Vercel's fx.
+    private(set) var runsFx = false
+    /// fx enforces its saved mode until one is written, so the first write after a session opens goes out.
+    private var fxModeFirstWrite = false
+    /// Subagents the agent reports through its tool calls or events.
+    private let acpSubagents = AcpSubagentTracker()
+    /// MCP servers Tab carries over ACP for this process.
+    private var mcpBridge: AcpMcpBridge?
+    /// For Kimi Code: its session log and where it ended when the prompt went out.
+    private var kimiWire: AcpKimi.Watch?
+    /// How many times, 50 ms apart, Tab reads Kimi's log for the turn's outcome; tests shorten it.
+    var kimiOutcomeAttempts = 40
+    /// How long a turn whose agent goes on after its prompt answers waits for quiet.
+    var quietAfterSettle: TimeInterval = 1.5
+    /// Per-model options learned from live sessions.
+    private var learnedOptions: AcpLearnedModelOptionsStore?
+    /// Pages of `session/list`.
+    private let sessionPages = AcpSessionPages()
+    /// Mistral Vibe said it retries, so its next word clears the wait.
+    private var vibeRetrying = false
+
     private struct Permission {
         var wireID: Any
         var toolKind: String?
@@ -343,6 +369,8 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         /// For an Antigravity question sent as a permission request: its options by the value
         /// each answer carries, answered as a selected option.
         var permissionOptions: [String: String]?
+        /// An agent's own form folded into Tab's, whose answers map back; see `AcpElicitationFold`.
+        var fold: AcpElicitationFold?
 
         /// The answer that dismisses it.
         var cancelResult: [String: Any] {
@@ -437,6 +465,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
                 // Children that finished have been seen once the user writes again.
                 if self.children.clearFinished() { self.onEvent(.subagents(self.children.subagents())) }
                 if self.kiroSubagents.clearFinished() { self.onEvent(.subagents(self.kiroSubagents.subagents())) }
+                if self.acpSubagents.clearFinished() { self.onEvent(.subagents(self.acpSubagents.subagents())) }
                 let attempt = self.sendAttempt
                 self.opening = continuation
                 self.onEvent(.status(.working))
@@ -459,7 +488,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
                             continuation.resume()
                             return
                         }
-                        let select = self.provider == .kiro ? self.selectKiro : self.select
+                        let select = self.provider == .kiro ? self.selectKiro : self.runsFx ? self.selectFx : self.select
                         select(model, reasoningEffort) { result in
                             self.waitForMCPServers(attempt: attempt) {
                                 guard let continuation = take() else { return }
@@ -483,7 +512,8 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         }
     }
 
-    private func prompt(text: String, attachments: [StagedAgentAttachment], beginTurn: Bool = true, steering: Bool = false) throws {
+    private func prompt(text: String, attachments: [StagedAgentAttachment], beginTurn: Bool = true, steering: Bool = false,
+                        meta: [String: Any]? = nil) throws {
         guard sessionID != nil else { throw AgentRuntimeError("\(name) has no session.") }
         let capabilities = (initialized?["agentCapabilities"] as? [String: Any])?["promptCapabilities"] as? [String: Any]
         let images = capabilities?["image"] as? Bool == true
@@ -525,12 +555,18 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         blocks += content
         if beginTurn { promptRetries = 0 }
         lastPrompt = blocks
-        try send(prompt: blocks, beginTurn: beginTurn, steering: steering)
+        try send(prompt: blocks, beginTurn: beginTurn, steering: steering, meta: meta)
     }
 
     /// Sends `blocks` as the session's next prompt, which ends the turn when it answers.
-    private func send(prompt blocks: [[String: Any]], beginTurn: Bool, steering: Bool = false) throws {
+    private func send(prompt blocks: [[String: Any]], beginTurn: Bool, steering: Bool = false, meta: [String: Any]? = nil) throws {
         guard let sessionID else { throw AgentRuntimeError("\(name) has no session.") }
+        if quirks.flavor == .kimi, !steering {
+            // Kimi's log says how the turn really ended, after where it ends now.
+            let config = launch.provider ?? .builtIn(provider)
+            let sessions = AcpKimi.sessionsDirectory(environment: AgentProviderLaunch.environment(config, base: ProcessInfo.processInfo.environment))
+            kimiWire = AcpKimi.Watch(sessions: sessions, session: sessionID)
+        }
         promptProgressed = false
         kiroPromptStarted = false
         if beginTurn { updates.beginTurn() }
@@ -547,7 +583,9 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         // A v2 agent takes the prompt at once and says the turn ended with `state_update`.
         let asynchronous = self.generation == .v2
         if asynchronous { awaitingIdle = generation }
-        let requestID = try request("session/prompt", params: ["sessionId": sessionID, "prompt": blocks], timeout: nil) { [weak self] result in
+        var params: [String: Any] = ["sessionId": sessionID, "prompt": blocks]
+        if let meta { params["_meta"] = meta }
+        let requestID = try request("session/prompt", params: params, timeout: nil) { [weak self] result in
             guard let self else { return }
             if asynchronous, case .success = result { return }
             if asynchronous, self.awaitingIdle == generation { self.awaitingIdle = nil }
@@ -793,6 +831,20 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
             let response = value as? [String: Any] ?? [:]
             let reason = response["stopReason"] as? String ?? "end_turn"
             let cancelled = reason == "cancelled" || interruptRequested
+            if !cancelled, reason == "end_turn", let wire = kimiWire {
+                // Kimi answers a failed turn with `end_turn`; its log has the outcome.
+                kimiWire = nil
+                return awaitKimiOutcome(wire, attempt: 0) { [weak self] failure in
+                    guard let self, self.busy, generation == self.promptGeneration else { return }
+                    guard let failure else { return self.finishTurn(result, generation: generation) }
+                    self.updates.endTurn(interrupted: false, failed: true)
+                    if failure.kind == .usageLimit {
+                        self.onEvent(.activity(AgentChatActivity(kind: .rateLimited, message: "Usage limit reached")))
+                    }
+                    self.onEvent(.turnFailed(failure))
+                    self.completeTurn()
+                }
+            }
             if cancelled { cancelledAt = Date() }
             let usage = response["usage"] as? [String: Any]
             var input = agentTokenCount(usage?["inputTokens"])
@@ -808,12 +860,16 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
             onEvent(.turnUsage(AgentTurnUsage(inputTokens: input,
                                               outputTokens: agentTokenCount(usage?["outputTokens"]),
                                               model: executed ?? options.model, stopReason: reason)))
+            if quirks.reportsPerTurnPromptUsage, let input, input > 0 {
+                // GLM counts only this turn's prompt, which is the context the conversation uses.
+                onEvent(.contextUsage(AgentContextUsage(usedTokens: input, contextWindow: nil)))
+            }
             if !cancelled, provider == .antigravity, reason == "end_turn" || reason == "refusal",
                let outcome = antigravityOutcome(stopReason: reason, now: Date()) {
                 return failTurn(outcome)
             }
             if !cancelled, provider == .antigravity, !children.isEmpty { pollChildren() }
-            if !cancelled, updates.holdsTurn || childrenHoldTurn {
+            if !cancelled, updates.holdsTurn || childrenHoldTurn || quirks.continuesAfterSettle || acpSubagents.hasRunning {
                 // The agent replies by itself when the work it left running finishes.
                 promptSettled = true
                 touchHold()
@@ -831,6 +887,16 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
             if interruptRequested {
                 cancelledAt = Date()
                 updates.endTurn(interrupted: true)
+                completeTurn()
+            } else if quirks.restartsOnLostSession, let acp = error as? AcpError, AcpCopilot.isLostSession(acp) {
+                // Copilot fails every prompt after this until its process is replaced, which
+                // the conversation's recovery does once the runtime fails.
+                fail(AgentTurnFailure(kind: .processCrashed, message: "\(name) lost its session, so Tab starts it again.",
+                                      detail: String(acp.message.prefix(1000)), recovery: .retry, code: String(acp.code)))
+            } else if quirks.flavor == .mistralVibe, let acp = error as? AcpError, let failure = AcpMistralVibe.usageLimit(acp) {
+                updates.endTurn(interrupted: false, failed: true)
+                onEvent(.activity(AgentChatActivity(kind: .rateLimited, resumesAt: acp.resetsAt, message: "Usage limit reached")))
+                onEvent(.turnFailed(failure))
                 completeTurn()
             } else if provider == .kiro, let acp = error as? AcpError, let failure = KiroAcp.promptFailure(acp) {
                 // Kiro's -32000 says what the person can do, such as choose another model.
@@ -943,8 +1009,9 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         let generation = holdGeneration
         // Antigravity ends each reply with `usage_update`: one it began, as when a command it
         // waited on finished, may take a while to its first word, and is waited for longer.
-        let wait = updates.holdsTurn || childrenHoldTurn ? quietWhileWorking
-            : provider == .antigravity && (updates.replyOpen || childReplyPending) ? quietWhileReplying : quietAfterWork
+        let wait = updates.holdsTurn || childrenHoldTurn || acpSubagents.hasRunning ? quietWhileWorking
+            : provider == .antigravity && (updates.replyOpen || childReplyPending) ? quietWhileReplying
+            : quirks.continuesAfterSettle ? quietAfterSettle : quietAfterWork
         queue.asyncAfter(deadline: .now() + wait) { [weak self] in
             guard let self, self.busy, self.promptSettled, self.holdGeneration == generation else { return }
             // A question or approval waiting on the user holds the turn: ending it would
@@ -988,7 +1055,12 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
             kiroSubagents.endTurn(interrupted: interruptRequested)
             onEvent(.subagents(kiroSubagents.subagents()))
         }
+        if !acpSubagents.isEmpty, acpSubagents.hasRunning {
+            acpSubagents.endTurn(interrupted: interruptRequested)
+            onEvent(.subagents(acpSubagents.subagents()))
+        }
         kiroCancelPending = false
+        kimiWire = nil
         busy = false
         awaitingIdle = nil
         updates.interrupting = false
@@ -1017,7 +1089,8 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
     func steer(text: String, attachments: [StagedAgentAttachment]) async throws {
         if provider == .kiro, try await steerKiro(text: text, attachments: attachments) { return }
         try await perform {
-            guard self.busy, self.promptSettled || self.steersWithPrompt else {
+            let fxSteer = self.runsFx && FxAcp.steers(self.initialized) && attachments.isEmpty
+            guard self.busy, self.promptSettled || self.steersWithPrompt || fxSteer else {
                 throw AgentRuntimeError("\(self.name) can't take a message while it works. Queue it, or send it when this response ends.")
             }
             if self.promptSettled {
@@ -1028,7 +1101,8 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
             } else {
                 // The steer's answer is a reply of its own, after the one under way.
                 self.updates.breakAfterReply()
-                try self.prompt(text: text, attachments: attachments, beginTurn: false, steering: true)
+                try self.prompt(text: text, attachments: attachments, beginTurn: false, steering: true,
+                                meta: fxSteer ? FxAcp.steerMeta : nil)
             }
         }
     }
@@ -1126,7 +1200,8 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         }
         do {
             try startProcess()
-            try request("initialize", params: Self.initializeParams(provider: provider, writes: accessMode != .ask)) { result in
+            try request("initialize", params: Self.initializeParams(provider: provider, writes: accessMode != .ask,
+                                                                     meta: quirks.clientCapabilitiesMeta)) { result in
                 do {
                     let response = try result.get() as? [String: Any] ?? [:]
                     // An agent answers with the version it speaks; one Tab doesn't can't go on.
@@ -1138,6 +1213,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
                     self.generation = AcpWire.generation(response)
                     self.updates.nullClears = self.generation == .v2
                     self.initialized = AcpWire.normalizeInitialize(response)
+                    self.noteAgentInfo()
                     self.openSession(authenticated: false, completion: finish)
                 } catch { finish(.failure(error)) }
             }
@@ -1149,6 +1225,15 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         let config = launch.provider ?? .builtIn(provider)
         var environment = AgentProviderLaunch.environment(config, base: AgentProcess.environment())
         environment.merge(launch.environment) { _, tab in tab }
+        if provider == .acp {
+            quirks = AcpQuirks.match(agentID: config.isBuiltIn ? nil : config.id, executable: config.executable)
+            runsFx = FxAcp.isFx(config)
+            // The user's own variables win over the quirk's.
+            for (name, value) in quirks.environment where environment[name] == nil { environment[name] = value }
+            learnedOptions = launch.stateDirectory.map {
+                AcpLearnedModelOptionsStore(directory: $0, settings: [config.id, config.executable ?? ""] + config.arguments)
+            }
+        }
         if let path = launch.path { environment["PATH"] = [path, environment["PATH"]].compactMap { $0 }.joined(separator: ":") }
         // The agent keeps the host's temporary folder: the shells it runs inherit it, and a
         // folder of Tab's, removed when the agent exits, would take their files with it.
@@ -1171,7 +1256,8 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         let logFile = antigravityLogFileOverride == nil ? mcpLogFile : nil
         terminals?.disposeAll()
         terminals = AcpClientTerminals(directory: directory, environment: environment,
-                                       shellCommands: AcpClientTerminals.sendsShellSource(config), callbackQueue: queue)
+                                       shellCommands: AcpClientTerminals.sendsShellSource(config) || quirks.shellCommands,
+                                       callbackQueue: queue)
         readRepair = AntigravityReadRepair()
         startupUpdates.removeAll()
         updates.clientTerminalOutput = { [weak self] id in
@@ -1204,7 +1290,8 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
     private func openSession(authenticated: Bool, completion: @escaping (Result<Void, Error>) -> Void) {
         let capabilities = initialized?["agentCapabilities"] as? [String: Any] ?? [:]
         let sessionCapabilities = capabilities["sessionCapabilities"] as? [String: Any] ?? [:]
-        var params: [String: Any] = ["cwd": directory, "mcpServers": [Any]()]
+        var params: [String: Any] = ["cwd": directory, "mcpServers": sessionMcpServers()]
+        if runsFx { params["_meta"] = FxAcp.sessionMeta }
         let method: String
         // Antigravity resumes without replaying, as the provider source has it do.
         let resumes = Self.advertises(sessionCapabilities["resume"])
@@ -1255,7 +1342,14 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
                         self.resumeSession = id
                     }
                     self.resetKiroSession()
+                    let probed = self.options
                     self.adoptOptions(response)
+                    if method != "session/new", self.quirks.preservesProbedModelsOnLoad {
+                        // Kimi answers a load without the models it listed before.
+                        self.options = Self.keepingModels(probed, loaded: self.options)
+                    }
+                    self.fxModeFirstWrite = self.runsFx
+                    self.learnCurrentModelOptions(source: .discovered)
                     self.onEvent(.providerSession(id))
                     if let model = self.options.model { self.onEvent(.resolvedModel(model)) }
                     self.replayStartupUpdates(session: id)
@@ -1349,6 +1443,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
             let before = options.model
             options.update(["configOptions": update["configOptions"] ?? []])
             if let model = options.model, model != before { onEvent(.resolvedModel(model)) }
+            learnCurrentModelOptions(source: .live)
             if provider == .kiro { kiroOptionsChanged() }
             agentChangedMode()
         default:
@@ -1369,7 +1464,13 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         guard (error as? AcpError)?.isAuthRequired == true else { return nil }
         let config = launch.provider ?? .builtIn(provider)
         let environment = AgentProviderLaunch.environment(config, base: ProcessInfo.processInfo.environment)
-        return AcpAuthentication.method(initialized?["authMethods"] as? [[String: Any]] ?? [], provider: provider, environment: environment)
+        let methods = initialized?["authMethods"] as? [[String: Any]] ?? []
+        // The method that signed this agent in before, with the same settings, goes first.
+        if let confirmed = authCache?.method(binding: authBinding), AcpAuthMethod.parse(methods).contains(where: {
+            if case .agent = $0 { return $0.id == confirmed }
+            return false
+        }) { return confirmed }
+        return AcpAuthentication.method(methods, provider: provider, environment: environment)
     }
 
     private func authenticate(_ method: String, completion: @escaping (Result<Void, Error>) -> Void) {
@@ -1377,6 +1478,12 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
             signingIn = true
             try request("authenticate", params: ["methodId": method], timeout: 30) { result in
                 self.signingIn = false
+                if case .success(let value) = result {
+                    self.authCache?.confirm(method, binding: self.authBinding)
+                    if let url = AcpAuthMethod.loginURL(value) {
+                        self.onEvent(.item(AgentChatItem(kind: .notice, text: "Open \(url.absoluteString) to finish signing in to \(self.name).")))
+                    }
+                }
                 completion(result.map { _ in () }.mapError { error in
                     if self.provider == .antigravity, let failure = AcpAuthentication.antigravityFailure(error) { return failure }
                     // Any other failure here is a sign-in the agent couldn't make by itself.
@@ -1393,7 +1500,11 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
     private func explain(_ error: Error) -> Error {
         guard (error as? AcpError)?.isAuthRequired == true else { return error }
         let config = launch.provider ?? .builtIn(provider)
-        return AgentRuntimeError("\(name) isn't signed in. \(AgentProviderStore.signInMessage(config)) (\(error.localizedDescription))")
+        authCache?.forget(binding: authBinding)
+        // An agent that names its variables or its terminal sign-in says what to do.
+        let hint = AcpAuthMethod.hint(AcpAuthMethod.parse(initialized?["authMethods"] as? [[String: Any]] ?? []), agent: name)
+            ?? AgentProviderStore.signInMessage(config)
+        return AgentRuntimeError("\(name) isn't signed in. \(hint) (\(error.localizedDescription))")
     }
 
     // MARK: Model, effort and mode
@@ -1403,7 +1514,8 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         var steps: [(@escaping (Result<Void, Error>) -> Void) throws -> Void] = []
         let requested = (model ?? initialModel).map { options.split($0) }
         let targetModel = requested?.model
-        if let targetModel, targetModel != options.model {
+        // Copilot forgets a model it reports after a load, so it hears the model every time.
+        if let targetModel, targetModel != options.model || (quirks.alwaysSetModel && sessionID != nil) {
             if let option = options.option("model") {
                 steps.append { done in try self.setOption(option.id, value: targetModel, done) }
             } else if !options.models.isEmpty, let sessionID {
@@ -1730,6 +1842,12 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
     /// builds send, such as Antigravity's questions or an MCP server's form or link.
     private func presentElicitation(wireID: Any, method: String, params: [String: Any]) throws {
         let key = "acp-elicitation:" + agentRuntimeID(wireID)
+        var params = params
+        var fold: AcpElicitationFold?
+        if let style = quirks.elicitationFold, let folded = AcpElicitationFold.fold(params, style: style) {
+            params = folded.params
+            fold = folded.fold
+        }
         let origin = AgentRequestOrigin(providerRequestID: agentRuntimeID(wireID),
                                         numericID: wireID is NSNumber ? true : nil, threadID: sessionID)
         var presentation: AgentProviderRequests.Presented
@@ -1754,7 +1872,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
                                 workContext: .init(providerTurnID: updates.turnID, requestKind: "elicitation"),
                                 approval: presentation.request)
         }
-        elicitations[key] = Elicitation(wireID: wireID, row: row, presentation: presentation, method: method)
+        elicitations[key] = Elicitation(wireID: wireID, row: row, presentation: presentation, method: method, fold: fold)
         onEvent(.item(row))
         onEvent(.status(.waiting))
         touchHoldIfHeld()
@@ -1774,6 +1892,12 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
                 throw AgentRuntimeError("Answer each required question first.")
             }
             result["content"] = try AgentProviderRequests.elicitationContent(submitted, fields: elicitation.presentation.fields)
+            if let fold = elicitation.fold {
+                guard let mapped = fold.respond(result["content"] as? [String: Any] ?? [:]) else {
+                    throw AgentRuntimeError("Answer each question first.")
+                }
+                result["content"] = mapped
+            }
         }
         elicitations.removeValue(forKey: id)
         if let options = elicitation.permissionOptions {
@@ -2066,7 +2190,9 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
             do {
                 switch method {
                 case "session/request_permission":
-                    let params = AcpWire.normalizePermission(params, requestID: agentRuntimeID(wireID))
+                    var params = AcpWire.normalizePermission(params, requestID: agentRuntimeID(wireID))
+                    // Devin offers `plan_bypass`, which would leave Tab's plan mode behind.
+                    if let options = params["options"] as? [[String: Any]] { params["options"] = quirks.answerableOptions(options) }
                     if provider == .antigravity, Self.isAntigravityQuestion(params) {
                         try presentQuestion(wireID: wireID, params: params)
                     } else {
@@ -2078,6 +2204,8 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
                     try serveFile(wireID: wireID, method: method, params: params)
                 case "terminal/create", "terminal/output", "terminal/wait_for_exit", "terminal/kill", "terminal/release":
                     try serveTerminal(wireID: wireID, method: method, params: params)
+                case _ where AcpMcpBridge.methods.contains(method):
+                    try serveMcp(wireID: wireID, method: method, params: params)
                 default:
                     try write(["jsonrpc": "2.0", "id": wireID, "error": ["code": -32601, "message": "Tab does not support \(method)."]])
                 }
@@ -2095,6 +2223,16 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
             return
         case "session/update":
             break
+        case AcpCopilot.sessionEventMethod:
+            noteCopilotEvent(params)
+            return
+        case AcpMistralVibe.retryingMethod:
+            // Vibe retries a model request by itself; the turn shows it waits.
+            if busy {
+                vibeRetrying = true
+                onEvent(.activity(AcpMistralVibe.retrying(params)))
+            }
+            return
         default:
             return
         }
@@ -2141,6 +2279,10 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         }
         if provider == .kiro {
             guard let kept = routeKiro(update) else { return }
+            update = kept
+        }
+        if provider == .acp {
+            guard let kept = routeFlavor(update) else { return }
             update = kept
         }
         if provider == .antigravity, kind == "tool_call" || kind == "tool_call_update" {
@@ -2251,6 +2393,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         closed = true
         cancelPermissions(reason: "The agent stopped")
         terminals?.disposeAll()
+        mcpBridge?.disposeAll()
         let sessions = (initialized?["agentCapabilities"] as? [String: Any])?["sessionCapabilities"] as? [String: Any]
         var closing = false
         if let sessionID, Self.advertises(sessions?["close"]), let process, process.isRunning {
@@ -2288,6 +2431,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         failed = true
         busy = false
         terminals?.disposeAll()
+        mcpBridge?.disposeAll()
         process?.stop()
         onEvent(.runtimeFailed(failure))
         onEvent(.status(.failed))
@@ -2548,6 +2692,273 @@ extension AcpAgentRuntime {
 }
 
 /// A JSON-RPC error an ACP agent answered with.
+// MARK: - Custom ACP agents' habits
+
+extension AcpAgentRuntime {
+    /// What the agent said of itself in `initialize`: a custom agent with no known executable
+    /// may still be one Tab knows by name, and its version keys the options learned for it.
+    fileprivate func noteAgentInfo() {
+        let info = initialized?["agentInfo"] as? [String: Any]
+        let name = info?["name"] as? String
+        if provider == .acp, quirks.flavor == .generic, let name {
+            let matched = AcpQuirks.match(agentName: name)
+            if matched.flavor != .generic { quirks = matched }
+        }
+        if provider == .acp, !runsFx, name?.lowercased() == "fx" { runsFx = true }
+        learnedOptions?.setVersion(info?["version"] as? String)
+    }
+
+    /// The `mcpServers` a session opens with, by the transports the agent advertises, and the
+    /// bridge for those Tab carries over ACP.
+    fileprivate func sessionMcpServers() -> [[String: Any]] {
+        guard !launch.mcpServers.isEmpty else { return [] }
+        let negotiated = AcpMcpNegotiation.descriptors(launch.mcpServers, capabilities: AcpMcpNegotiation.capabilities(initialized),
+                                                       prefersHttp: quirks.prefersHttpMcp)
+        mcpBridge?.disposeAll()
+        mcpBridge = negotiated.bridged.isEmpty ? nil : AcpMcpBridge(servers: negotiated.bridged)
+        return negotiated.descriptors
+    }
+
+    /// `loaded`, with the models `probed` listed when the load answered without any.
+    static func keepingModels(_ probed: AcpSessionOptions, loaded: AcpSessionOptions) -> AcpSessionOptions {
+        guard loaded.modelChoices.isEmpty, !probed.modelChoices.isEmpty else { return loaded }
+        var kept = loaded
+        if let option = probed.option("model"), !kept.configOptions.contains(where: { $0.id == option.id }) {
+            kept.configOptions.append(option)
+        }
+        if kept.models.isEmpty {
+            kept.models = probed.models
+            kept.currentModel = kept.currentModel ?? probed.currentModel
+        }
+        return kept
+    }
+
+    /// Notes the options the session reports for its current model.
+    fileprivate func learnCurrentModelOptions(source: AcpLearnedModelOptionsStore.Source) {
+        guard let learnedOptions, let current = AcpLearnedModelOptions.current(options) else { return }
+        learnedOptions.learn(model: current.model, options: current.options, source: source)
+    }
+
+    // MARK: fx
+
+    /// fx's options, in the order it needs them: the backend, then the model, whose list
+    /// changes with the backend, rolled back to what the session had if the model write
+    /// fails; then the effort, `medium` unless chosen; then the mode, written once after a
+    /// session opens even when fx reports it.
+    fileprivate func selectFx(_ model: String?, _ effort: AgentReasoningEffort?, completion: @escaping (Result<Void, Error>) -> Void) {
+        let probe = options
+        let plan = FxAcp.selectionPlan(model, options: probe, defaultChoice: nil)
+        func write(_ writes: [FxAcp.SelectionPlan.Write], _ done: @escaping (Result<Void, Error>) -> Void) {
+            guard let first = writes.first else { return done(.success(())) }
+            do {
+                try setOption(first.id, value: first.value) { result in
+                    if case .failure(let error) = result { return done(.failure(error)) }
+                    write(Array(writes.dropFirst()), done)
+                }
+            } catch { done(.failure(error)) }
+        }
+        write(plan.writes) { result in
+            if case .failure(let error) = result {
+                // The backend went back to what it was, so a failed model leaves the session as it found it.
+                return write(plan.rollback) { _ in completion(.failure(error)) }
+            }
+            var rest: [FxAcp.SelectionPlan.Write] = []
+            let requested = effort?.rawValue
+            if let requested, let option = self.options.configOptions.first(where: { $0.id == FxAcp.effortConfigID }),
+               option.current != requested, option.choices.contains(where: { $0.id == requested }) {
+                rest.append(.init(id: FxAcp.effortConfigID, value: requested))
+            } else if let level = FxAcp.effortDefault(requested: requested, options: self.options) {
+                rest.append(.init(id: FxAcp.effortConfigID, value: level))
+            }
+            let advertised = self.options.modeChoices.map(\.id)
+            let wanted = self.planMode ? (self.options.planMode ?? "") : FxAcp.mode(for: self.accessMode)
+            let target = FxAcp.modeID(wanted, advertised: advertised) ?? (self.accessMode == .fullAccess
+                ? FxAcp.modeID("auto", advertised: advertised) : nil)
+            if let target, FxAcp.needsModeWrite(target: target, current: self.options.mode, firstWrite: self.fxModeFirstWrite) {
+                rest.append(.init(id: self.options.option("mode")?.id ?? FxAcp.modeConfigID, value: target))
+            }
+            self.promptAsksNothing = target == FxAcp.fullAccessMode
+            write(rest) { result in
+                // Only a mode fx took counts, so a retried setup sends it again.
+                if case .success = result, target != nil { self.fxModeFirstWrite = false }
+                if let model = self.options.model { self.onEvent(.resolvedModel(model)) }
+                completion(result)
+            }
+        }
+    }
+
+    // MARK: Kimi
+
+    /// Reads Kimi's log for the turn's `turn.ended`, 50 ms apart, and hands on its failure,
+    /// or nil once it ended well or never said.
+    fileprivate func awaitKimiOutcome(_ wire: AcpKimi.Watch, attempt: Int,
+                                      _ done: @escaping (AgentTurnFailure?) -> Void) {
+        let outcome = wire.outcome()
+        if outcome.ended { return done(outcome.failure) }
+        guard attempt + 1 < kimiOutcomeAttempts else {
+            ServerLog.info("Kimi's session log has no outcome for this turn")
+            return done(nil)
+        }
+        queue.asyncAfter(deadline: .now() + 0.05) { [weak self] in self?.awaitKimiOutcome(wire, attempt: attempt + 1, done) }
+    }
+
+    // MARK: MCP over ACP
+
+    fileprivate func serveMcp(wireID: Any, method: String, params: [String: Any]) throws {
+        guard let mcpBridge else {
+            return try write(["jsonrpc": "2.0", "id": wireID, "error": ["code": -32601, "message": "Tab carries no MCP servers for \(name)."]])
+        }
+        switch method {
+        case "mcp/connect":
+            do { try write(["jsonrpc": "2.0", "id": wireID, "result": try mcpBridge.connect(params)]) }
+            catch { try write(["jsonrpc": "2.0", "id": wireID, "error": ["code": -32603, "message": error.localizedDescription]]) }
+        case "mcp/disconnect":
+            try write(["jsonrpc": "2.0", "id": wireID, "result": mcpBridge.disconnect(params)])
+        default:
+            mcpBridge.message(params) { [weak self] result in
+                self?.queue.async { [weak self] in
+                    guard let self, !self.closed, !self.failed else { return }
+                    switch result {
+                    case .success(let value): try? self.write(["jsonrpc": "2.0", "id": wireID, "result": value])
+                    case .failure(let error):
+                        try? self.write(["jsonrpc": "2.0", "id": wireID, "error": ["code": -32603, "message": error.localizedDescription]])
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: Subagents and routing
+
+    /// Copilot's raw event, opted in at `initialize`, starting or ending a subagent.
+    fileprivate func noteCopilotEvent(_ params: [String: Any]) {
+        guard quirks.flavor == .copilot, let change = AcpSubagentTracker.copilotChange(params) else { return }
+        var itemID: String?
+        if case .started(_, let callID?, _, _) = change { itemID = updates.itemID(forToolCall: callID) }
+        if acpSubagents.apply(change, itemID: itemID) { onEvent(.subagents(acpSubagents.subagents())) }
+        if busy, promptSettled { touchHold() }
+    }
+
+    /// The update as the main transcript takes it, or nil when it belongs to a subagent,
+    /// whose work shows in the agents list instead.
+    fileprivate func routeFlavor(_ update: [String: Any]) -> [String: Any]? {
+        var update = update
+        let kind = update["sessionUpdate"] as? String ?? ""
+        if vibeRetrying, Self.startsWork.contains(kind) {
+            vibeRetrying = false
+            onEvent(.activity(nil))
+        }
+        var change: AcpSubagentTracker.Change?
+        var child: String?
+        switch quirks.flavor {
+        case .devin:
+            let normalized = AcpDevin.normalize(update)
+            update = normalized.update
+            child = normalized.subagent
+            change = AcpDevin.subagentChange(update)
+        case .copilot:
+            child = AcpCopilot.subagentID(update)
+        case .claudeAcp:
+            child = AcpClaudeAcp.parentToolUseID(update)
+            change = AcpClaudeAcp.subagentChange(update)
+        default:
+            break
+        }
+        if runsFx, kind == "tool_call" || kind == "tool_call_update" { change = fxSubagentChange(update) }
+        if let child, acpSubagents.contains(child) {
+            if acpSubagents.noteActivity(child, update: update) { onEvent(.subagents(acpSubagents.subagents())) }
+            if busy, promptSettled { touchHold() }
+            return nil
+        }
+        if let change {
+            var itemID: String?
+            if case .started(_, let callID?, _, _) = change { itemID = updates.itemID(forToolCall: callID) }
+            if acpSubagents.apply(change, itemID: itemID) { onEvent(.subagents(acpSubagents.subagents())) }
+        }
+        return update
+    }
+
+    /// fx's `subagent` tool call as a subagent: its task when it starts, and when it ends,
+    /// the outcome in its clipped JSON reply, or stopped when fx says it was cancelled.
+    fileprivate func fxSubagentChange(_ update: [String: Any]) -> AcpSubagentTracker.Change? {
+        guard let id = update["toolCallId"] as? String else { return nil }
+        if let task = FxAcp.subagentTask(update["rawInput"]) {
+            if !acpSubagents.contains(id) {
+                return .started(id: id, toolCallID: id, description: String(task.prefix(512)), agentType: "fx subagent")
+            }
+        }
+        guard acpSubagents.contains(id) else { return nil }
+        switch update["status"] as? String {
+        case "completed", "failed":
+            if FxAcp.toolCallWasCancelled(update) { return .finished(id: id, status: .stopped) }
+            let text = ((update["content"] as? [[String: Any]])?.first?["content"] as? [String: Any])?["text"] as? String
+            let ok = text.flatMap(FxAcp.subagentOutcome)?.ok ?? (update["status"] as? String == "completed")
+            return .finished(id: id, status: ok ? .completed : .failed)
+        default:
+            return nil
+        }
+    }
+
+    // MARK: Sessions and sign-out
+
+    /// The agent's sessions in this folder, at most 256 a page; see `AcpSessionPages`.
+    func listSessions(cursor: String?) async throws -> AcpSessionPages.Page {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<AcpSessionPages.Page, Error>) in
+            queue.async {
+                let sessions = (self.initialized?["agentCapabilities"] as? [String: Any])?["sessionCapabilities"] as? [String: Any]
+                guard Self.advertises(sessions?["list"]) else {
+                    return continuation.resume(throwing: AgentRuntimeError("\(self.name) doesn't list its sessions."))
+                }
+                let directory = self.directory
+                if let cursor, cursor.hasPrefix(AcpSessionPages.prefix) {
+                    // A cursor of Tab's answers from what an earlier page kept, without asking the agent.
+                    return continuation.resume(with: Result { try self.sessionPages.list(cwd: directory, cursor: cursor) { _ in
+                        throw AcpSessionPages.Expired()
+                    } })
+                }
+                var params: [String: Any] = ["cwd": directory]
+                if let cursor { params["cursor"] = cursor }
+                do {
+                    try self.request("session/list", params: params) { result in
+                        continuation.resume(with: Result {
+                            let response = try result.get() as? [String: Any] ?? [:]
+                            let listed = AcpSessionPages.Page(sessions: response["sessions"] as? [[String: Any]] ?? [],
+                                                              nextCursor: response["nextCursor"] as? String)
+                            return try self.sessionPages.list(cwd: directory, cursor: nil) { _ in listed }
+                        })
+                    }
+                } catch { continuation.resume(throwing: error) }
+            }
+        }
+    }
+
+    /// Signs the agent out with `auth/logout`, where it advertises it, and forgets the method
+    /// that signed it in.
+    func signOut() async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            queue.async {
+                self.authCache?.forget(binding: self.authBinding)
+                let auth = (self.initialized?["agentCapabilities"] as? [String: Any])?["auth"] as? [String: Any]
+                guard Self.advertises(auth?["logout"]) else { return continuation.resume() }
+                do {
+                    try self.request("auth/logout", params: [:]) { result in continuation.resume(with: result.map { _ in () }) }
+                } catch { continuation.resume(throwing: error) }
+            }
+        }
+    }
+
+    fileprivate var authCache: AcpConfirmedAuthCache? {
+        launch.stateDirectory.map { AcpConfirmedAuthCache(url: $0.appendingPathComponent("acp-auth.json")) }
+    }
+
+    fileprivate var authBinding: String {
+        let config = launch.provider ?? .builtIn(provider)
+        return AcpConfirmedAuthCache.binding(executable: config.executable ?? provider.rawValue, arguments: config.arguments,
+                                             environment: Dictionary(config.environment.map { ($0.name, $0.value) },
+                                                                     uniquingKeysWith: { _, last in last }))
+    }
+}
+
 struct AcpError: LocalizedError {
     var code: Int
     var message: String

@@ -70,6 +70,10 @@ struct AgentLaunch: Sendable, Equatable {
     var ledger: AgentProcessLedger?
     /// The conversation's title, given to a provider thread a fork makes when it has none.
     var title: String?
+    /// MCP servers an ACP agent's session is given, by the transport each agent takes.
+    var mcpServers: [AcpMcpServer] = []
+    /// Where an ACP agent's learned per-model options and confirmed sign-in method are kept.
+    var stateDirectory: URL?
 }
 
 extension AgentSessions {
@@ -342,6 +346,8 @@ final class AgentSessions: @unchecked Sendable {
     var launchEnvironment: [String: String] = [:]
     /// The provider process groups this server runs, kept on disk; see `AgentProcessLedger`.
     var processLedger: AgentProcessLedger?
+    /// Where ACP agents keep what Tab learns of them between conversations.
+    var agentStateDirectory: URL?
     /// The provider environment before a provider's own variables; tests stand in their own.
     var inheritedEnvironment: @Sendable () -> [String: String] = { AgentLoginEnvironment.shared.inherited() }
     /// Where provider-given conversation titles are kept beside the ones read from history.
@@ -1527,7 +1533,7 @@ final class AgentSessions: @unchecked Sendable {
                 runtime.prepare(AgentLaunch(environment: environment, path: cliDirectory, forkSource: entry.forkSource,
                                             forkPoint: entry.forkPoint, instructions: context.text,
                                             provider: providers(entry.snapshot.providerID, entry.snapshot.provider),
-                                            ledger: processLedger, title: title))
+                                            ledger: processLedger, title: title, stateDirectory: agentStateDirectory))
                 configureAccess(entry, runtime: runtime, mode: entry.snapshot.accessMode ?? .standard)
                 // A cold start, with MCP servers connecting, can take seconds before the provider
                 // says anything: the conversation says it is starting until it does. A usage

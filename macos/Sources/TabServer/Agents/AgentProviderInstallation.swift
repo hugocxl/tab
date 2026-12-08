@@ -145,6 +145,8 @@ enum AgentProviderInstallation: Equatable, Sendable {
         let resolved = executable.resolvingSymlinksInPath().path
         let paths = [path, resolved]
         if paths.contains(where: { $0.hasPrefix("/nix/store/") }) { return .manual }
+        // Vercel's fx, run as a custom ACP agent, updates itself unless Homebrew's `fx-agent` owns it.
+        if spec.wire == .acp, FxAcp.isFx(executable: path), let fx = FxAcp.installation(path: path, resolved: resolved) { return fx }
         if let mise = miseOwner(path: path, resolved: resolved, spec: spec, environment: environment, home: home, version: version) {
             return mise
         }
@@ -444,6 +446,8 @@ enum AgentProviderLatestSource: Hashable, Sendable {
     case codexNative
     /// A vendor manifest, `{version, url, sha512}`.
     case manifest(URL)
+    /// fx's stable release, `latest.txt` at releases.fx.sh, which `fx upgrade` installs.
+    case fxRelease
 
     static let codexChannel = URL(string: "https://releases.openai.com/codex/channels/latest")!
 
@@ -457,6 +461,7 @@ enum AgentProviderLatestSource: Hashable, Sendable {
         case .claudeNative(let url): "claude-native:" + url.absoluteString
         case .codexNative: "codex-native"
         case .manifest(let url): "manifest:" + url.absoluteString
+        case .fxRelease: "fx-release"
         }
     }
 }
@@ -535,6 +540,8 @@ actor AgentProviderLatestVersions {
             return codexChannelVersion(json)
         case .manifest(let url):
             return try? await AgentProviderRelease.manifest(url).version
+        case .fxRelease:
+            return await get(FxAcp.latestReleaseURL).flatMap { FxAcp.latestVersion(String(decoding: $0, as: UTF8.self)) }
         }
     }
 

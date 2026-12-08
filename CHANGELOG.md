@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.198.0 - 2026-12-09
+
+### Added
+
+- ACP registry discovery and installation, per-agent ACP adapters, MCP transport and Vercel fx support.
+
 ## 0.197.2 - 2026-12-08
 
 ### Changed

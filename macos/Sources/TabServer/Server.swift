@@ -229,6 +229,10 @@ public final class Server: @unchecked Sendable {
         // now; the ones this server starts are noted until they end.
         let ledger = AgentProcessLedger(directory: dirs.root.appendingPathComponent("agent-processes", isDirectory: true))
         agents.processLedger = ledger
+        agents.agentStateDirectory = dirs.root.appendingPathComponent("agent-model-catalog", isDirectory: true)
+        // Registry agents whose install was cut short leave unpack folders; they go now.
+        let registryAgents = AcpRegistryInstaller(root: dirs.root.appendingPathComponent("acp-agents", isDirectory: true))
+        DispatchQueue.global(qos: .utility).async { registryAgents.cleanupLeftovers() }
         DispatchQueue.global(qos: .utility).async { AgentProcessLedger.endOrphans(in: ledger.directory) }
         // Asked once, in the background, so the first agent starts with the user's shell PATH,
         // proxy and certificate variables.
