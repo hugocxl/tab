@@ -434,6 +434,10 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
             if !self.permissions.isEmpty || !self.elicitations.isEmpty { self.lastHeard = Self.uptime }
             let silent = Self.uptime - self.lastHeard
             let (notice, stop) = self.stallLimit
+            if self.provider == .antigravity, silent >= self.antigravitySilenceCheck, self.checkedSilence != self.lastHeard {
+                self.checkedSilence = self.lastHeard
+                if self.settleSilentPrompt(requestID) { return }
+            }
             if let stop, silent >= stop { return self.stalled(prompt: requestID, after: stop) }
             if silent >= notice, self.noticedSilence != self.lastHeard {
                 self.noticedSilence = self.lastHeard
@@ -455,8 +459,38 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
     /// limit this silence hasn't reached, or a notice's length later when it reached them all.
     private func nextStallCheck(silent: TimeInterval) -> TimeInterval {
         let (notice, stop) = stallLimit
-        let ahead = [notice, stop].compactMap { $0 }.filter { $0 > silent }.min()
+        let check = provider == .antigravity ? antigravitySilenceCheck : nil
+        let ahead = [notice, stop, check].compactMap { $0 }.filter { $0 > silent }.min()
         return (ahead ?? silent + notice) - silent
+    }
+
+    /// How long Antigravity may be silent on a prompt before Tab reads its session log for how
+    /// the prompt ended: `agy` can finish its reply, or fail, and never answer `session/prompt`.
+    var antigravitySilenceCheck: TimeInterval = 15 * 60
+    /// The silence the session log was last read for, by when it began, so it's read once per silence.
+    private var checkedSilence: TimeInterval?
+
+    /// Ends a prompt Antigravity went silent on when its session log says how it ended: its
+    /// reply finished, and the turn completes, or an error stopped it, and the turn fails.
+    /// The prompt is cancelled so the agent lets go of it. Says whether it ended.
+    private func settleSilentPrompt(_ requestID: String) -> Bool {
+        guard let sessionID, let before = antigravityStepBeforePrompt,
+              let step = AntigravityTurnOutcome.lastStep(sessionID: sessionID, after: before, turnStart: antigravityTurnStart,
+                                                         in: antigravityConversationsDirectory) else { return false }
+        // Long after the error, a delay it states has no anchor, and carrying on is no help.
+        var outcome = AntigravityTurnOutcome.failure(stopReason: "end_turn", step: step, now: nil)
+        outcome?.resumeWith = nil
+        guard outcome != nil || step.isFinishedReply else { return false }
+        ServerLog.info("\(self.name) went silent on a prompt its session log says \(outcome == nil ? "finished" : "failed")")
+        pending.removeValue(forKey: requestID)
+        try? notify("session/cancel", params: ["sessionId": sessionID])
+        // What trails the cancel is left over from this turn.
+        cancelledAt = Date()
+        if let outcome { failTurn(outcome) } else {
+            updates.endTurn(interrupted: false)
+            completeTurn()
+        }
+        return true
     }
 
     /// What the conversation says when the agent has said nothing for `limit` seconds.

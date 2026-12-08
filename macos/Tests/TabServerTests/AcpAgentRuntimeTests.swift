@@ -500,6 +500,33 @@ extension AcpAgentRuntimeTests {
         XCTAssertEqual(recorder.sessions, ["agy-1", "agy-2"])
     }
 
+    /// agy can finish its reply and never answer the prompt: its session log says it finished.
+    func testAntigravityPromptLeftUnansweredCompletesWhenItsReplyFinished() async throws {
+        for (step, failed) in [(Self.addStep(15), false), (Self.addStep(17, payload: "Error 503, Message: unavailable, Status: UNAVAILABLE"), true)] {
+            let recorder = AgentRuntimeRecorder()
+            let (runtime, fixture) = try runtime("""
+            take
+            \(Self.antigravityInitialize)
+            take
+            emit '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"agy-1"}}'
+            take
+            \(Self.update(#"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Done."}}"#))
+            \(step)
+            take
+            hold
+            """, provider: .antigravity, recorder: recorder)
+            _ = try Self.stepLog(fixture)
+            runtime.antigravitySilenceCheck = 0.4
+            try await runtime.send(text: "Go", model: nil, reasoningEffort: nil)
+            try await wait(for: recorder) { recorder.statuses.last == .idle }
+            XCTAssertEqual(recorder.turnFailures.first?.kind, failed ? .overloaded : nil)
+            XCTAssertTrue(recorder.runtimeFailures.isEmpty)
+            try await wait(for: recorder) { (try? fixture.messages().last?["method"] as? String) == "session/cancel" }
+            XCTAssertEqual(recorder.transcript.values.first { $0.kind == .assistant }?.isComplete, true)
+            fixture.remove()
+        }
+    }
+
     /// A 404 after the model answered is a passing edge error: the turn carries on once.
     func testAntigravityPassingNotFoundCarriesTheTurnOn() async throws {
         let recorder = AgentRuntimeRecorder()

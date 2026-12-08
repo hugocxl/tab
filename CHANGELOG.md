@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.193.5 - 2026-12-08
+
+### Fixed
+
+- An Antigravity turn that finished or failed without answering its prompt ends after 15 quiet minutes instead of an hour.
+
 ## 0.193.4 - 2026-12-08
 
 ### Fixed
