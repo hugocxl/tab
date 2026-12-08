@@ -50,6 +50,10 @@ internal enum AgentRuntimeEvent: Sendable {
     case nativePermissionMode(AgentNativePermissionMode?)
     /// A usage window Claude reported during the turn, for the server's cached limits.
     case claudeRateLimit(ClaudeRateLimitUpdate)
+    /// An item the provider withdrew, such as an answer a retry repeated or replaced.
+    case removeItem(id: String)
+    /// The account's usage limits, as a running conversation's provider reported them.
+    case usageLimits(AgentUsageLimits)
 }
 
 /// A follow-up arrived after the provider finished its turn; it needs a turn of its own.
@@ -60,6 +64,13 @@ internal struct AgentTurnFinishedError: LocalizedError {
 internal struct AgentRuntimeError: LocalizedError {
     var message: String
     init(_ message: String) { self.message = message }
+    var errorDescription: String? { message }
+}
+
+/// A JSON-RPC error Codex answered a request with, keeping its code.
+internal struct CodexRequestError: LocalizedError {
+    var code: Int?
+    var message: String
     var errorDescription: String? { message }
 }
 
@@ -145,6 +156,29 @@ internal final class AgentRuntime: @unchecked Sendable {
     private var launch = AgentLaunch()
     private lazy var claude = ClaudeAgentRuntime(onEvent: onEvent)
     private lazy var codex = CodexAgentRuntime(onEvent: onEvent)
+    /// The paths and kinds of each Codex `fileChange` item, by item ID: a newer Codex leaves
+    /// them off the item's approval request.
+    private var codexFileChanges: [String: [[String: Any]]] = [:]
+    /// Codex's account limits, merged from its partial `account/rateLimits/updated` reports.
+    private var codexRateLimits: [String: Any]?
+    /// Follow-ups sent to the running Codex turn that it hasn't recorded yet, by the ID sent with each.
+    private var pendingCodexSteers: Set<String> = []
+    /// Times the running Codex turn was continued after its service was overloaded.
+    private var capacityRetries = 0
+    /// A continuation of an overloaded Codex turn is waiting to start.
+    private var capacityRetryPending = false
+    /// When Codex began retrying the running turn's request, for the retry budget.
+    private var retryStartedAt: Date?
+    /// Turns Tab ended itself, whose late completion must not end the next turn.
+    private var endedCodexTurns: Set<String> = []
+    /// Whether Codex's config sets how its reasoning is summarized; nil until a turn's defaults
+    /// are read, and then no summary is asked for, leaving Codex's own (also `auto`).
+    private var codexSummaryConfigured: Bool?
+    /// Most times an overloaded Codex turn is continued, and the longest Codex may retry one request.
+    static let capacityRetryLimit = 5
+    var retryBudget: TimeInterval = 10 * 60
+    /// How long the first continuation of an overloaded turn waits; each later one doubles it, to 30 seconds.
+    var capacityRetryDelay: TimeInterval = 2
 
     init(provider: AgentChatProvider, directory: String, resumeSession: String?,
          onEvent: @escaping @Sendable (AgentRuntimeEvent) -> Void) {
@@ -312,10 +346,17 @@ internal final class AgentRuntime: @unchecked Sendable {
                         guard let thread = self.threadID, let turn = self.turnID else {
                             throw AgentRuntimeError("The response is still starting. Try sending again shortly.")
                         }
-                        try self.request("turn/steer", params: ["threadId": thread, "expectedTurnId": turn,
+                        // Codex echoes the ID in the user message it records, which tells a
+                        // follow-up it took from one a stop dropped.
+                        let client = UUID().uuidString.lowercased()
+                        if self.pendingCodexSteers.count < 64 { self.pendingCodexSteers.insert(client) }
+                        try self.request("turn/steer", params: ["threadId": thread, "expectedTurnId": turn, "clientUserMessageId": client,
                             "input": AgentAttachments.codexInput(text: text, attachments: attachments)]) { result in
                             do { _ = try result.get(); continuation.resume() }
-                            catch { continuation.resume(throwing: error) }
+                            catch {
+                                self.pendingCodexSteers.remove(client)
+                                continuation.resume(throwing: error)
+                            }
                         }
                     }
                 } catch { continuation.resume(throwing: error) }
@@ -353,11 +394,15 @@ internal final class AgentRuntime: @unchecked Sendable {
         environment.merge(launch.environment) { _, tab in tab }
 
         if let path = launch.path { environment["PATH"] = [path, environment["PATH"]].compactMap { $0 }.joined(separator: ":") }
+        if provider == .codex, environment[Self.codexOriginatorVariable] == nil {
+            // Codex tailors its model catalog to its client and caches it per originator.
+            environment[Self.codexOriginatorVariable] = Self.codexOriginator
+        }
         let forking = launch.forkSource != nil && resumeSession == launch.forkSource
         var arguments = provider == .claude
             ? ["--print", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json",
                "--include-partial-messages", "--replay-user-messages", "--permission-prompt-tool", "stdio", "--permission-mode", "default"]
-            : ["app-server"]
+            : Self.codexAppServerArguments(providerArguments: config.arguments)
         if provider == .claude {
             appliedClaudePlanMode = false; appliedNativeMode = nil
             claudeSessionStarted = false
@@ -404,21 +449,34 @@ internal final class AgentRuntime: @unchecked Sendable {
                 completion(result)
             })
         } else {
-            try request("initialize", params: ["clientInfo": ["name": "tab", "version": Release.version], "capabilities": ["experimentalApi": true]], completion: { result in
+            try request("initialize", params: Self.codexInitializeParams(), completion: { result in
                 do {
                     _ = try result.get()
                     try self.write(["method": "initialized"])
                     var params: [String: Any] = ["cwd": self.directory,
-                        "approvalPolicy": self.accessMode == .fullAccess ? "never" : self.accessMode == .ask ? "untrusted" : "on-request",
-                        "sandbox": self.accessMode == .fullAccess ? "danger-full-access" : self.accessMode == .ask ? "read-only" : "workspace-write"]
+                        "approvalPolicy": Self.codexApprovalPolicy(self.accessMode),
+                        "approvalsReviewer": self.codexReviewer,
+                        "sandbox": self.accessMode == .fullAccess ? "danger-full-access" : self.accessMode == .ask ? "read-only" : "workspace-write",
+                        "config": Self.codexThreadConfig(effort: reasoningEffort?.rawValue)]
                     if let model { params["model"] = model }
                     if let instructions = self.launch.instructions { params["developerInstructions"] = instructions }
                     if let resumeSession = self.resumeSession { params["threadId"] = resumeSession }
                     let method = self.resumeSession == nil ? "thread/start" : forking ? "thread/fork" : "thread/resume"
-                    try self.request(method, params: params) { result in
+                    let point = forking ? self.launch.forkPoint : nil
+                    if method == "thread/fork" {
+                        // Only the turns up to the fork point, and none of them sent back.
+                        params["excludeTurns"] = true
+                        if let point { params["lastTurnId"] = point }
+                    }
+                    try self.openCodexThread(method, params: params, keptTurn: point) { result in
                         do {
                             let response: [String: Any]
                             do { response = try result.get() } catch where method == "thread/resume" {
+                                if let error = error as? CodexRequestError,
+                                   AgentFailureClassifier.codexActiveWriter(code: error.code, message: error.message) {
+                                    throw AgentFailureError(failure: AgentTurnFailure(kind: .unknown, message: AgentFailureClassifier.codexThreadInUse,
+                                        detail: AgentFailureClassifier.diagnostic(error.message), recovery: .retry, code: error.code.map(String.init)))
+                                }
                                 // A thread Codex no longer has, said in its answer to resuming it:
                                 // the conversation carries on in a new one.
                                 guard AgentFailureClassifier.codexResumeFoundNothing(error.localizedDescription) else { throw error }
@@ -429,16 +487,142 @@ internal final class AgentRuntime: @unchecked Sendable {
                                 throw AgentRuntimeError("Codex did not return a thread ID.")
                             }
                             self.threadID = id
-                            if forking { self.resumeSession = id }
+                            if forking {
+                                self.resumeSession = id
+                                self.nameForkedCodexThread(id, thread: thread)
+                            }
                             self.ready = true
                             self.onEvent(.providerSession(id))
-                            if let model = response["model"] as? String { self.onEvent(.resolvedModel(model)) }
+                            if let model = response["model"] as? String {
+                                self.codex.model = model
+                                self.onEvent(.resolvedModel(model))
+                            }
                             completion(.success(response))
                         } catch { completion(.failure(error)) }
                     }
                 } catch { completion(.failure(error)) }
             })
         }
+    }
+
+    // MARK: Codex threads
+
+    /// Codex's environment variable naming the client its requests come from.
+    static let codexOriginatorVariable = "CODEX_INTERNAL_ORIGINATOR_OVERRIDE"
+    static let codexOriginator = "tab"
+
+    /// `app-server` and what Tab adds before the provider's own arguments: a thread Tab stops
+    /// using unloads at once, releasing its writer lock for other Codex clients. A strict
+    /// config refuses the key before Codex 0.154, and Tab can't tell the version, so a
+    /// provider that passes `--strict-config` goes without it.
+    static func codexAppServerArguments(providerArguments: [String]) -> [String] {
+        providerArguments.contains("--strict-config") ? ["app-server"] : ["app-server", "-c", "thread_unload_delay_secs=0"]
+    }
+
+    static func codexInitializeParams() -> [String: Any] {
+        ["clientInfo": ["name": "tab", "version": Release.version],
+         // Tab records each turn's changes itself; Codex's running diff is only traffic.
+         "capabilities": ["experimentalApi": true, "optOutNotificationMethods": ["turn/diff/updated"]]]
+    }
+
+    /// Settings a Codex thread takes when it loads. Codex holds a turn to the reasoning
+    /// effort its thread loaded with, so the effort goes here too. Optional MCP servers get
+    /// ten seconds to start, as one run with `npx` or `uvx` takes longer than the default.
+    static func codexThreadConfig(effort: String?) -> [String: Any] {
+        var config: [String: Any] = ["tools.update_plan.enabled": true, "mcp_optional_startup_grace_ms": 10_000,
+                                     "features.concurrent_reasoning_summaries": true]
+        if let effort { config["model_reasoning_effort"] = effort }
+        return config
+    }
+
+    /// The approval policy for `mode`. Full access answers every command and file change, yet
+    /// lets MCP servers' questions through: `never` would refuse them before Tab sees them.
+    static func codexApprovalPolicy(_ mode: AgentAccessMode) -> Any {
+        switch mode {
+        case .fullAccess:
+            ["granular": ["mcp_elicitations": true, "request_permissions": false, "rules": false,
+                          "sandbox_approval": false, "skill_approval": false]]
+        case .ask: "untrusted"
+        case .standard: "on-request"
+        }
+    }
+
+    /// Who answers Codex's approvals: its own reviewer in Auto, else the person. Sent every
+    /// time, so a resumed thread doesn't keep a reviewer chosen before.
+    private var codexReviewer: String { nativeMode == .auto ? "auto_review" : "user" }
+
+    /// Starts, resumes or forks a Codex thread. A conversation archived in another client is
+    /// unarchived first. A fork Codex can't cut at `keptTurn` is made whole, then its later
+    /// turns are reverted.
+    private func openCodexThread(_ method: String, params: [String: Any], keptTurn: String?, unarchived: Bool = false,
+                                 completion: @escaping (Result<[String: Any], Error>) -> Void) throws {
+        try request(method, params: params) { result in
+            guard case .failure(let error) = result, method != "thread/start" else { return completion(result) }
+            let message = (error as? CodexRequestError)?.message ?? error.localizedDescription
+            do {
+                if !unarchived, AgentFailureClassifier.codexArchived(message), let thread = params["threadId"] as? String {
+                    try self.request("thread/unarchive", params: ["threadId": thread]) { unarchive in
+                        if case .failure = unarchive { return completion(result) }
+                        do { try self.openCodexThread(method, params: params, keptTurn: keptTurn, unarchived: true, completion: completion) }
+                        catch { completion(.failure(error)) }
+                    }
+                    return
+                }
+                if method == "thread/fork", let keptTurn, params["lastTurnId"] != nil, message.contains("lastTurnId") {
+                    var whole = params
+                    whole["lastTurnId"] = nil
+                    try self.request("thread/fork", params: whole) { fork in
+                        guard case .success(let response) = fork, let thread = (response["thread"] as? [String: Any])?["id"] as? String else {
+                            return completion(fork)
+                        }
+                        self.revertCodexThread(thread, after: keptTurn) { reverted in
+                            completion(reverted.map { _ in response })
+                        }
+                    }
+                    return
+                }
+            } catch { return completion(.failure(error)) }
+            completion(result)
+        }
+    }
+
+    /// Gives a thread a fork made the conversation's title, when Codex gave it none, so its
+    /// history names it as Tab does. A Codex without `thread/name/set` leaves it unnamed.
+    private func nameForkedCodexThread(_ id: String, thread: [String: Any]) {
+        let existing = (thread["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard existing.isEmpty, let title = launch.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty else { return }
+        try? request("thread/name/set", params: ["threadId": id, "name": String(title.prefix(256))]) { result in
+            if case .failure(let error) = result { ServerLog.info("codex thread name not set: \(error.localizedDescription.prefix(200))") }
+        }
+    }
+
+    /// Reverts every turn of Codex thread `thread` after `keptTurn`, found by listing its turns
+    /// newest first. Safe to repeat: once the kept turn is the newest, nothing is reverted.
+    private func revertCodexThread(_ thread: String, after keptTurn: String, cursor: String? = nil, seen: Set<String> = [],
+                                   oldest: String? = nil, completion: @escaping (Result<[String: Any], Error>) -> Void) {
+        var params: [String: Any] = ["threadId": thread, "limit": 100, "sortDirection": "desc", "itemsView": "summary"]
+        if let cursor { params["cursor"] = cursor }
+        do {
+            try request("thread/turns/list", params: params) { result in
+                do {
+                    let page = try result.get()
+                    var oldest = oldest
+                    for turn in (page["data"] as? [[String: Any]] ?? []) {
+                        guard let id = turn["id"] as? String else { continue }
+                        if id == keptTurn {
+                            guard let before = oldest else { return completion(.success([:])) }
+                            try self.request("thread/revert", params: ["threadId": thread, "beforeTurnId": before], completion: completion)
+                            return
+                        }
+                        oldest = id
+                    }
+                    guard let next = page["nextCursor"] as? String, !next.isEmpty, !seen.contains(next), seen.count < 64 else {
+                        throw AgentRuntimeError("Codex no longer has the turn this conversation continues from.")
+                    }
+                    self.revertCodexThread(thread, after: keptTurn, cursor: next, seen: seen.union([next]), oldest: oldest, completion: completion)
+                } catch { completion(.failure(error)) }
+            }
+        } catch { completion(.failure(error)) }
     }
 
     private func submit(text: String, model: String?, reasoningEffort: AgentReasoningEffort?,
@@ -488,10 +672,11 @@ internal final class AgentRuntime: @unchecked Sendable {
                     var params: [String: Any] = ["threadId": threadID, "input": AgentAttachments.codexInput(text: text, attachments: attachments)]
                     // Source codexRuntimeModeTurnDefaults: explicitly reset on every
                     // turn so leaving Full access restores native prompting/sandboxing.
-                    params["approvalPolicy"] = self.accessMode == .fullAccess ? "never" : self.accessMode == .ask ? "untrusted" : "on-request"
-                    params["sandboxPolicy"] = ["type": self.accessMode == .fullAccess ? "dangerFullAccess" : self.accessMode == .ask ? "readOnly" : "workspaceWrite"]
+                    self.applyCodexTurnPolicy(&params)
                     if let wireModel { params["model"] = wireModel }
                     if let effort { params["effort"] = effort }
+                    // Reasoning summaries unless the person's config chose how Codex writes them.
+                    if self.codexSummaryConfigured == false { params["summary"] = "auto" }
                     if self.planModeConfigured, let collaborationModel = wireModel {
                         params["collaborationMode"] = ["mode": self.planMode ? "plan" : "default",
                             "settings": ["model": collaborationModel, "reasoning_effort": effort as Any? ?? NSNull(),
@@ -503,7 +688,10 @@ internal final class AgentRuntime: @unchecked Sendable {
                         do {
                             let response = try result.get()
                             self.model = model
-                            if let wireModel { self.onEvent(.resolvedModel(wireModel)) }
+                            if let wireModel {
+                                self.codex.model = wireModel
+                                self.onEvent(.resolvedModel(wireModel))
+                            }
                             self.reasoningEffort = reasoningEffort
                             self.hasSubmittedTurn = true
                             if self.busy, let turn = response["turn"] as? [String: Any] { self.turnID = turn["id"] as? String }
@@ -531,6 +719,14 @@ internal final class AgentRuntime: @unchecked Sendable {
         return arguments
     }
 
+    /// The approval policy, reviewer and sandbox every Codex turn sends, so leaving Full
+    /// access or Auto restores Codex's own prompting and sandbox.
+    private func applyCodexTurnPolicy(_ params: inout [String: Any]) {
+        params["approvalPolicy"] = Self.codexApprovalPolicy(accessMode)
+        params["approvalsReviewer"] = codexReviewer
+        params["sandboxPolicy"] = ["type": accessMode == .fullAccess ? "dangerFullAccess" : accessMode == .ask ? "readOnly" : "workspaceWrite"]
+    }
+
     private func claudeWireEffort(_ effort: AgentReasoningEffort, model: String?) -> String {
         let model = (model ?? "").lowercased().replacingOccurrences(of: ".", with: "-")
         // Source manifest adapter.claudeCode.effortMap for the two legacy profiles.
@@ -554,6 +750,10 @@ internal final class AgentRuntime: @unchecked Sendable {
         try request("config/read", params: ["includeLayers": false, "cwd": directory]) { result in
             do {
                 let config = try result.get()["config"] as? [String: Any] ?? [:]
+                // Read anyway here: whether the person chose how reasoning is summarized.
+                if let summary = config["model_reasoning_summary"], !(summary is NSNull) {
+                    self.codexSummaryConfigured = true
+                } else { self.codexSummaryConfigured = false }
                 try self.codexModels { result in
                     do {
                         let models = try result.get()
@@ -611,6 +811,15 @@ internal final class AgentRuntime: @unchecked Sendable {
     /// `bypassPermissions`, is dropped, and the conversation says so.
     func setNativePermissionMode(_ mode: AgentNativePermissionMode?) async throws {
         try await perform {
+            if self.provider == .codex {
+                // Codex takes Auto, its own reviewer; it applies from the next message.
+                guard let mode, mode != .auto else { self.nativeMode = mode; return }
+                ServerLog.info("codex permission mode unknown: \(mode.rawValue.prefix(64))")
+                self.nativeMode = nil
+                self.onEvent(.nativePermissionMode(nil))
+                self.onEvent(.item(AgentChatItem(kind: .notice, text: "Codex doesn't take the “\(String(mode.title.prefix(64)))” permission mode, so it asks as usual.")))
+                return
+            }
             guard self.provider == .claude else { return }
             if let mode, !AgentNativePermissionMode.available(for: .claude).contains(mode) {
                 ServerLog.info("claude permission mode unknown: \(mode.rawValue.prefix(64))")
@@ -1015,6 +1224,12 @@ internal final class AgentRuntime: @unchecked Sendable {
                     return
                 }
                 try self.request("interrupt", params: [:], completion: self.interruptAcknowledged)
+            } else if self.capacityRetryPending {
+                // Waiting to continue an overloaded turn: nothing runs in Codex to stop.
+                self.capacityRetryPending = false
+                self.onEvent(.activity(nil))
+                self.settleCodexSteers(delivered: false)
+                self.completeTurn()
             } else if let threadID = self.threadID, let turnID = self.turnID {
                 try self.request("turn/interrupt", params: ["threadId": threadID, "turnId": turnID],
                                  completion: self.interruptAcknowledged)
@@ -1069,8 +1284,18 @@ internal final class AgentRuntime: @unchecked Sendable {
 
     private func close() {
         guard !closed else { return }
+        var unsubscribed = false
+        if provider == .codex, ready, !failed, let threadID, let process {
+            // Unloads the thread before Codex stops, so its writer lock is released for the
+            // other Codex clients at once, then stops it a moment later.
+            sequence += 1
+            if (try? process.write(["id": sequence, "method": "thread/unsubscribe", "params": ["threadId": threadID]])) != nil {
+                unsubscribed = true
+                queue.asyncAfter(deadline: .now() + 0.3) { process.stop() }
+            }
+        }
         closed = true
-        process?.stop()
+        if !unsubscribed { process?.stop() }
         resolvePending(AgentRuntimeError("Agent stopped."))
         resolveDeferredSends(AgentRuntimeError("Agent stopped."))
         finishApprovals()
@@ -1381,7 +1606,8 @@ internal final class AgentRuntime: @unchecked Sendable {
         let params = message["params"] as? [String: Any] ?? [:]
         if method == nil, let wireID = message["id"], let completion = pending.removeValue(forKey: agentRuntimeID(wireID)) {
             if let error = message["error"] as? [String: Any] {
-                completion(.failure(AgentRuntimeError(error["message"] as? String ?? "Codex request failed.")))
+                completion(.failure(CodexRequestError(code: (error["code"] as? NSNumber)?.intValue,
+                                                      message: error["message"] as? String ?? "Codex request failed.")))
             } else { completion(.success(message["result"] as? [String: Any] ?? [:])) }
             return
         }
@@ -1399,6 +1625,12 @@ internal final class AgentRuntime: @unchecked Sendable {
             }
             if method == "item/commandExecution/requestApproval" || method == "item/fileChange/requestApproval"
                 || method == "item/permissions/requestApproval" {
+                var params = params
+                if method == "item/fileChange/requestApproval", params["changes"] == nil,
+                   let item = params["itemId"] as? String, let changes = codexFileChanges[item] {
+                    // A newer Codex leaves the files off the request; its item named them.
+                    params["changes"] = changes
+                }
                 var presentation: AgentProviderRequests.Presented
                 do {
                     presentation = method == "item/permissions/requestApproval"
@@ -1488,16 +1720,37 @@ internal final class AgentRuntime: @unchecked Sendable {
         // end or fill this conversation's turn.
         if message["id"] == nil, let thread = params["threadId"] as? String, let threadID, thread != threadID { return }
         if method == "thread/tokenUsage/updated", params["threadId"] as? String != threadID { return }
+        if method == "item/started" || method == "item/completed", let item = params["item"] as? [String: Any] {
+            observeCodexItem(item)
+        }
+        if method == "turn/completed", let ended = (params["turn"] as? [String: Any])?["id"] as? String,
+           endedCodexTurns.remove(ended) != nil {
+            // A turn Tab already ended, as after its retries ran out of time: its late end
+            // isn't the next turn's.
+            return
+        }
+        if method == "turn/completed", let ended = (params["turn"] as? [String: Any])?["id"] as? String,
+           let turnID, ended != turnID, busy {
+            return
+        }
         codex.receive(message, source: source)
         if method == "turn/started", let turn = params["turn"] as? [String: Any] { turnID = turn["id"] as? String }
+        if method == "thread/name/updated", params["threadId"] as? String == threadID {
+            let name = (params["threadName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            onEvent(.sessionTitle(name.flatMap { $0.isEmpty ? nil : String($0.prefix(256)) }))
+        }
         if method == "turn/completed" {
             let turn = params["turn"] as? [String: Any] ?? [:]
             if turn["status"] as? String == "failed", !interruptRequested {
                 let error = turn["error"] as? [String: Any]
+                if continueOverloadedTurn(error) { return }
                 reportCodexLimit(error)
                 // The turn failed; Codex and its thread carry on for the next message.
                 onEvent(.turnFailed(AgentFailureClassifier.codexError(error)))
-            }
+            } else if capacityRetryPending { return }
+            // Where a fork or rewind from the next message continues this thread.
+            if let ended = turn["id"] as? String, !ended.isEmpty, ended.utf8.count <= 1024 { onEvent(.providerMessage(ended)) }
+            settleCodexSteers(delivered: turn["status"] as? String == "completed")
             completeTurn()
         }
         if method == "error", params["willRetry"] as? Bool == true {
@@ -1505,18 +1758,23 @@ internal final class AgentRuntime: @unchecked Sendable {
             let error = params["error"] as? [String: Any]
             onEvent(.activity(AgentChatActivity(kind: .retrying, attempt: retryAttempts,
                 message: (error?["message"] as? String).flatMap(agentSubagentText))))
+            enforceRetryBudget(error)
         } else if method != nil, method != "error", retryAttempts > 0 {
             // The provider got through.
             retryAttempts = 0
+            retryStartedAt = nil
             onEvent(.activity(nil))
         }
         if method == "error", params["willRetry"] as? Bool != true, !interruptRequested {
             let error = params["error"] as? [String: Any]
             let failure = AgentFailureClassifier.codexError(error)
             if busy {
+                if continueOverloadedTurn(error) { return }
                 reportCodexLimit(error)
                 // Codex gave up on the turn; it and its thread carry on for the next message.
                 onEvent(.turnFailed(failure))
+                if let turnID { endedCodexTurns.insert(turnID) }
+                settleCodexSteers()
                 completeTurn()
             } else {
                 onEvent(.item(AgentChatItem(kind: .notice, text: failure.message, detail: failure.detail,
@@ -1633,6 +1891,10 @@ internal final class AgentRuntime: @unchecked Sendable {
             return
         }
         awaitingFollowUps = false
+        capacityRetries = 0
+        capacityRetryPending = false
+        retryStartedAt = nil
+        if endedCodexTurns.count > 16 { endedCodexTurns.removeAll() }
         let deferred = deferredSends
         deferredSends.removeAll()
         providerInitiatedTurn = false
@@ -1846,11 +2108,16 @@ extension AgentRuntime {
     /// Learns which collab tool call started each Codex agent thread, and expires its
     /// pending requests when that thread closes or the agent ends.
     fileprivate func observeCodexChildren(method: String?, params: [String: Any]) {
-        if method == "account/rateLimits/updated", let limits = params["rateLimits"] as? [String: Any] {
+        if method == "account/rateLimits/updated", let update = params["rateLimits"] as? [String: Any] {
+            // Partial: what it leaves out stands. A model's own bucket isn't the account's.
+            guard let limits = AgentUsageLimitsService.mergeCodexRateLimits(codexRateLimits, update: update) else { return }
+            codexRateLimits = limits
             let windows = ["primary", "secondary"].compactMap { limits[$0] as? [String: Any] }
             let exhausted = windows.filter { ($0["usedPercent"] as? NSNumber)?.intValue ?? 0 >= 100 }
             let resets = exhausted.compactMap { ($0["resetsAt"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue) } }
             codexLimitReset = resets.max() ?? (exhausted.isEmpty ? nil : codexLimitReset)
+            let reading = AgentUsageLimitsService.codexLimits(["rateLimits": limits], checkedAt: Date())
+            if reading.failure == nil { onEvent(.usageLimits(reading)) }
             return
         }
         if method == "thread/closed", let thread = params["threadId"] as? String, thread != threadID {
@@ -1892,10 +2159,130 @@ extension AgentRuntime {
         if !ids.isEmpty { onEvent(.status(approvals.isEmpty && questions.isEmpty ? (busy ? .working : .idle) : .waiting)) }
     }
 
-    /// A Codex turn that failed at a usage or rate limit reports when it resets.
+    /// A Codex turn that failed at a usage or rate limit reports when it resets: from Codex's
+    /// latest rate-limit report, else from the time its error names.
     fileprivate func reportCodexLimit(_ error: [String: Any]?) {
-        guard let info = error?["codexErrorInfo"] as? String, ["usageLimitExceeded", "rateLimitExceeded"].contains(info) else { return }
-        onEvent(.activity(AgentChatActivity(kind: .rateLimited, resumesAt: codexLimitReset,
-                                            message: (error?["message"] as? String).flatMap(agentSubagentText) ?? "Usage limit reached")))
+        guard AgentFailureClassifier.codexError(error).kind == .usageLimit || AgentFailureClassifier.codexHTTPStatus(error) == 429 else { return }
+        let message = error?["message"] as? String
+        let resets = codexLimitReset ?? message.flatMap { AgentFailureClassifier.codexMessageResetAt($0, failedAt: Date()) }
+        onEvent(.activity(AgentChatActivity(kind: .rateLimited, resumesAt: resets,
+                                            message: message.flatMap(agentSubagentText) ?? "Usage limit reached")))
+    }
+
+    /// Keeps the files of each Codex `fileChange` item, and settles follow-ups Codex recorded.
+    fileprivate func observeCodexItem(_ item: [String: Any]) {
+        guard let id = item["id"] as? String else { return }
+        switch item["type"] as? String {
+        case "fileChange":
+            let changes = (item["changes"] as? [[String: Any]] ?? []).prefix(256).compactMap { change -> [String: Any]? in
+                guard let path = change["path"] as? String else { return nil }
+                var kept: [String: Any] = ["path": path]
+                if let kind = change["kind"] { kept["kind"] = kind }
+                return kept
+            }
+            guard !changes.isEmpty else { return }
+            if codexFileChanges.count >= 256 { codexFileChanges.removeAll() }
+            codexFileChanges[id] = changes
+        case "userMessage":
+            if let client = item["clientId"] as? String { pendingCodexSteers.remove(client) }
+        default: break
+        }
+    }
+
+    /// Follow-ups Codex never recorded before its turn stopped, as when Stop dropped them, are
+    /// said to have not reached it. A turn that completed answered them: a Codex too old to
+    /// echo their IDs still took them.
+    fileprivate func settleCodexSteers(delivered: Bool = false) {
+        guard !pendingCodexSteers.isEmpty else { return }
+        let count = pendingCodexSteers.count
+        pendingCodexSteers.removeAll()
+        guard !delivered else { return }
+        onEvent(.item(AgentChatItem(kind: .notice, text: count == 1
+            ? "A follow-up didn't reach Codex before the response ended. Send it again if it still matters."
+            : "\(count) follow-ups didn't reach Codex before the response ended. Send them again if they still matter.")))
+    }
+
+    /// Continues a Codex turn that ended because its service was overloaded: after a wait
+    /// that doubles each time, from `capacityRetryDelay` up to 30 seconds, Codex carries on
+    /// from its saved history with no new input, up to `capacityRetryLimit` times. Returns
+    /// whether the turn carries on, so its failure isn't reported yet.
+    fileprivate func continueOverloadedTurn(_ error: [String: Any]?) -> Bool {
+        if capacityRetryPending { return true }
+        let info = error?["codexErrorInfo"]
+        let code = (info as? String) ?? (info as? [String: Any])?.keys.sorted().first
+        guard code == "serverOverloaded", busy, !interruptRequested, capacityRetries < Self.capacityRetryLimit,
+              let threadID else { return false }
+        capacityRetries += 1
+        capacityRetryPending = true
+        let attempt = capacityRetries
+        let overloaded = AgentFailureClassifier.codexError(error)
+        let delay = min(capacityRetryDelay * pow(2, Double(attempt - 1)), 30)
+        if let turnID { endedCodexTurns.insert(turnID) }
+        turnID = nil
+        onEvent(.activity(AgentChatActivity(kind: .retrying, attempt: attempt,
+            message: "Codex's service is overloaded. Trying again (\(attempt) of \(Self.capacityRetryLimit)).")))
+        let serial = turnSerial
+        queue.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, !self.closed, !self.failed, self.busy, self.turnSerial == serial, self.capacityRetryPending else { return }
+            guard !self.interruptRequested else {
+                self.capacityRetryPending = false
+                self.onEvent(.activity(nil))
+                return self.completeTurn()
+            }
+            var params: [String: Any] = ["threadId": threadID, "input": [Any]()]
+            self.applyCodexTurnPolicy(&params)
+            do {
+                try self.request("turn/start", params: params) { result in
+                    guard self.busy, self.turnSerial == serial else { return }
+                    self.capacityRetryPending = false
+                    switch result {
+                    case .success(let response):
+                        if let turn = response["turn"] as? [String: Any] { self.turnID = turn["id"] as? String }
+                    case .failure(let failure):
+                        ServerLog.error("codex could not continue an overloaded turn: \(failure.localizedDescription)")
+                        self.onEvent(.activity(nil))
+                        self.onEvent(.turnFailed(overloaded))
+                        self.settleCodexSteers()
+                        self.completeTurn()
+                    }
+                }
+            } catch {
+                self.capacityRetryPending = false
+                self.onEvent(.activity(nil))
+                self.onEvent(.turnFailed(overloaded))
+                self.completeTurn()
+            }
+        }
+        return true
+    }
+
+    /// Codex retries a failed request for as long as the network takes; past `retryBudget`
+    /// since its first retry, the turn ends failed and Codex is asked to stop it.
+    fileprivate func enforceRetryBudget(_ error: [String: Any]?) {
+        let started = retryStartedAt ?? Date()
+        if retryStartedAt == nil { retryStartedAt = started }
+        let serial = turnSerial
+        let remaining = max(0, retryBudget - Date().timeIntervalSince(started))
+        queue.asyncAfter(deadline: .now() + remaining) { [weak self] in
+            guard let self, !self.closed, !self.failed, self.busy, self.turnSerial == serial,
+                  self.retryAttempts > 0, self.retryStartedAt == started else { return }
+            var failure = AgentFailureClassifier.codexError(error)
+            // A 429 Codex kept retrying is the usage limit, whatever broke the stream.
+            if failure.kind != .usageLimit, AgentFailureClassifier.codexHTTPStatus(error) == 429 {
+                failure = AgentFailureClassifier.failure(.usageLimit, provider: "Codex", detail: failure.detail, code: failure.code)
+            }
+            failure.recovery = failure.kind == .usageLimit ? .waitForReset : .retry
+            if failure.kind != .usageLimit { failure.message = "Codex kept retrying for \(Int(self.retryBudget / 60)) minutes without reaching its service, so the response stopped." }
+            if let threadID = self.threadID, let turnID = self.turnID {
+                self.endedCodexTurns.insert(turnID)
+                try? self.request("turn/interrupt", params: ["threadId": threadID, "turnId": turnID], completion: self.interruptAcknowledged)
+            }
+            self.retryAttempts = 0
+            self.onEvent(.activity(nil))
+            if failure.kind == .usageLimit { self.reportCodexLimit(error) }
+            self.onEvent(.turnFailed(failure))
+            self.settleCodexSteers()
+            self.completeTurn()
+        }
     }
 }

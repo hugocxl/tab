@@ -96,6 +96,7 @@ actor AgentModelCatalogService {
         // Antigravity keeps every session, even one never prompted, and can't delete one.
         let appData = provider == .antigravity && !AntigravityAppData.movesAppData(config.arguments)
             ? AntigravityAppData.root(home: home) : nil
+        let home = home
         let task = Task.detached { [launchEnvironment] () -> AgentModelCatalogReply in
             do {
                 let arguments: [String]
@@ -107,6 +108,10 @@ actor AgentModelCatalogService {
                 case .claudeStream: arguments = ClaudeProbe.arguments(isolated: true)
                 }
                 var environment = provider == .claude ? ClaudeProbe.environment(launchEnvironment) : launchEnvironment
+                if provider == .codex, environment[AgentRuntime.codexOriginatorVariable] == nil {
+                    // As conversations run it, so Codex lists, and caches, the models it offers Tab.
+                    environment[AgentRuntime.codexOriginatorVariable] = AgentRuntime.codexOriginator
+                }
                 let scratch = AgentProviderLaunch.scratchDirectory(config)
                 if let scratch { environment["TMPDIR"] = scratch.path }
                 defer { AgentProviderLaunch.removeScratch(scratch, after: 5) }
@@ -128,7 +133,8 @@ actor AgentModelCatalogService {
                                                             appData: appData)
                 }
                 return await AgentModelCatalogDiscovery.discover(provider: provider, launch: launch,
-                    directory: directory.path, timeout: timeout)
+                    directory: directory.path, timeout: timeout,
+                    modelsCache: provider == .codex ? Self.cacheURL(home: home, environment: environment) : nil)
             } catch { return .init(models: []) }
         }
         let refresh = Refresh(task: task)
@@ -201,7 +207,19 @@ actor AgentModelCatalogService {
     /// How long an ACP agent may take to start and open the session its models come from.
     static let acpTimeout: TimeInterval = 25
 
-    private static func cacheURL(home: URL, environment: [String: String]) -> URL {
+    /// When Codex last fetched the catalog in `models_cache.json`; nil when it can't be read.
+    static func cacheFetchedAt(_ url: URL) -> Date? {
+        guard let data = readBoundedFile(url),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let stamp = json["fetched_at"] as? String else { return nil }
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = formatter.date(from: stamp) { return date }
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter.date(from: stamp)
+    }
+
+    static func cacheURL(home: URL, environment: [String: String]) -> URL {
         let root = environment["CODEX_HOME"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
             ?? home.appendingPathComponent(".codex", isDirectory: true)
         return root.appendingPathComponent("models_cache.json")
@@ -398,11 +416,20 @@ private final class AgentModelCatalogDiscovery: @unchecked Sendable {
     private var claudeModelsRead = false
     /// How long Claude Code may take to answer `get_settings` after its models.
     static let settingsTimeout: TimeInterval = 3
+    /// Codex's catalog file, and when this Codex started: its catalog is listed once Codex
+    /// has fetched a fresh one, for this client, since then.
+    private var modelsCache: URL?
+    private let spawnedAt = Date()
+    /// How long Codex may take to fetch its catalog before the cached one is listed.
+    static let catalogRefreshWait: TimeInterval = 3
+    /// How long a finished Codex may keep fetching its plugin marketplaces with `git` before it is stopped.
+    static let startupWorkGrace: TimeInterval = 20
 
     static func discover(provider: AgentChatProvider, launch: AgentProcess.Launch, directory: String,
-                         timeout: TimeInterval) async -> AgentModelCatalogReply {
+                         timeout: TimeInterval, modelsCache: URL? = nil) async -> AgentModelCatalogReply {
         let discovery = AgentModelCatalogDiscovery()
         discovery.provider = provider
+        discovery.modelsCache = modelsCache
         return await withCheckedContinuation { continuation in
             discovery.queue.async {
                 discovery.continuation = continuation
@@ -463,7 +490,7 @@ private final class AgentModelCatalogDiscovery: @unchecked Sendable {
         do {
             if id == 1 {
                 try process?.write(["method": "initialized"])
-                try list(cursor: nil)
+                waitForCatalog(until: Date().addingTimeInterval(Self.catalogRefreshWait))
             } else {
                 guard let page = result["data"] as? [[String: Any]] else { finish(success: false); return }
                 rows += page
@@ -476,6 +503,18 @@ private final class AgentModelCatalogDiscovery: @unchecked Sendable {
         } catch { finish(success: false) }
     }
 
+    /// Codex fetches its catalog for this client as it starts and every Codex on the computer
+    /// shares the file, so the list waits, briefly, for a fetch newer than this process.
+    private func waitForCatalog(until deadline: Date) {
+        guard continuation != nil else { return }
+        let fresh = modelsCache.flatMap(AgentModelCatalogService.cacheFetchedAt).map { $0 >= spawnedAt.addingTimeInterval(-1) } ?? false
+        guard modelsCache != nil, !fresh, Date() < deadline else {
+            do { try list(cursor: nil) } catch { finish(success: false) }
+            return
+        }
+        queue.asyncAfter(deadline: .now() + 0.1) { self.waitForCatalog(until: deadline) }
+    }
+
     private func list(cursor: String?) throws {
         requestID += 1
         var params: [String: Any] = ["includeHidden": false, "limit": 100]
@@ -486,13 +525,25 @@ private final class AgentModelCatalogDiscovery: @unchecked Sendable {
     private func finish(success: Bool) {
         guard let continuation else { return }
         self.continuation = nil
-        process?.stop()
+        if provider == .codex, let process { stopAfterStartupWork(process, until: Date().addingTimeInterval(Self.startupWorkGrace)) }
+        else { process?.stop() }
         process = nil
         let models = provider == .claude
             ? AgentModelCatalogService.capClaudeEfforts(AgentModelCatalogService.claudeDescriptors(rows), caps: caps)
             : AgentModelCatalogService.descriptors(rows, cache: false)
         continuation.resume(returning: .init(models: success ? models : [],
                                              source: success ? "live" : nil))
+    }
+}
+
+extension AgentModelCatalogDiscovery {
+    /// Codex runs `git`, and `ssh` for an ssh URL, to fetch plugin marketplaces as it starts,
+    /// and doesn't wait for them: stopped mid-fetch, `ssh` can be left waiting on the SSH
+    /// agent. So a Codex done listing is stopped once its process group holds only itself.
+    fileprivate func stopAfterStartupWork(_ process: AgentProcess, until deadline: Date) {
+        let leader = process.isRunning ? process.processIdentifier : 0
+        guard leader > 0, Date() < deadline, AgentProcessGroup.hasOtherMembers(leader: leader) else { return process.stop() }
+        queue.asyncAfter(deadline: .now() + 0.5) { self.stopAfterStartupWork(process, until: deadline) }
     }
 }
 

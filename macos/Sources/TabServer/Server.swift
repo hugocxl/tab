@@ -146,6 +146,10 @@ public final class Server: @unchecked Sendable {
             }
         }
         agents.providers = { id, kind in agentProviders.provider(id, kind: kind) }
+        agents.onUsageLimits = { id, limits in
+            let providerID = agentProviders.provider(id, kind: limits.provider).id
+            Task { await usageLimits.observe(limits, providerID: providerID) }
+        }
         agents.composerCatalog = { request in try await composerService.catalog(request) }
         agents.onCommandDescriptors = { provider, project, commands in
             guard AgentCommandCache.caches(provider), let directory = try? catalog.project(project).directory else { return }

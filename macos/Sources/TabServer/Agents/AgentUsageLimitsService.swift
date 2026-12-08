@@ -205,8 +205,10 @@ actor AgentUsageLimitsService {
     /// Codex's `account/rateLimits/read` result: `primary` and `secondary` are positions,
     /// with resets in epoch seconds. Model-specific buckets stay out of the main rows.
     static func codexLimits(_ result: [String: Any], checkedAt: Date) -> AgentUsageLimits {
-        let snapshot = ((result["rateLimitsByLimitId"] as? [String: Any])?["codex"] as? [String: Any])
+        var snapshot = ((result["rateLimitsByLimitId"] as? [String: Any])?["codex"] as? [String: Any])
             ?? (result["rateLimits"] as? [String: Any]) ?? [:]
+        // A model's own bucket isn't the account's allowance; an older CLI names none.
+        if let limit = snapshot["limitId"] as? String, limit != "codex" { snapshot = [:] }
         let plan = snapshot["planType"] as? String
         let monthlyPlan = plan == "free" || plan == "go"
         var windows: [AgentUsageWindow] = []
@@ -225,7 +227,96 @@ actor AgentUsageLimitsService {
         guard !windows.isEmpty else {
             return AgentUsageLimits(provider: .codex, failure: "Codex did not report its limits.", checkedAt: checkedAt)
         }
-        return AgentUsageLimits(provider: .codex, plan: planName(plan), windows: windows, checkedAt: checkedAt)
+        return AgentUsageLimits(provider: .codex, plan: codexPlanName(plan), windows: windows, checkedAt: checkedAt)
+    }
+
+    /// An OpenAI plan code as ChatGPT names the plan: `pro` is Pro 200 and `prolite` Pro 100.
+    /// Nil for `unknown` and codes this build doesn't know, so another reading's plan stands.
+    static func codexPlanName(_ value: Any?) -> String? {
+        guard let code = (value as? String)?.trimmingCharacters(in: .whitespaces).lowercased(), !code.isEmpty else { return nil }
+        switch code {
+        case "free": return "Free"
+        case "go": return "Go"
+        case "plus": return "Plus"
+        case "pro": return "Pro 200"
+        case "prolite": return "Pro 100"
+        case "promax": return "Pro 500"
+        case "self_serve_business_prolite": return "Business Premium"
+        case "team", "business": return "Business"
+        case "ent26": return "Enterprise"
+        case "unknown": return nil
+        default:
+            if code.hasPrefix("self_serve_business") { return "Business" }
+            if code.hasPrefix("enterprise") { return "Enterprise" }
+            if code.hasPrefix("edu") { return "Edu" }
+            return nil
+        }
+    }
+
+    /// Whether Codex's `config/read` config sends model requests somewhere other than
+    /// OpenAI, as a custom `model_provider` or base URL does: its usage there isn't the
+    /// account's, so the account's limits aren't read. A route Tab can't read is custom.
+    static func codexUsesCustomEndpoint(_ config: [String: Any]) -> Bool {
+        let provider = (config["model_provider"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "openai"
+        let base: String?
+        if provider == "openai" {
+            base = (config["openai_base_url"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        } else {
+            guard let entry = (config["model_providers"] as? [String: Any])?[provider] as? [String: Any] else { return true }
+            base = (entry["base_url"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        }
+        guard let base else { return false }
+        guard let url = URL(string: base), url.scheme == "https", let host = url.host?.lowercased() else { return true }
+        return host != "api.openai.com" && host != "chatgpt.com"
+    }
+
+    /// Codex's `account/rateLimits/updated` from a running conversation, merged into the
+    /// limits `previous` holds: a notification is partial, so what it leaves out stands. Nil
+    /// for a model's own bucket, which isn't the account's allowance.
+    static func mergeCodexRateLimits(_ previous: [String: Any]?, update: [String: Any]) -> [String: Any]? {
+        if let limit = update["limitId"] as? String, limit != "codex" { return nil }
+        var merged = previous ?? [:]
+        for key in ["limitId", "planType", "rateLimitReachedType", "primary", "secondary", "individualLimit"] {
+            guard let value = update[key] else { continue }
+            if value is NSNull { merged.removeValue(forKey: key) } else { merged[key] = value }
+        }
+        return merged
+    }
+
+    /// When every exhausted window of a merged Codex snapshot resets; nil when none is
+    /// exhausted or one gives no reset.
+    static func codexResetAt(_ snapshot: [String: Any]) -> Date? {
+        let exhausted = ["primary", "secondary"].compactMap { snapshot[$0] as? [String: Any] }
+            .filter { (number($0["usedPercent"]) ?? 0) >= 100 }
+        guard !exhausted.isEmpty else { return nil }
+        let resets = exhausted.map { epochDate($0["resetsAt"]) }
+        guard resets.allSatisfy({ $0 != nil }) else { return nil }
+        return resets.compactMap { $0 }.max()
+    }
+
+    /// Takes limits a running conversation reported for the account `providerID`, so the next
+    /// request shows them without asking the CLI again. A reading's plan and account stand
+    /// when the update has none.
+    func observe(_ limits: AgentUsageLimits, providerID: String?) {
+        guard limits.failure == nil, !limits.windows.isEmpty else { return }
+        let key = providerID ?? limits.provider.rawValue
+        var observed = limits
+        observed.providerId = observed.providerId ?? providerID
+        if let last = lastRead[key] {
+            observed.plan = observed.plan ?? last.plan
+            observed.account = observed.account ?? last.account
+            observed.providerName = observed.providerName ?? last.providerName
+        }
+        lastRead[key] = observed
+        guard var reply = cached?.1 else { return }
+        if let index = reply.providers.firstIndex(where: { ($0.providerId ?? $0.provider.rawValue) == key }) {
+            observed.plan = observed.plan ?? reply.providers[index].plan
+            observed.account = observed.account ?? reply.providers[index].account
+            observed.providerName = observed.providerName ?? reply.providers[index].providerName
+            reply.providers[index] = observed
+            lastRead[key] = observed
+            cached = (now(), reply)
+        }
     }
 
     /// `agy usage --json` (1.5.22 and later): each model group has a five-hour and a weekly
@@ -622,8 +713,19 @@ final class AgentUsageLimitsProbe: @unchecked Sendable {
         if id == 3 {
             // An older Codex without `account/read` still reports its limits.
             let account = (message["result"] as? [String: Any])?["account"] as? [String: Any]
-            identity = (account?["email"] as? String, AgentUsageLimitsService.planName(account?["planType"]))
+            identity = (account?["email"] as? String, AgentUsageLimitsService.codexPlanName(account?["planType"]))
             if let heldLimits { finish(heldLimits) }
+            return
+        }
+        if id == 4 {
+            // A conversation routed to another endpoint spends nothing of the account's limits.
+            // A Codex that can't read its config is asked for them anyway.
+            let config = (message["result"] as? [String: Any])?["config"] as? [String: Any]
+            if let config, AgentUsageLimitsService.codexUsesCustomEndpoint(config) { return finish(nil) }
+            do {
+                try process?.write(["id": 2, "method": "account/rateLimits/read"])
+                try process?.write(["id": 3, "method": "account/read", "params": [String: Any]()])
+            } catch { fail("Codex stopped before it reported usage.") }
             return
         }
         if let error = message["error"] as? [String: Any] {
@@ -634,8 +736,7 @@ final class AgentUsageLimitsProbe: @unchecked Sendable {
         if id == 1 {
             do {
                 try process?.write(["method": "initialized"])
-                try process?.write(["id": 2, "method": "account/rateLimits/read"])
-                try process?.write(["id": 3, "method": "account/read", "params": [String: Any]()])
+                try process?.write(["id": 4, "method": "config/read", "params": ["includeLayers": false]])
             } catch { fail("Codex stopped before it reported usage.") }
         } else if id == 2 {
             let limits = AgentUsageLimitsService.codexLimits(result, checkedAt: Date())
@@ -663,7 +764,9 @@ final class AgentUsageLimitsProbe: @unchecked Sendable {
         var limits = limits
         if let identity, var known = limits {
             known.account = known.account ?? identity.account.flatMap { $0.isEmpty ? nil : String($0.prefix(256)) }
-            known.plan = identity.plan ?? known.plan
+            // Codex's usage read asks its service for the plan; `account/read` reads the
+            // sign-in it cached, which can be older.
+            known.plan = provider == .codex ? known.plan ?? identity.plan : identity.plan ?? known.plan
             limits = known
         }
         self.continuation = nil

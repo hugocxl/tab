@@ -198,7 +198,8 @@ private final class LiveAgentEvents: @unchecked Sendable {
             case .textDelta(let id, let text): rows[id, default: ""] += text
             case .providerSession(let id): session = id
             case .contextUsage, .resolvedModel, .providerMessage, .planMode, .subagents, .subagentSteps, .providerTurn, .activity, .turnUsage,
-                 .approvalGrant, .nativePermissionMode, .sessionTitle, .providerSessionLost, .claudeRateLimit: break
+                 .approvalGrant, .nativePermissionMode, .sessionTitle, .providerSessionLost, .claudeRateLimit, .usageLimits: break
+            case .removeItem(let id): rows[id] = nil
             case .turnFailed(let failure), .runtimeFailed(let failure): error = failure.message
             case .failure(let message): error = message
             case .status(let status):

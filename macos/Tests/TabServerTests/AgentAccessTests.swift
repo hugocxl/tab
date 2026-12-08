@@ -189,9 +189,17 @@ final class AgentAccessTests: XCTestCase {
         let turns = messages.filter { $0["method"] as? String == "turn/start" }.compactMap { $0["params"] as? [String: Any] }
         XCTAssertEqual(turns.count, 3)
         guard turns.count == 3 else { return }
-        for (index, policy) in ["never", "on-request", "untrusted"].enumerated() {
-            XCTAssertEqual(turns[index]["approvalPolicy"] as? String, policy)
+        // Full access answers commands and file changes itself, yet lets MCP servers' questions
+        // through: `never` would refuse them before Tab saw them.
+        let granular = try XCTUnwrap((turns[0]["approvalPolicy"] as? [String: Any])?["granular"] as? [String: Bool])
+        XCTAssertEqual(granular, ["mcp_elicitations": true, "request_permissions": false, "rules": false,
+                                  "sandbox_approval": false, "skill_approval": false])
+        for (index, policy) in ["on-request", "untrusted"].enumerated() {
+            XCTAssertEqual(turns[index + 1]["approvalPolicy"] as? String, policy)
         }
+        // The person answers approvals unless Auto is chosen, on every turn, so a resumed
+        // thread doesn't keep a reviewer chosen before.
+        XCTAssertEqual(turns.map { $0["approvalsReviewer"] as? String }, ["user", "user", "user"])
         for (index, sandbox) in ["dangerFullAccess", "workspaceWrite", "readOnly"].enumerated() {
             XCTAssertEqual((turns[index]["sandboxPolicy"] as? [String: Any])?["type"] as? String, sandbox)
         }

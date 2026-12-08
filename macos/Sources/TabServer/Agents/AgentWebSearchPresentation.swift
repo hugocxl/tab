@@ -1,7 +1,8 @@
 import Foundation
 import TabProtocol
 
-/// Provider web-search patterns preserve duplicates and action order.
+/// Provider web-search patterns in action order, each once: Codex repeats the query of a
+/// search action beside its `queries`.
 internal func agentCodexWebSearchPatterns(_ item: [String: Any]) -> [String] {
     let query = item["query"] as? String
     var values: [String?]
@@ -13,8 +14,10 @@ internal func agentCodexWebSearchPatterns(_ item: [String: Any]) -> [String] {
         default: values = [query]
         }
     } else { values = [query] }
+    var seen = Set<String>()
     return values.compactMap { value in
-        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty,
+              seen.insert(trimmed).inserted else { return nil }
         return trimmed
     }
 }

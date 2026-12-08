@@ -10,6 +10,15 @@ enum CodexShadowHome {
                                 "skills", "plugins", "cache", "logs", "mcp-oauth-locks", "thread-writer-locks"]
     /// The account's own: its sign-in and the models it may use.
     static let privateEntries: Set<String> = ["auth.json", "auth.lock", "models_cache.json"]
+
+    /// Whether `name` is the account's own: one of `privateEntries`, or a model catalog Codex
+    /// keeps for one originator, `models_cache.<originator>.json`, which differs by account too.
+    static func isPrivate(_ name: String) -> Bool {
+        if privateEntries.contains(name) { return true }
+        guard name.hasPrefix("models_cache."), name.hasSuffix(".json") else { return false }
+        let originator = name.dropFirst("models_cache.".count).dropLast(".json".count)
+        return !originator.isEmpty && !originator.contains(".")
+    }
     /// Kept apart in each home without holding account state.
     static let localEntries: Set<String> = ["log", "memories", "tmp", ".DS_Store"]
     /// Lock folders a shadow home may have made for itself before it was linked; they
@@ -38,10 +47,13 @@ enum CodexShadowHome {
             }
             var names = Set(sharedFolders)
             for name in try fileManager.contentsOfDirectory(atPath: shared.path)
-            where !privateEntries.contains(name) && !localEntries.contains(name) {
+            where !isPrivate(name) && !localEntries.contains(name) {
                 names.insert(name)
             }
-            for name in privateEntries where name != "auth.json" {
+            // A link an earlier build made to the shared home's own catalog or lock is removed,
+            // so this account keeps its own.
+            let own = Set(privateEntries).union((try? fileManager.contentsOfDirectory(atPath: shadow.path))?.filter(isPrivate) ?? [])
+            for name in own.sorted() where name != "auth.json" {
                 let path = shadow.appendingPathComponent(name).path
                 if (try? fileManager.destinationOfSymbolicLink(atPath: path)) != nil { try fileManager.removeItem(atPath: path) }
             }

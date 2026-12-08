@@ -144,12 +144,73 @@ enum AgentFailureClassifier {
         case "usageLimitExceeded", "rateLimitExceeded": kind = .usageLimit
         case "contextWindowExceeded": kind = .contextTooLong
         case "unauthorized": kind = .authenticationRequired
-        case "serverOverloaded", "internalServerError", "responseStreamDisconnected", "responseStreamConnectionFailed": kind = .overloaded
+        case "serverOverloaded", "internalServerError", "responseStreamDisconnected", "responseStreamConnectionFailed",
+             "responseTooManyFailedAttempts": kind = .overloaded
         case "httpConnectionFailed": kind = .network
         default: kind = nil
         }
-        let status = ((info as? [String: Any]).flatMap { $0.values.first as? [String: Any] }?["httpStatusCode"] as? NSNumber)?.intValue
+        let status = codexHTTPStatus(error)
+        // Codex gives up after retrying a 429 as `responseTooManyFailedAttempts`: a usage limit.
+        if status == 429, kind == nil || code == "responseTooManyFailedAttempts" { return classify(text, provider: "Codex", status: status, code: code, kind: .usageLimit) }
         return classify(text, provider: "Codex", status: status, code: code, kind: kind)
+    }
+
+    /// The HTTP status a Codex error's `codexErrorInfo` carries, as `{"kind":{"httpStatusCode":429}}`.
+    static func codexHTTPStatus(_ error: [String: Any]?) -> Int? {
+        ((error?["codexErrorInfo"] as? [String: Any]).flatMap { $0.values.first as? [String: Any] }?["httpStatusCode"] as? NSNumber)?.intValue
+    }
+
+    /// Codex's answer when another client, such as the Codex app or an IDE, holds the
+    /// conversation's writer lock: JSON-RPC -32600 "… already has an active writer".
+    static func codexActiveWriter(code: Int?, message: String) -> Bool {
+        (code == nil || code == -32600) && message.contains("already has an active writer")
+    }
+
+    /// What Tab says when another Codex client has the conversation open.
+    static let codexThreadInUse = "This conversation is open in another Codex client, such as the Codex app, the Codex CLI or an IDE extension. Codex lets one client write to a conversation at a time. Quit that client, then send your message again."
+
+    /// Codex refuses to resume or fork a conversation archived elsewhere until it is unarchived.
+    static func codexArchived(_ message: String) -> Bool {
+        let lower = message.lowercased()
+        guard lower.contains("codex unarchive") else {
+            guard let range = lower.range(of: "session ") else { return false }
+            return lower[range.upperBound...].split(separator: " ", maxSplits: 3).dropFirst().starts(with: ["is", "archived"])
+        }
+        return true
+    }
+
+    /// The reset Codex wrote into a usage limit's error text, in its own local time zone:
+    /// "Try again at 3:37 PM." for today, else "try again at Nov 11th, 2026 3:37 PM.". It is
+    /// the only reset left when a proxy strips the rate-limit snapshot. Codex drops the
+    /// seconds, so the minute after is the first one past the reset; nil when that has passed.
+    static func codexMessageResetAt(_ message: String, failedAt: Date, timeZone: TimeZone = .current) -> Date? {
+        let pattern = #"[Tt]ry again at (?:([A-Z][a-z]{2}) (\d{1,2})(?:st|nd|rd|th), (\d{4}) )?(\d{1,2}):(\d{2}) ([AP]M)\."#
+        guard let expression = try? NSRegularExpression(pattern: pattern),
+              let match = expression.firstMatch(in: message, range: NSRange(message.startIndex..., in: message)) else { return nil }
+        func group(_ index: Int) -> String? {
+            Range(match.range(at: index), in: message).map { String(message[$0]) }
+        }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        var parts = calendar.dateComponents([.year, .month, .day], from: failedAt)
+        if let month = group(1) {
+            let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+            guard let index = months.firstIndex(of: month), let day = group(2).flatMap(Int.init),
+                  let year = group(3).flatMap(Int.init) else { return nil }
+            parts.year = year; parts.month = index + 1; parts.day = day
+        }
+        guard let hour = group(4).flatMap(Int.init), let minute = group(5).flatMap(Int.init), hour <= 12, minute < 60 else { return nil }
+        parts.hour = hour % 12 + (group(6) == "PM" ? 12 : 0)
+        parts.minute = minute
+        parts.timeZone = timeZone
+        // The repeated hour at a fall-back takes its later instant, so a resume never comes early.
+        guard let midnight = calendar.date(from: DateComponents(year: parts.year, month: parts.month, day: parts.day)),
+              let reset = calendar.nextDate(after: midnight.addingTimeInterval(-1),
+                                            matching: DateComponents(hour: parts.hour, minute: parts.minute),
+                                            matchingPolicy: .nextTime, repeatedTimePolicy: .last, direction: .forward),
+              calendar.component(.day, from: reset) == parts.day else { return nil }
+        let after = reset.addingTimeInterval(60)
+        return after > failedAt ? after : nil
     }
 
     /// An error an ACP agent answered with, by its code first: `auth_required` (-32000).

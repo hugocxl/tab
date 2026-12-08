@@ -646,15 +646,19 @@ final class AgentRewindTests: XCTestCase {
     }
 
     func testRewindIsCapabilityGatedAndNeedsCheckpointsToRestoreFiles() async throws {
+        // Codex forks its thread at the turn before the message, as Claude resumes at its message.
         let codex = try await conversation(provider: .codex, turns: 2)
         let codexSnapshot = try await codex.sessions.handle(.read(session: codex.id))
-        XCTAssertEqual(codexSnapshot.turns?.map { $0.rewindable }, [false, false])
-        do {
-            _ = try await rewind(codex.sessions, codex.id, to: "Message 2", restoreFiles: false)
-            XCTFail("Codex can't continue from an earlier message")
-        } catch {
-            XCTAssertTrue(agentMessage(error).hasPrefix("Codex can't continue from an earlier message"))
-        }
+        XCTAssertEqual(codexSnapshot.turns?.map { $0.rewindable }, [true, true])
+        let rewound = try await rewind(codex.sessions, codex.id, to: "Message 2", restoreFiles: false)
+        XCTAssertEqual(rewound.snapshot?.items.filter { $0.kind != .notice }.map(\.text), ["Message 1", "Answer 1"])
+        _ = try await codex.sessions.handle(.send(session: codex.id, text: "Message 2, differently", model: nil))
+        _ = try await settle(codex.sessions, codex.id) { $0.status == .idle && $0.turns?.count == 2 }
+        let codexLaunch = try XCTUnwrap(codex.runtimes.value.last?.launches.first)
+        XCTAssertEqual(codexLaunch.forkSource, "provider")
+        XCTAssertEqual(codexLaunch.forkPoint, "message-1", "Codex forks after the first turn")
+
+        // A provider without a way to continue from an earlier turn is still refused.
 
         let plain = try await conversation(git: false, turns: 2)
         let snapshot = try await plain.sessions.handle(.read(session: plain.id))

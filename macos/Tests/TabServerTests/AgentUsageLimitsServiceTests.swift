@@ -320,7 +320,7 @@ final class AgentUsageLimitsServiceTests: XCTestCase {
         XCTAssertNil(AgentUsageLimitsService.planName(""))
         let codex = AgentUsageLimitsService.codexLimits(["rateLimits": ["planType": "pro", "primary": ["usedPercent": 1]]],
                                                         checkedAt: checkedAt)
-        XCTAssertEqual(codex.plan, "Pro")
+        XCTAssertEqual(codex.plan, "Pro 200")
     }
 
     /// Replies from servers before accounts decode, and the new fields survive a round trip.

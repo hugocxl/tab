@@ -4,8 +4,10 @@ import XCTest
 @testable import TabServer
 
 final class AgentWebSearchPresentationTests: XCTestCase {
-    func testCodexPatternsMatchActionOrderAndKeepDuplicates() {
-        XCTAssertEqual(agentCodexWebSearchPatterns(["query": " main ", "action": ["type": "search", "queries": ["one", " ", "one"], "query": "two"]]), ["one", "one", "two", "main"])
+    func testCodexPatternsMatchActionOrderEachOnce() {
+        XCTAssertEqual(agentCodexWebSearchPatterns(["query": " main ", "action": ["type": "search", "queries": ["one", " ", "one"], "query": "two"]]), ["one", "two", "main"])
+        // Codex repeats a search action's query beside its queries and on the item.
+        XCTAssertEqual(agentCodexWebSearchPatterns(["query": "swift", "action": ["type": "search", "queries": ["swift"], "query": "swift"]]), ["swift"])
         XCTAssertEqual(agentCodexWebSearchPatterns(["query": "query", "action": ["type": "findInPage", "pattern": "match", "url": "https://example.com"]]), ["match", "https://example.com", "query"])
         XCTAssertEqual(agentCodexWebSearchPatterns(["action": ["type": "openPage", "url": "https://example.com"]]), ["https://example.com"])
     }

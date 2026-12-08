@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.197.1 - 2026-12-08
+
+### Changed
+
+- Codex conversations rewind and fork mid-thread, support Auto review, and report usage and retries accurately.
+
 ## 0.197.0 - 2026-12-08
 
 ### Added

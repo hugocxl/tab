@@ -57,6 +57,16 @@ enum AgentProviderRequests {
         if let command = params["command"] as? String { requested.append(.init(label: "Command", value: command)) }
         if let cwd = params["cwd"] as? String { requested.append(.init(label: "Folder", value: cwd)) }
         if let root = params["grantRoot"] as? String { requested.append(.init(label: "Write access under", value: root)) }
+        if fileChange {
+            let changes = params["changes"] as? [[String: Any]] ?? []
+            for change in changes.prefix(16) {
+                guard let path = change["path"] as? String else { continue }
+                let (kind, move) = agentCodexFileChangeKind(change)
+                let label = kind == "add" ? "Creates" : kind == "delete" ? "Deletes" : move != nil ? "Moves" : "Edits"
+                requested.append(.init(label: label, value: move.map { path + " → " + $0 } ?? path))
+            }
+            if changes.count > 16 { requested.append(.init(label: "And", value: "\(changes.count - 16) more files")) }
+        }
         if let network = params["networkApprovalContext"] as? [String: Any], let host = network["host"] as? String {
             requested.append(.init(label: "Network", value: ((network["protocol"] as? String).map { $0 + "://" } ?? "") + host))
         }

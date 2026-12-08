@@ -68,9 +68,17 @@ struct AgentLaunch: Sendable, Equatable {
     /// Where the provider's process group is noted while it runs, so a server that crashes
     /// ends it on its next start.
     var ledger: AgentProcessLedger?
+    /// The conversation's title, given to a provider thread a fork makes when it has none.
+    var title: String?
 }
 
 extension AgentSessions {
+    /// Whether `provider` takes native permission mode `mode`: Claude Code's, and Codex's Auto,
+    /// in which its own reviewer answers approvals (`approvalsReviewer: auto_review`).
+    static func takesNativeMode(_ provider: AgentChatProvider, _ mode: AgentNativePermissionMode) -> Bool {
+        AgentNativePermissionMode.available(for: provider).contains(mode) || (provider == .codex && mode == .auto)
+    }
+
     /// Whether two provider IDs name the same provider of `kind`; nil is its built-in one.
     static func sameProvider(_ a: String?, _ b: String?, kind: AgentChatProvider) -> Bool {
         (a ?? kind.rawValue) == (b ?? kind.rawValue)
@@ -369,6 +377,8 @@ final class AgentSessions: @unchecked Sendable {
     var onCommandDescriptors: ((AgentChatProvider, ProjectId, [AgentCommandDescriptor]) -> Void)?
     /// A usage window Claude reported during a turn, with the ID of the provider that ran it.
     var onClaudeRateLimit: ((String, ClaudeRateLimitUpdate) -> Void)?
+    /// Hears the usage limits a conversation's provider reported, with the provider's ID.
+    var onUsageLimits: ((String?, AgentUsageLimits) -> Void)?
     /// The commands a provider last reported in a project, for a conversation that has none yet.
     var cachedCommands: ((AgentChatProvider, ProjectId) -> [AgentCommandDescriptor]?)?
     var stopping = false
@@ -738,7 +748,7 @@ final class AgentSessions: @unchecked Sendable {
             queue.async { [self] in
                 do {
                     guard let entry = entries[id], entry.snapshot.status != .closed else { throw ServiceError.unknownSession(id) }
-                    if let mode, !AgentNativePermissionMode.available(for: entry.snapshot.provider).contains(mode) {
+                    if let mode, !Self.takesNativeMode(entry.snapshot.provider, mode) {
                         throw ServiceError(.unsupported, "\(entry.snapshot.provider.name) has no \(mode.title) mode.")
                     }
                     entry.snapshot.nativePermissionMode = mode
@@ -1402,7 +1412,7 @@ final class AgentSessions: @unchecked Sendable {
             }
             var turn = AgentChatTurn(userItemID: user.id, startedAt: Date())
             turn.checkpointStatus = AgentChatTurn.checkpointCapturing
-            turn.rewindable = (provider == .claude && (firstMessage || entry.turnForkPoints[user.id] != nil))
+            turn.rewindable = ((provider == .claude || provider == .codex) && (firstMessage || entry.turnForkPoints[user.id] != nil))
                 || provider.spec.wire == .acp
             entry.snapshot.turns = (entry.snapshot.turns ?? []) + [turn]
             let priorCheckpoint = entry.checkpointTask
@@ -1506,10 +1516,13 @@ final class AgentSessions: @unchecked Sendable {
                                            project: projectContext(entry.snapshot.project, id),
                                            cli: cliDirectory.map { ($0 as NSString).appendingPathComponent(Executable.cli) },
                                            infrastructure: infrastructure(), machine: machine)
+                // A fork carries the conversation's title to the provider's new thread.
+                let title = entry.forkSource == nil || entry.snapshot.provider != .codex ? nil
+                    : titles?.title(for: entry.snapshot, directory: entry.directory) ?? entry.snapshot.providerTitle
                 runtime.prepare(AgentLaunch(environment: environment, path: cliDirectory, forkSource: entry.forkSource,
                                             forkPoint: entry.forkPoint, instructions: context.text,
                                             provider: providers(entry.snapshot.providerID, entry.snapshot.provider),
-                                            ledger: processLedger))
+                                            ledger: processLedger, title: title))
                 configureAccess(entry, runtime: runtime, mode: entry.snapshot.accessMode ?? .standard)
                 // A cold start, with MCP servers connecting, can take seconds before the provider
                 // says anything: the conversation says it is starting until it does. A usage
@@ -1728,6 +1741,13 @@ final class AgentSessions: @unchecked Sendable {
         case .itemUpdate(let item):
             guard let index = entry.snapshot.items.firstIndex(where: { $0.id == item.id }) else { return }
             entry.snapshot.items[index] = observedItem(item, entry: entry, previous: entry.snapshot.items[index])
+        case .removeItem(let id):
+            // Only the provider's own answers are withdrawn; nothing the user wrote or decided.
+            guard let index = entry.snapshot.items.firstIndex(where: { $0.id == id && $0.kind == .assistant }) else { return }
+            entry.snapshot.items.remove(at: index)
+        case .usageLimits(let limits):
+            onUsageLimits?(entry.snapshot.providerID, limits)
+            return
         case .textDelta(let id, let text):
             guard id.utf8.count <= 1024 else { return }
             if let index = entry.snapshot.items.firstIndex(where: { $0.id == id }) {
@@ -1984,8 +2004,8 @@ final class AgentSessions: @unchecked Sendable {
     }
 
     /// A new conversation `id` with what `from` said before its user message `at`. Claude
-    /// resumes `from`'s provider conversation at the message that turn began after;
-    /// Codex can only fork a whole thread, so it is refused.
+    /// resumes `from`'s provider conversation at the message that turn began after; Codex
+    /// forks `from`'s thread at the turn before it.
     private func fork(_ id: SessionId, from: SessionId, into project: ProjectId?, at: String,
                       caller: SessionId?) throws -> AgentChatSnapshot {
         guard let source = entries[from] else { throw ServiceError.unknownSession(from) }
@@ -1997,8 +2017,8 @@ final class AgentSessions: @unchecked Sendable {
         guard !stopping else { throw ServiceError(.badRequest, "The server is stopping") }
         try refuseUnreadable(id)
         let ceiling = try admitChild(of: caller)
-        guard source.snapshot.provider == .claude else {
-            throw ServiceError(.badRequest, "Codex can fork a conversation only at its latest message.")
+        guard source.snapshot.provider == .claude || source.snapshot.provider == .codex else {
+            throw ServiceError(.badRequest, "\(source.snapshot.provider.name) can fork a conversation only at its latest message.")
         }
         guard let index = source.snapshot.items.firstIndex(where: { $0.id == at && $0.kind == .user && !$0.isProviderTurn }) else {
             throw ServiceError(.badRequest, "That message is not in this conversation.")
@@ -2715,7 +2735,7 @@ final class AgentSessions: @unchecked Sendable {
         guard entry.snapshot.revision == revision, entries[id] == nil else {
             throw AgentRuntimeError("The conversation changed. Review it before editing from here.")
         }
-        guard entry.snapshot.provider == .claude || entry.snapshot.provider.spec.wire == .acp else {
+        guard entry.snapshot.provider == .claude || entry.snapshot.provider == .codex || entry.snapshot.provider.spec.wire == .acp else {
             throw ServiceError(.badRequest, "\(entry.snapshot.provider.name) can't continue from an earlier message. Use Edit as New Prompt or start a new conversation.")
         }
         guard entry.snapshot.items.contains(where: { $0.id == at && $0.kind == .user && !$0.isProviderTurn }),

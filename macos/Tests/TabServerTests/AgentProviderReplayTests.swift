@@ -78,7 +78,7 @@ final class AgentProviderReplayTests: XCTestCase {
         let tool = try XCTUnwrap(transcript.items["moved-file"]?.tool)
         XCTAssertEqual(tool.presentation, .fileChange)
         XCTAssertEqual(tool.fileChangeDetails?.fileName, "old.swift")
-        XCTAssertEqual(tool.fileChangeDetails?.diff, "-before\n+after")
+        XCTAssertEqual(tool.fileChangeDetails?.diff, "diff --git a/old.swift b/new.swift\n--- a/old.swift\n+++ b/new.swift\n-before\n+after\n")
         XCTAssertEqual(tool.fileChangeDetails?.operations, [.init(operation: "update", path: "new.swift", oldPath: "old.swift")])
         XCTAssertNil(tool.fileChangeDetails?.additions)
         let claude = ClaudeAgentRuntime(onEvent: { transcript.receive($0) })

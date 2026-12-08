@@ -14,17 +14,20 @@ internal enum AgentToolImages {
         var images: [AgentChatAttachment] = []
         var replacements: [AgentProviderJSON.Replacement] = []
         func block(_ value: Any, path: [AgentProviderJSON.Component]) -> Any {
-            guard let value = value as? [String: Any], value["type"] as? String == "image" else { return value }
+            guard let value = value as? [String: Any] else { return value }
+            // Codex's dynamic tools return images as `inputImage` blocks holding a data URL.
+            let inline = value["type"] as? String == "inputImage" ? (value["imageUrl"] as? String).flatMap(dataURL) : nil
+            guard value["type"] as? String == "image" || inline != nil else { return value }
             let source = value["source"] as? [String: Any]
-            if let source, source["type"] as? String != "base64" { return value }
-            guard let mime = (source == nil ? value["mimeType"] : source?["media_type"]) as? String,
+            if inline == nil, let source, source["type"] as? String != "base64" { return value }
+            guard let mime = inline?.mime ?? (source == nil ? value["mimeType"] : source?["media_type"]) as? String,
                   AgentAttachments.imageTypes.contains(mime.lowercased()) else { return value }
             guard images.count < 8 else {
                 let value = ["type": "image", "mimeType": mime.lowercased()]
                 replacements.append(.init(path: path, json: agentRuntimeStructuredJSON(value) ?? "{}"))
                 return value
             }
-            let encoded = (source == nil ? value["data"] : source?["data"]) as? String
+            let encoded = inline?.data ?? (source == nil ? value["data"] : source?["data"]) as? String
             let limit = ((AgentChatAttachment.maxPayloadBytes + 2) / 3) * 4
             let data = encoded.flatMap { $0.utf8.count <= limit ? Data(base64Encoded: $0) : nil } ?? Data()
             let bytes = data.count <= AgentChatAttachment.maxPayloadBytes ? data : Data()
@@ -46,6 +49,16 @@ internal enum AgentToolImages {
             return Projection(output: cleaned, images: images, replacements: replacements)
         }
         return Projection(output: nil, images: [])
+    }
+
+    /// The type and base64 payload of a `data:<mime>;base64,<data>` URL.
+    static func dataURL(_ url: String) -> (mime: String, data: String)? {
+        guard url.hasPrefix("data:"), let comma = url.firstIndex(of: ",") else { return nil }
+        let header = url[url.index(url.startIndex, offsetBy: 5)..<comma]
+        guard header.hasSuffix(";base64") else { return nil }
+        let mime = String(header.dropLast(";base64".count))
+        guard !mime.isEmpty else { return nil }
+        return (mime, String(url[url.index(after: comma)...]))
     }
 
     static func directoryName(item: String) -> String {

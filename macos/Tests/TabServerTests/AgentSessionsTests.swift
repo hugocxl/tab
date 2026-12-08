@@ -495,10 +495,12 @@ final class AgentSessionsTests: XCTestCase {
         _ = try await sessions.handle(.send(session: codex, text: "Hi", model: nil))
         let codexSnapshot = try await sessions.handle(.read(session: codex))
         let hi = try XCTUnwrap(codexSnapshot.items.first { $0.kind == .user })
-        do {
-            _ = try await sessions.conversation(.fork(session: SessionId(), from: codex, project: nil, at: hi.id))
-            XCTFail("Codex forks only whole threads")
-        } catch {}
+        // Codex forks mid-thread too: at its first message, as a new conversation.
+        guard case .forked(let codexFork) = try await sessions.conversation(.fork(session: SessionId(), from: codex, project: nil, at: hi.id)) else {
+            return XCTFail("Unexpected reply")
+        }
+        XCTAssertTrue(codexFork.items.isEmpty)
+        XCTAssertNil(codexFork.providerSession)
     }
 
     func testImportedConversationResumesItsProviderSessionAndIsImportedOnce() async throws {

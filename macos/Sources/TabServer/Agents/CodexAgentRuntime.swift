@@ -19,6 +19,37 @@ internal final class CodexAgentRuntime {
     private var terminalReasoningStatuses: [String: String] = [:]
     private var terminalReasoningOrder: [String] = []
 
+    /// The thread's model as Codex last reported it; a reroute replaces it for its turn.
+    var model: String?
+    /// Thread-wide token counts Codex reports, as one turn's share needs them.
+    struct TokenCounts: Equatable {
+        var input = 0, cachedInput = 0, output = 0, reasoning = 0
+        init(input: Int = 0, cachedInput: Int = 0, output: Int = 0, reasoning: Int = 0) {
+            self.input = input; self.cachedInput = cachedInput; self.output = output; self.reasoning = reasoning
+        }
+        init?(_ value: Any?) {
+            guard let value = value as? [String: Any], let input = agentTokenCount(value["inputTokens"]) else { return nil }
+            self.input = input
+            cachedInput = agentTokenCount(value["cachedInputTokens"]) ?? 0
+            output = agentTokenCount(value["outputTokens"]) ?? 0
+            reasoning = agentTokenCount(value["reasoningOutputTokens"]) ?? 0
+        }
+    }
+    /// The thread's total when Codex last reported it, which the running turn's share counts from.
+    private var usageBaseline: TokenCounts?
+    /// The running turn, whose share of the thread's usage is counted.
+    private var usageTurn: String?
+    /// What the running turn used so far, when Codex reported any.
+    private var turnUsage: TokenCounts?
+    /// The model each turn ran on after Codex rerouted it, by turn ID.
+    private var reroutedModels: [String: String] = [:]
+    /// Why Codex's auto-review declined an item, by the item's ID.
+    private var autoReviewDenials: [String: String] = [:]
+    /// The final answers each turn completed, by text, so a retry's repeat isn't shown twice.
+    private var finalAnswerTexts: [String: Set<String>] = [:]
+    /// Final answers a retry interrupted, by ID, and the turn of each: a later answer replaces them.
+    private var retriedFinalAnswers: [String: String] = [:]
+
     init(onEvent: @escaping @Sendable (AgentRuntimeEvent) -> Void) { self.onEvent = onEvent }
 
     func receive(_ message: [String: Any]) { receive(message, source: nil) }
@@ -47,10 +78,46 @@ internal final class CodexAgentRuntime {
             item.detail = (item.detail ?? "") + delta
             items[id] = item
             onEvent(.item(item))
+        case "turn/started":
+            if let turn = (params["turn"] as? [String: Any])?["id"] as? String, usageTurn != turn {
+                usageTurn = turn
+                turnUsage = nil
+            }
+        case "model/rerouted":
+            if let turn = params["turnId"] as? String, let model = params["toModel"] as? String, !model.isEmpty, model.utf8.count <= 256 {
+                if reroutedModels.count >= 64 { reroutedModels.removeAll() }
+                reroutedModels[turn] = model
+            }
+        case "item/autoApprovalReview/completed":
+            guard let review = params["review"] as? [String: Any], review["status"] as? String == "denied",
+                  let target = params["targetItemId"] as? String,
+                  let rationale = (review["rationale"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !rationale.isEmpty else { return }
+            let note = "Auto-review denied this: " + String(rationale.prefix(2048))
+            if autoReviewDenials.count >= 64 { autoReviewDenials.removeAll() }
+            autoReviewDenials[target] = note
+            // An item that already ended shows why at once.
+            if var item = items[target], item.tool?.status == .denied {
+                item.tool?.output = note
+                item.tool?.outputIsJSON = nil
+                items[target] = item
+                onEvent(.item(item))
+            }
+        case "hook/completed":
+            guard let notice = agentCodexHookNotice(params) else { return }
+            onEvent(.item(AgentChatItem(kind: .notice, text: notice.text, detail: notice.detail,
+                workContext: .init(providerTurnID: params["turnId"] as? String, itemType: notice.stopped ? "hook_stop" : "hook_warning"))))
+        case "error":
+            // Codex retries a failed request; the answer it was streaming is replaced by the retry's.
+            guard params["willRetry"] as? Bool == true, let turn = params["turnId"] as? String else { return }
+            for (id, item) in items where item.kind == .assistant && !item.isComplete && item.workContext?.providerTurnID == turn
+                && item.workContext?.itemType != "commentary" {
+                retriedFinalAnswers[id] = turn
+            }
         case "thread/tokenUsage/updated":
             guard let usage = params["tokenUsage"] as? [String: Any],
                   let last = usage["last"] as? [String: Any],
                   let tokens = agentTokenCount(last["totalTokens"]) ?? agentTokenCount(last["inputTokens"]) else { return }
+            countTurnUsage(total: TokenCounts(usage["total"]), last: TokenCounts(last), turn: params["turnId"] as? String)
             // `total` is lifetime billed usage; `last` is the latest model request.
             // Cached input is already included, and must never be added again.
             onEvent(.contextUsage(AgentContextUsage(usedTokens: tokens,
@@ -111,6 +178,16 @@ internal final class CodexAgentRuntime {
                 // A completion replaces accumulated deltas, not an append of the full text.
                 item = AgentChatItem(id: id, kind: .assistant,
                                      text: native["text"] as? String ?? items[id]?.text ?? "", isComplete: complete)
+                let phase = native["phase"] as? String
+                item.workContext = .init(providerTurnID: params["turnId"] as? String,
+                                         itemType: phase == "commentary" ? "commentary" : phase == "partial_answer" ? "partial_answer" : nil)
+                if phase == nil || phase == "final_answer", let turn = params["turnId"] as? String {
+                    if !complete {
+                        retriedFinalAnswers[id] = nil
+                    } else if dropRepeatedFinalAnswer(id: id, text: item.text, turn: turn) {
+                        return
+                    }
+                }
             case "commandExecution":
                 let output = native["aggregatedOutput"] as? String ?? items[id]?.detail
                 let exit = (native["exitCode"] as? Int).map { "\nExit code: \($0)" } ?? ""
@@ -122,6 +199,13 @@ internal final class CodexAgentRuntime {
             case "mcpToolCall", "dynamicToolCall", "webSearch":
                 item = AgentChatItem(id: id, kind: .tool, text: native["tool"] as? String ?? type,
                                       detail: type == "webSearch" ? agentRuntimeJSON(native) : nil, isComplete: complete)
+            case "imageGeneration":
+                // The image itself is saved where Codex keeps generated images; the row says so.
+                let path = (native["savedPath"] ?? native["path"]) as? String
+                item = AgentChatItem(id: id, kind: .tool, text: "Generate image",
+                                     detail: (native["revisedPrompt"] as? String) ?? path, isComplete: complete)
+            case "imageView":
+                item = AgentChatItem(id: id, kind: .tool, text: "View image", detail: native["path"] as? String, isComplete: complete)
             case "exitedReviewMode":
                 // `/review` delivers its findings as the review item's text, not as a message.
                 guard let review = native["review"] as? String, !review.isEmpty else { return }
@@ -133,8 +217,10 @@ internal final class CodexAgentRuntime {
             }
             if item.kind == .tool {
                 let isDynamic = type == "mcpToolCall" || type == "dynamicToolCall"
-                let name = isDynamic ? agentCodexDynamicToolName(native) : native["tool"] as? String ?? type
-                if isDynamic { item.text = name }
+                let isImage = type == "imageGeneration" || type == "imageView"
+                let name = isDynamic ? agentCodexDynamicToolName(native) : isImage ? type : native["tool"] as? String ?? type
+                let surface = isDynamic ? agentCodexToolSurface(native) : nil
+                if isDynamic { item.text = surface?.title ?? name }
                 var activity = agentToolActivity(name: name, input: nil, previous: items[id]?.tool)
                 switch type {
                 case "commandExecution": activity.presentation = .command
@@ -143,10 +229,12 @@ internal final class CodexAgentRuntime {
                 case "collabAgentToolCall": activity.presentation = .subagent
                 default: activity.presentation = .dynamicTool
                 }
+                if isImage { activity.presentation = nil }
                 if complete && items[id] == nil { activity.startedAt = nil }
                 activity.category = type == "commandExecution" ? .command
                     : type == "fileChange" ? .edit : type == "webSearch" ? .web
-                    : type == "collabAgentToolCall" ? .subagent : AgentToolActivity.category(for: name)
+                    : type == "collabAgentToolCall" ? .subagent : type == "imageView" ? .read
+                    : surface?.isBrowser == true ? .web : AgentToolActivity.category(for: name)
                 if let milliseconds = params["startedAtMs"] as? Double {
                     activity.startedAt = Date(timeIntervalSince1970: milliseconds / 1000)
                 }
@@ -165,18 +253,19 @@ internal final class CodexAgentRuntime {
                     let changes = native["changes"] as? [[String: Any]] ?? []
                     activity.fileChanges = changes.compactMap { change in
                         guard let path = change["path"] as? String else { return nil }
-                        let kind = (change["kind"] as? [String: Any])?["type"] as? String ?? change["kind"] as? String
-                        return .init(path: path, diff: change["diff"] as? String, kind: kind)
+                        // Each file keeps Codex's own diff; the item's patch below joins them.
+                        return .init(path: path, diff: change["diff"] as? String, kind: agentCodexFileChangeKind(change).kind)
                     }
                     activity.filePaths = activity.fileChanges?.map(\.path)
                     activity.input = agentRuntimeJSON(native["changes"])
                     if let first = changes.first, let path = first["path"] as? String {
-                        activity.fileChangeDetails = .init(fileName: path, diff: first["diff"] as? String,
+                        // One patch of every file, each with its own header, so none is left out
+                        // and added or deleted files read as Git shows them.
+                        let patch = agentCodexFileChangesPatch(changes)
+                        activity.fileChangeDetails = .init(fileName: path, diff: patch.isEmpty ? nil : patch,
                             operations: changes.compactMap { change in
                                 guard let path = change["path"] as? String else { return nil }
-                                let kind = change["kind"] as? [String: Any]
-                                let operation = kind?["type"] as? String ?? change["kind"] as? String ?? "update"
-                                let move = operation == "update" ? kind?["move_path"] as? String : nil
+                                let (operation, move) = agentCodexFileChangeKind(change)
                                 return .init(operation: operation, path: move ?? path, oldPath: move == nil ? nil : path)
                             })
                     }
@@ -207,6 +296,13 @@ internal final class CodexAgentRuntime {
                     } else { activity.output = nil; activity.outputIsJSON = nil }
                     if !toolImages.isEmpty { item.attachments = toolImages.map(\.descriptor) }
                     item.detail = activity.output
+                    if let urls = surface?.urls, !urls.isEmpty { activity.urls = urls }
+                case "imageGeneration", "imageView":
+                    let path = (native["savedPath"] ?? native["path"]) as? String
+                    activity.input = native["revisedPrompt"] as? String ?? path
+                    activity.filePaths = path.map { [$0] }
+                    // A generated image's bytes stay out of the transcript; where it was saved shows.
+                    activity.output = path ?? activity.output
                 default:
                     activity.input = agentRuntimeJSON(native["arguments"], originalJSON: source?.value(at: [.key("params"), .key("item"), .key("arguments")])) ?? activity.input
                     activity.output = agentToolOutput(native["result"]) ?? activity.output
@@ -224,7 +320,10 @@ internal final class CodexAgentRuntime {
                 item.workContext = context
                 let error = native["error"]
                 let hasError = error != nil && !(error is NSNull)
-                if status == "declined" || status == "denied" { activity.status = .denied }
+                if status == "declined" || status == "denied" {
+                    activity.status = .denied
+                    if let denial = autoReviewDenials[id] { activity.output = denial; activity.outputIsJSON = nil }
+                }
                 else if status == "interrupted" || status == "cancelled" { activity.status = .interrupted }
                 else if status == "failed" || hasError || native["isError"] as? Bool == true
                     || (native["result"] as? [String: Any])?["isError"] as? Bool == true
@@ -242,6 +341,11 @@ internal final class CodexAgentRuntime {
             onEvent(toolImages.isEmpty ? .item(item) : .toolItem(item, images: toolImages))
         case "turn/completed":
             let turn = params["turn"] as? [String: Any]
+            if let turnID = turn?["id"] as? String {
+                finishTurnUsage(turnID)
+                finalAnswerTexts[turnID] = nil
+                retriedFinalAnswers = retriedFinalAnswers.filter { $0.value != turnID }
+            }
             if let turnID = turn?["id"] as? String, let status = turn?["status"] as? String,
                ["completed", "failed", "interrupted", "cancelled"].contains(status) {
                 terminalReasoningStatuses[turnID] = status == "completed" ? "completed" : "interrupted"
@@ -280,6 +384,63 @@ internal final class CodexAgentRuntime {
             reasoningParts.removeAll()
         default: break
         }
+    }
+
+    /// Counts the share of the thread's usage that `turn` used: the growth of Codex's
+    /// thread-wide `total`, or its latest request's `last` when the total went back, as after
+    /// a compaction or a resume. Updates for a turn that already ended only move the baseline.
+    private func countTurnUsage(total: TokenCounts?, last: TokenCounts?, turn: String?) {
+        guard let total else { return }
+        defer { usageBaseline = total }
+        guard let turn, turn == usageTurn else { return }
+        let delta: TokenCounts
+        if let previous = usageBaseline, total.input >= previous.input, total.cachedInput >= previous.cachedInput,
+           total.output >= previous.output, total.reasoning >= previous.reasoning {
+            delta = TokenCounts(input: total.input - previous.input, cachedInput: total.cachedInput - previous.cachedInput,
+                                output: total.output - previous.output, reasoning: total.reasoning - previous.reasoning)
+        } else if let last {
+            delta = last
+        } else { return }
+        var used = turnUsage ?? TokenCounts()
+        used.input += delta.input; used.cachedInput += delta.cachedInput
+        used.output += delta.output; used.reasoning += delta.reasoning
+        turnUsage = used
+    }
+
+    /// Reports what the turn used, and the model that answered it.
+    private func finishTurnUsage(_ turn: String) {
+        let model = reroutedModels.removeValue(forKey: turn) ?? model
+        defer { if usageTurn == turn { usageTurn = nil; turnUsage = nil } }
+        guard usageTurn == turn, let used = turnUsage, used.input > 0 || used.output > 0 else {
+            if let model { onEvent(.turnUsage(AgentTurnUsage(model: model))) }
+            return
+        }
+        // Codex counts cached input inside input, and reasoning inside output.
+        onEvent(.turnUsage(AgentTurnUsage(inputTokens: used.input, outputTokens: used.output, model: model)))
+    }
+
+    /// A final answer a retry repeated, or one a later answer replaced: the repeat isn't shown,
+    /// and an answer the retry interrupted is removed once the retry's own completes.
+    private func dropRepeatedFinalAnswer(id: String, text: String, turn: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        retriedFinalAnswers[id] = nil
+        if !trimmed.isEmpty {
+            for (stale, staleTurn) in retriedFinalAnswers where staleTurn == turn {
+                retriedFinalAnswers[stale] = nil
+                items[stale] = nil
+                onEvent(.removeItem(id: stale))
+            }
+        }
+        var seen = finalAnswerTexts[turn] ?? []
+        guard !trimmed.isEmpty else { return false }
+        if seen.contains(trimmed) {
+            if items[id] != nil { items[id] = nil; onEvent(.removeItem(id: id)) }
+            return true
+        }
+        if finalAnswerTexts.count >= 16, finalAnswerTexts[turn] == nil { finalAnswerTexts.removeAll() }
+        seen.insert(trimmed)
+        finalAnswerTexts[turn] = seen
+        return false
     }
 
     /// Command output held per item; the transcript keeps less, so more is never sent.
