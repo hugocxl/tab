@@ -286,6 +286,11 @@ internal final class AcpSessionUpdates {
             activity.category = .other
             activity.presentation = .dynamicTool
         }
+        if AntigravityChildren.isLaunch(update, title: title) {
+            // `invoke_subagent` returns at once; the child it started shows with the conversation's agents.
+            activity.category = .subagent
+            activity.presentation = .subagent
+        }
         let webSearch = kind == nil || kind == "search" || kind == "fetch" ? Self.webSearchTitle(title) : false
         if webSearch {
             title = "Web search"

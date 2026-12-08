@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.194.0 - 2026-12-08
+
+### Added
+
+- Antigravity's subagents and swarm workers show with their steps beside the conversation, and the turn waits for them.
+
 ## 0.193.16 - 2026-12-08
 
 ### Fixed

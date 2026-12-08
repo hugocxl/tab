@@ -580,6 +580,44 @@ extension AcpAgentRuntimeTests {
         XCTAssertEqual(asked.count, 3, "once per process")
     }
 
+    /// agy 1.5's invoke_subagent returns at once: the turn holds while the child works, and the
+    /// child shows with the conversation's agents, its steps read from its transcript.
+    func testAntigravityHoldsTheTurnWhileItsSubagentWorks() async throws {
+        let recorder = AgentRuntimeRecorder()
+        let (runtime, fixture) = try runtime("""
+        take
+        \(Self.antigravityInitialize)
+        take
+        emit '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"agy-1"}}'
+        take
+        \(Self.update(#"{"sessionUpdate":"tool_call","toolCallId":"call_1","title":"Running invoke_subagent","kind":"other","status":"in_progress","rawInput":{"Role":"Reviewer","Prompt":"Review the diff","TypeName":"general"}}"#))
+        \(Self.update(#"{"sessionUpdate":"tool_call_update","toolCallId":"call_1","status":"completed"}"#))
+        emit '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
+        hold
+        """, provider: .antigravity, recorder: recorder)
+        let root = fixture.directory.appendingPathComponent("agy", isDirectory: true)
+        try AntigravityChildWorkTests.spawn("child-1", of: "agy-1", call: "call_1", root: root)
+        try AntigravityChildWorkTests.writeTranscript([AntigravityChildWorkTests.line(1, "PLANNER_RESPONSE", model: "gemini-4-neon-high",
+                                                                                      extra: ["content": "Looking."])],
+                                                      root: root, conversation: "child-1")
+        runtime.quietAfterWork = 0.3
+        // The child's report waits, unread, for the root's reply to it.
+        runtime.quietWhileReplying = 0.6
+        runtime.childPollInterval = 0.1
+        try await runtime.send(text: "Get a review", model: nil, reasoningEffort: nil)
+        try await wait(for: recorder) { recorder.subagentLists.last?.first?.status == .running }
+        try await Task.sleep(for: .milliseconds(700))
+        XCTAssertEqual(recorder.statuses, [.working], "the turn waits on the child")
+        XCTAssertEqual(recorder.transcript["acp-tool:call_1"]?.tool?.presentation, .subagent)
+        let steps = recorder.snapshot.compactMap { if case .subagentSteps(let id, let items) = $0 { return (id, items) }; return nil }.last
+        XCTAssertEqual(steps?.0, "acp-tool:call_1")
+        XCTAssertEqual(steps?.1.first?.text, "Looking.")
+
+        try AntigravityChildWorkTests.message(from: "child-1", to: "agy-1", root: root, time: "2026-12-08T10:05:00Z")
+        try await wait(for: recorder) { recorder.statuses.last == .idle }
+        XCTAssertEqual(recorder.subagentLists.last?.first?.status, .completed)
+    }
+
     /// A 404 after the model answered is a passing edge error: the turn carries on once.
     func testAntigravityPassingNotFoundCarriesTheTurnOn() async throws {
         let recorder = AgentRuntimeRecorder()

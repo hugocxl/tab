@@ -322,6 +322,8 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
                 self.interruptRequested = false
                 self.cancelledAt = nil
                 self.sendAttempt += 1
+                // Children that finished have been seen once the user writes again.
+                if self.children.clearFinished() { self.onEvent(.subagents(self.children.subagents())) }
                 let attempt = self.sendAttempt
                 self.opening = continuation
                 self.onEvent(.status(.working))
@@ -416,6 +418,73 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         // silence the turn had kept counting toward the stall limits.
         if !steering { lastHeard = Self.uptime }
         watch(prompt: requestID, generation: generation)
+    }
+
+    // MARK: Antigravity's subagents
+
+    /// The subagents and swarm workers the session started, which work on after the call
+    /// that started them returned, followed in Antigravity's records while they work.
+    private var children = AntigravityChildren()
+    private var childrenSession: String?
+    private var childPollGeneration = 0
+    private var childPolling = false
+    /// How often the records are read while children work; tests shorten it.
+    var childPollInterval: TimeInterval = 2
+
+    /// Whether the turn waits on children: one works, or a launch waits to find its child.
+    private var childrenHoldTurn: Bool { provider == .antigravity && children.needsPolling() }
+
+    private func startChildPolling() {
+        guard !childPolling else { return }
+        childPolling = true
+        childPollGeneration += 1
+        scheduleChildPoll(childPollGeneration)
+    }
+
+    /// Reads the records on the runtime's queue, only while children work.
+    private func scheduleChildPoll(_ generation: Int) {
+        queue.asyncAfter(deadline: .now() + childPollInterval) { [weak self] in
+            guard let self, generation == self.childPollGeneration, !self.closed, !self.failed else { return }
+            self.pollChildren()
+            if self.children.needsPolling() { self.scheduleChildPoll(generation) } else { self.childPolling = false }
+        }
+    }
+
+    /// Publishes what the records say of the children; their progress keeps a held turn open.
+    private func pollChildren() {
+        guard let sessionID, sessionID == childrenSession else { return }
+        let held = childrenHoldTurn
+        let (listChanged, steps) = children.refresh(root: antigravityAppData, session: sessionID)
+        if listChanged { onEvent(.subagents(children.subagents())) }
+        for id in steps {
+            if let items = children.items(toolUseID: id) { onEvent(.subagentSteps(toolUseID: id, items: items)) }
+        }
+        if busy, promptSettled, !steps.isEmpty || held != childrenHoldTurn { touchHold() }
+    }
+
+    /// Leaves the session's children behind, as when the session itself is left.
+    private func resetChildren() {
+        if !children.isEmpty { onEvent(.subagents([])) }
+        children = AntigravityChildren()
+        childrenSession = nil
+        childPollGeneration += 1
+        childPolling = false
+    }
+
+    /// Notes a tool call that may start children.
+    private func noteChildLaunch(_ update: [String: Any]) {
+        guard provider == .antigravity, let callID = update["toolCallId"] as? String, let sessionID else { return }
+        if childrenSession != sessionID {
+            children = AntigravityChildren()
+            childrenSession = sessionID
+        }
+        if children.note(update, itemID: updates.itemID(forToolCall: callID)) { startChildPolling() }
+    }
+
+    /// Whether the session will reply to what its children sent before it says anything.
+    private var childReplyPending: Bool {
+        guard provider == .antigravity, !children.isEmpty, let sessionID else { return false }
+        return children.rootReplyPending(root: antigravityAppData, session: sessionID)
     }
 
     // MARK: MCP servers starting
@@ -589,7 +658,8 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
                let outcome = antigravityOutcome(stopReason: reason, now: Date()) {
                 return failTurn(outcome)
             }
-            if !cancelled, updates.holdsTurn {
+            if !cancelled, provider == .antigravity, !children.isEmpty { pollChildren() }
+            if !cancelled, updates.holdsTurn || childrenHoldTurn {
                 // The agent replies by itself when the work it left running finishes.
                 promptSettled = true
                 touchHold()
@@ -663,6 +733,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
             sessionID = nil
             resumeSession = nil
             sentInstructions = false
+            resetChildren()
             onEvent(.providerSessionLost)
         }
         completeTurn()
@@ -713,8 +784,8 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         let generation = holdGeneration
         // Antigravity ends each reply with `usage_update`: one it began, as when a command it
         // waited on finished, may take a while to its first word, and is waited for longer.
-        let wait = updates.holdsTurn ? quietWhileWorking
-            : provider == .antigravity && updates.replyOpen ? quietWhileReplying : quietAfterWork
+        let wait = updates.holdsTurn || childrenHoldTurn ? quietWhileWorking
+            : provider == .antigravity && (updates.replyOpen || childReplyPending) ? quietWhileReplying : quietAfterWork
         queue.asyncAfter(deadline: .now() + wait) { [weak self] in
             guard let self, self.busy, self.promptSettled, self.holdGeneration == generation else { return }
             // A question or approval waiting on the user holds the turn: ending it would
@@ -839,6 +910,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
             sessionID = nil
             resumeSession = nil
             sentInstructions = false
+            resetChildren()
             return true
         }
     }
@@ -1618,6 +1690,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
             }
             if busy, ["agent_message_chunk", "tool_call", "tool_call_update"].contains(kind) { promptProgressed = true }
             updates.receive(update)
+            if kind == "tool_call" || kind == "tool_call_update" { noteChildLaunch(update) }
             if promptSettled { touchHold() }
         }
     }

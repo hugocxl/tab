@@ -41,9 +41,12 @@ Tab includes rules and rendering adapted from T3 Code:
   64-line live window with a bounded scrollback tail.
 - The rules Antigravity follows to find skills (roots, `skills.json` and plugins) and to
   fold `ask_question`'s "Other" fields, as documented by T3 Code's Antigravity driver.
+- Antigravity's error, quota-reset and broken-session patterns, its subagent and
+  swarm record reading, and its MCP startup check (`AntigravityTurnOutcome.swift`,
+  `AntigravityChildWork.swift`, `AntigravityMCPStartup.swift`).
 
 Source: https://github.com/pingdotgg/t3code
-Reference revision: `e5909e53c32a9d5b51caf6352d1f17fd73e86db7` (Antigravity rules:
+Reference revision: `e5909e53c32a9d5b51caf6352d1f17fd73e86db7` (Antigravity ports:
 `2ec1392f1a96e0b652fb5ab7b2dad52cd4443443`)
 
 MIT License
