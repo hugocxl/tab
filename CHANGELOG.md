@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.193.10 - 2026-12-08
+
+### Fixed
+
+- Antigravity's proxied MCP calls show the tool they call, and its web searches list the sources they cite.
+
 ## 0.193.9 - 2026-12-08
 
 ### Fixed

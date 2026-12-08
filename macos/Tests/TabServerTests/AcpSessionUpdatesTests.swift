@@ -52,4 +52,27 @@ final class AcpSessionUpdatesTests: XCTestCase {
         try receive(updates, #"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Next."}}"#)
         XCTAssertEqual(recorder.transcript.values.filter { $0.kind == .assistant }.count, 2, "a new tool still separates messages")
     }
+
+    func testCallMCPToolShowsTheToolItCallsAndDoesNotHoldTheTurn() throws {
+        let (updates, recorder) = updates()
+        try receive(updates, #"{"sessionUpdate":"tool_call","toolCallId":"m1","title":"MCP Tool get_issue","kind":"execute","status":"in_progress","rawInput":{"ServerName":"linear","ToolName":"get_issue","Arguments":{"id":"TAB-1"}}}"#)
+        XCTAssertFalse(updates.holdsTurn, "an MCP call isn't a command left running")
+        try receive(updates, #"{"sessionUpdate":"tool_call_update","toolCallId":"m1","kind":"execute","status":"completed","content":[{"type":"content","content":{"type":"text","text":"Fix the crash"}}]}"#)
+        let item = try XCTUnwrap(recorder.transcript["acp-tool:m1"])
+        XCTAssertEqual(item.text, "linear.get_issue")
+        XCTAssertEqual(item.tool?.presentation, .dynamicTool)
+        XCTAssertEqual(item.tool?.input, #"{"id":"TAB-1"}"#)
+        XCTAssertEqual(item.tool?.status, .completed)
+    }
+
+    func testAntigravityWebSearchListsTheSourcesItCites() throws {
+        let (updates, recorder) = updates()
+        try receive(updates, #"{"sessionUpdate":"tool_call","toolCallId":"w1","title":"Running search_web","kind":"search","status":"in_progress","rawInput":{"query":"swift 7 release"}}"#)
+        try receive(updates, #"{"sessionUpdate":"tool_call_update","toolCallId":"w1","status":"completed","rawOutput":"Sources:\n<https://example.com/a>.\n(https://example.com/b_(c))"}"#)
+        let item = try XCTUnwrap(recorder.transcript["acp-tool:w1"])
+        XCTAssertEqual(item.text, "Web search")
+        XCTAssertEqual(item.tool?.presentation, .webSearch)
+        XCTAssertEqual(item.tool?.searchPatterns, ["swift 7 release"])
+        XCTAssertEqual(item.tool?.webResults?.map(\.url), ["https://example.com/a", "https://example.com/b_(c)"])
+    }
 }

@@ -252,7 +252,7 @@ internal final class AcpSessionUpdates {
         if update["sessionUpdate"] as? String == "tool_call_update", endedToolCalls.contains(id) { return }
         let previous = items[id] ?? carried[id]
         let kind = (update["kind"] as? String) ?? previous?.tool?.name.flatMap { Self.kinds[$0] }
-        let title = (update["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? previous?.text ?? kind ?? "Tool"
+        var title = (update["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? previous?.text ?? kind ?? "Tool"
         var activity = previous?.tool ?? AgentToolActivity(name: kind ?? "other", status: .running, startedAt: Date())
         if let kind {
             activity.name = kind
@@ -271,6 +271,26 @@ internal final class AcpSessionUpdates {
             }
             if let url = cleaned["url"] as? String { activity.urls = [url] }
             if let query = (cleaned["query"] as? String) ?? (cleaned["pattern"] as? String) { activity.searchPatterns = [query] }
+        }
+        if let proxied = Self.proxiedMCPTool(update["rawInput"] as? [String: Any]) {
+            if mcpTools.count >= 512 { mcpTools.removeAll() }
+            mcpTools[id] = proxied.name
+            activity.input = proxied.arguments.flatMap { agentRuntimeJSON($0) }
+        }
+        let mcpTool = mcpTools[id]
+        if let mcpTool {
+            // Antigravity's call_mcp_tool reaches an MCP tool its context left out, as a
+            // command titled "MCP Tool <tool>": it shows as the tool it calls.
+            title = mcpTool
+            activity.name = mcpTool
+            activity.category = .other
+            activity.presentation = .dynamicTool
+        }
+        let webSearch = kind == nil || kind == "search" || kind == "fetch" ? Self.webSearchTitle(title) : false
+        if webSearch {
+            title = "Web search"
+            activity.category = .web
+            activity.presentation = .webSearch
         }
         let paths = (update["locations"] as? [[String: Any]] ?? []).compactMap { $0["path"] as? String }
         if !paths.isEmpty { activity.filePaths = Array(paths.prefix(64)) }
@@ -301,6 +321,11 @@ internal final class AcpSessionUpdates {
         } else if activity.output == nil, let output = update["rawOutput"] as? String, !output.isEmpty {
             activity.output = Self.boundOutput(output)
         }
+        if webSearch, let output = activity.output {
+            // Antigravity's search answers with its sources as text: "Sources:\n<https://…>".
+            let urls = Self.citedURLs(output)
+            if !urls.isEmpty { activity.webResults = urls.map { .init(url: $0) } }
+        }
         let status = (update["status"] as? String) ?? (previous == nil ? "pending" : nil)
         switch status {
         case "completed":
@@ -323,7 +348,7 @@ internal final class AcpSessionUpdates {
         let done = activity.status == .completed || activity.status == .failed
         let raw = (update["rawInput"] as? [String: Any]) ?? previous.flatMap { $0.tool?.input?.data(using: .utf8) }
             .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-        if !done, Self.outlivesPrompt(kind: kind, title: title, rawInput: raw) { outliving.insert(id) } else { outliving.remove(id) }
+        if !done, mcpTool == nil, Self.outlivesPrompt(kind: kind, title: title, rawInput: raw) { outliving.insert(id) } else { outliving.remove(id) }
         if done { carried[id] = nil }
         var item = AgentChatItem(id: id, kind: .tool, text: title, isComplete: done, tool: activity,
                                  createdAt: previous?.createdAt ?? Date(), updatedAt: Date(),
@@ -331,6 +356,44 @@ internal final class AcpSessionUpdates {
                                                     sourceStatus: done ? (activity.status == .failed ? "failed" : "completed") : "running"))
         item.detail = activity.presentation == .fileChange ? nil : activity.output
         remember(item)
+    }
+
+    /// Antigravity's `call_mcp_tool` calls, by item ID, with the MCP tool each calls.
+    private var mcpTools: [String: String] = [:]
+
+    /// The MCP tool a `call_mcp_tool` input names, `server.tool`, and its arguments.
+    static func proxiedMCPTool(_ raw: [String: Any]?) -> (name: String, arguments: [String: Any]?)? {
+        guard let server = (raw?["ServerName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !server.isEmpty,
+              let tool = (raw?["ToolName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !tool.isEmpty else { return nil }
+        return (String((server + "." + tool).prefix(256)), raw?["Arguments"] as? [String: Any])
+    }
+
+    /// Whether a tool's title names a web search, as Antigravity's "Web search" and
+    /// "Running search_web" do.
+    static func webSearchTitle(_ title: String) -> Bool {
+        title.range(of: #"^\s*(?:web search|search the web|(?:run(?:ning)?\s+)?(?:web_search|search_web)\s*$)"#,
+                    options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    /// The links a search's text cites, without the punctuation or bracket that closes a citation.
+    static func citedURLs(_ text: String) -> [String] {
+        guard let regex = try? NSRegularExpression(pattern: #"https?://[^\s<>"]+"#) else { return [] }
+        let ns = text as NSString
+        var seen = Set<String>()
+        return regex.matches(in: text, range: NSRange(location: 0, length: ns.length)).prefix(64).compactMap { match in
+            var url = ns.substring(with: match.range)
+            while true {
+                var trimmed = url
+                while let last = trimmed.last, ".,;:".contains(last) { trimmed.removeLast() }
+                if let close = trimmed.last, close == ")" || close == "]" {
+                    let open: Character = close == ")" ? "(" : "["
+                    if trimmed.filter({ $0 == open }).count < trimmed.filter({ $0 == close }).count { trimmed.removeLast() }
+                }
+                if trimmed == url { break }
+                url = trimmed
+            }
+            return seen.insert(url).inserted ? url : nil
+        }
     }
 
     /// Calls of Antigravity's `update_steps`, by `toolCallId`, while they run.
