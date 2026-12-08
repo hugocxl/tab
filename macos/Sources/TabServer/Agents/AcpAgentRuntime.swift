@@ -220,6 +220,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
     /// provider source bounds it.
     var quietAfterWork: TimeInterval = 10
     var quietWhileWorking: TimeInterval = 30 * 60
+    var quietWhileReplying: TimeInterval = 2 * 60
     private var interruptRequested = false
     /// When the user last stopped a turn. Updates that trail a stopped prompt's answer are
     /// what it left behind, not new work, for `cancelGrace`.
@@ -657,7 +658,10 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         lastProgress = Date()
         holdGeneration += 1
         let generation = holdGeneration
-        let wait = updates.holdsTurn ? quietWhileWorking : quietAfterWork
+        // Antigravity ends each reply with `usage_update`: one it began, as when a command it
+        // waited on finished, may take a while to its first word, and is waited for longer.
+        let wait = updates.holdsTurn ? quietWhileWorking
+            : provider == .antigravity && updates.replyOpen ? quietWhileReplying : quietAfterWork
         queue.asyncAfter(deadline: .now() + wait) { [weak self] in
             guard let self, self.busy, self.promptSettled, self.holdGeneration == generation else { return }
             // A question or approval waiting on the user holds the turn: ending it would
@@ -670,6 +674,12 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
     /// A request the agent asked or the user answered is progress on a held turn.
     private func touchHoldIfHeld() {
         if busy, promptSettled { touchHold() }
+    }
+
+    /// The user answered a request: the agent goes on with its reply.
+    private func answered() {
+        updates.replyResumed()
+        touchHoldIfHeld()
     }
 
     /// Ends a held turn: one whose prompt already answered.
@@ -725,6 +735,8 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
                 self.holdGeneration += 1
                 try self.prompt(text: text, attachments: attachments, beginTurn: true)
             } else {
+                // The steer's answer is a reply of its own, after the one under way.
+                self.updates.breakAfterReply()
                 try self.prompt(text: text, attachments: attachments, beginTurn: false, steering: true)
             }
         }
@@ -1213,7 +1225,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
                 try self.write(["jsonrpc": "2.0", "id": permission.wireID, "result": ["outcome": ["outcome": "cancelled"]]])
                 self.permissions.removeValue(forKey: id)
                 self.lastHeard = Self.uptime
-                self.touchHoldIfHeld()
+                self.answered()
                 self.settle(permission, text: "Declined", outcome: .init(kind: .decline, title: "Declined", source: .user))
                 self.onEvent(.status(self.permissions.isEmpty && self.elicitations.isEmpty ? (self.busy ? .working : .idle) : .waiting))
                 return
@@ -1318,7 +1330,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         elicitations.removeValue(forKey: id)
         try write(["jsonrpc": "2.0", "id": elicitation.wireID, "result": result])
         lastHeard = Self.uptime
-        touchHoldIfHeld()
+        answered()
         var row = elicitation.row
         row.text = AgentProviderRequests.outcomeText(choice.kind, title: choice.title)
         row.isComplete = true
@@ -1340,7 +1352,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
             permissions.removeValue(forKey: id)
             try write(["jsonrpc": "2.0", "id": permission.wireID, "result": ["outcome": ["outcome": "cancelled"]]])
             lastHeard = Self.uptime
-            touchHoldIfHeld()
+            answered()
             settle(permission, text: "Declined", outcome: .init(decision: choice.id, kind: choice.kind, title: choice.title,
                                                                  source: automatic ? .automatic : .user))
             onEvent(.status(permissions.isEmpty && elicitations.isEmpty ? (busy ? .working : .idle) : .waiting))
@@ -1359,7 +1371,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         permissions.removeValue(forKey: id)
         try write(["jsonrpc": "2.0", "id": permission.wireID, "result": ["outcome": ["outcome": "selected", "optionId": sent]]])
         lastHeard = Self.uptime
-        touchHoldIfHeld()
+        answered()
         let text = automatic ? "Automatically approved" : AgentProviderRequests.outcomeText(choice.kind, title: choice.title)
         settle(permission, text: text, outcome: .init(decision: choice.id, kind: choice.kind, title: choice.title,
                                                        source: automatic ? .automatic : .user))
@@ -1503,6 +1515,8 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         switch kind {
         case "available_commands_update", "usage_update":
             updates.receive(update)
+            // The end of a reply on a held turn starts its short quiet spell.
+            if kind == "usage_update", busy, promptSettled { touchHold() }
         case "current_mode_update":
             options.currentMode = update["currentModeId"] as? String ?? options.currentMode
             agentChangedMode()

@@ -64,7 +64,25 @@ internal final class AcpSessionUpdates {
         openThought = nil
     }
 
+    /// Whether the agent's reply is under way: it sent output, and not yet the `usage_update`
+    /// Antigravity ends each model reply with. Only for agents that end replies so.
+    private(set) var replyOpen = false
+    /// A steer came while a reply was open: the steer's answer, which comes in a reply of its
+    /// own, starts a message of its own once this reply ends.
+    private var breakAtReplyEnd = false
+
+    /// The user steered the turn: what the agent says next answers the steer, after the reply
+    /// it is writing now, if any, ends.
+    func breakAfterReply() {
+        if replyOpen { breakAtReplyEnd = true } else { breakOpenChunks() }
+    }
+
+    /// The agent goes on with its reply, as after a request it asked was answered.
+    func replyResumed() { replyOpen = true }
+
     func beginTurn() {
+        replyOpen = false
+        breakAtReplyEnd = false
         turnNumber += 1
         turnID = "acp-turn-\(UUID().uuidString.prefix(8).lowercased())-\(turnNumber)"
         items.removeAll()
@@ -77,6 +95,7 @@ internal final class AcpSessionUpdates {
     @discardableResult
     func receive(_ update: [String: Any]) -> String? {
         guard let kind = update["sessionUpdate"] as? String else { return nil }
+        if ["agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update"].contains(kind) { replyOpen = true }
         switch kind {
         case "agent_message_chunk":
             guard let text = Self.text(update["content"]), !text.isEmpty else { return kind }
@@ -124,6 +143,11 @@ internal final class AcpSessionUpdates {
             let rows = update["availableCommands"] as? [[String: Any]] ?? []
             onEvent(.commandDescriptors(Self.commands(rows)))
         case "usage_update":
+            replyOpen = false
+            if breakAtReplyEnd {
+                breakAtReplyEnd = false
+                breakOpenChunks()
+            }
             guard let used = agentTokenCount(update["used"]) else { return kind }
             onEvent(.contextUsage(AgentContextUsage(usedTokens: used, contextWindow: agentContextWindow(update["size"]))))
         case "notice":
@@ -185,6 +209,8 @@ internal final class AcpSessionUpdates {
         order.removeAll()
         openMessage = nil
         openThought = nil
+        replyOpen = false
+        breakAtReplyEnd = false
     }
 
     // MARK: Pieces

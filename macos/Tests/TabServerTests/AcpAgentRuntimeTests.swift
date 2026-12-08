@@ -279,6 +279,7 @@ extension AcpAgentRuntimeTests {
         sleep 0.3
         \(Self.update(#"{"sessionUpdate":"tool_call_update","toolCallId":"run-1","status":"completed","content":[{"type":"content","content":{"type":"text","text":"42 passed"}}]}"#))
         \(Self.update(#"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"All 42 tests pass."}}"#))
+        \(Self.update(#"{"sessionUpdate":"usage_update","used":100,"size":1000}"#))
         sleep 1
         \(Self.update(#"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"The wake fired."}}"#))
         take
@@ -583,6 +584,8 @@ extension AcpAgentRuntimeTests {
         \(Self.update(#"{"sessionUpdate":"tool_call_update","toolCallId":"wake","status":"completed"}"#))
         emit '{"jsonrpc":"2.0","id":"perm-1","method":"session/request_permission","params":{"sessionId":"agy-1","toolCall":{"toolCallId":"t1","title":"Deploy","kind":"execute","rawInput":{"command":"make deploy"}},"options":[{"optionId":"yes","name":"Allow","kind":"allow_once"},{"optionId":"no","name":"Reject","kind":"reject_once"}]}}'
         take
+        \(Self.update(#"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Deployed."}}"#))
+        \(Self.update(#"{"sessionUpdate":"usage_update","used":100,"size":1000}"#))
         hold
         """, provider: .antigravity, recorder: recorder)
         runtime.quietAfterWork = 0.3
@@ -596,6 +599,33 @@ extension AcpAgentRuntimeTests {
         try await wait(for: recorder) { recorder.statuses.last == .idle }
         let answer = try XCTUnwrap(try fixture.messages().first { $0["id"] as? String == "perm-1" })
         XCTAssertEqual((answer["result"] as? [String: Any])?["outcome"] as? [String: String], ["outcome": "selected", "optionId": "yes"])
+    }
+
+    /// agy finishes the reply it is writing, then answers a steer in a reply of its own.
+    func testASteerMidReplyIsAnsweredInAMessageOfItsOwn() async throws {
+        let recorder = AgentRuntimeRecorder()
+        let (runtime, _) = try runtime("""
+        take
+        \(Self.antigravity15Initialize)
+        take
+        emit '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"agy-1"}}'
+        take
+        \(Self.update(#"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"First answer"}}"#))
+        take
+        \(Self.update(#"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":" goes on."}}"#))
+        \(Self.update(#"{"sessionUpdate":"usage_update","used":100,"size":1000}"#))
+        \(Self.update(#"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"About the steer."}}"#))
+        \(Self.update(#"{"sessionUpdate":"usage_update","used":200,"size":1000}"#))
+        emit '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
+        emit '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}'
+        hold
+        """, provider: .antigravity, recorder: recorder)
+        try await runtime.send(text: "Explain", model: nil, reasoningEffort: nil)
+        try await wait(for: recorder) { recorder.transcript.values.contains { $0.kind == .assistant } }
+        try await runtime.steer(text: "And the steer?", attachments: [])
+        try await wait(for: recorder) { recorder.statuses.last == .idle }
+        let replies = recorder.transcript.values.filter { $0.kind == .assistant }.sorted { ($0.createdAt ?? .distantPast) < ($1.createdAt ?? .distantPast) }
+        XCTAssertEqual(Set(replies.map(\.text)), ["First answer goes on.", "About the steer."])
     }
 
     /// A steer adds to the prompt but isn't the agent speaking, so the stall count goes on.

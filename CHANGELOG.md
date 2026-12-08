@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.193.6 - 2026-12-08
+
+### Fixed
+
+- Antigravity answers a steer in a message of its own, and a slow reply it starts by itself stays in one turn.
+
 ## 0.193.5 - 2026-12-08
 
 ### Fixed
