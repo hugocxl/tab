@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.197.2 - 2026-12-08
+
+### Changed
+
+- Agent handoffs, provider updates, status checks, wire logs and document attachments are more reliable.
+
 ## 0.197.1 - 2026-12-08
 
 ### Changed

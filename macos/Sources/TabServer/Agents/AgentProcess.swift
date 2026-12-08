@@ -27,6 +27,8 @@ internal final class AgentProcess: @unchecked Sendable {
     private var stopped = false
     private let exitState: ProcessExitState
     private let lock = NSLock()
+    /// Where the frames of a conversation's provider are logged, with the conversation.
+    private let protocolLog: (AgentProtocolLogger, String)?
 
     /// The environment a provider CLI starts from: `inherited`, by default the server's
     /// completed by the user's login shell, without what would change the agent's identity or
@@ -77,6 +79,9 @@ internal final class AgentProcess: @unchecked Sendable {
 
     init(launch: Launch, directory: String, maxLineBytes: Int = AgentProcess.maxLineBytes, ledger: AgentProcessLedger? = nil,
          onLine: @escaping @Sendable (Data) -> Void, onExit: @escaping @Sendable (Int32, String) -> Void) throws {
+        // Held until the provider exits, so an update of its CLI waits for it and it never
+        // starts while one runs.
+        let installationRun = try AgentInstallationGate.shared.beginRun(AgentInstallationGate.keys(launch.executable))
         var stdinPipe: [Int32] = [-1, -1]
         var stdoutPipe: [Int32] = [-1, -1]
         var stderrPipe: [Int32] = [-1, -1]
@@ -149,7 +154,7 @@ internal final class AgentProcess: @unchecked Sendable {
         processIdentifier = childPID
         // Read right after launch, while the child can't yet have been reaped.
         let group = AgentProcessGroup(leader: childPID)
-        let exitState = ProcessExitState(group: group, ledger: ledger)
+        let exitState = ProcessExitState(group: group, ledger: ledger, installationRun: installationRun)
         self.exitState = exitState
         // Kept until the group is gone, so a server that crashes meanwhile ends it on its next start.
         ledger?.launched(group)
@@ -157,6 +162,9 @@ internal final class AgentProcess: @unchecked Sendable {
         // A conversation's provider: what it runs calls Tab as that conversation.
         let agent = launch.environment["TAB_AGENT_ID"].flatMap(SessionId.init(string:))
         if let agent { AgentCallers.shared.register(childPID, agent: agent) }
+        // A conversation's frames go to its wire log.
+        let protocolLog = agent.flatMap { agent in AgentProtocolLogger.shared.map { ($0, agent.description) } }
+        self.protocolLog = protocolLog
 
         let stderr = AgentProcessStderr()
         let stdoutFD = stdoutPipe[0]
@@ -242,7 +250,10 @@ internal final class AgentProcess: @unchecked Sendable {
                         let line = Data(buffer[..<newline])
                         buffer.removeSubrange(...newline)
                         searchedThrough = 0
-                        if !line.isEmpty { onLine(line) }
+                        if !line.isEmpty {
+                            protocolLog?.0.native(session: protocolLog?.1 ?? "", direction: "in", line: line)
+                            onLine(line)
+                        }
                     }
                     searchedThrough = buffer.count
                     if buffer.count > maxLineBytes {
@@ -322,6 +333,7 @@ internal final class AgentProcess: @unchecked Sendable {
     }
 
     func write(_ message: [String: Any]) throws {
+        if let (logger, session) = protocolLog { logger.native(session: session, sent: message) }
         var data = try JSONSerialization.data(withJSONObject: message, options: [.sortedKeys, .withoutEscapingSlashes])
         guard data.count < Limits.maxFrame else {
             throw AgentRuntimeError("Agent input exceeds the maximum frame size. Remove attachments or use smaller files.")
@@ -420,9 +432,12 @@ private final class ProcessExitState: @unchecked Sendable {
     private var exited = false
     private var ending = false
 
-    init(group: AgentProcessGroup, ledger: AgentProcessLedger?) {
+    private let installationRun: AgentInstallationGate.Run?
+
+    init(group: AgentProcessGroup, ledger: AgentProcessLedger?, installationRun: AgentInstallationGate.Run? = nil) {
         self.group = group
         self.ledger = ledger
+        self.installationRun = installationRun
         exitGroup.enter()
     }
 
@@ -440,6 +455,7 @@ private final class ProcessExitState: @unchecked Sendable {
             return true
         }
         guard first else { return }
+        installationRun?.end()
         group.leaderExited()
         exitGroup.leave()
         endRemainder()

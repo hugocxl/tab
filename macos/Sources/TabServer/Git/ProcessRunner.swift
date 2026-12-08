@@ -40,6 +40,7 @@ enum ProcessRunner {
 
     /// - Parameter newSession: Starts the program in a session of its own, with no
     ///   controlling terminal, as an interactive shell that must not touch the host's needs.
+    /// - Parameter onOutput: Hears each chunk of standard output and error as it arrives.
     static func run(
         _ executable: String,
         _ arguments: [String],
@@ -49,7 +50,8 @@ enum ProcessRunner {
         timeout: TimeInterval = 20,
         outputLimit: Int = defaultOutputLimit,
         truncateStdout: Int? = nil,
-        newSession: Bool = false
+        newSession: Bool = false,
+        onOutput: ((Data) -> Void)? = nil
     ) throws -> ProcessOutput {
         let name = (executable as NSString).lastPathComponent
         var stdinPipe: [Int32] = [-1, -1]
@@ -155,6 +157,7 @@ enum ProcessRunner {
                     open.removeAll { $0 == descriptor.fd }
                     continue
                 }
+                onOutput?(Data(buffer[0 ..< count]))
                 if descriptor.fd == stdoutPipe[0] {
                     if let limit = truncateStdout, stdout.count + count > limit {
                         stdout.append(contentsOf: buffer[0 ..< max(0, limit - stdout.count)])

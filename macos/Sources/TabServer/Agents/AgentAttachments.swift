@@ -37,6 +37,7 @@ internal enum AgentAttachments {
         return try await runBlocking {
             let staged = try write(attachments, root: root)
             try record(staged, root: root)
+            extractDocumentText(staged)
             return staged
         }
     }
@@ -50,6 +51,14 @@ internal enum AgentAttachments {
             }
         }
         return try write(attachments, root: root)
+    }
+
+    /// Writes the text sidecar of each office document, notebook or book among `staged`,
+    /// which an agent reads in its place; blocks, so call it off the sessions queue.
+    static func extractDocumentText(_ staged: [StagedAgentAttachment]) {
+        let documents = staged.filter { AgentDocumentText.handles($0.url) }
+        guard !documents.isEmpty else { return }
+        DispatchQueue.concurrentPerform(iterations: documents.count) { AgentDocumentText.ensure(documents[$0].url) }
     }
 
     private static func write(_ attachments: [AgentChatAttachment], root: URL) throws -> [StagedAgentAttachment] {
@@ -129,12 +138,18 @@ internal enum AgentAttachments {
         guard !attachments.isEmpty else { return text }
         let references = attachments.map { staged in
             // JSON quoting preserves boundaries even with unusual display names.
-            let reference = ["name": staged.attachment.name, "path": staged.url.path]
+            var reference = ["name": staged.attachment.name, "path": staged.url.path]
+            // An office document's text, which the agent can read where it can't read the file.
+            let text = AgentDocumentText.sidecar(staged.url)
+            if AgentDocumentText.handles(staged.url), FileManager.default.fileExists(atPath: text.path) {
+                reference["text"] = text.path
+            }
             // These are plain strings, so JSON encoding cannot fail.
             let encoded = (try? WireJSON.encode(reference)) ?? Data()
             return String(decoding: encoded, as: UTF8.self)
         }.joined(separator: "\n")
-        return text + "\n\nAttached files (stored on this host; read these paths for their full contents):\n" + references
+        let documents = references.contains(#""text":"#) ? "; a document's \"text\" path holds its extracted text" : ""
+        return text + "\n\nAttached files (stored on this host; read these paths for their full contents\(documents)):\n" + references
     }
 
     static func claudeContent(text: String, attachments: [StagedAgentAttachment]) -> Any {

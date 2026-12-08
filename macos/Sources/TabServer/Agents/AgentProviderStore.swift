@@ -28,18 +28,48 @@ final class AgentProviderStore: @unchecked Sendable {
     private var watchedProviders: [String: Set<String>] = [:]
     private let watchQueue = DispatchQueue(label: "tab.agents.providers.watch", qos: .utility)
 
-    /// How long an install or update may run.
+    /// How long an install or update may run. Package managers can take minutes to
+    /// resolve and build, and the output streams meanwhile, so it is generous.
     static let maintenanceTimeout: TimeInterval = 30 * 60
+    /// How long an update waits for running conversations of its CLI to finish.
+    static let drainTimeout: TimeInterval = 2 * 60
+    /// How long a provider that was ready keeps that status after one failed check, which
+    /// is checked again then: a CLI that failed once, as while it updated itself or the
+    /// network dropped, doesn't flip to an error.
+    static let transientFailureGrace: TimeInterval = 30
+
+    /// `--version` results kept across restarts.
+    private let probeCache: AgentBinaryProbeCache?
+    /// Where the last checks are kept, so a restarted server shows them at once.
+    let statusCacheURL: URL?
+    /// Updates and runs of the same CLI wait for each other through it.
+    private let gate: AgentInstallationGate
+    /// Where `AgentUpdateLock` keeps its files.
+    private let updateLockDirectory: URL
+    /// Providers that were ready and failed a check, since when.
+    private var pendingFailures: [String: Date] = [:]
+    /// Checks `id` again after `delay`; tests run it at once.
+    var scheduleRecheck: @Sendable (_ delay: TimeInterval, _ check: @escaping @Sendable () -> Void) -> Void = { delay, check in
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay, execute: check)
+    }
 
     init(url: URL, environment: @escaping @Sendable () -> [String: String] = { AgentProcess.environment() },
          now: @escaping @Sendable () -> Date = { Date() },
-         latestVersions: AgentProviderLatestVersions = AgentProviderLatestVersions()) {
+         latestVersions: AgentProviderLatestVersions = AgentProviderLatestVersions(),
+         probeCache: AgentBinaryProbeCache? = nil, statusCacheURL: URL? = nil,
+         gate: AgentInstallationGate = .shared, updateLockDirectory: URL = AgentUpdateLock.defaultDirectory) {
         self.url = url
         baseEnvironment = environment
         self.now = now
         self.latestVersions = latestVersions
+        let folder = url.deletingLastPathComponent()
+        self.probeCache = probeCache ?? AgentBinaryProbeCache(url: folder.appendingPathComponent("agent-binary-probes.json"))
+        self.statusCacheURL = statusCacheURL ?? folder.appendingPathComponent("provider-status-cache.json")
+        self.gate = gate
+        self.updateLockDirectory = updateLockDirectory
         current = AgentProviderSettings()
         DispatchQueue.global(qos: .utility).async { AgentProviderLaunch.sweepScratch() }
+        defer { hydrate() }
         guard let data = try? Data(contentsOf: url) else { return }
         do {
             let settings = try JSONDecoder().decode(AgentProviderSettings.self, from: data)
@@ -48,6 +78,55 @@ final class AgentProviderStore: @unchecked Sendable {
         } catch {
             ServerLog.error("\(url.lastPathComponent) is unreadable; using the default agents: \(error)")
         }
+    }
+
+    // MARK: Cached checks
+
+    /// One provider's last check, with the CLI it checked.
+    private struct CachedStatus: Codable {
+        var cli: String
+        var health: AgentProviderHealth
+    }
+
+    /// What decides which CLI a provider runs, so a cached check of another one is ignored.
+    private static func cliIdentity(_ provider: AgentProviderConfig) -> String {
+        struct Identity: Encodable {
+            var kind: String, executable: String?, home: String?, shadowHome: String?, arguments: [String], environment: [AgentProviderVariable]
+        }
+        let identity = Identity(kind: provider.kind.rawValue, executable: provider.executable, home: provider.home,
+                                shadowHome: provider.shadowHome.map { "\($0)" }, arguments: provider.arguments,
+                                environment: provider.environment)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return (try? encoder.encode(identity)).map { String(decoding: $0, as: UTF8.self) } ?? provider.id
+    }
+
+    /// Shows the checks the last server kept until this one's own finish. Call from `init`.
+    private func hydrate() {
+        guard let statusCacheURL, let data = try? Data(contentsOf: statusCacheURL),
+              let cached = try? JSONDecoder().decode([String: CachedStatus].self, from: data) else { return }
+        lock.withLock {
+            for provider in current.providers where provider.enabled {
+                guard let entry = cached[provider.id], entry.cli == Self.cliIdentity(provider) else { continue }
+                health[provider.id] = entry.health
+            }
+        }
+    }
+
+    /// Keeps the current checks for the next server, atomically.
+    private func persistStatus() {
+        guard let statusCacheURL else { return }
+        let data: Data? = lock.withLock {
+            var cached: [String: CachedStatus] = [:]
+            for provider in current.providers {
+                if let health = health[provider.id] { cached[provider.id] = CachedStatus(cli: Self.cliIdentity(provider), health: health) }
+            }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .sortedKeys
+            return try? encoder.encode(cached)
+        }
+        guard let data else { return }
+        try? AtomicFile.write(data, to: statusCacheURL)
     }
 
     var settings: AgentProviderSettings { lock.withLock { current } }
@@ -171,8 +250,9 @@ final class AgentProviderStore: @unchecked Sendable {
             for provider in providers {
                 group.addTask { await self.checked(provider) }
             }
-            for await result in group { moved = record(result) || moved }
+            for await result in group { moved = record(result, periodic: true) || moved }
         }
+        persistStatus()
         // A provider now signed in or installed lists other models than before.
         if moved { onChange?() }
         publish()
@@ -247,23 +327,44 @@ final class AgentProviderStore: @unchecked Sendable {
     private func checked(_ provider: AgentProviderConfig, freshLatest: Bool = false, prepare: Bool = true) async -> AgentProviderHealth {
         let environment = baseEnvironment()
         let at = now()
-        var health = (try? await runBlocking { Self.check(provider, environment: environment, now: at, prepare: prepare) })
+        let probes = probeCache
+        var health = (try? await runBlocking { Self.check(provider, environment: environment, now: at, prepare: prepare, probes: probes) })
             ?? AgentProviderHealth(provider: provider.id, installed: false, checkedAt: at)
         await advise(&health, provider: provider, environment: environment, freshLatest: freshLatest)
         return health
     }
 
     /// Keeps a check's result; true when the provider was installed, signed in or out, or changed version since.
+    /// A `periodic` check that finds a ready provider failing is kept back for
+    /// `transientFailureGrace` and made again then; only a second failure shows.
     @discardableResult
-    private func record(_ result: AgentProviderHealth) -> Bool {
-        lock.withLock {
-            guard current.provider(result.provider) != nil else { return false }
+    private func record(_ result: AgentProviderHealth, periodic: Bool = false) -> Bool {
+        let outcome: (moved: Bool, recheck: Bool) = lock.withLock {
+            guard current.provider(result.provider) != nil else { return (false, false) }
             let before = health[result.provider]
+            if periodic, var kept = before, kept.status == .ready, result.status == .error {
+                if let since = pendingFailures[result.provider] {
+                    if now().timeIntervalSince(since) < Self.transientFailureGrace { return (false, false) }
+                } else {
+                    pendingFailures[result.provider] = now()
+                    kept.checkedAt = result.checkedAt
+                    health[result.provider] = kept
+                    return (false, true)
+                }
+            }
+            pendingFailures[result.provider] = nil
             health[result.provider] = result
-            guard let before else { return false }
-            return before.installed != result.installed || before.auth != result.auth || before.email != result.email
-                || before.version != result.version
+            guard let before else { return (false, false) }
+            return (before.installed != result.installed || before.auth != result.auth || before.email != result.email
+                || before.version != result.version, false)
         }
+        if outcome.recheck {
+            let id = result.provider
+            scheduleRecheck(Self.transientFailureGrace) { [weak self] in
+                Task.detached { _ = await self?.check([id]); self?.persistStatus() }
+            }
+        }
+        return outcome.moved
     }
 
     private static func runsTheSameCLI(_ a: AgentProviderConfig, _ b: AgentProviderConfig) -> Bool {
@@ -288,9 +389,12 @@ final class AgentProviderStore: @unchecked Sendable {
             health.status = health.derivedStatus
             return
         }
-        let installation = AgentProviderInstallation.detect(URL(fileURLWithPath: path), spec: spec, environment: environment)
+        let version = health.version
+        let installation = (try? await runBlocking {
+            AgentProviderInstallation.detect(URL(fileURLWithPath: path), spec: spec, environment: environment, version: version)
+        }) ?? .manual
         let latest: String?
-        if let source = installation.latestSource(spec) {
+        if let source = installation.latestSource(spec, version: version) {
             latest = await latestVersions.latest(source, fresh: freshLatest)
         } else {
             latest = nil
@@ -298,7 +402,8 @@ final class AgentProviderStore: @unchecked Sendable {
         let update = installation.updateStep(spec)
         health.versionAdvisory = Self.advisory(version: health.version, latest: latest, minimum: spec.minimumVersion,
             installedBy: installation.label,
-            updateCommand: installation.update.map { AgentProviderInstallation.commandLine($0.executable, $0.arguments) } ?? spec.installCommand,
+            updateCommand: installation.update.map { AgentProviderInstallation.commandLine($0.executable, $0.arguments) }
+                ?? installation.manualCommand ?? spec.installCommand,
             canUpdate: update != nil, checkedAt: now())
         if health.versionAdvisory?.status == .unsupported, let minimum = spec.minimumVersion {
             let fix = update == nil ? "Update it" : "Update it from Settings › Agents"
@@ -329,6 +434,8 @@ final class AgentProviderStore: @unchecked Sendable {
         let spec = provider.kind.spec
         var environment = AgentProviderLaunch.environment(provider, base: baseEnvironment())
         let command: AgentProviderMaintenanceStep
+        let lockKey: String
+        var gateKeys: Set<String> = []
         switch action {
         case .install:
             guard let install = AgentProviderInstallation.install(spec, environment: environment) else {
@@ -336,15 +443,25 @@ final class AgentProviderStore: @unchecked Sendable {
                     + (spec.installCommand.map { " Run `\($0)` in a terminal." } ?? ""))
             }
             command = install
+            lockKey = "install:" + install.line
         case .update:
             guard let executable = try? AgentProviderLaunch.executable(provider, environment: environment) else {
                 throw ServiceError(.badRequest, "\(provider.title) isn't installed.")
             }
-            guard let update = AgentProviderInstallation.detect(executable, spec: spec, environment: environment).updateStep(spec) else {
+            let installation = AgentProviderInstallation.detect(executable, spec: spec, environment: environment,
+                                                                version: lock.withLock { health[id]?.version })
+            guard let update = installation.updateStep(spec) else {
+                if let manual = installation.manualCommand {
+                    throw ServiceError(.badRequest, "\(provider.title) was installed by \(installation.label ?? "another tool"), "
+                        + "which Tab can't update. Run `\(manual)` in a terminal.")
+                }
                 throw ServiceError(.badRequest, "Tab can't tell how \(provider.title) was installed, so it can't update it."
                     + (spec.installCommand.map { " Reinstall it with `\($0)`." } ?? ""))
             }
             command = update
+            lockKey = installation.lockKey
+            environment.merge(installation.updateEnvironment) { _, new in new }
+            gateKeys = siblingKeys(of: executable, kind: provider.kind)
             // The switch that keeps a conversation's CLI from updating itself would stop `agy update` too.
             if provider.kind == .antigravity { environment["AGY_CLI_DISABLE_AUTO_UPDATE"] = nil }
         }
@@ -362,7 +479,7 @@ final class AgentProviderStore: @unchecked Sendable {
             let task = Task.detached { [weak self] in
                 await before?.value
                 await self?.run(provider, action: action, command: command, line: line, previous: previous,
-                                environment: environment)
+                                environment: environment, lockKey: lockKey, gateKeys: gateKeys)
             }
             maintenanceChain = task
             return task
@@ -372,23 +489,51 @@ final class AgentProviderStore: @unchecked Sendable {
         return state()
     }
 
+    /// The keys of `executable` and of every provider of `kind` that runs the same file, so
+    /// an update waits for all of their conversations.
+    private func siblingKeys(of executable: URL, kind: AgentChatProvider) -> Set<String> {
+        var keys = AgentInstallationGate.keys(executable)
+        let real = executable.resolvingSymlinksInPath().path
+        let base = baseEnvironment()
+        for sibling in settings.providers where sibling.kind == kind && sibling.enabled {
+            let environment = AgentProviderLaunch.environment(sibling, base: base)
+            guard let other = try? AgentProviderLaunch.executable(sibling, environment: environment),
+                  other.resolvingSymlinksInPath().path == real else { continue }
+            keys.formUnion(AgentInstallationGate.keys(other))
+        }
+        return keys
+    }
+
     private func run(_ provider: AgentProviderConfig, action: AgentProviderMaintenance.Action,
                      command: AgentProviderMaintenanceStep, line: String,
-                     previous: AgentProviderHealth?, environment: [String: String]) async {
-        update(provider.id) { $0.message = "Running \(line)" }
+                     previous: AgentProviderHealth?, environment: [String: String],
+                     lockKey: String, gateKeys: Set<String>) async {
+        let id = provider.id
         let timeout = Self.maintenanceTimeout
+        let lockDirectory = updateLockDirectory
+        let progress = MaintenanceProgress { [weak self] text in self?.update(id) { $0.output = Self.tail(text) } }
         let result: Result<ProcessOutput, Error>
         do {
-            switch command {
-            case let .command(executable, arguments):
-                result = .success(try await runBlocking {
-                    try ProcessRunner.run(executable, arguments, directory: NSHomeDirectory(),
-                                          environment: environment, timeout: timeout)
-                })
-            case .release(let spec):
-                let log = try await AgentProviderRelease.install(spec)
-                result = .success(ProcessOutput(stdout: Data(log.utf8), stderr: Data(), status: 0, truncated: false))
-            }
+            result = .success(try await gate.update(gateKeys, drainTimeout: Self.drainTimeout, waiting: { [weak self] count in
+                self?.update(id) {
+                    $0.message = "Waiting for \(count) running \(count == 1 ? "conversation" : "conversations") of \(provider.title) to finish"
+                }
+            }) { [weak self] in
+                self?.update(id) { $0.message = "Waiting for another Tab to finish updating" }
+                let held = try await runBlocking { try AgentUpdateLock.acquire(lockKey, directory: lockDirectory, timeout: timeout) }
+                defer { held.release() }
+                self?.update(id) { $0.message = "Running \(line)" }
+                switch command {
+                case let .command(executable, arguments):
+                    return try await runBlocking {
+                        try ProcessRunner.run(executable, arguments, directory: NSHomeDirectory(), environment: environment,
+                                              timeout: timeout, onOutput: { progress.append($0) })
+                    }
+                case .release(let spec):
+                    let log = try await AgentProviderRelease.install(spec)
+                    return ProcessOutput(stdout: Data(log.utf8), stderr: Data(), status: 0, truncated: false)
+                }
+            })
         } catch {
             result = .failure(error)
         }
@@ -402,6 +547,7 @@ final class AgentProviderStore: @unchecked Sendable {
             case .failure(let error):
                 run.status = .failed
                 run.message = "\(line) failed: " + ((error as? LocalizedError)?.errorDescription ?? "\(error)")
+                run.output = Self.tail(progress.text)
             case .success(let output) where !output.succeeded:
                 run.status = .failed
                 run.message = "\(line) exited with status \(output.status)."
@@ -454,7 +600,7 @@ final class AgentProviderStore: @unchecked Sendable {
     /// Without `prepare`, a Codex account folder isn't linked, and a config folder that
     /// doesn't exist yet counts as signed out rather than being made by the CLI.
     static func check(_ provider: AgentProviderConfig, environment base: [String: String], now: Date,
-                      prepare: Bool = true) -> AgentProviderHealth {
+                      prepare: Bool = true, probes: AgentBinaryProbeCache? = nil) -> AgentProviderHealth {
         let environment = AgentProviderLaunch.environment(provider, base: base)
         let executable: URL
         do {
@@ -462,7 +608,8 @@ final class AgentProviderStore: @unchecked Sendable {
         } catch {
             return AgentProviderHealth(provider: provider.id, installed: false, message: error.localizedDescription, checkedAt: now)
         }
-        let versionRun = try? ProcessRunner.run(executable.path, ["--version"], environment: environment, timeout: 10)
+        let probe = { try? ProcessRunner.run(executable.path, ["--version"], environment: environment, timeout: 10) }
+        let versionRun = probes.map { $0.output(executable, probe: probe) } ?? probe()
         let version = versionRun.flatMap { $0.succeeded ? AgentProviderVersion.find(in: $0.stdoutText + "\n" + $0.stderrText) : nil }
         // A custom ACP agent may not take `--version`; finding it is enough.
         guard versionRun?.succeeded == true || provider.kind == .acp else {
@@ -867,5 +1014,28 @@ enum AgentProviderLaunch {
         guard let profile = antigravityProfile(provider) else { return }
         AntigravityAppData.linkSharedConfig(profile: profile,
                                             userGemini: userGemini ?? URL(fileURLWithPath: expand("~/.gemini"), isDirectory: true))
+    }
+}
+
+/// Output of an install or update as it arrives, shown at most twice a second.
+private final class MaintenanceProgress: @unchecked Sendable {
+    private let lock = NSLock()
+    private var buffer = Data()
+    private var shown = Date.distantPast
+    private let show: @Sendable (String) -> Void
+
+    init(show: @escaping @Sendable (String) -> Void) { self.show = show }
+
+    var text: String { lock.withLock { String(decoding: buffer, as: UTF8.self) } }
+
+    func append(_ chunk: Data) {
+        let due: String? = lock.withLock {
+            buffer.append(chunk)
+            if buffer.count > 64 * 1024 { buffer.removeFirst(buffer.count - 64 * 1024) }
+            guard Date().timeIntervalSince(shown) >= 0.5 else { return nil }
+            shown = Date()
+            return String(decoding: buffer, as: UTF8.self)
+        }
+        if let due { show(due) }
     }
 }

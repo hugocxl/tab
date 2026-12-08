@@ -553,6 +553,9 @@ final class AgentSessions: @unchecked Sendable {
     /// user asks. See `AgentLineage`.
     func handle(_ request: AgentChatRequest, caller: SessionId? = nil) async throws -> AgentChatSnapshot {
         try request.validate()
+        if let logger = AgentProtocolLogger.shared, let record = AgentProtocolLogger.orchestration(request) {
+            logger.log(session: record.session, stream: .orchestration, payload: record.payload)
+        }
         let submissionContext: (SessionId, SessionId?)? = queue.sync {
             let id: SessionId
             switch request {
@@ -1383,7 +1386,9 @@ final class AgentSessions: @unchecked Sendable {
             }
             if let previous = entry.handoffFrom {
                 handoff = AgentHandoff(previousProvider: previous, items: entry.snapshot.items,
-                                       earlierFile: earlierFile(session: id), quotesSlashCommands: provider == .antigravity)
+                                       earlierFile: earlierFile(session: id), quotesSlashCommands: provider == .antigravity,
+                                       autoCompactThreshold: providers(providerID, provider).autoCompactTokens,
+                                       attachments: attachments?.map(\.descriptor) ?? [])
             }
             entry.snapshot.provider = provider
             entry.snapshot.providerID = Self.sameProvider(providerID, nil, kind: provider) ? nil : providerID
@@ -1587,7 +1592,7 @@ final class AgentSessions: @unchecked Sendable {
                         let writer = writer, archive = earlierArchive
                         delivered = try await runBlocking {
                             writer.sync {}
-                            return handoff.prompt(for: text, archive: archive)
+                            return try handoff.prompt(for: text, archive: archive)
                         }
                     } else { delivered = text }
                     try await runtime.send(text: delivered, model: model, reasoningEffort: effort, attachments: staged.filter { nativeSkill == nil || $0.attachment.id != "native-skill" })
@@ -1668,6 +1673,9 @@ final class AgentSessions: @unchecked Sendable {
     private func receive(_ event: AgentRuntimeEvent, session: SessionId, generation: UUID) {
         guard !stopping, let entry = entries[session], entry.generation == generation,
               entry.snapshot.status != .closed else { return }
+        if let logger = AgentProtocolLogger.shared, let record = AgentProtocolLogger.canonical(event) {
+            logger.log(session: session.description, stream: .canonical, payload: record)
+        }
         if entry.stagingToolImages {
             guard !entry.deferredEventOverflow else { return }
             let bytes = deferredBytes(event)

@@ -341,9 +341,13 @@ final class AgentProviderStoreTests: XCTestCase {
         FileManager.default.createFile(atPath: npm.path, contents: Data("#!/bin/sh\n".utf8), attributes: [.posixPermissions: 0o755])
         let viaNpm = AgentProviderInstallation.detect(try link("node/lib/node_modules/@google/gemini-cli/bundle/gemini.js"),
                                                       spec: spec, environment: ["PATH": "/usr/bin:/bin"])
-        XCTAssertEqual(viaNpm, .npm(package: "@google/gemini-cli", npm: npm.path), "the npm beside the package's Node owns it")
-        XCTAssertEqual(viaNpm.update?.arguments, ["install", "-g", "@google/gemini-cli@latest"])
-        XCTAssertEqual(viaNpm.latestSource(spec), .npm("@google/gemini-cli"))
+        let prefix = npmPrefix.resolvingSymlinksInPath().path
+        XCTAssertEqual(viaNpm, .npm(package: "@google/gemini-cli", npm: npm.resolvingSymlinksInPath().path, prefix: prefix),
+                       "the npm beside the package's Node owns it")
+        XCTAssertEqual(viaNpm.update?.arguments, ["install", "-g", "--prefix", prefix, "--allow-scripts=@google/gemini-cli",
+                                                  "@google/gemini-cli@latest"])
+        XCTAssertEqual(viaNpm.latestSource(spec), .npmView(package: "@google/gemini-cli", npm: npm.resolvingSymlinksInPath().path,
+                                                           prefix: prefix), "npm itself says what it would install")
 
         let manual = AgentProviderInstallation.detect(try link("somewhere/gemini"), spec: spec, environment: ["PATH": "/usr/bin:/bin"])
         XCTAssertEqual(manual, .manual, "Gemini CLI doesn't update itself")

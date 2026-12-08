@@ -1568,6 +1568,11 @@ internal final class AgentRuntime: @unchecked Sendable {
         guard kind == .unknown || kind == .cancelled else {
             return AgentFailureClassifier.failure(kind, provider: name, detail: AgentFailureClassifier.diagnostic(stderr), code: "exit \(code)")
         }
+        if AgentFailureClassifier.deniedByMacOSPrivacy(stderr) {
+            return AgentTurnFailure(kind: .processCrashed, message: "\(name) stopped (exit code \(code)). "
+                                        + AgentFailureClassifier.processExitGuidance(stderr),
+                                    detail: AgentFailureClassifier.diagnostic(stderr), recovery: .retry, code: "exit \(code)")
+        }
         return AgentTurnFailure(kind: .processCrashed, message: "\(name) stopped unexpectedly (exit code \(code)).",
                                 detail: AgentFailureClassifier.diagnostic(stderr)
                                     ?? "It wrote nothing to stderr. Check that it is installed, signed in and up to date in Settings › Agents.",

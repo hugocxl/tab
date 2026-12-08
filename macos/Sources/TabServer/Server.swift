@@ -117,6 +117,9 @@ public final class Server: @unchecked Sendable {
                 guard directory.isDirectory else { throw ServiceError(.badPath, "The agent's project folder is unavailable") }
                 return directory.url
             })
+        if !AgentProtocolLogger.disabled(by: ProcessInfo.processInfo.environment) {
+            AgentProtocolLogger.shared = AgentProtocolLogger(directory: dirs.root.appendingPathComponent("agent-logs"))
+        }
         let agentProviders = AgentProviderStore(url: dirs.agentProviders)
         self.agentProviders = agentProviders
         agentModelCatalog = AgentModelCatalogService(home: URL(fileURLWithPath: configuration.homeDirectory),

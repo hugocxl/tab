@@ -38,7 +38,45 @@ enum AgentFailureClassifier {
                          kind known: AgentTurnFailure.Kind? = nil) -> AgentTurnFailure {
         let detail = diagnostic(text)
         let kind = known ?? self.kind(of: text, status: status, code: code)
+        if kind == .unknown, deniedByMacOSPrivacy(text) {
+            return privacyDenied(provider: provider, detail: detail, code: code ?? status.map(String.init))
+        }
         return failure(kind, provider: provider, detail: detail, code: code ?? status.map(String.init))
+    }
+
+    // MARK: macOS privacy and retries
+
+    /// How long a provider's own retries of a failing request may go on before the turn is
+    /// taken to have failed: Codex counts its whole retry window, Claude the silence since
+    /// its latest attempt.
+    static let providerRetryBudget: TimeInterval = 10 * 60
+
+    /// Whether retries that began at `start` have used up `providerRetryBudget` by `now`.
+    static func retryBudgetExhausted(since start: Date, now: Date = Date()) -> Bool {
+        now.timeIntervalSince(start) >= providerRetryBudget
+    }
+
+    /// What to do when macOS privacy protection refused the CLI a file or folder.
+    static let macOSPrivacyGuidance = "Allow Tab under System Settings › Privacy & Security › Files and Folders, "
+        + "or move the project out of Desktop, Documents or Downloads, then send your message again."
+
+    /// Whether `text` says macOS refused a file or folder (`EPERM`), as privacy protection
+    /// does for a CLI reading a protected folder Tab wasn't allowed into.
+    static func deniedByMacOSPrivacy(_ text: String) -> Bool {
+        text.range(of: #"\bEPERM\b|Operation not permitted"#, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    /// What to do after a provider CLI exited by itself, from what it printed; the output
+    /// itself stays out of the sentence.
+    static func processExitGuidance(_ output: String) -> String {
+        deniedByMacOSPrivacy(output) ? "It was denied access to a file or folder. " + macOSPrivacyGuidance
+            : "Check that it is installed, signed in and up to date in Settings › Agents, then send your message again."
+    }
+
+    /// A provider refused a file or folder by macOS.
+    static func privacyDenied(provider: String, detail: String?, code: String?) -> AgentTurnFailure {
+        AgentTurnFailure(kind: .unknown, message: "\(provider) was denied access to a file or folder. " + macOSPrivacyGuidance,
+                         detail: detail, recovery: .retry, code: code)
     }
 
     /// A Claude `result` frame with `is_error`. `resuming` says the process was started to
