@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.194.1 - 2026-12-08
+
+### Fixed
+
+- Reading Antigravity limits no longer adds an empty conversation to its history each time.
+
 ## 0.194.0 - 2026-12-08
 
 ### Added

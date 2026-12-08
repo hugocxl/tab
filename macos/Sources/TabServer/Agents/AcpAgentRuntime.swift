@@ -1884,6 +1884,18 @@ enum AcpAuthentication {
         return nil
     }
 
+    /// Antigravity's Google sign-in, which reuses the account `agy` keeps.
+    static let antigravityGoogle = "oauth-personal"
+
+    /// The Antigravity sign-in a provider's variables choose: a Gemini API key, an Agent Platform
+    /// (Vertex AI) API key, else its Google sign-in. Inherited keys never reach this; see
+    /// `AgentLaunchEnvironment.antigravityCredentials`.
+    static func antigravityMethod(environment: [String: String]) -> String {
+        if environment["GEMINI_API_KEY"]?.isEmpty == false { return "gemini-api-key" }
+        if environment["GOOGLE_API_KEY"]?.isEmpty == false { return "agent-platform" }
+        return antigravityGoogle
+    }
+
     /// Whether a line the agent printed asks the user to open a Google sign-in page.
     static func asksForBrowser(_ line: Data) -> Bool {
         let text = String(decoding: line.prefix(4096), as: UTF8.self)

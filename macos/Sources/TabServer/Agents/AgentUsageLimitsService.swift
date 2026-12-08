@@ -4,7 +4,7 @@ import TabProtocol
 
 /// Reads the subscription limits of the agents signed in on this server by asking
 /// each CLI the way its own `/usage` does: Claude Code's `get_usage` control request,
-/// Codex's `account/rateLimits/read`, Antigravity's `/usage`, OpenCode's usage limits
+/// Codex's `account/rateLimits/read`, Antigravity's `agy usage`, OpenCode's usage limits
 /// and Grok's `x.ai/billing`. Nothing starts a conversation.
 actor AgentUsageLimitsService {
     /// The providers whose CLIs report limits.
@@ -21,6 +21,10 @@ actor AgentUsageLimitsService {
     private var pending: Task<AgentUsageLimitsReply, Never>?
     /// Each account's last successful reading, shown again when a later read times out.
     private var lastRead: [String: AgentUsageLimits] = [:]
+    /// When each Antigravity account was last read: each read starts the whole CLI, so even
+    /// a forced refresh reuses a reading younger than `antigravityInterval`.
+    private var antigravityReadAt: [String: Date] = [:]
+    static let antigravityInterval: TimeInterval = 5 * 60
 
     init(providers: @escaping @Sendable () -> [AgentProviderConfig],
          now: @escaping @Sendable () -> Date = { Date() },
@@ -34,6 +38,7 @@ actor AgentUsageLimitsService {
     func invalidate() {
         cached = nil
         lastRead = [:]
+        antigravityReadAt = [:]
     }
 
     func handle(_ request: AgentUsageLimitsRequest) async -> AgentUsageLimitsReply {
@@ -46,10 +51,20 @@ actor AgentUsageLimitsService {
             return reply
         }
         let probe = probe
-        let task = Task.detached { () -> AgentUsageLimitsReply in
+        var reused: [Int: AgentUsageLimits] = [:]
+        for (index, config) in accounts.enumerated() where config.kind == .antigravity {
+            let key = config.id
+            if let at = antigravityReadAt[key], now().timeIntervalSince(at) < Self.antigravityInterval, let last = lastRead[key] {
+                reused[index] = last
+            } else {
+                antigravityReadAt[key] = now()
+            }
+        }
+        let task = Task.detached { [reused] () -> AgentUsageLimitsReply in
             await withTaskGroup(of: (Int, AgentUsageLimits?).self) { group in
                 for (index, config) in accounts.enumerated() {
                     group.addTask {
+                        if let last = reused[index] { return (index, last) }
                         guard var limits = await probe(config) else { return (index, nil) }
                         limits.providerId = config.id
                         limits.providerName = config.name.flatMap { $0.isEmpty ? nil : $0 }
@@ -172,9 +187,12 @@ actor AgentUsageLimitsService {
         return AgentUsageLimits(provider: .codex, plan: planName(plan), windows: windows, checkedAt: checkedAt)
     }
 
-    /// `agy -p /usage --output-format json`: each model group has a five-hour and a weekly
+    /// `agy usage --json` (1.5.22 and later): each model group has a five-hour and a weekly
     /// bucket, with the remaining share as a 0–1 fraction and resets in ISO 8601.
     static func antigravityLimits(_ output: [String: Any], checkedAt: Date) -> AgentUsageLimits {
+        guard output["status"] as? String == "SUCCESS" else {
+            return AgentUsageLimits(provider: .antigravity, failure: "Antigravity could not read its limits.", checkedAt: checkedAt)
+        }
         let data = (output["command"] as? [String: Any])?["data"] as? [String: Any]
         var windows: [AgentUsageWindow] = []
         for group in data?["groups"] as? [[String: Any]] ?? [] {
@@ -197,7 +215,8 @@ actor AgentUsageLimitsService {
                 }
                 buckets.append(.init(id: id, kind: kind, label: name.map { "\(label) · \($0)" } ?? label,
                                      usedPercent: (1 - remaining) * 100, windowDurationMinutes: minutes,
-                                     resetsAt: isoDate(bucket["reset_time"])))
+                                     // A window not started yet resets at the Unix epoch.
+                                     resetsAt: isoDate(bucket["reset_time"]).flatMap { $0.timeIntervalSince1970 > 0 ? $0 : nil }))
             }
             windows += buckets.sorted { order($0.kind) < order($1.kind) }
         }
@@ -286,6 +305,20 @@ actor AgentUsageLimitsService {
         }
     }
 
+    /// The oldest Antigravity CLI with `agy usage`.
+    static let antigravityUsageMinimumVersion = "1.5.22"
+
+    /// What a failed `agy usage` means, from what it printed; nil for anything else.
+    static func antigravityFailure(_ stderr: String) -> String? {
+        if stderr.range(of: "please sign in", options: .caseInsensitive) != nil {
+            return "Sign in with Google to see Antigravity limits."
+        }
+        if stderr.contains("unexpected argument \"usage\"") {
+            return "Update Antigravity to \(antigravityUsageMinimumVersion) or newer to see its limits."
+        }
+        return nil
+    }
+
     /// A short reason for a failed Codex read, with sign-in problems said plainly.
     static func codexFailure(_ message: String) -> String {
         let lower = message.lowercased()
@@ -355,7 +388,8 @@ final class AgentUsageLimitsProbe: @unchecked Sendable {
         case .claude: .claudeControl
         case .codex: .codexRPC
         case .antigravity:
-            .command(["--print", "/usage", "--output-format", "json"]) { output in
+            // `--print /usage` would start a conversation in the user's history each time.
+            .command(["usage", "--json"]) { output in
                 AgentUsageLimitsService.antigravityLimits(output, checkedAt: Date())
             }
         case .openCode:
@@ -374,6 +408,10 @@ final class AgentUsageLimitsProbe: @unchecked Sendable {
 
     private let request: Request
     private var output = Data()
+    /// Removes what the run left behind, given the conversation ID it reported. Runs once, at the end.
+    private var cleanup: (@Sendable (String?) -> Void)?
+    /// The conversation Antigravity says the command recorded.
+    private var conversationID: String?
     /// Who is signed in and on which plan, from Claude Code's `initialize` or Codex's `account/read`.
     private var identity: (account: String?, plan: String?)?
     /// Codex's limits, held until `account/read` answers too.
@@ -387,13 +425,35 @@ final class AgentUsageLimitsProbe: @unchecked Sendable {
     /// Nil when the CLI reports no plan limits, so the provider is left out. A CLI that
     /// isn't installed reads as a failure, so an added provider doesn't vanish from AI usage
     /// on a computer that lacks it.
-    static func read(_ config: AgentProviderConfig) async -> AgentUsageLimits? {
+    static func read(_ config: AgentProviderConfig, userHome: URL = URL(fileURLWithPath: NSHomeDirectory())) async -> AgentUsageLimits? {
         let provider = config.kind
         guard let request = request(provider) else { return nil }
-        let environment = AgentLaunchEnvironment.withoutSessionMarkers(AgentProviderLaunch.environment(config, base: AgentProcess.environment()))
+        var environment = AgentLaunchEnvironment.withoutSessionMarkers(AgentProviderLaunch.environment(config, base: AgentProcess.environment()))
         if provider == .codex { try? AgentProviderLaunch.prepareShadowHome(config) }
         guard let executable = try? AgentProviderLaunch.executable(config, environment: environment) else {
             return AgentUsageLimits(provider: provider, failure: "\(provider.name) isn't installed on this computer.")
+        }
+        var directory = NSHomeDirectory()
+        var cleanup: (@Sendable (String?) -> Void)?
+        if provider == .antigravity {
+            // An API key has no account quota.
+            if AcpAuthentication.antigravityMethod(environment: environment) != AcpAuthentication.antigravityGoogle { return nil }
+            let started = Date()
+            if let home = AntigravityAppData.usageHome(userHome: userHome) {
+                environment = AntigravityAppData.usageEnvironment(environment, home: home)
+                directory = home.path
+                cleanup = { _ in AgentProviderLaunch.removeScratch(home, after: 2) }
+            } else if !AntigravityAppData.movesAppData(config.arguments) {
+                // A keychain sign-in can't be copied, so the command runs at home and its
+                // conversation, and only that one, is removed once it has exited.
+                let root = AntigravityAppData.root(home: userHome)
+                cleanup = { id in
+                    guard let id else { return }
+                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 2) {
+                        AntigravityAppData.removeConversation(id, root: root, createdAfter: started)
+                    }
+                }
+            }
         }
         let arguments: [String] = switch request {
         case .claudeControl:
@@ -406,8 +466,9 @@ final class AgentUsageLimitsProbe: @unchecked Sendable {
         }
         let launch = AgentProcess.Launch(executable: executable, arguments: arguments, environment: environment)
         let probe = AgentUsageLimitsProbe(provider: provider, request: request)
+        probe.cleanup = cleanup
         return await withCheckedContinuation { continuation in
-            probe.queue.async { probe.start(launch, continuation: continuation) }
+            probe.queue.async { probe.start(launch, directory: directory, continuation: continuation) }
         }
     }
 
@@ -415,13 +476,13 @@ final class AgentUsageLimitsProbe: @unchecked Sendable {
         "\(provider.name) did not answer the usage request."
     }
 
-    private func start(_ launch: AgentProcess.Launch, continuation: CheckedContinuation<AgentUsageLimits?, Never>) {
+    private func start(_ launch: AgentProcess.Launch, directory: String, continuation: CheckedContinuation<AgentUsageLimits?, Never>) {
         self.continuation = continuation
         queue.asyncAfter(deadline: .now() + Self.timeout) { [self] in
             fail(Self.timeoutFailure(provider))
         }
         do {
-            process = try AgentProcess(launch: launch, directory: NSHomeDirectory(), onLine: { [self] data in
+            process = try AgentProcess(launch: launch, directory: directory, onLine: { [self] data in
                 queue.async { self.receive(data) }
             }, onExit: { [self] status, stderr in
                 queue.async { self.exited(status: status, stderr: stderr) }
@@ -453,10 +514,14 @@ final class AgentUsageLimitsProbe: @unchecked Sendable {
         case .codexRPC where !detail.isEmpty:
             fail(AgentUsageLimitsService.codexFailure(detail))
         case .command(_, let parse):
-            guard status == 0,
-                  let reply = try? JSONSerialization.jsonObject(with: output) as? [String: Any] else {
-                // Antigravity exits 2 for an API key, which has no account quota.
-                if provider == .antigravity, status == 2 { return finish(nil) }
+            let reply = try? JSONSerialization.jsonObject(with: output) as? [String: Any]
+            conversationID = reply?["conversation_id"] as? String
+            guard status == 0, let reply else {
+                if provider == .antigravity {
+                    // Antigravity exits 2 for an API key, which has no account quota.
+                    if status == 2 { return finish(nil) }
+                    if let reason = AgentUsageLimitsService.antigravityFailure(detail) { return fail(reason) }
+                }
                 return fail(detail.isEmpty ? "\(provider.name) exited before it reported usage."
                             : "\(provider.name) could not read usage: \(String(detail.prefix(300)))")
             }
@@ -557,6 +622,8 @@ final class AgentUsageLimitsProbe: @unchecked Sendable {
         self.continuation = nil
         process?.stop()
         process = nil
+        cleanup?(conversationID)
+        cleanup = nil
         continuation.resume(returning: limits)
     }
 }

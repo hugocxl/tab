@@ -95,6 +95,122 @@ final class AgentUsageLimitsServiceTests: XCTestCase {
         XCTAssertNoThrow(try AgentUsageLimitsReply(providers: [limits]).validate())
     }
 
+    /// A window not started yet reports the Unix epoch as its reset, which is no reset at all.
+    func testAntigravityUnstartedWindowHasNoReset() throws {
+        let json = """
+        {"status":"SUCCESS","conversation_id":"0a095e69-fd6d-427c-ab1e-569e79fc07fc","command":{"name":"usage","data":{"groups":[
+          {"name":"Gemini Models","buckets":[
+            {"id":"gemini-5h","window":"5h","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"}]}]}}}
+        """
+        let output = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        let limits = AgentUsageLimitsService.antigravityLimits(output, checkedAt: checkedAt)
+        XCTAssertEqual(limits.windows.map(\.id), ["gemini-5h"])
+        XCTAssertNil(limits.windows[0].resetsAt)
+    }
+
+    func testAntigravityFailedStatusAndMessages() {
+        let failed = AgentUsageLimitsService.antigravityLimits(["status": "ERROR", "command": ["name": "usage"]], checkedAt: checkedAt)
+        XCTAssertEqual(failed.failure, "Antigravity could not read its limits.")
+        XCTAssertEqual(AgentUsageLimitsService.antigravityFailure("Error: Please sign in first."),
+                       "Sign in with Google to see Antigravity limits.")
+        XCTAssertEqual(AgentUsageLimitsService.antigravityFailure("error: unexpected argument \"usage\" found"),
+                       "Update Antigravity to 1.5.22 or newer to see its limits.")
+        XCTAssertNil(AgentUsageLimitsService.antigravityFailure("network unreachable"))
+    }
+
+    private func temporaryFolder() throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("tab-usage-test-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        return url
+    }
+
+    /// A stand-in `agy usage --json` that reports the home folder it ran in as its group name.
+    /// It writes nothing beneath `$HOME`, so a mistake here can't touch the real one.
+    private func fakeAgy(in folder: URL, body: String) throws -> URL {
+        let url = folder.appendingPathComponent("agy")
+        try ("#!/bin/sh\n[ \"$1 $2\" = \"usage --json\" ] || exit 9\n" + body).write(to: url, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+        return url
+    }
+
+    /// With a file sign-in, `agy usage` runs in a throwaway home holding a copy of it, which
+    /// is removed afterwards, so nothing lands in the user's `~/.gemini`.
+    func testAntigravityUsageRunsInAThrowawayHome() async throws {
+        let folder = try temporaryFolder()
+        let userHome = folder.appendingPathComponent("home", isDirectory: true)
+        let root = AntigravityAppData.root(home: userHome)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data("token".utf8).write(to: root.appendingPathComponent(AntigravityAppData.tokenName))
+        let agy = try fakeAgy(in: folder, body: """
+        test -f "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" || { echo "Please sign in" >&2; exit 1; }
+        [ "$SSH_CONNECTION" != "" ] && [ "$AGY_ACP_FORCE_FILE_STORAGE" = 1 ] || exit 8
+        printf '{"status":"SUCCESS","conversation_id":"x","command":{"name":"usage","data":{"groups":[{"name":"%s","buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":0.5}]}]}}}\n' "$HOME"
+        """)
+        let config = AgentProviderConfig(id: "antigravity", kind: .antigravity, executable: agy.path)
+        let read = await AgentUsageLimitsProbe.read(config, userHome: userHome)
+        let limits = try XCTUnwrap(read)
+        XCTAssertNil(limits.failure)
+        let label = try XCTUnwrap(limits.windows.first?.label)
+        let home = String(label.dropFirst("Session · ".count))
+        XCTAssertTrue(home.contains(AgentProviderLaunch.scratchPrefix + "usage-"), home)
+        XCTAssertFalse(home.hasPrefix(userHome.path))
+        try await Task.sleep(nanoseconds: 3_500_000_000)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: home), "The throwaway home is removed")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [AntigravityAppData.tokenName])
+    }
+
+    /// A keychain sign-in can't be copied, so the command runs at home; then exactly the
+    /// conversation it reported is removed, and none other.
+    func testAntigravityUsageAtHomeRemovesOnlyItsConversation() async throws {
+        let folder = try temporaryFolder()
+        let userHome = folder.appendingPathComponent("home", isDirectory: true)
+        let root = AntigravityAppData.root(home: userHome)
+        let conversations = root.appendingPathComponent("conversations", isDirectory: true)
+        try FileManager.default.createDirectory(at: conversations, withIntermediateDirectories: true)
+        let other = "11111111-2222-4333-8444-555555555555"
+        try Data("old".utf8).write(to: conversations.appendingPathComponent("\(other).db"))
+        let probed = "0a095e69-fd6d-427c-ab1e-569e79fc07fc"
+        let agy = try fakeAgy(in: folder, body: """
+        mkdir -p "$FAKE_ROOT/brain/\(probed)" && : > "$FAKE_ROOT/conversations/\(probed).db" && : > "$FAKE_ROOT/brain/\(probed)/x"
+        echo '{"status":"SUCCESS","conversation_id":"\(probed)","command":{"name":"usage","data":{"groups":[]}}}'
+        """)
+        let config = AgentProviderConfig(id: "antigravity", kind: .antigravity, executable: agy.path,
+                                         environment: [AgentProviderVariable(name: "FAKE_ROOT", value: root.path)])
+        let read = await AgentUsageLimitsProbe.read(config, userHome: userHome)
+        let limits = try XCTUnwrap(read)
+        XCTAssertEqual(limits.failure, "Antigravity did not report its limits.")
+        try await Task.sleep(nanoseconds: 3_500_000_000)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: conversations.path), ["\(other).db"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("brain/\(probed)").path))
+    }
+
+    func testAntigravityUsageExplainsAnOldCLI() async throws {
+        let folder = try temporaryFolder()
+        let agy = folder.appendingPathComponent("agy")
+        try "#!/bin/sh\necho 'error: unexpected argument \"usage\" found' >&2\nexit 1\n".write(to: agy, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: agy.path)
+        let config = AgentProviderConfig(id: "antigravity", kind: .antigravity, executable: agy.path)
+        let limits = await AgentUsageLimitsProbe.read(config, userHome: folder)
+        XCTAssertEqual(limits?.failure, "Update Antigravity to 1.5.22 or newer to see its limits.")
+    }
+
+    /// Each read starts the whole CLI, so even a forced refresh reuses a recent reading.
+    func testAntigravityIsReadAtMostEveryFiveMinutes() async {
+        let clock = UsageClock()
+        let count = UsageCounter()
+        let service = AgentUsageLimitsService(providers: { [.builtIn(.antigravity)] }, now: { clock.now }, probe: { _ in
+            count.increment()
+            return AgentUsageLimits(provider: .antigravity, windows: [.init(id: "gemini-5h", kind: .session, label: "Session", usedPercent: 1)])
+        })
+        _ = await service.handle(.init(forceRefresh: true))
+        _ = await service.handle(.init(forceRefresh: true))
+        XCTAssertEqual(count.value, 1)
+        clock.now = clock.now.addingTimeInterval(301)
+        _ = await service.handle(.init(forceRefresh: true))
+        XCTAssertEqual(count.value, 2)
+    }
+
     func testOpenCodeGoWindowsAndBudgets() {
         let output: [String: Any] = ["data": [
             "workspace": ["id": "wrk_1"],
@@ -221,4 +337,20 @@ final class AgentUsageLimitsServiceTests: XCTestCase {
 private actor Counter {
     private(set) var value = 0
     func increment() { value += 1 }
+}
+
+private final class UsageClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = Date(timeIntervalSince1970: 1_795_000_000)
+    var now: Date {
+        get { lock.withLock { value } }
+        set { lock.withLock { value = newValue } }
+    }
+}
+
+private final class UsageCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var value: Int { lock.withLock { count } }
+    func increment() { lock.withLock { count += 1 } }
 }
