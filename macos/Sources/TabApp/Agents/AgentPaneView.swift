@@ -13,6 +13,8 @@ final class AgentPaneView: ThemedView {
     let subagents = AgentSubagentsView(frame: .zero)
     /// The agent's task list: how much is done and the step it is on; pressing it shows the list.
     let taskProgressLine = AgentPanelLine(accessibilityLabel: "Task progress")
+    /// The goal an Antigravity `/goal` set, while the prompt that set it runs.
+    let goalLine = AgentPanelLine(accessibilityLabel: "Goal")
     private var taskProgress = AgentTaskProgress()
     let panelScroll = NSScrollView()
     private let panelDocument = AgentPanelDocument()
@@ -377,7 +379,7 @@ final class AgentPaneView: ThemedView {
         panelScroll.hasVerticalScroller = true
         panelScroll.autohidesScrollers = true
         panelScroll.scrollerStyle = .overlay
-        for panel in [subagents, promptQueue, questions, taskProgressLine] as [NSView] {
+        for panel in [subagents, promptQueue, questions, taskProgressLine, goalLine] as [NSView] {
             panel.translatesAutoresizingMaskIntoConstraints = true
             panelDocument.addSubview(panel)
         }
@@ -516,6 +518,7 @@ final class AgentPaneView: ThemedView {
         let activityHeight: CGFloat = activity.isHidden ? 0 : AgentPanelMetrics.compactHeight
         let panelBudget = max(0, top - activityHeight - 64)
         let otherPanels: [(NSView, CGFloat)] = [
+            (goalLine, goalLine.isHidden ? 0 : AgentPanelMetrics.compactHeight),
             (taskProgressLine, taskProgressLine.isHidden ? 0 : AgentPanelMetrics.compactHeight),
             (subagents, subagents.isHidden ? 0 : subagents.preferredHeight),
             (promptQueue, promptQueue.isHidden ? 0 : promptQueue.preferredHeight)
@@ -609,7 +612,7 @@ final class AgentPaneView: ThemedView {
     /// the floating cards move from their old frames to their new ones, so the transcript
     /// never animates.
     private func resizePanels(duration: TimeInterval) {
-        let cards: [NSView] = [panelScroll, panelDocument, subagents, promptQueue, questions, taskProgressLine, activity, endButton]
+        let cards: [NSView] = [panelScroll, panelDocument, subagents, promptQueue, questions, taskProgressLine, goalLine, activity, endButton]
         let before = cards.map(\.frame)
         needsLayout = true
         layoutSubtreeIfNeeded()
@@ -1082,6 +1085,10 @@ final class AgentPaneView: ThemedView {
         taskProgressLine.show(taskProgress.target == nil ? nil : taskProgress.title, detail: taskProgress.step,
                               icon: .progress(taskProgress.fraction), tone: taskProgress.paused ? .muted : .accent)
         if progressHidden != taskProgressLine.isHidden { needsLayout = true }
+        let goalHidden = goalLine.isHidden
+        let goal = AgentGoal.active(in: snapshot)
+        goalLine.show(goal == nil ? nil : "Goal", detail: goal, icon: .icon(.star), tone: .muted)
+        if goalHidden != goalLine.isHidden { needsLayout = true }
         updateOutline()
         rendering = true
         defer { rendering = false }
@@ -1502,6 +1509,7 @@ final class AgentPaneView: ThemedView {
 
     override func themeDidChange() {
         taskProgressLine.theme = theme
+        goalLine.theme = theme
         appearance = theme.nsAppearance
         attach.chatTheme = theme
         modelPicker.chatTheme = theme

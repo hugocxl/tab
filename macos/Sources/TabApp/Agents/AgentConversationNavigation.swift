@@ -112,3 +112,26 @@ struct AgentTaskProgress {
         title = (paused ? "Paused · " : "") + list.progress
     }
 }
+
+/// The objective of an Antigravity `/goal` prompt while that prompt runs. agy reports no goal
+/// state over ACP, so the goal lasts as long as the prompt that set it; the next prompt ends it.
+enum AgentGoal {
+    static func active(in snapshot: AgentChatSnapshot) -> String? {
+        guard snapshot.provider == .antigravity, let turn = snapshot.turns?.last, turn.completedAt == nil,
+              let prompt = snapshot.items.last(where: { $0.id == turn.userItemID }),
+              prompt.attachments?.isEmpty != false else { return nil }
+        return objective(prompt.text)
+    }
+
+    /// The objective `/goal <objective>` sets; nil for other prompts and for `/goal` alone,
+    /// `edit`, `clear`, `pause` and `resume`, which set none. Prompts with attachments are ordinary.
+    static func objective(_ text: String) -> String? {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.hasPrefix("/goal") else { return nil }
+        let rest = text.dropFirst(5)
+        guard let first = rest.first, first.isWhitespace else { return nil }
+        let objective = rest.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !["", "edit", "clear", "pause", "resume"].contains(objective.lowercased()) else { return nil }
+        return objective.replacingOccurrences(of: "\n", with: " ")
+    }
+}

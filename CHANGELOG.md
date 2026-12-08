@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.193.0 - 2026-12-08
+
+### Added
+
+- An Antigravity pane shows the goal a /goal prompt sets while that prompt runs.
+
 ## 0.192.5 - 2026-12-08
 
 ### Fixed

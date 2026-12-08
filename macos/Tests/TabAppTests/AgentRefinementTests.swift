@@ -61,6 +61,24 @@ final class AgentRefinementTests: XCTestCase {
         XCTAssertEqual(model.title, "")
     }
 
+    func testAntigravityGoalShowsWhileItsPromptRunsAndEndsWithTheNext() {
+        XCTAssertEqual(AgentGoal.objective("  /goal Ship the beta\nfor iPad "), "Ship the beta for iPad")
+        for text in ["/goal", "/goal clear", "/goal Pause", "/goal edit", "/goals x", "Set a /goal x"] {
+            XCTAssertNil(AgentGoal.objective(text), text)
+        }
+        var snapshot = AgentChatSnapshot(session: SessionId(), project: ProjectId(), provider: .antigravity, status: .working)
+        snapshot.items = [.init(id: "u1", kind: .user, text: "/goal Ship the beta")]
+        snapshot.turns = [AgentChatTurn(userItemID: "u1", startedAt: Date())]
+        XCTAssertEqual(AgentGoal.active(in: snapshot), "Ship the beta")
+        snapshot.items.append(.init(id: "u2", kind: .user, text: "Keep going"))
+        snapshot.turns?[0].completedAt = Date()
+        snapshot.turns?.append(AgentChatTurn(userItemID: "u2", startedAt: Date()))
+        XCTAssertNil(AgentGoal.active(in: snapshot))
+        snapshot.provider = .codex
+        snapshot.turns = [AgentChatTurn(userItemID: "u1", startedAt: Date())]
+        XCTAssertNil(AgentGoal.active(in: snapshot), "Other providers keep their own /goal")
+    }
+
     func testCrowdedPanelsRemainScrollableAfterResizeAndHiddenFramesReset() throws {
         let surface = AgentPaneView(frame: NSRect(x: 0, y: 0, width: 360, height: 820))
         let form = AgentQuestionnaire(questions: (0..<5).map { .init(id: "q\($0)", title: "Required question \($0)", options: [.init(label: "Yes"), .init(label: "No")]) })
