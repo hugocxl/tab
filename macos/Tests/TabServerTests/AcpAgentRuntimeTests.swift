@@ -462,12 +462,15 @@ extension AcpAgentRuntimeTests {
         take
         emit '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"agy-1"}}'
         take
-        emit '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"refusal"}}'
+        emit '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"refusal","usage":{"inputTokens":120,"cachedReadTokens":3000,"outputTokens":40,"thoughtTokens":30}}}'
         hold
         """, provider: .antigravity, recorder: recorder)
         try await runtime.send(text: "Go", model: nil, reasoningEffort: nil)
         try await wait(for: recorder) { recorder.statuses.last == .idle }
         XCTAssertEqual(recorder.turnFailures.last?.kind, .usageLimit)
+        let usage = recorder.snapshot.compactMap { if case .turnUsage(let usage) = $0 { return usage }; return nil }.last
+        XCTAssertEqual(usage?.inputTokens, 3120, "Antigravity's input leaves out what it read from its cache")
+        XCTAssertEqual(usage?.outputTokens, 40, "and its output already counts its thinking")
     }
 
     /// A saved conversation the model refuses can't go on: the next message opens a new

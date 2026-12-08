@@ -529,7 +529,13 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
             let cancelled = reason == "cancelled" || interruptRequested
             if cancelled { cancelledAt = Date() }
             let usage = response["usage"] as? [String: Any]
-            onEvent(.turnUsage(AgentTurnUsage(inputTokens: agentTokenCount(usage?["inputTokens"]),
+            var input = agentTokenCount(usage?["inputTokens"])
+            // Antigravity counts tokens read from its cache apart from the rest of the input;
+            // its output already includes its thinking.
+            if provider == .antigravity, let counted = input, let cached = agentTokenCount(usage?["cachedReadTokens"]) {
+                input = counted + cached
+            }
+            onEvent(.turnUsage(AgentTurnUsage(inputTokens: input,
                                               outputTokens: agentTokenCount(usage?["outputTokens"]),
                                               model: options.model, stopReason: reason)))
             if !cancelled, provider == .antigravity, reason == "end_turn" || reason == "refusal",

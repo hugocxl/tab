@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.193.12 - 2026-12-08
+
+### Fixed
+
+- An Antigravity turn's input token count includes the tokens it read from its cache.
+
 ## 0.193.11 - 2026-12-08
 
 ### Fixed
