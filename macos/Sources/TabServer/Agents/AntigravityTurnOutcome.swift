@@ -39,59 +39,6 @@ internal struct AntigravityStep: Equatable, Sendable {
     var isError: Bool { type == AntigravityTurnOutcome.errorStepType }
 }
 
-/// Where `agy` keeps a session's own files: `<home>/<gemini dir>/<app data dir>`, by default
-/// `~/.gemini/antigravity-cli` (`agy help acp`), with `conversations/<session>.db`, its step log,
-/// and `brain/<session>/`, its transcript, subagents and inbox. Arguments the provider's
-/// settings add, `--gemini-dir` and `--app-data-dir`, move it as they move `agy`'s.
-internal enum AntigravityAppData {
-    static let defaultGeminiDirectory = ".gemini"
-    static let defaultAppDataDirectory = "antigravity-cli"
-
-    /// The app data root `agy` started with `arguments` and `environment` writes to.
-    static func root(arguments: [String], environment: [String: String]) -> URL {
-        let appData = value(of: ["--app-data-dir", "--app_data_dir"], in: arguments) ?? defaultAppDataDirectory
-        return resolve(appData, against: geminiDirectory(arguments: arguments, environment: environment))
-    }
-
-    /// `agy`'s Gemini folder, `~/.gemini` by default, which holds its `config/`.
-    static func geminiDirectory(arguments: [String], environment: [String: String]) -> URL {
-        let home = environment["HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory()
-        let gemini = value(of: ["--gemini-dir", "--gemini_dir"], in: arguments) ?? defaultGeminiDirectory
-        return resolve(gemini, against: URL(fileURLWithPath: home, isDirectory: true))
-    }
-
-    /// Whether `arguments` already name the log file `agy acp` writes.
-    static func namesLogFile(_ arguments: [String]) -> Bool {
-        value(of: ["--log-file", "--cli_log_file"], in: arguments) != nil
-    }
-
-    static func conversations(_ root: URL) -> URL { root.appendingPathComponent("conversations", isDirectory: true) }
-    static func brain(_ root: URL) -> URL { root.appendingPathComponent("brain", isDirectory: true) }
-
-    /// The last value a flag takes, as `--flag value` or `--flag=value`.
-    private static func value(of names: [String], in arguments: [String]) -> String? {
-        var found: String?
-        var index = arguments.startIndex
-        while index < arguments.endIndex {
-            let argument = arguments[index]
-            if names.contains(argument), index + 1 < arguments.endIndex {
-                found = arguments[index + 1]
-                index += 2
-                continue
-            }
-            for name in names where argument.hasPrefix(name + "=") { found = String(argument.dropFirst(name.count + 1)) }
-            index += 1
-        }
-        return found.flatMap { $0.isEmpty ? nil : $0 }
-    }
-
-    private static func resolve(_ path: String, against base: URL) -> URL {
-        let expanded = AgentProviderLaunch.expand(path)
-        return expanded.hasPrefix("/") ? URL(fileURLWithPath: expanded, isDirectory: true)
-            : base.appendingPathComponent(expanded, isDirectory: true)
-    }
-}
-
 internal enum AntigravityTurnOutcome {
     /// CORTEX_STEP_TYPE_ERROR_MESSAGE in the native trajectory.
     static let errorStepType = 17

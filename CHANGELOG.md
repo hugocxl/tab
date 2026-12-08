@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.196.0 - 2026-12-08
+
+### Changed
+
+- Antigravity's session and background-run file locations come from one place in the server.
+
 ## 0.195.0 - 2026-12-08
 
 ### Added
