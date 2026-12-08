@@ -189,6 +189,50 @@ final class AgentInteractionTests: XCTestCase {
         XCTAssertEqual(sent?["first"], ["One"])
     }
 
+    /// A click anywhere on an option's card chooses it, not only in the band where AppKit
+    /// centers a radio button's own circle and title; releasing outside the card cancels.
+    func testClickAnywhereOnAnOptionCardChoosesIt() throws {
+        let long = String(repeating: "A description long enough to wrap over several lines of the card. ", count: 4)
+        let form = AgentQuestionnaire(questions: [
+            .init(id: "one", title: "Pick", options: [.init(label: "Split (Recommended)", description: long), .init(label: "Zoom", description: long)]),
+        ])
+        let item = AgentChatItem(id: "form", kind: .approval, text: "Questions", isComplete: false, questionnaire: form)
+        let view = AgentQuestionView(frame: NSRect(x: 0, y: 0, width: 420, height: 600))
+        let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        defer { window.contentView = nil; window.close() }
+        view.update(item, enabled: true)
+        view.layoutSubtreeIfNeeded()
+        let options = descendants(view).compactMap { $0 as? NSButton }.filter { !($0 is PillButton) }
+        let split = try XCTUnwrap(options.first { $0.title == "Split (Recommended)" })
+        let zoom = try XCTUnwrap(options.first { $0.title == "Zoom" })
+        XCTAssertGreaterThan(split.bounds.height, 60, "The card wraps its description")
+        func click(_ button: NSButton, at point: NSPoint, releaseAt release: NSPoint? = nil) {
+            func event(_ type: NSEvent.EventType, _ local: NSPoint) -> NSEvent {
+                NSEvent.mouseEvent(with: type, location: button.convert(local, to: nil), modifierFlags: [], timestamp: 0,
+                                   windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+            }
+            window.postEvent(event(.leftMouseUp, release ?? point), atStart: false)
+            button.mouseDown(with: event(.leftMouseDown, point))
+        }
+        click(split, at: NSPoint(x: 18, y: 14))
+        XCTAssertEqual(split.state, .on, "The circle and label at the card's top")
+        click(zoom, at: NSPoint(x: zoom.bounds.maxX - 6, y: zoom.bounds.maxY - 4))
+        XCTAssertEqual(zoom.state, .on, "The card's far corner")
+        XCTAssertEqual(split.state, .off, "A single choice keeps one option")
+        click(split, at: NSPoint(x: 18, y: 14), releaseAt: NSPoint(x: 18, y: split.bounds.maxY + 40))
+        XCTAssertEqual(split.state, .off, "Releasing outside the card cancels")
+        let many = AgentQuestionnaire(questions: [.init(id: "many", title: "Also", options: [.init(label: "A", description: long)], multiple: true)])
+        view.update(AgentChatItem(id: "many", kind: .approval, text: "Questions", isComplete: false, questionnaire: many), enabled: true)
+        view.layoutSubtreeIfNeeded()
+        let a = try XCTUnwrap(descendants(view).compactMap { $0 as? NSButton }.first { $0.title == "A" })
+        click(a, at: NSPoint(x: a.bounds.midX, y: a.bounds.maxY - 4))
+        XCTAssertEqual(a.state, .on)
+        click(a, at: NSPoint(x: 18, y: 6))
+        XCTAssertEqual(a.state, .off, "A multiple choice toggles off again")
+    }
+
     func testRestoredWrittenAnswerLeavesOptionsClear() throws {
         let form = AgentQuestionnaire(questions: [.init(id: "choice", title: "Pick", options: [.init(label: "One")])])
         let item = AgentChatItem(id: "form", kind: .approval, text: "Questions", isComplete: false, questionnaire: form)

@@ -380,6 +380,7 @@ final class AgentQuestionView: ThemedView, NSTextFieldDelegate {
         if duration > 0 {
             // Both steps stay where the animation puts them until it ends.
             transition = (leaving, entering)
+            leaving.isLeaving = true
             let dx = forward ? Self.slide : -Self.slide
             entering.frame = final.offsetBy(dx: dx, dy: 0)
             entering.alphaValue = 0
@@ -416,6 +417,7 @@ final class AgentQuestionView: ThemedView, NSTextFieldDelegate {
     private func endTransition() {
         guard let (leaving, entering) = transition else { return }
         transition = nil
+        leaving.isLeaving = false
         leaving.isHidden = leaving !== current
         leaving.alphaValue = 1
         entering.alphaValue = 1
@@ -632,6 +634,11 @@ private final class AgentQuestionBlock: NSView {
 
     override var isFlipped: Bool { true }
 
+    /// A step sliding out takes no clicks while it fades, so they reach the one coming in.
+    var isLeaving = false
+
+    override func hitTest(_ point: NSPoint) -> NSView? { isLeaving ? nil : super.hitTest(point) }
+
     var isEnabled = true {
         didSet {
             choices.forEach { $0.isEnabled = isEnabled }
@@ -824,6 +831,25 @@ private final class AgentQuestionOption: NSButton {
     /// The labels and badge sit in the card; a click anywhere on it is the button's.
     override func hitTest(_ point: NSPoint) -> NSView? {
         !isHidden && frame.contains(point) ? self : nil
+    }
+
+    /// AppKit tracks a radio button or checkbox only over its own circle and title, which
+    /// its cell centers in the frame, so a tall card took clicks only in a thin band through
+    /// its middle. The whole card tracks the click instead: it highlights while pressed and
+    /// chooses on release inside, and dragging out cancels, as a button does.
+    override func mouseDown(with event: NSEvent) {
+        guard isEnabled, let window else { return }
+        var inside = true
+        isHighlighted = true
+        while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
+            inside = bounds.contains(convert(next.locationInWindow, from: nil))
+            isHighlighted = inside
+            if next.type == .leftMouseUp { break }
+        }
+        isHighlighted = false
+        guard inside else { return }
+        state = multiple && state == .on ? .off : .on
+        sendAction(action, to: target)
     }
 
     override func updateTrackingAreas() {

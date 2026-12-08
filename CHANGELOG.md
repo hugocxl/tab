@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.196.4 - 2026-12-08
+
+### Fixed
+
+- A click anywhere on a question's option chooses it, not only in a thin band through its middle.
+
 ## 0.196.3 - 2026-12-08
 
 ### Changed
