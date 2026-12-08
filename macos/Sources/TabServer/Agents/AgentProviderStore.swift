@@ -659,16 +659,9 @@ final class AgentProviderStore: @unchecked Sendable {
     }
 
     /// Reads `kiro-cli whoami --format json`, which fails with a null account when signed out.
+    /// An Identity Center sign-in prints a `Profile:` block after the JSON line; see `KiroAcp.whoami`.
     static func kiroAuth(_ data: Data, succeeded: Bool) -> (AgentProviderHealth.Auth, String?, String?) {
-        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        let account = json?["account"]
-        guard succeeded, let account, !(account is NSNull) else {
-            return (json == nil && !succeeded ? .unknown : .signedOut, nil, nil)
-        }
-        let details = account as? [String: Any]
-        let email = (details?["email"] as? String) ?? (json?["email"] as? String) ?? (account as? String)
-        let method = (details?["type"] as? String) ?? (json?["authMethod"] as? String)
-        return (.signedIn, method, email.map { String($0.prefix(256)) })
+        KiroAcp.whoami(data, succeeded: succeeded)
     }
 }
 

@@ -286,8 +286,9 @@ internal final class AcpSessionUpdates {
             activity.category = .other
             activity.presentation = .dynamicTool
         }
-        if AntigravityChildren.isLaunch(update, title: title) {
-            // `invoke_subagent` returns at once; the child it started shows with the conversation's agents.
+        if AntigravityChildren.isLaunch(update, title: title) || KiroAcp.isSubagentLaunch(update) {
+            // `invoke_subagent` returns at once, and Kiro's `invoke_sub_agent` runs its child in
+            // the session: either child shows with the conversation's agents.
             activity.category = .subagent
             activity.presentation = .subagent
         }

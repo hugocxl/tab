@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.196.3 - 2026-12-08
+
+### Changed
+
+- Kiro runs on its V3 engine with its own models, reasoning levels, steering, compaction, forks and subagents.
+
 ## 0.196.2 - 2026-12-08
 
 ### Fixed

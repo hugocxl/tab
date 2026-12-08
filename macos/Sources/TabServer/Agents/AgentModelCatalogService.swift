@@ -116,6 +116,13 @@ actor AgentModelCatalogService {
                 let launch = try override ?? AgentProcess.Launch(
                     executable: AgentProviderLaunch.executable(config, environment: environment),
                     arguments: arguments, environment: environment)
+                if provider == .kiro {
+                    // Kiro lists its models without a session; signed out, its list opens a
+                    // browser sign-in, so it runs only once `whoami` says signed in.
+                    return await KiroAcp.discoverModels(executable: launch.executable.path,
+                                                        prefix: override?.arguments ?? [], directory: directory.path,
+                                                        environment: environment, timeout: timeout)
+                }
                 if provider.spec.wire == .acp {
                     // Node CLIs such as Gemini load their settings before they answer.
                     return await AcpModelDiscovery.discover(launch: launch, directory: directory.path,
@@ -437,7 +444,7 @@ private final class AcpModelDiscovery: @unchecked Sendable {
                     })
                     // The same advertisement as a conversation's, so the agent offers the
                     // models it would there.
-                    try discovery.write(1, "initialize", AcpAgentRuntime.initializeParams())
+                    try discovery.write(1, "initialize", AcpAgentRuntime.initializeParams(provider: provider))
                 } catch { discovery.finish() }
             }
         }

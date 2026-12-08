@@ -140,7 +140,9 @@ extension AgentChatProvider {
                               documentationURL: "https://docs.x.ai")
         case .kiro:
             AgentProviderSpec(name: "Kiro", vendor: "Amazon", wire: .acp, executable: "kiro-cli",
-                              sessionArguments: ["acp"], installCommand: "curl -fsSL https://cli.kiro.dev/install | bash",
+                              // Kiro's V3 engine; `--auth-method=cli` keeps its access tokens inside Kiro.
+                              sessionArguments: ["acp", "--agent-engine=v3", "--auth-method=cli"],
+                              installCommand: "curl -fsSL https://cli.kiro.dev/install | bash",
                               signInCommand: "kiro-cli login", minimumVersion: "2.27.0", apiKeyVariables: ["KIRO_API_KEY"],
                               documentationURL: "https://kiro.dev/docs/cli")
         case .acp:

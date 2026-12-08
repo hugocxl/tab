@@ -82,7 +82,9 @@ struct AcpSessionOptions: Equatable {
     var model: String? { option("model")?.current ?? currentModel }
     var modeChoices: [Choice] { option("mode")?.choices ?? modes }
     var mode: String? { option("mode")?.current ?? currentMode }
-    var effortChoices: [Choice] { option("thought_level")?.choices ?? [] }
+    var effortChoices: [Choice] { effortOption?.choices ?? [] }
+    /// The reasoning option: the `thought_level` category, or Kiro's `effortLevel`.
+    var effortOption: Option? { option("thought_level") ?? configOptions.first { $0.id == KiroAcp.effortConfigID } }
 
     /// The agent's plan mode, when it has one.
     var planMode: String? {
@@ -124,7 +126,7 @@ struct AcpSessionOptions: Equatable {
         let levels: [AgentReasoningEffort] = [.init(rawValue: "minimal"), .low, .medium, .high, .xhigh, .max]
         let efforts = effortChoices.map(\.id).filter { $0 != "default" && $0 != "auto" }
             .map(AgentReasoningEffort.init(rawValue:)).filter { (try? $0.validate()) != nil }
-        let defaultEffort = option("thought_level")?.current.flatMap { $0 == "default" ? nil : AgentReasoningEffort(rawValue: $0) }
+        let defaultEffort = effortOption?.current.flatMap { $0 == "default" ? nil : AgentReasoningEffort(rawValue: $0) }
         let variants = option("model") == nil ? [] : models.map(\.id)
         var seen = Set<String>()
         return modelChoices.compactMap { choice in
@@ -173,20 +175,23 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
     /// What Tab tells an agent it handles in `initialize`: form and link elicitations, live
     /// notices, compaction entities and identified plans. It reads and writes no files and
     /// runs no terminals for the agent, which works in its own folder.
-    static func clientCapabilities() -> [String: Any] {
-        [
+    /// Kiro also hears that Tab opts in to its hooks; see `KiroAcp.clientCapabilitiesMeta`.
+    static func clientCapabilities(provider: AgentChatProvider = .acp) -> [String: Any] {
+        var capabilities: [String: Any] = [
             "fs": ["readTextFile": false, "writeTextFile": false],
             "terminal": false,
             "elicitation": ["form": [String: Any](), "url": [String: Any]()],
             "session": ["notices": [String: Any](), "compaction": [String: Any]()],
             "plan": [String: Any](),
         ]
+        if provider == .kiro { capabilities["_meta"] = KiroAcp.clientCapabilitiesMeta }
+        return capabilities
     }
 
     /// What every `initialize` sends an agent, a conversation's and a model discovery's
     /// alike: the protocol version, the client capabilities and who it is.
-    static func initializeParams() -> [String: Any] {
-        ["protocolVersion": protocolVersion, "clientCapabilities": clientCapabilities(),
+    static func initializeParams(provider: AgentChatProvider = .acp) -> [String: Any] {
+        ["protocolVersion": protocolVersion, "clientCapabilities": clientCapabilities(provider: provider),
          "clientInfo": ["name": "tab", "title": "Tab", "version": Release.version]]
     }
 
@@ -263,6 +268,26 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
     /// Whether an `authenticate` request is waiting, so an exit then is a failed sign-in.
     private var signingIn = false
     private lazy var updates = AcpSessionUpdates(onEvent: onEvent)
+
+    // Kiro's own session state; see `KiroAcp`.
+    private var kiroCloudConfig = KiroCloudConfigFilter()
+    private var kiroSteeringNotes = KiroSteeringNoteFilter()
+    private let kiroSubagents = KiroSubagents()
+    /// The `autopilot` value written to this session, so a change of access writes it again.
+    private var kiroAutopilot: String?
+    /// Kiro showed it started the latest prompt, so a cancel now is honored.
+    private var kiroPromptStarted = true
+    /// A stop waits for Kiro to start its prompt before it sends `session/cancel`.
+    private var kiroCancelPending = false
+    /// How long that stop waits at most; tests shorten it.
+    var kiroCancelHold = KiroAcp.cancelHoldBound
+    /// How long the effort write waits for Kiro to advertise the written model; tests shorten it.
+    var kiroModelAdvertBound = KiroAcp.modelAdvertBound
+    /// The model the effort write waits on Kiro to advertise, and what then goes on.
+    private var kiroAdvert: (model: String?, done: () -> Void)?
+    private var kiroAdvertGeneration = 0
+    /// Steers Kiro queued that it hasn't given the model yet.
+    private var kiroSteers: Set<String> = []
 
     private struct Permission {
         var wireID: Any
@@ -342,6 +367,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
                 self.sendAttempt += 1
                 // Children that finished have been seen once the user writes again.
                 if self.children.clearFinished() { self.onEvent(.subagents(self.children.subagents())) }
+                if self.kiroSubagents.clearFinished() { self.onEvent(.subagents(self.kiroSubagents.subagents())) }
                 let attempt = self.sendAttempt
                 self.opening = continuation
                 self.onEvent(.status(.working))
@@ -356,7 +382,16 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
                     guard attempt == self.sendAttempt, self.opening != nil else { return }
                     do {
                         try result.get()
-                        self.select(model: model, effort: reasoningEffort) { result in
+                        if self.provider == .kiro, attachments.isEmpty, AgentSlashCommand(text: text)?.name == "compact",
+                           KiroAcp.compacts(self.initialized) {
+                            // Kiro answers a `/compact` prompt as chat; its own request compacts.
+                            guard let continuation = take() else { return }
+                            self.compactKiro()
+                            continuation.resume()
+                            return
+                        }
+                        let select = self.provider == .kiro ? self.selectKiro : self.select
+                        select(model, reasoningEffort) { result in
                             self.waitForMCPServers(attempt: attempt) {
                                 guard let continuation = take() else { return }
                                 do {
@@ -418,6 +453,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
     private func send(prompt blocks: [[String: Any]], beginTurn: Bool, steering: Bool = false) throws {
         guard let sessionID else { throw AgentRuntimeError("\(name) has no session.") }
         promptProgressed = false
+        kiroPromptStarted = false
         if beginTurn { updates.beginTurn() }
         if provider == .antigravity {
             antigravityStepBeforePrompt = AntigravityTurnOutcome.lastStepIndex(
@@ -696,6 +732,11 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
                 cancelledAt = Date()
                 updates.endTurn(interrupted: true)
                 completeTurn()
+            } else if provider == .kiro, let acp = error as? AcpError, let failure = KiroAcp.promptFailure(acp) {
+                // Kiro's -32000 says what the person can do, such as choose another model.
+                updates.endTurn(interrupted: false, failed: true)
+                onEvent(.turnFailed(failure))
+                completeTurn()
             } else if let acp = error as? AcpError, !acp.isRateLimit, !acp.isAuthRequired {
                 // The agent answered the prompt with an error: the turn failed, not the agent,
                 // so it stays running for the next message. A rate limit or a lost sign-in
@@ -843,6 +884,11 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
     }
 
     private func completeTurn() {
+        if provider == .kiro, !kiroSubagents.isEmpty {
+            kiroSubagents.endTurn(interrupted: interruptRequested)
+            onEvent(.subagents(kiroSubagents.subagents()))
+        }
+        kiroCancelPending = false
         busy = false
         promptSettled = false
         retryingPrompt = false
@@ -867,6 +913,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
     /// A held turn (whose prompt already answered) takes it as its next prompt, and `agy` 1.5.0+
     /// accepts a mid-turn `session/prompt` to steer active work directly.
     func steer(text: String, attachments: [StagedAgentAttachment]) async throws {
+        if provider == .kiro, try await steerKiro(text: text, attachments: attachments) { return }
         try await perform {
             guard self.busy, self.promptSettled || self.steersWithPrompt else {
                 throw AgentRuntimeError("\(self.name) can't take a message while it works. Queue it, or send it when this response ends.")
@@ -909,6 +956,11 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
             self.interruptRequested = true
             // The protocol answers pending permission requests with `cancelled` on cancel.
             self.cancelPermissions(reason: "The response was stopped")
+            if self.provider == .kiro, !self.promptSettled, !self.kiroPromptStarted {
+                // Kiro can drop a cancel that comes before it starts the prompt.
+                self.holdKiroCancel()
+                return
+            }
             try self.notify("session/cancel", params: ["sessionId": sessionID])
             // No prompt is left to answer a held turn's cancel, so it ends now.
             if self.promptSettled { self.endHeldTurn(interrupted: true) }
@@ -970,7 +1022,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         }
         do {
             try startProcess()
-            try request("initialize", params: Self.initializeParams()) { result in
+            try request("initialize", params: Self.initializeParams(provider: provider)) { result in
                 do {
                     let response = try result.get() as? [String: Any] ?? [:]
                     // An agent answers with the version it speaks; one Tab doesn't can't go on.
@@ -1040,7 +1092,12 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         // Antigravity resumes without replaying, as the provider source has it do.
         let resumes = Self.advertises(sessionCapabilities["resume"])
         let prefersResume = provider == .antigravity && resumes
-        if let resumeSession {
+        if provider == .kiro, let source = launch.forkSource, KiroAcp.forks(initialized) {
+            // Kiro forks at the prompt it named, keeping that prompt's reply.
+            method = "session/fork"
+            params["sessionId"] = source
+            if let point = launch.forkPoint, KiroAcp.forksAtMessage(initialized) { params["_meta"] = KiroAcp.forkMeta(point) }
+        } else if let resumeSession {
             params["sessionId"] = resumeSession
             if capabilities["loadSession"] as? Bool == true, !prefersResume {
                 method = "session/load"
@@ -1073,9 +1130,15 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
                     let id = response["sessionId"] as? String ?? self.resumeSession
                     guard let id, !id.isEmpty else { throw AgentRuntimeError("\(self.name) did not return a session ID.") }
                     self.sessionID = id
+                    if method == "session/fork" {
+                        self.launch.forkSource = nil
+                        self.launch.forkPoint = nil
+                        self.resumeSession = id
+                    }
+                    self.resetKiroSession()
                     self.options = AcpSessionOptions(response)
                     self.initialModel = self.options.model
-                    self.initialEffort = self.options.option("thought_level")?.current
+                    self.initialEffort = self.options.effortOption?.current
                     let specialModes = Set([self.options.planMode, self.options.fullAccessMode,
                                             self.provider == .antigravity ? self.options.autoMode : nil].compactMap { $0 })
                     self.initialMode = self.options.mode.flatMap { specialModes.contains($0) ? nil : $0 }
@@ -1144,7 +1207,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
     // MARK: Model, effort and mode
 
     /// Sets the model, reasoning level and mode the next prompt runs with, one request at a time.
-    private func select(model: String?, effort: AgentReasoningEffort?, completion: @escaping (Result<Void, Error>) -> Void) {
+    private func select(_ model: String?, _ effort: AgentReasoningEffort?, completion: @escaping (Result<Void, Error>) -> Void) {
         var steps: [(@escaping (Result<Void, Error>) -> Void) throws -> Void] = []
         let requested = (model ?? initialModel).map { options.split($0) }
         let targetModel = requested?.model
@@ -1168,7 +1231,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         let named = model == nil ? nil : requested?.level
         if let target = named ?? effort?.rawValue ?? requested?.level ?? initialEffort {
             steps.append { done in
-                guard let option = self.options.option("thought_level"), target != option.current,
+                guard let option = self.options.effortOption, target != option.current,
                       option.choices.contains(where: { $0.id == target }) else { return done(.success(())) }
                 try self.setOption(option.id, value: target, done)
             }
@@ -1683,9 +1746,10 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         default:
             return
         }
-        guard let update = params["update"] as? [String: Any] else { return }
+        guard var update = params["update"] as? [String: Any] else { return }
         if let id = params["sessionId"] as? String, let sessionID, id != sessionID { return }
         let kind = update["sessionUpdate"] as? String ?? ""
+        if provider == .kiro { noteKiro(update) }
         if kind == "session_info_update" {
             // Omitted leaves the title alone; null clears it.
             guard update.keys.contains("title") else { return }
@@ -1695,6 +1759,10 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         }
         // A session being loaded replays its history, which the transcript already holds.
         guard sessionID != nil else { return }
+        if provider == .kiro {
+            guard let kept = routeKiro(update) else { return }
+            update = kept
+        }
         switch kind {
         case "available_commands_update", "usage_update":
             updates.receive(update)
@@ -1707,6 +1775,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
             let before = options.model
             options.update(["configOptions": update["configOptions"] ?? []])
             if let model = options.model, model != before { onEvent(.resolvedModel(model)) }
+            if provider == .kiro { kiroOptionsChanged() }
             agentChangedMode()
         default:
             if !busy {
@@ -1723,6 +1792,10 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
             if busy, ["agent_message_chunk", "tool_call", "tool_call_update"].contains(kind) { promptProgressed = true }
             updates.receive(update)
             if kind == "tool_call" || kind == "tool_call_update" { noteChildLaunch(update) }
+            if provider == .kiro, kind == "tool_call" || kind == "tool_call_update", let callID = update["toolCallId"] as? String,
+               kiroSubagents.noteLaunch(update, itemID: updates.itemID(forToolCall: callID)) {
+                onEvent(.subagents(kiroSubagents.subagents()))
+            }
             if promptSettled { touchHold() }
         }
     }
@@ -1841,6 +1914,254 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
 
     deinit {
         process?.stop()
+    }
+}
+
+// MARK: - Kiro
+
+extension AcpAgentRuntime {
+    /// Forgets what belonged to the previous session.
+    fileprivate func resetKiroSession() {
+        guard provider == .kiro else { return }
+        kiroAutopilot = nil
+        kiroCloudConfig = KiroCloudConfigFilter()
+        kiroSteeringNotes = KiroSteeringNoteFilter()
+        kiroSteers.removeAll()
+        kiroAdvert = nil
+    }
+
+    /// Kiro's options, in the order it needs them: the agent first, since switching agents
+    /// applies the agent's own model; then the model, written even before Kiro advertises
+    /// it, which it does only after `session/new`; then, once Kiro advertises the written
+    /// model, its reasoning level, which Kiro resets on a model change. `autopilot` goes
+    /// first of all, so the session's posture holds whatever else fails.
+    fileprivate func selectKiro(_ model: String?, _ effort: AgentReasoningEffort?,
+                                completion: @escaping (Result<Void, Error>) -> Void) {
+        let agent: String?
+        if planMode {
+            guard let plan = options.planMode else {
+                return completion(.failure(AgentRuntimeError("\(name) has no plan agent. Turn Plan off to send.")))
+            }
+            agent = plan
+        } else {
+            agent = initialMode
+        }
+        let autopilot = KiroAcp.autopilot(accessMode)
+        if kiroAutopilot == nil, options.configOptions.first(where: { $0.id == KiroAcp.autopilotConfigID })?.current == autopilot {
+            kiroAutopilot = autopilot
+        }
+        let fail = { (error: Error) in completion(.failure(error)) }
+        let writeAutopilot = { (next: @escaping () -> Void) in
+            guard self.kiroAutopilot != autopilot else { return next() }
+            self.writeKiro(KiroAcp.autopilotConfigID, autopilot) { result in
+                if case .failure(let error) = result { return fail(error) }
+                self.kiroAutopilot = autopilot
+                next()
+            }
+        }
+        let writeAgent = { (next: @escaping (Bool) -> Void) in
+            guard let agent, let option = self.options.option(KiroAcp.agentConfigID), option.current != agent,
+                  option.choices.contains(where: { $0.id == agent }) else { return next(false) }
+            self.writeKiro(option.id, agent) { result in
+                if case .failure(let error) = result { return fail(error) }
+                next(true)
+            }
+        }
+        let writeModel = { (switched: Bool, next: @escaping (String?) -> Void) in
+            let chosen = model?.trimmingCharacters(in: .whitespaces)
+            let requested = chosen.flatMap { $0.isEmpty || $0 == "default" ? nil : $0 } ?? (switched ? self.initialModel : nil)
+            guard let requested, requested != self.options.model else { return next(nil) }
+            // Unlisted IDs go too: Kiro lists its models late and fails a prompt on one it lacks.
+            self.writeKiro(self.options.option(KiroAcp.modelConfigID)?.id ?? KiroAcp.modelConfigID, requested) { result in
+                if case .failure(let error) = result { return fail(error) }
+                next(requested)
+            }
+        }
+        let writeEffort = { (written: String?, next: @escaping () -> Void) in
+            guard let target = effort?.rawValue else { return next() }
+            self.awaitKiroAdvert(model: written) {
+                guard let option = self.options.effortOption, option.current != target,
+                      option.choices.contains(where: { $0.id == target }) else { return next() }
+                self.writeKiro(option.id, target) { result in
+                    // A level Kiro refuses keeps its own rather than failing the turn.
+                    if case .failure(let error) = result { ServerLog.info("Kiro refused the reasoning level: \(error.localizedDescription)") }
+                    next()
+                }
+            }
+        }
+        writeAutopilot {
+            writeAgent { switched in
+                writeModel(switched) { written in
+                    writeEffort(written) {
+                        if let model = self.options.model { self.onEvent(.resolvedModel(model)) }
+                        completion(.success(()))
+                    }
+                }
+            }
+        }
+    }
+
+    /// Writes one of Kiro's session options. A model write's current value is left for Kiro
+    /// to advertise, so the effort write can tell the new model's levels from the old one's.
+    private func writeKiro(_ id: String, _ value: String, _ done: @escaping (Result<Void, Error>) -> Void) {
+        guard let sessionID else { return done(.failure(AgentRuntimeError("\(name) has no session."))) }
+        do {
+            try request("session/set_config_option", params: ["sessionId": sessionID, "configId": id, "value": value]) { result in
+                switch result {
+                case .success(let response):
+                    if let response = response as? [String: Any], response["configOptions"] != nil {
+                        self.options.update(response)
+                        self.kiroOptionsChanged()
+                    } else if id != KiroAcp.modelConfigID, let index = self.options.configOptions.firstIndex(where: { $0.id == id }) {
+                        self.options.configOptions[index].current = value
+                    }
+                    done(.success(()))
+                case .failure(let error):
+                    done(.failure(error))
+                }
+            }
+        } catch { done(.failure(error)) }
+    }
+
+    /// Goes on once Kiro advertises `model` (or, with none written, any model), or after
+    /// `kiroModelAdvertBound` without it.
+    private func awaitKiroAdvert(model: String?, _ done: @escaping () -> Void) {
+        if kiroAdvertised(model) { return done() }
+        kiroAdvertGeneration += 1
+        let generation = kiroAdvertGeneration
+        kiroAdvert = (model, done)
+        queue.asyncAfter(deadline: .now() + kiroModelAdvertBound) { [weak self] in
+            guard let self, self.kiroAdvertGeneration == generation, let waiting = self.kiroAdvert else { return }
+            self.kiroAdvert = nil
+            ServerLog.info("Kiro did not advertise the model's reasoning levels in time; keeping its own")
+            waiting.done()
+        }
+    }
+
+    private func kiroAdvertised(_ model: String?) -> Bool {
+        guard let model else { return options.option(KiroAcp.modelConfigID) != nil }
+        return options.model == model
+    }
+
+    /// Kiro advertised options: an effort write waiting on them goes on, and a session whose
+    /// agent wasn't known when it opened keeps the one it has.
+    fileprivate func kiroOptionsChanged() {
+        if initialMode == nil, let mode = options.mode, mode != options.planMode { initialMode = mode }
+        if let waiting = kiroAdvert, kiroAdvertised(waiting.model) {
+            kiroAdvert = nil
+            waiting.done()
+        }
+    }
+
+    /// Notes what any of Kiro's updates says about the turn: its prompt started, a steer
+    /// reached the model, or the ID Kiro gave the prompt, where a fork can begin.
+    fileprivate func noteKiro(_ update: [String: Any]) {
+        if KiroAcp.isPromptActivity(update) {
+            kiroPromptStarted = true
+            if kiroCancelPending { sendKiroCancel() }
+        }
+        kiroSteeringNotes.note(update)
+        if let id = KiroAcp.userMessageID(update) { onEvent(.providerMessage(id)) }
+        if let steer = KiroAcp.injectedSteerID(update), kiroSteers.remove(steer) != nil {
+            // What Kiro says next answers the steer.
+            updates.breakOpenChunks()
+        }
+    }
+
+    /// The update as the transcript takes it, or nil when it isn't shown there: Kiro's own
+    /// cloud-config fetch, or a sub-agent's step, which goes to that agent's steps.
+    fileprivate func routeKiro(_ update: [String: Any]) -> [String: Any]? {
+        if kiroCloudConfig.drops(update) { return nil }
+        if let subtask = KiroAcp.subtaskID(update) {
+            if let (toolUseID, items) = kiroSubagents.route(update, subtask: subtask) {
+                onEvent(.subagentSteps(toolUseID: toolUseID, items: items))
+                onEvent(.subagents(kiroSubagents.subagents()))
+            }
+            if busy, promptSettled { touchHold() }
+            return nil
+        }
+        guard update["sessionUpdate"] as? String == "agent_message_chunk",
+              var content = update["content"] as? [String: Any], content["type"] as? String == "text",
+              let text = content["text"] as? String else { return update }
+        var update = update
+        content["text"] = kiroSteeringNotes.filter(text)
+        update["content"] = content
+        return update
+    }
+
+    /// Sends Kiro's stop once it started the prompt, or after `kiroCancelHold` regardless.
+    fileprivate func holdKiroCancel() {
+        kiroCancelPending = true
+        let generation = promptGeneration
+        queue.asyncAfter(deadline: .now() + kiroCancelHold) { [weak self] in
+            guard let self, self.kiroCancelPending, self.promptGeneration == generation else { return }
+            self.sendKiroCancel()
+        }
+    }
+
+    private func sendKiroCancel() {
+        kiroCancelPending = false
+        guard busy, let sessionID else { return }
+        do { try notify("session/cancel", params: ["sessionId": sessionID]) } catch { fail(error) }
+    }
+
+    /// Adds a text message to the turn under way with `_session/steer`. False when the turn
+    /// isn't one Kiro can steer, so the message goes the usual way.
+    fileprivate func steerKiro(text: String, attachments: [StagedAgentAttachment]) async throws -> Bool {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Bool, Error>) in
+            queue.async {
+                guard !self.closed, !self.failed else {
+                    return continuation.resume(throwing: AgentRuntimeError("Agent is not running."))
+                }
+                guard self.busy, !self.promptSettled, let sessionID = self.sessionID else { return continuation.resume(returning: false) }
+                guard attachments.isEmpty else {
+                    return continuation.resume(throwing: AgentRuntimeError(
+                        "\(self.name) takes only text while it works. Queue the message, or send it when this response ends."))
+                }
+                do {
+                    try self.request(KiroAcp.steerMethod, params: ["sessionId": sessionID, "message": text]) { result in
+                        switch result {
+                        case .success(let value):
+                            guard let id = KiroAcp.queuedSteerID(value) else {
+                                return continuation.resume(throwing: AgentRuntimeError(
+                                    "\(self.name) didn't take the message. Queue it, or send it when this response ends."))
+                            }
+                            if self.kiroSteers.count >= 64 { self.kiroSteers.removeAll() }
+                            self.kiroSteers.insert(id)
+                            continuation.resume(returning: true)
+                        case .failure(let error):
+                            continuation.resume(throwing: error)
+                        }
+                    }
+                } catch { continuation.resume(throwing: error) }
+            }
+        }
+    }
+
+    /// Compacts the session with Kiro's own request, as a turn of its own.
+    fileprivate func compactKiro() {
+        guard let sessionID else { return }
+        updates.beginTurn()
+        promptGeneration += 1
+        let generation = promptGeneration
+        let compaction = "kiro-" + UUID().uuidString.prefix(8).lowercased()
+        updates.receive(["sessionUpdate": "compaction_update", "compactionId": compaction, "status": "in_progress"])
+        do {
+            try request(KiroAcp.compactMethod, params: ["sessionId": sessionID], timeout: 10 * 60) { result in
+                guard self.busy, generation == self.promptGeneration else { return }
+                var update: [String: Any] = ["sessionUpdate": "compaction_update", "compactionId": compaction, "status": "completed"]
+                if case .success(let value) = result, KiroAcp.compacted(value) {} else {
+                    update["status"] = "failed"
+                    update["error"] = "\(self.name) couldn't compact the conversation."
+                }
+                self.updates.receive(update)
+                self.updates.endTurn(interrupted: false, failed: update["status"] as? String == "failed")
+                self.completeTurn()
+            }
+        } catch {
+            updates.endTurn(interrupted: false, failed: true)
+            fail(error)
+        }
     }
 }
 
