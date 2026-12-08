@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.193.13 - 2026-12-08
+
+### Fixed
+
+- Commands Antigravity runs keep the Mac's temporary folder instead of one Tab deletes when the agent stops.
+
 ## 0.193.12 - 2026-12-08
 
 ### Fixed

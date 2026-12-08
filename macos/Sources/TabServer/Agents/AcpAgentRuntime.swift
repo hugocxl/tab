@@ -137,8 +137,6 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
     private var launch = AgentLaunch()
     private var process: AgentProcess?
     private var processGeneration = UUID()
-    /// The process's own temporary folder, for agents that unpack into it.
-    private var scratch: URL?
     private var closed = false
     private var failed = false
     private var sequence = 0
@@ -841,15 +839,14 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         var environment = AgentProviderLaunch.environment(config, base: AgentProcess.environment())
         environment.merge(launch.environment) { _, tab in tab }
         if let path = launch.path { environment["PATH"] = [path, environment["PATH"]].compactMap { $0 }.joined(separator: ":") }
-        scratch = AgentProviderLaunch.scratchDirectory(config)
-        if let scratch { environment["TMPDIR"] = scratch.path }
+        // The agent keeps the host's temporary folder: the shells it runs inherit it, and a
+        // folder of Tab's, removed when the agent exits, would take their files with it.
         let arguments = AgentProviderLaunch.sessionArguments(config)
         antigravityAppData = antigravityAppDataOverride ?? AntigravityAppData.root(arguments: arguments, environment: environment)
         let launch = try launchOverride ?? AgentProcess.Launch(
             executable: AgentProviderLaunch.executable(config, environment: environment),
             arguments: arguments, environment: environment)
         let generation = processGeneration
-        let scratch = scratch
         process = try AgentProcess(launch: launch, directory: directory, ledger: self.launch.ledger,
                                    onLine: { [weak self] line in
             self?.queue.async { [weak self] in
@@ -857,7 +854,6 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
                 self.receive(line)
             }
         }, onExit: { [weak self] code, stderr in
-            AgentProviderLaunch.removeScratch(scratch)
             self?.queue.async { [weak self] in
                 guard let self, !self.closed, !self.failed, self.processGeneration == generation else { return }
                 let detail = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1663,7 +1659,6 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
 
     deinit {
         process?.stop()
-        AgentProviderLaunch.removeScratch(scratch, after: 5)
     }
 }
 
