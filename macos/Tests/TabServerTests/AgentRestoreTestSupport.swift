@@ -12,6 +12,10 @@ final class ScriptedAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
     private let lock = NSLock()
     private var prepared: [AgentLaunch] = []
     var launches: [AgentLaunch] { lock.withLock { prepared } }
+    private var sentTexts: [String] = []
+    var texts: [String] { lock.withLock { sentTexts } }
+    /// Whether it leaves its session in place of being retired, as an ACP agent does.
+    var leavesSession = false
 
     init(_ callback: @escaping @Sendable (AgentRuntimeEvent) -> Void, counter: ScriptCounter,
          turn: @escaping @Sendable (Int, ScriptedAgentRuntime) throws -> AgentChatStatus?) {
@@ -21,6 +25,7 @@ final class ScriptedAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
     }
 
     func send(text: String, model: String?, reasoningEffort: AgentReasoningEffort?) async throws {
+        lock.withLock { sentTexts.append(text) }
         let number = counter.next()
         if let status = try turn(number, self) { callback(.status(status)) }
     }
@@ -29,6 +34,7 @@ final class ScriptedAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
     func interrupt() async throws { callback(.status(.idle)) }
     func stop() {}
     func prepare(_ launch: AgentLaunch) { lock.withLock { prepared.append(launch) } }
+    func leaveSession() -> Bool { leavesSession }
 }
 
 final class ScriptCounter: @unchecked Sendable {

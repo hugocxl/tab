@@ -609,6 +609,20 @@ final class AgentRewindTests: XCTestCase {
         }
     }
 
+    /// An ACP agent goes on in a new session of the same process, keeping what it started.
+    func testRewindKeepsAnACPAgentRunningInANewSession() async throws {
+        let (sessions, id, _, _, runtimes) = try await conversation(provider: .antigravity)
+        let runtime = try XCTUnwrap(runtimes.value.first)
+        runtime.leavesSession = true
+        _ = try await rewind(sessions, id, to: "Message 2", restoreFiles: false)
+        _ = try await sessions.handle(.send(session: id, text: "Message 2, differently", model: nil))
+        _ = try await settle(sessions, id) { $0.status == .idle && $0.turns?.count == 2 }
+        XCTAssertEqual(runtimes.value.count, 1, "the agent wasn't restarted")
+        let delivered = try XCTUnwrap(runtime.texts.last)
+        XCTAssertTrue(delivered.contains("Answer 1") && !delivered.contains("Answer 2"), "the new session reads the conversation up to the message")
+        XCTAssertTrue(delivered.hasSuffix("Message 2, differently"))
+    }
+
     func testRewindRestoringFilesPutsBackEveryRemovedTurnsFilesOrRefusesOnLaterEdits() async throws {
         let (sessions, id, directory, repo, _) = try await conversation()
         let index = try gitIndex(try XCTUnwrap(repo))

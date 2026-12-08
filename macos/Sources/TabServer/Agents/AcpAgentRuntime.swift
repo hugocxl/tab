@@ -781,6 +781,19 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         queue.async { self.close() }
     }
 
+    /// Leaves the session while nothing runs: the next message opens a new one in this
+    /// process, without Tab's instructions having been sent to it yet.
+    func leaveSession() -> Bool {
+        queue.sync {
+            guard !closed, !failed, !busy, opening == nil, starting == nil, initialized != nil,
+                  process?.isRunning == true, sessionID != nil else { return false }
+            sessionID = nil
+            resumeSession = nil
+            sentInstructions = false
+            return true
+        }
+    }
+
     /// Whether the agent can load or resume its session in a fresh process.
     var canResumeSession: Bool { resumable.withLock { $0 } }
 

@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.193.14 - 2026-12-08
+
+### Fixed
+
+- Edit from Here keeps an ACP agent and the dev servers it started running, in a new session.
+
 ## 0.193.13 - 2026-12-08
 
 ### Fixed

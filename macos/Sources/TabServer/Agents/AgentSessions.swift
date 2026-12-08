@@ -38,6 +38,14 @@ protocol AgentSessionRuntime: Sendable {
     var runsOtherProcesses: Bool { get }
     /// Called once, before the first message: what the provider process starts with.
     func prepare(_ launch: AgentLaunch)
+    /// Leaves the provider's session, while idle, so the next message opens a new one in the
+    /// same process, which keeps the dev servers and other processes it started. False when
+    /// the runtime can't, and must be retired for a new session instead.
+    func leaveSession() -> Bool
+}
+
+extension AgentSessionRuntime {
+    func leaveSession() -> Bool { false }
 }
 
 /// What a conversation's provider process starts with beyond its arguments.
@@ -2782,7 +2790,10 @@ final class AgentSessions: @unchecked Sendable {
         let newEarlier = root.appendingPathComponent("earlier", isDirectory: true)
             .appendingPathComponent(session.description + "-" + id.description + ".jsonl")
         entry.resetting = true
-        retireRuntime(entry)
+        // An ACP agent carries on in a new session of the same process, which reads the
+        // conversation up to here, so the dev servers it started keep running. Others stop.
+        let keepsRuntime = usesHandoff && entry.runtime != nil
+        if keepsRuntime { cancelIdleRetire(entry) } else { retireRuntime(entry) }
         let next = fresh
         let previous = archived
         writer.async { [self] in
@@ -2836,6 +2847,14 @@ final class AgentSessions: @unchecked Sendable {
                     replacementEntry.handoffFrom = handoffTitle
                     // The reservation moves to the conversation that replaces this one.
                     replacementEntry.reverts = entry.reverts
+                    if keepsRuntime, let runtime = entry.runtime, runtime.leaveSession() {
+                        // Its events reach the replacement, which takes the runtime's generation.
+                        replacementEntry.runtime = runtime
+                        replacementEntry.generation = entry.generation
+                        entry.runtime = nil
+                    } else if keepsRuntime {
+                        retireRuntime(entry)
+                    }
                     let archiveEntry = Entry(previous, directory: entry.directory)
                     archiveEntry.archived = true
                     archiveEntry.closedAt = saved.closedAt
@@ -2846,6 +2865,7 @@ final class AgentSessions: @unchecked Sendable {
                     entries[id] = archiveEntry
                     entries[session] = replacementEntry
                     finishRestore(token, entry: replacementEntry)
+                    if replacementEntry.runtime != nil { scheduleIdleRetire(replacementEntry) }
                     recordItemRevisions(replacementEntry)
                     changed(session, next.revision)
                     activityChanged(next, entry.directory)
@@ -2855,6 +2875,7 @@ final class AgentSessions: @unchecked Sendable {
                 queue.async { [self] in
                     entry.resetting = false
                     finishRestore(token, entry: entry)
+                    if entry.runtime != nil { scheduleIdleRetire(entry) }
                     let files = restoredFiles.isEmpty ? "" : " Restored files stay restored: " + restoredFiles.joined(separator: ", ") + "."
                     reply.resume(throwing: AgentRuntimeError("The conversation couldn't be rewound: " + error.localizedDescription + files))
                 }
