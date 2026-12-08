@@ -217,4 +217,29 @@ extension AgentComposerContextServiceTests {
         XCTAssertTrue(reply.skills.first?.instructions.contains("Check behavior") == true)
         XCTAssertNil(reply.discoveryNotice)
     }
+
+    func testACPCommandsSurviveRestartAndNeedNoDiscoveryNotice() async throws {
+        let fixture = try ComposerSkillsFixture()
+        defer { fixture.remove() }
+        try fixture.write("project/README", "Project")
+        let project = fixture.root.appendingPathComponent("project")
+        let file = fixture.root.appendingPathComponent("server/agent-commands.json")
+        let first = AgentCommandCache(url: file)
+        first.record(.antigravity, directory: project.path, commands: [.init(name: "goal", description: "Set a goal")])
+        first.record(.acp, directory: project.path, commands: [.init(name: "custom", description: "Not cached")])
+        first.flush()
+        let restarted = AgentCommandCache(url: file)
+        XCTAssertEqual(restarted.commands(.antigravity, directory: project.path + "/")?.map(\.name), ["goal"])
+        XCTAssertNil(restarted.commands(.acp, directory: project.path))
+        let service = AgentComposerContextService(home: fixture.root.appendingPathComponent("home"), environment: [:],
+            discoverProvider: { _, _ in .init() }, commandCache: restarted) { _ in project }
+        let antigravity = try await service.catalog(.init(project: ProjectId(), provider: .antigravity))
+        XCTAssertEqual(antigravity.commands?.map(\.name), ["goal"])
+        XCTAssertNil(antigravity.discoveryNotice)
+        let gemini = try await service.catalog(.init(project: ProjectId(), provider: .gemini))
+        XCTAssertNil(gemini.commands)
+        XCTAssertNil(gemini.discoveryNotice)
+        let codex = try await service.catalog(.init(project: ProjectId(), provider: .codex))
+        XCTAssertNotNil(codex.discoveryNotice, "A failed handshake with a provider that has one still says so")
+    }
 }

@@ -11,12 +11,16 @@ actor AgentComposerContextService {
     private var pending: [AgentComposerContextRequest: Task<AgentCommandDiscovery.Result, Never>] = [:]
     private var cached: [AgentComposerContextRequest: (Date, AgentComposerContextReply)] = [:]
     private let projectDirectory: @Sendable (ProjectId) throws -> URL
+    /// What ACP agents last reported in a session, as they have no other way to list commands.
+    let commandCache: AgentCommandCache?
     private static let maxEntries = 2048
     private static let maxDepth = 8
 
     init(home: URL, environment: @escaping @Sendable @autoclosure () -> [String: String] = AgentProcess.environment(),
-         discoverProvider: (@Sendable (AgentChatProvider, String) async -> AgentCommandDiscovery.Result)? = nil, projectDirectory: @escaping @Sendable (ProjectId) throws -> URL) {
+         discoverProvider: (@Sendable (AgentChatProvider, String) async -> AgentCommandDiscovery.Result)? = nil,
+         commandCache: AgentCommandCache? = nil, projectDirectory: @escaping @Sendable (ProjectId) throws -> URL) {
         self.home = home
+        self.commandCache = commandCache
         self.environment = environment
         self.discoverProvider = discoverProvider
         self.projectDirectory = projectDirectory
@@ -28,7 +32,11 @@ actor AgentComposerContextService {
         if request.forceRefresh != true, let cached = cached[key], Date().timeIntervalSince(cached.0) < 30 { return cached.1 }
         let environment = await AgentModelCatalogService.current(environment)
         var reply = try handle(request, environment: environment)
-        if let discoverProvider {
+        if request.provider.spec.wire == .acp {
+            // ACP agents report their commands only inside a session, so there is no discovery
+            // to fail: offer what the agent last reported here, and the skills read from disk.
+            if let commandCache { reply.commands = commandCache.commands(request.provider, directory: try projectDirectory(request.project).path) }
+        } else if let discoverProvider {
             let directory = try projectDirectory(request.project).path
             let task = pending[key] ?? Task { await discoverProvider(request.provider, directory) }
             pending[key] = task

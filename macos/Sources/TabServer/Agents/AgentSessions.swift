@@ -357,6 +357,8 @@ final class AgentSessions: @unchecked Sendable {
     /// Conversations that started others, ever; see `AgentLineage`. Confined to `queue`.
     var parents: Set<SessionId> = []
     var composerCatalog: (@Sendable (AgentComposerContextRequest) async throws -> AgentComposerContextReply)?
+    /// Hears the slash commands a provider reports in a conversation, with its provider and project.
+    var onCommandDescriptors: ((AgentChatProvider, ProjectId, [AgentCommandDescriptor]) -> Void)?
     var stopping = false
 
     init(root: URL, projectDirectory: @escaping @Sendable (ProjectId) throws -> String,
@@ -1834,6 +1836,7 @@ final class AgentSessions: @unchecked Sendable {
             return
         case .commandDescriptors(let descriptors):
             entry.snapshot.commandDescriptors = Array(descriptors.filter(\.isValid).prefix(256))
+            onCommandDescriptors?(entry.snapshot.provider, entry.snapshot.project, entry.snapshot.commandDescriptors ?? [])
         case .commands(let commands):
             entry.snapshot.commands = Array(commands.filter {
                 !$0.isEmpty && $0.utf8.count <= 128 &&

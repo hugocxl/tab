@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.192.3 - 2026-12-08
+
+### Fixed
+
+- A new Antigravity pane offers agy's slash commands before the first turn, without a discovery warning.
+
 ## 0.192.2 - 2026-12-08
 
 ### Fixed

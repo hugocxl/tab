@@ -108,10 +108,11 @@ public final class Server: @unchecked Sendable {
         let carriedSessions = Set(carried.map(\.session))
         tabs = try TabStore(directory: dirs.sessions, home: catalog.homeId,
                             isProject: { (try? catalog.project($0)) != nil }, isLive: { carriedSessions.contains($0) })
+        let commandCache = AgentCommandCache(url: dirs.root.appendingPathComponent("agent-commands.json"))
         agentComposerContext = AgentComposerContextService(home: URL(fileURLWithPath: configuration.homeDirectory),
             discoverProvider: { provider, directory in
                 await AgentCommandDiscovery.discover(provider: provider, directory: directory, environment: AgentProcess.environment())
-            }, projectDirectory: { project in
+            }, commandCache: commandCache, projectDirectory: { project in
                 let directory = try catalog.project(project).directory
                 guard directory.isDirectory else { throw ServiceError(.badPath, "The agent's project folder is unavailable") }
                 return directory.url
@@ -146,6 +147,10 @@ public final class Server: @unchecked Sendable {
         }
         agents.providers = { id, kind in agentProviders.provider(id, kind: kind) }
         agents.composerCatalog = { request in try await composerService.catalog(request) }
+        agents.onCommandDescriptors = { provider, project, commands in
+            guard AgentCommandCache.caches(provider), let directory = try? catalog.project(project).directory else { return }
+            commandCache.record(provider, directory: directory.rawValue, commands: commands)
+        }
         agents.launchEnvironment = ["TAB_SERVER_ID": catalog.serverId.description]
         let coordinatedProjects = CoordinatedProjectStore(root: dirs.root.appendingPathComponent("projects", isDirectory: true))
         self.coordinatedProjects = coordinatedProjects
