@@ -393,4 +393,16 @@ final class AgentTurnFailureTests: XCTestCase {
         XCTAssertTrue(huge.contains("[…cut]"))
         XCTAssertLessThan(huge.utf8.count, AgentHandoff.budgetBytes + 2048)
     }
+
+    /// Antigravity runs a known `/command` found anywhere in a prompt; quoted ones go inert.
+    func testAHandoffToAntigravityKeepsQuotedSlashCommandsInert() {
+        let items = [AgentChatItem(kind: .user, text: "Run /compact now, not /usr/bin/true"),
+                     AgentChatItem(kind: .assistant, text: "/review\ndone")]
+        let prompt = AgentHandoff.prompt(for: "/goal ship it", previousProvider: "Codex", items: items, quotesSlashCommands: true)
+        XCTAssertTrue(prompt.contains("Run /\u{2060}compact now"))
+        XCTAssertTrue(prompt.contains("/\u{2060}review\ndone"))
+        XCTAssertTrue(prompt.contains("/usr/bin/true"), "a path isn't a command")
+        XCTAssertTrue(prompt.hasSuffix("\n\n/goal ship it"), "the new message's own command still runs")
+        XCTAssertFalse(AgentHandoff.prompt(for: "Hi", previousProvider: "Codex", items: items).contains("\u{2060}"))
+    }
 }

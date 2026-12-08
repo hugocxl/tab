@@ -13,6 +13,9 @@ struct AgentHandoff: Sendable {
     var items: [AgentChatItem]
     /// Items the conversation dropped past its size limit, one JSON line each.
     var earlierFile: URL
+    /// Whether the new provider runs a slash command found anywhere in a prompt, as
+    /// Antigravity does, so commands quoted in the record must be made inert.
+    var quotesSlashCommands = false
 
     /// A tool's input or output past this many bytes is cut, keeping the transcript about
     /// what was said rather than every file the agent read.
@@ -25,7 +28,8 @@ struct AgentHandoff: Sendable {
             let decoder = JSONDecoder()
             earlier = (0..<lines.count).compactMap { try? decoder.decode(AgentChatItem.self, from: lines[$0]) }
         }
-        return Self.prompt(for: message, previousProvider: previousProvider, items: earlier + items)
+        return Self.prompt(for: message, previousProvider: previousProvider, items: earlier + items,
+                           quotesSlashCommands: quotesSlashCommands)
     }
 
     /// The most the earlier conversation takes in a handoff, in UTF-8 bytes: about 16,000
@@ -43,8 +47,8 @@ struct AgentHandoff: Sendable {
     /// framing says the record is data, that tool data is untrusted, and that only the
     /// message after the record is a request.
     static func prompt(for message: String, previousProvider: String, items: [AgentChatItem], budget: Int = budgetBytes,
-                       nonce: String = newNonce()) -> String {
-        let fence = Fence(nonce: nonce)
+                       nonce: String = newNonce(), quotesSlashCommands: Bool = false) -> String {
+        let fence = Fence(nonce: nonce, quotesSlashCommands: quotesSlashCommands)
         let (entries, omitted) = Self.budgeted(items.compactMap { entry($0, fence: fence) }, budget: budget, fence: fence)
         guard !entries.isEmpty else { return message }
         let cut = omitted == 0 ? "" : " Earlier parts that didn't fit are left out where marked."
@@ -73,6 +77,7 @@ struct AgentHandoff: Sendable {
     /// The tags of one handoff's record and of the tool data inside it.
     struct Fence {
         let nonce: String
+        var quotesSlashCommands = false
         var open: String { "<conversation_history_\(nonce)>" }
         var close: String { "</conversation_history_\(nonce)>" }
         var toolOpen: String { "<tool_data_\(nonce)>" }
@@ -85,6 +90,10 @@ struct AgentHandoff: Sendable {
             var text = text.replacingOccurrences(of: nonce, with: "[…]", options: .caseInsensitive)
             text = text.replacingOccurrences(of: #"<(\s*/?\s*)(conversation_history|tool_data)"#, with: "&lt;$1$2",
                                              options: [.regularExpression, .caseInsensitive])
+            if quotesSlashCommands {
+                // A word joiner after the slash keeps a quoted `/command` from running.
+                text = text.replacingOccurrences(of: #"(?<=^|\s)/(?=[^\s/]+(?:\s|$))"#, with: "/\u{2060}", options: .regularExpression)
+            }
             return text.replacingOccurrences(of: #"(?m)^(\s*)\[(user|assistant|tool|event)"#, with: "$1\\\\[$2",
                                              options: [.regularExpression, .caseInsensitive])
         }

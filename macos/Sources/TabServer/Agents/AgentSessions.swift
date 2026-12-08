@@ -1368,7 +1368,7 @@ final class AgentSessions: @unchecked Sendable {
             }
             if let previous = entry.handoffFrom {
                 handoff = AgentHandoff(previousProvider: previous, items: entry.snapshot.items,
-                                       earlierFile: earlierFile(session: id))
+                                       earlierFile: earlierFile(session: id), quotesSlashCommands: provider == .antigravity)
             }
             entry.snapshot.provider = provider
             entry.snapshot.providerID = Self.sameProvider(providerID, nil, kind: provider) ? nil : providerID

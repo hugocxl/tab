@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.193.11 - 2026-12-08
+
+### Fixed
+
+- Antigravity no longer runs slash commands quoted in the conversation it takes over.
+
 ## 0.193.10 - 2026-12-08
 
 ### Fixed
