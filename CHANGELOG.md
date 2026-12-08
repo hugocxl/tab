@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.194.7 - 2026-12-08
+
+### Fixed
+
+- Signing in to Antigravity in a terminal clears its signed-out state in Tab right away.
+
 ## 0.194.6 - 2026-12-08
 
 ### Fixed

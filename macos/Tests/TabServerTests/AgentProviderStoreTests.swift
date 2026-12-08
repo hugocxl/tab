@@ -487,6 +487,22 @@ final class AgentProviderStoreTests: XCTestCase {
         XCTAssertEqual(AgentProviderLaunch.sessionArguments(.builtIn(.antigravity)), ["acp"])
     }
 
+    /// A signed-out Antigravity is checked again when a terminal sign-in writes its token,
+    /// and only then: its folder changes on every run, the check's own included.
+    func testSignedOutAntigravityWatchesItsTokenFile() {
+        let provider = AgentProviderConfig.builtIn(.antigravity)
+        let token = NSHomeDirectory() + "/.gemini/antigravity-cli/antigravity-oauth-token"
+        XCTAssertEqual(AgentProviderLaunch.signInLocations(provider, environment: [:]), [token])
+        var settings = AgentProviderSettings()
+        settings.providers = [provider]
+        let state = AgentProvidersState(settings: settings, health: [
+            AgentProviderHealth(provider: provider.id, installed: true, auth: .signedOut, checkedAt: Date())])
+        XCTAssertEqual(AgentProviderStore.watchTargets(state, environment: [:]), [token: [provider.id]])
+        var moved = provider
+        moved.arguments = ["--gemini-dir", "/tmp/elsewhere"]
+        XCTAssertEqual(AgentProviderLaunch.signInLocations(moved, environment: [:]), [])
+    }
+
     /// Only a sign-in Antigravity couldn't make reads as signed out; an ineligible account or
     /// a crash says what happened.
     func testAntigravitySignInFailuresSayWhatHappened() {

@@ -734,7 +734,12 @@ enum AgentProviderLaunch {
             return [data + "/opencode", data + "/opencode/auth.json"]
         case .grok:
             return [effectiveHome(provider) ?? expand("~/.grok")]
-        case .antigravity, .kiro, .acp:
+        case .antigravity:
+            // A sign-in kept in a file rather than the keychain lands here. Only the file: every
+            // `agy` run, the check included, relinks its log in the folder.
+            guard !AntigravityAppData.movesAppData(provider.arguments) else { return [] }
+            return [AntigravityAppData.root(home: URL(fileURLWithPath: home)).appendingPathComponent(AntigravityAppData.tokenName).path]
+        case .kiro, .acp:
             return []
         }
     }
