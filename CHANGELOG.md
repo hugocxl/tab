@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.186.0 - 2026-12-08
+
+### Changed
+
+- Tab and its website build against the latest icons, design and vectors releases.
+
 ## 0.185.2 - 2026-12-07
 
 ### Fixed
