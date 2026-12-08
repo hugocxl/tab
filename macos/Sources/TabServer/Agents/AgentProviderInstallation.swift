@@ -12,6 +12,8 @@ enum AgentProviderInstallation: Equatable, Sendable {
     case pnpm(package: String, pnpm: String)
     /// The CLI updates itself with these arguments.
     case selfUpdating(executable: String, arguments: [String])
+    /// A vendor release Tab installed itself, which Tab updates the same way.
+    case tabRelease
     /// Read-only, such as the Nix store, or installed some other way.
     case manual
 
@@ -23,6 +25,7 @@ enum AgentProviderInstallation: Equatable, Sendable {
         case .bun: "Bun"
         case .pnpm: "pnpm"
         case .selfUpdating: "its own installer"
+        case .tabRelease: "Tab"
         case .manual: nil
         }
     }
@@ -35,8 +38,14 @@ enum AgentProviderInstallation: Equatable, Sendable {
         case let .bun(package, bun): (bun, ["add", "-g", package + "@latest"])
         case let .pnpm(package, pnpm): (pnpm, ["add", "-g", package + "@latest"])
         case let .selfUpdating(executable, arguments): (executable, arguments)
-        case .manual: nil
+        case .tabRelease, .manual: nil
         }
+    }
+
+    /// What updates it: its command, or Tab's release installer for a release Tab installed.
+    func updateStep(_ spec: AgentProviderSpec) -> AgentProviderMaintenanceStep? {
+        if case .tabRelease = self { return spec.releaseManifest == nil ? nil : .release(spec) }
+        return update.map { .command($0.executable, $0.arguments) }
     }
 
     /// Runs of tools that share a package store wait for each other.
@@ -47,6 +56,7 @@ enum AgentProviderInstallation: Equatable, Sendable {
         case .bun: "bun"
         case .pnpm: "pnpm"
         case let .selfUpdating(executable, _): "self:" + executable
+        case .tabRelease: "release"
         case .manual: "manual"
         }
     }
@@ -56,14 +66,15 @@ enum AgentProviderInstallation: Equatable, Sendable {
         switch self {
         case let .homebrew(name, cask, brew): .homebrew(name: name, cask: cask, brew: brew)
         case let .npm(package, _), let .bun(package, _), let .pnpm(package, _): .npm(package)
-        case .selfUpdating, .manual:
+        case .selfUpdating, .tabRelease, .manual:
             spec.releaseManifest.flatMap(AgentProviderRelease.manifestURL).map(AgentProviderLatestSource.manifest)
                 ?? spec.npmPackage.map(AgentProviderLatestSource.npm)
         }
     }
 
     /// Who owns `executable`, from its real path.
-    static func detect(_ executable: URL, spec: AgentProviderSpec, environment: [String: String]) -> AgentProviderInstallation {
+    static func detect(_ executable: URL, spec: AgentProviderSpec, environment: [String: String],
+                       home: URL = URL(fileURLWithPath: NSHomeDirectory())) -> AgentProviderInstallation {
         let resolved = executable.resolvingSymlinksInPath().path
         if resolved.hasPrefix("/nix/store/") { return .manual }
         if let range = resolved.range(of: #"/(Cellar|Caskroom)/[^/]+/"#, options: .regularExpression),
@@ -88,8 +99,28 @@ enum AgentProviderInstallation: Equatable, Sendable {
                 if let npm = locate("npm", environment: environment, fallback: []) { return .npm(package: package, npm: npm) }
             }
         }
+        if spec.releaseManifest != nil { return vendorRelease(resolved, spec: spec, home: home) }
         if let arguments = spec.selfUpdateArguments { return .selfUpdating(executable: executable.path, arguments: arguments) }
         return .manual
+    }
+
+    /// A CLI its vendor publishes as a release, such as Antigravity's: one Tab installed in its
+    /// versions folder updates through Tab; the vendor's own standalone install, a writable
+    /// file at `~/.local/bin/<command>`, updates itself; a wrapper, a read-only copy or one
+    /// anywhere else is updated by hand.
+    static func vendorRelease(_ resolved: String, spec: AgentProviderSpec, home: URL) -> AgentProviderInstallation {
+        let homes = [home.path, home.resolvingSymlinksInPath().path]
+        let versions = AgentProviderRelease.versionsDirectory(spec, home: home)
+        for folder in [versions.path, versions.resolvingSymlinksInPath().path] where resolved.hasPrefix(folder + "/") {
+            return .tabRelease
+        }
+        let standalone = homes.map { URL(fileURLWithPath: $0).appendingPathComponent(".local/bin/\(spec.executable ?? "")").path }
+        let manager = FileManager.default
+        guard standalone.contains(resolved), let arguments = spec.selfUpdateArguments,
+              (try? manager.attributesOfItem(atPath: resolved))?[.type] as? FileAttributeType == .typeRegular,
+              manager.isWritableFile(atPath: resolved),
+              manager.isWritableFile(atPath: (resolved as NSString).deletingLastPathComponent) else { return .manual }
+        return .selfUpdating(executable: resolved, arguments: arguments)
     }
 
     /// The package `path` runs from inside a `node_modules` folder, scoped or not.

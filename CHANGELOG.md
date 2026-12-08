@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.194.4 - 2026-12-08
+
+### Fixed
+
+- Tab offers agy update only for Google's own Antigravity install, and updates the one it installed itself.
+
 ## 0.194.3 - 2026-12-08
 
 ### Fixed

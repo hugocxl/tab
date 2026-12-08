@@ -295,10 +295,10 @@ final class AgentProviderStore: @unchecked Sendable {
         } else {
             latest = nil
         }
-        let update = installation.update
+        let update = installation.updateStep(spec)
         health.versionAdvisory = Self.advisory(version: health.version, latest: latest, minimum: spec.minimumVersion,
             installedBy: installation.label,
-            updateCommand: update.map { AgentProviderInstallation.commandLine($0.executable, $0.arguments) } ?? spec.installCommand,
+            updateCommand: installation.update.map { AgentProviderInstallation.commandLine($0.executable, $0.arguments) } ?? spec.installCommand,
             canUpdate: update != nil, checkedAt: now())
         if health.versionAdvisory?.status == .unsupported, let minimum = spec.minimumVersion {
             let fix = update == nil ? "Update it" : "Update it from Settings › Agents"
@@ -327,7 +327,7 @@ final class AgentProviderStore: @unchecked Sendable {
     func maintain(_ id: String, action: AgentProviderMaintenance.Action) throws -> AgentProvidersState {
         guard let provider = settings.provider(id) else { throw ServiceError(.badRequest, "No provider \(id)") }
         let spec = provider.kind.spec
-        let environment = AgentProviderLaunch.environment(provider, base: baseEnvironment())
+        var environment = AgentProviderLaunch.environment(provider, base: baseEnvironment())
         let command: AgentProviderMaintenanceStep
         switch action {
         case .install:
@@ -340,11 +340,13 @@ final class AgentProviderStore: @unchecked Sendable {
             guard let executable = try? AgentProviderLaunch.executable(provider, environment: environment) else {
                 throw ServiceError(.badRequest, "\(provider.title) isn't installed.")
             }
-            guard let update = AgentProviderInstallation.detect(executable, spec: spec, environment: environment).update else {
+            guard let update = AgentProviderInstallation.detect(executable, spec: spec, environment: environment).updateStep(spec) else {
                 throw ServiceError(.badRequest, "Tab can't tell how \(provider.title) was installed, so it can't update it."
                     + (spec.installCommand.map { " Reinstall it with `\($0)`." } ?? ""))
             }
-            command = .command(update.executable, update.arguments)
+            command = update
+            // The switch that keeps a conversation's CLI from updating itself would stop `agy update` too.
+            if provider.kind == .antigravity { environment["AGY_CLI_DISABLE_AUTO_UPDATE"] = nil }
         }
         let previous = lock.withLock { health[id] }
         let started = now()

@@ -254,6 +254,40 @@ final class AgentProviderStoreTests: XCTestCase {
         XCTAssertEqual(tooOld.derivedStatus, .ready)
     }
 
+    /// `agy update` is offered only for Google's own standalone install; a release Tab installed
+    /// updates through Tab, and a wrapper or a copy anywhere else is updated by hand.
+    func testAntigravityUpdatesFollowWhoInstalledIt() throws {
+        let home = try root()
+        let spec = AgentChatProvider.antigravity.spec
+        let bin = home.appendingPathComponent(".local/bin", isDirectory: true)
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        let standalone = bin.appendingPathComponent("agy")
+        FileManager.default.createFile(atPath: standalone.path, contents: Data("#!/bin/sh\n".utf8), attributes: [.posixPermissions: 0o755])
+        let official = AgentProviderInstallation.detect(standalone, spec: spec, environment: [:], home: home)
+        XCTAssertEqual(official, .selfUpdating(executable: standalone.path, arguments: ["update"]))
+        guard case .command(_, let arguments)? = official.updateStep(spec) else { return XCTFail("agy update") }
+        XCTAssertEqual(arguments, ["update"])
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: standalone.path)
+        XCTAssertEqual(AgentProviderInstallation.detect(standalone, spec: spec, environment: [:], home: home), .manual,
+                       "a read-only copy can't update itself")
+        try FileManager.default.removeItem(at: standalone)
+
+        let release = AgentProviderRelease.versionsDirectory(spec, home: home).appendingPathComponent("1.5.26/antigravity")
+        try FileManager.default.createDirectory(at: release.deletingLastPathComponent(), withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: release.path, contents: Data("#!/bin/sh\n".utf8), attributes: [.posixPermissions: 0o755])
+        try FileManager.default.createSymbolicLink(at: standalone, withDestinationURL: release)
+        let tab = AgentProviderInstallation.detect(standalone, spec: spec, environment: [:], home: home)
+        XCTAssertEqual(tab, .tabRelease)
+        XCTAssertNil(tab.update)
+        guard case .release? = tab.updateStep(spec) else { return XCTFail("Tab's release installer") }
+
+        let custom = home.appendingPathComponent("tools/agy")
+        try FileManager.default.createDirectory(at: custom.deletingLastPathComponent(), withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: custom.path, contents: Data("#!/bin/sh\n".utf8), attributes: [.posixPermissions: 0o755])
+        XCTAssertEqual(AgentProviderInstallation.detect(custom, spec: spec, environment: [:], home: home), .manual)
+    }
+
     func testInstallationsAreReadFromTheExecutablesRealPath() throws {
         let directory = try root()
         let spec = AgentChatProvider.gemini.spec
