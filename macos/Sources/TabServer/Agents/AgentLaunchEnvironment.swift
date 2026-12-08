@@ -20,6 +20,7 @@ enum AgentLaunchEnvironment {
         "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION",
         "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN",
         "CLAUDE_CODE_EXECPATH", "CLAUDE_CODE_SSE_PORT", "CLAUDE_PID", "CLAUDE_EFFORT", "CLAUDE_AGENT_SDK_VERSION",
+        "CLAUDE_CODE_HOST_SESSION_ID", "CLAUDE_CODE_DESKTOP_APP_VERSION",
         "CODEX_THREAD_ID", "CODEX_SESSION_ID", "CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED",
         "AI_AGENT",
         // A terminal host's own session (the Tab terminal's); an inherited one isn't this agent's.
@@ -80,5 +81,43 @@ enum AgentLaunchEnvironment {
         return "\(name) from your shell isn't passed to Claude Code, so a key in a shell profile can't bill the API "
             + "in place of your Claude subscription. To use it, add \(name) under Variables on this provider's page in "
             + "Settings › Agents; or sign in with `claude /login`."
+    }
+}
+
+/// How Tab starts Claude Code for a short probe (its models, limits or commands) that never
+/// starts a conversation: no hooks, no IDE or claude.ai MCP servers, and none of the
+/// filesystem's MCP servers unless an administrator's managed config decides them.
+enum ClaudeProbe {
+    /// Where an administrator's managed MCP config lives on a Mac. With it, Claude Code
+    /// excludes every other MCP config itself and refuses `--strict-mcp-config`.
+    static let managedMcpConfig = URL(fileURLWithPath: "/Library/Application Support/ClaudeCode/managed-mcp.json")
+
+    /// Settings for every probe: hooks such as `SessionStart` would run on each refresh.
+    static let settings = #"{"disableAllHooks":true}"#
+
+    static func hasManagedMcpConfig(at url: URL = managedMcpConfig) -> Bool {
+        FileManager.default.fileExists(atPath: url.path)
+    }
+
+    /// The probe's arguments. `isolated` also starts it in safe mode with no MCP servers, for
+    /// probes that need nothing of the project, unlike command discovery, which lists its skills.
+    static func arguments(isolated: Bool, managedMcpConfig: Bool = hasManagedMcpConfig()) -> [String] {
+        var arguments = ["--print", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json",
+                         "--no-session-persistence"]
+        if isolated {
+            arguments.append("--safe-mode")
+            if !managedMcpConfig { arguments.append("--strict-mcp-config") }
+            arguments += ["--mcp-config", #"{"mcpServers":{}}"#]
+        }
+        return arguments + ["--settings", settings, "--tools", ""]
+    }
+
+    /// `environment` for a probe: claude.ai's MCP servers and the IDE connection stay off.
+    static func environment(_ environment: [String: String]) -> [String: String] {
+        var environment = environment
+        environment["ENABLE_CLAUDEAI_MCP_SERVERS"] = "false"
+        environment["CLAUDE_CODE_AUTO_CONNECT_IDE"] = "0"
+        environment["CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL"] = "1"
+        return environment
     }
 }

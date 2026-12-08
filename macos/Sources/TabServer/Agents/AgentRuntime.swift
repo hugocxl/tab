@@ -48,6 +48,8 @@ internal enum AgentRuntimeEvent: Sendable {
     /// The provider's own permission mode changed without the user choosing so, as when
     /// its CLI refused the one asked for.
     case nativePermissionMode(AgentNativePermissionMode?)
+    /// A usage window Claude reported during the turn, for the server's cached limits.
+    case claudeRateLimit(ClaudeRateLimitUpdate)
 }
 
 /// A follow-up arrived after the provider finished its turn; it needs a turn of its own.
@@ -301,7 +303,9 @@ internal final class AgentRuntime: @unchecked Sendable {
                         try self.write(["type": "user", "message": ["role": "user",
                             "content": AgentAttachments.claudeContent(text: text, attachments: attachments)],
                             "parent_tool_use_id": NSNull(), "session_id": self.claude.sessionID ?? self.resumeSession ?? "",
-                            "uuid": input])
+                            // "next" joins the turn at its next step; "now" would cancel the tools
+                            // in flight as if the user refused them, and can break a compaction.
+                            "uuid": input, "priority": "next"])
                         self.unconsumedClaudeInputs.insert(input)
                         continuation.resume()
                     } else {
@@ -365,8 +369,13 @@ internal final class AgentRuntime: @unchecked Sendable {
             if let model { arguments += ["--model", model] }
             if let reasoningEffort { arguments += ["--effort", claudeWireEffort(reasoningEffort, model: model)] }
             if let instructions = self.launch.instructions { arguments += ["--append-system-prompt", instructions] }
+            arguments += Self.claudeThinkingArguments(userArguments: config.arguments)
             self.model = model
             self.reasoningEffort = reasoningEffort
+            claude.startProcess(resuming: resumeSession != nil)
+            claude.autoCompactWindow = ClaudeAgentRuntime.autoCompactWindow(environment["CLAUDE_CODE_AUTO_COMPACT_WINDOW"])
+            turnRateLimited = false
+            paneFocusFailedTurn = nil
         }
         if provider == .codex { try AgentProviderLaunch.prepareShadowHome(config) }
         arguments += AgentProviderLaunch.homeArguments(config) + config.arguments
@@ -510,6 +519,16 @@ internal final class AgentRuntime: @unchecked Sendable {
                 }
             }
         }
+    }
+
+    /// Asks Claude for summaries of its thinking, which it otherwise leaves empty, unless the
+    /// provider's own arguments already choose how thinking shows or load settings.
+    static func claudeThinkingArguments(userArguments: [String]) -> [String] {
+        let chosen = { (flag: String) in userArguments.contains { $0 == flag || $0.hasPrefix(flag + "=") } }
+        var arguments: [String] = []
+        if !chosen("--thinking-display") { arguments += ["--thinking-display", "summarized"] }
+        if !chosen("--settings") { arguments += ["--settings", #"{"showThinkingSummaries":true}"#] }
+        return arguments
     }
 
     private func claudeWireEffort(_ effort: AgentReasoningEffort, model: String?) -> String {
@@ -1171,6 +1190,11 @@ internal final class AgentRuntime: @unchecked Sendable {
             }
             return
         }
+        // A control request such as `set_model` is answered with a replayed local-command
+        // frame. It belongs to no turn, so an idle session takes no message from it.
+        if !busy, Self.isClaudeLocalCommandEcho(message) { return }
+        // A task's lifecycle-only result ends no turn: the real one follows it.
+        if busy, Self.isClaudeEmptyTaskNotification(message) { return }
         observeClaudeChildren(message)
         if type == "user", message["isReplay"] as? Bool == true, let input = message["uuid"] as? String {
             unconsumedClaudeInputs.remove(input.lowercased())
@@ -1212,13 +1236,46 @@ internal final class AgentRuntime: @unchecked Sendable {
         }
         claude.interrupted = interruptRequested
         if type == "rate_limit_event", let info = message["rate_limit_info"] as? [String: Any] {
+            let update = ClaudeRateLimitUpdate(info)
+            if busy, update.blocks { turnRateLimited = true }
             onEvent(.activity(Self.rateLimitActivity(info)))
+            onEvent(.claudeRateLimit(update))
+        }
+        // The CLI throttles unchanged `rate_limit_event`s but repeats the limit on each
+        // message it blocks.
+        if type == "assistant", message["error"] as? String == "rate_limit",
+           let info = (message["api_error_params"] as? [String: Any])?["rate_limit_info"] as? [String: Any] {
+            let update = ClaudeRateLimitUpdate(info)
+            if update.blocks {
+                if busy { turnRateLimited = true }
+                onEvent(.activity(AgentChatActivity(kind: .rateLimited, resumesAt: update.resetsAt, message: "Usage limit reached")))
+                onEvent(.claudeRateLimit(update))
+            }
+        }
+        if type == "system", subtype == "ui_panes", busy, paneFocusFailedTurn != turnSerial,
+           let pane = Self.claudeFocusRequestedPane(message) {
+            // A Claude Code mod holds its tool call until someone acts in its terminal pane,
+            // which Tab can't show; the turn stops rather than waiting for ever.
+            paneFocusFailedTurn = turnSerial
+            onEvent(.turnFailed(AgentTurnFailure(kind: .unknown,
+                message: "Claude Code is waiting for input in its “\(pane)” terminal pane, which Tab can't show.",
+                detail: "Turn off the Claude Code mod that opens this pane, or use it in Claude Code's own terminal.",
+                recovery: nil, code: "ui_panes")))
+            interruptRequested = true
+            claude.interrupted = true
+            try request("interrupt", params: [:], completion: interruptAcknowledged)
         }
         claude.receive(message, source: source)
         if type == "result" {
             guard busy else { return }
-            if message["is_error"] as? Bool == true, !interruptRequested {
-                let failure = AgentFailureClassifier.claudeResult(message, provider: provider.name, resuming: resumingClaudeSession)
+            let limited = turnRateLimited
+            turnRateLimited = false
+            if let resets = Self.claudeResultCooldown(message) {
+                onEvent(.activity(AgentChatActivity(kind: .rateLimited, resumesAt: resets, message: "Usage limit reached")))
+            }
+            if AgentFailureClassifier.claudeResultFailed(message), !interruptRequested {
+                let failure = AgentFailureClassifier.claudeResult(message, provider: provider.name, resuming: resumingClaudeSession,
+                                                                  rateLimited: limited)
                 // A resumed session Claude no longer has can't carry this conversation on;
                 // its runtime ends, and the conversation continues in a new session.
                 if failure.kind == .sessionNotFound { return fail(failure) }
@@ -1227,6 +1284,46 @@ internal final class AgentRuntime: @unchecked Sendable {
             }
             completeTurn()
         }
+    }
+
+    /// The running turn met a usage limit, from a `rate_limit_event` or a blocked message.
+    private var turnRateLimited = false
+    /// The turn a Claude mod's terminal pane asked for focus in, which already failed it.
+    private var paneFocusFailedTurn: Int?
+
+    /// Whether `message` is Claude's replayed answer to a local command, such as `set_model`.
+    static func isClaudeLocalCommandEcho(_ message: [String: Any]) -> Bool {
+        guard message["type"] as? String == "user", message["isReplay"] as? Bool == true else { return false }
+        return ((message["message"] as? [String: Any])?["content"] as? String)?.hasPrefix("<local-command-stdout>") == true
+    }
+
+    /// Whether `message` is the empty result of a task's lifecycle, which can come before a
+    /// turn's real one: no turns taken, nothing said, nothing failed.
+    static func isClaudeEmptyTaskNotification(_ message: [String: Any]) -> Bool {
+        guard message["type"] as? String == "result",
+              (message["origin"] as? [String: Any])?["kind"] as? String == "task-notification",
+              message["subtype"] as? String == "success", message["is_error"] as? Bool != true,
+              (message["num_turns"] as? NSNumber)?.intValue == 0,
+              (message["result"] as? String ?? "").isEmpty else { return false }
+        return !AgentFailureClassifier.claudeResultFailed(message)
+    }
+
+    /// The pane a Claude Code mod asks to focus in its `system/ui_panes`, by its plugin's name
+    /// when it gives one; nil when no pane asks, as passive panes never do.
+    static func claudeFocusRequestedPane(_ message: [String: Any]) -> String? {
+        guard message["type"] as? String == "system", message["subtype"] as? String == "ui_panes",
+              let id = (message["focus_requested_id"] as? String)?.trimmingCharacters(in: .whitespaces), !id.isEmpty else { return nil }
+        let pane = (message["panes"] as? [[String: Any]])?.prefix(64).first { $0["id"] as? String == id }
+        let name = (pane?["plugin"] as? String)?.trimmingCharacters(in: .whitespaces)
+        return String((name.flatMap { $0.isEmpty ? nil : $0 } ?? id).prefix(128))
+    }
+
+    /// When a gateway that refused a Claude request for a limit lets it through again.
+    static func claudeResultCooldown(_ message: [String: Any], now: Date = Date()) -> Date? {
+        guard AgentFailureClassifier.claudeResultFailed(message) else { return nil }
+        let text = ([message["result"] as? String] + AgentFailureClassifier.claudeErrors(message).map { Optional($0) })
+            .compactMap { $0 }.joined(separator: "\n")
+        return AgentFailureClassifier.claudeGatewayCooldown(text, now: now)
     }
 
     /// Whether this Claude process said its session started (`system/init`).
@@ -1568,6 +1665,10 @@ internal final class AgentRuntime: @unchecked Sendable {
             let used = (info["utilization"] as? NSNumber).map { "\(Int(($0.doubleValue * 100).rounded()))% of the usage limit used" }
             return AgentChatActivity(kind: .rateLimitWarning, resumesAt: resets, message: used)
         case "rejected":
+            // Extra usage carries the account past the limit, so nothing is blocked.
+            if ClaudeRateLimitUpdate(info).usingOverage {
+                return AgentChatActivity(kind: .rateLimitWarning, resumesAt: resets, message: "Usage limit reached; using extra usage")
+            }
             return AgentChatActivity(kind: .rateLimited, resumesAt: resets, message: "Usage limit reached")
         default: return nil
         }

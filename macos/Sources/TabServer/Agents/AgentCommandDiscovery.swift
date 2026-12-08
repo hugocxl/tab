@@ -37,10 +37,11 @@ final class AgentCommandDiscovery: @unchecked Sendable {
                 discovery.continuation = continuation
                 discovery.queue.asyncAfter(deadline: .now() + 8) { discovery.finish(Result()) }
                 do {
-                    let environment = AgentLaunchEnvironment.withoutSessionMarkers(environment)
+                    var environment = AgentLaunchEnvironment.withoutSessionMarkers(environment)
+                    if provider == .claude { environment = ClaudeProbe.environment(environment) }
                     let executable = try AgentProcess.resolve(provider == .claude ? "claude" : "codex", environment: environment)
-                    let arguments = provider == .codex ? ["app-server"] : ["--print", "--verbose", "--input-format", "stream-json",
-                        "--output-format", "stream-json", "--no-session-persistence", "--tools", ""]
+                    // Skills and MCP prompts are commands too, so Claude keeps its project setup; hooks stay off.
+                    let arguments = provider == .codex ? ["app-server"] : ClaudeProbe.arguments(isolated: false)
                     discovery.process = try AgentProcess(launch: .init(executable: executable, arguments: arguments, environment: environment),
                         directory: directory, onLine: { data in discovery.queue.async { discovery.receive(data) } },
                         onExit: { _, _ in discovery.queue.async { discovery.finish(Result()) } })

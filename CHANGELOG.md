@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.196.5 - 2026-12-08
+
+### Changed
+
+- Claude Code probes, token usage, live limits, steering and failure messages are more accurate.
+
 ## 0.196.4 - 2026-12-08
 
 ### Fixed

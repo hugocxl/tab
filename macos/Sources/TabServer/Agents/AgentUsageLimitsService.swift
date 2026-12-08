@@ -85,6 +85,40 @@ actor AgentUsageLimitsService {
         return reply
     }
 
+    /// Applies a usage window Claude reported during a turn to the cached reading of the
+    /// provider `providerID`, so the limits shown move with the conversation rather than
+    /// waiting for the next read. Nothing changes without a reading to update.
+    func apply(_ update: ClaudeRateLimitUpdate, providerID: String?) {
+        func matches(_ limits: AgentUsageLimits) -> Bool {
+            limits.provider == .claude && (limits.providerId ?? AgentChatProvider.claude.rawValue) == (providerID ?? AgentChatProvider.claude.rawValue)
+        }
+        if var reply = cached?.1, let index = reply.providers.firstIndex(where: matches),
+           let merged = Self.merging(reply.providers[index], update) {
+            reply.providers[index] = merged
+            cached = (cached?.0 ?? now(), reply)
+        }
+        let key = providerID ?? AgentChatProvider.claude.rawValue
+        if let last = lastRead[key], let merged = Self.merging(last, update) { lastRead[key] = merged }
+    }
+
+    /// `limits` with `update`'s window moved; nil when the update names no window it has.
+    /// Its utilization is 0–1. A model-scoped window keeps its name; the overage-included
+    /// bucket is the first scoped window, the one the CLI's overage allowlist names.
+    static func merging(_ limits: AgentUsageLimits, _ update: ClaudeRateLimitUpdate) -> AgentUsageLimits? {
+        guard limits.failure == nil, let utilization = update.utilization else { return nil }
+        let index: Int?
+        switch update.type {
+        case "five_hour", "seven_day": index = limits.windows.firstIndex { $0.id == update.type }
+        case "seven_day_overage_included": index = limits.windows.firstIndex { $0.id.hasPrefix("seven_day_") }
+        default: index = limits.windows.firstIndex { $0.id == update.type }
+        }
+        guard let index else { return nil }
+        var limits = limits
+        limits.windows[index].usedPercent = max(0, min(100, utilization * 100))
+        if let resetsAt = update.resetsAt { limits.windows[index].resetsAt = resetsAt }
+        return limits
+    }
+
     /// A CLI that is only slow to answer keeps its last reading instead of showing an error.
     private func keepingLastRead(_ reply: AgentUsageLimitsReply) -> AgentUsageLimitsReply {
         var reply = reply
@@ -139,11 +173,18 @@ actor AgentUsageLimitsService {
             windows.append(.init(id: id, kind: .weekly, label: "Weekly · \(name)", usedPercent: used,
                                  windowDurationMinutes: weekMinutes, resetsAt: isoDate(scoped["resets_at"])))
         }
-        if let spend = spendPercent(limits) {
+        // A zero spending cap turns extra usage off; its spend has nothing to measure against.
+        if !claudeZeroSpendCap(limits), let spend = spendPercent(limits) {
             windows.append(.init(id: "monthly_spend", kind: .monthly, label: "Monthly spend", usedPercent: spend))
         }
         return AgentUsageLimits(provider: .claude, plan: planName(response["subscription_type"]),
                                 windows: Array(windows.prefix(AgentUsageLimitsReply.maxWindows)), checkedAt: checkedAt)
+    }
+
+    /// Extra usage is on with a monthly limit of zero, so none can be spent.
+    static func claudeZeroSpendCap(_ limits: [String: Any]) -> Bool {
+        guard let extra = limits["extra_usage"] as? [String: Any], extra["is_enabled"] as? Bool == true else { return false }
+        return number(extra["monthly_limit"]) == 0
     }
 
     private static func spendPercent(_ limits: [String: Any]) -> Double? {
@@ -429,6 +470,7 @@ final class AgentUsageLimitsProbe: @unchecked Sendable {
         let provider = config.kind
         guard let request = request(provider) else { return nil }
         var environment = AgentLaunchEnvironment.withoutSessionMarkers(AgentProviderLaunch.environment(config, base: AgentProcess.environment()))
+        if provider == .claude { environment = ClaudeProbe.environment(environment) }
         if provider == .codex { try? AgentProviderLaunch.prepareShadowHome(config) }
         guard let executable = try? AgentProviderLaunch.executable(config, environment: environment) else {
             return AgentUsageLimits(provider: provider, failure: "\(provider.name) isn't installed on this computer.")
@@ -456,10 +498,7 @@ final class AgentUsageLimitsProbe: @unchecked Sendable {
             }
         }
         let arguments: [String] = switch request {
-        case .claudeControl:
-            ["--print", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json",
-             "--no-session-persistence", "--safe-mode", "--strict-mcp-config", "--mcp-config", "{\"mcpServers\":{}}",
-             "--tools", ""]
+        case .claudeControl: ClaudeProbe.arguments(isolated: true)
         case .codexRPC: ["app-server"] + AgentProviderLaunch.homeArguments(config)
         case .acpExtension: provider.spec.sessionArguments
         case .command(let arguments, _): arguments
@@ -471,6 +510,10 @@ final class AgentUsageLimitsProbe: @unchecked Sendable {
             probe.queue.async { probe.start(launch, directory: directory, continuation: continuation) }
         }
     }
+
+    /// Claude Code's `get_usage` request. Only the limits are read, so the scan of local
+    /// transcripts behind its `behaviors` is skipped: with gigabytes of them it outlasts the timeout.
+    static var claudeUsageRequest: [String: Any] { ["subtype": "get_usage", "skipBehaviors": true] }
 
     static func timeoutFailure(_ provider: AgentChatProvider) -> String {
         "\(provider.name) did not answer the usage request."
@@ -548,7 +591,7 @@ final class AgentUsageLimitsProbe: @unchecked Sendable {
                 let account = (response["response"] as? [String: Any])?["account"] as? [String: Any]
                 identity = (account?["email"] as? String, AgentUsageLimitsService.planName(account?["subscriptionType"]))
                 do {
-                    try process?.write(["type": "control_request", "request_id": "usage", "request": ["subtype": "get_usage"]])
+                    try process?.write(["type": "control_request", "request_id": "usage", "request": Self.claudeUsageRequest])
                 } catch { fail("Claude Code stopped before it reported usage.") }
                 return
             }
@@ -626,4 +669,39 @@ final class AgentUsageLimitsProbe: @unchecked Sendable {
         cleanup = nil
         continuation.resume(returning: limits)
     }
+}
+
+/// A usage window Claude Code reported during a turn, from its `rate_limit_event` or a
+/// blocked message's `api_error_params.rate_limit_info`.
+struct ClaudeRateLimitUpdate: Equatable, Sendable {
+    /// The window, such as `five_hour`, `seven_day` or `seven_day_overage_included`.
+    var type: String?
+    /// `allowed`, `allowed_warning` or `rejected`.
+    var status: String?
+    /// How much of the window is used, 0–1.
+    var utilization: Double?
+    var resetsAt: Date?
+    /// The account carries on past the limit on extra usage, so a rejected window doesn't block it.
+    var usingOverage = false
+
+    init(type: String? = nil, status: String? = nil, utilization: Double? = nil, resetsAt: Date? = nil, usingOverage: Bool = false) {
+        self.type = type; self.status = status; self.utilization = utilization; self.resetsAt = resetsAt; self.usingOverage = usingOverage
+    }
+
+    init(_ info: [String: Any]) {
+        type = (info["rateLimitType"] as? String).flatMap { $0.utf8.count <= 64 ? $0 : nil }
+        status = (info["status"] as? String).flatMap { $0.utf8.count <= 64 ? $0 : nil }
+        if let number = info["utilization"] as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(), number.doubleValue.isFinite {
+            utilization = number.doubleValue
+        }
+        if let seconds = (info["resetsAt"] as? NSNumber)?.doubleValue, seconds.isFinite, seconds > 0, seconds < 8.64e12 {
+            resetsAt = Date(timeIntervalSince1970: seconds)
+        }
+        let overage = info["overageStatus"] as? String
+        usingOverage = overage == "allowed" || overage == "allowed_warning"
+            || info["isUsingOverage"] as? Bool == true || info["overageInUse"] as? Bool == true
+    }
+
+    /// The window is at its limit and no extra usage carries the account past it.
+    var blocks: Bool { status == "rejected" && !usingOverage }
 }

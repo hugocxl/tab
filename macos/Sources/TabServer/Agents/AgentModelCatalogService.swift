@@ -104,12 +104,9 @@ actor AgentModelCatalogService {
                     try AgentProviderLaunch.prepareShadowHome(config)
                     arguments = ["app-server"] + AgentProviderLaunch.homeArguments(config)
                 case .acp: arguments = AgentProviderLaunch.sessionArguments(config)
-                case .claudeStream:
-                    arguments = ["--print", "--verbose", "--input-format", "stream-json",
-                        "--output-format", "stream-json", "--no-session-persistence", "--safe-mode",
-                        "--strict-mcp-config", "--mcp-config", "{\"mcpServers\":{}}", "--tools", ""]
+                case .claudeStream: arguments = ClaudeProbe.arguments(isolated: true)
                 }
-                var environment = launchEnvironment
+                var environment = provider == .claude ? ClaudeProbe.environment(launchEnvironment) : launchEnvironment
                 let scratch = AgentProviderLaunch.scratchDirectory(config)
                 if let scratch { environment["TMPDIR"] = scratch.path }
                 defer { AgentProviderLaunch.removeScratch(scratch, after: 5) }
@@ -310,6 +307,79 @@ actor AgentModelCatalogService {
               parts[3].count <= 2 else { return title }
         return "\(title) \(parts[2]).\(parts[3])"
     }
+
+    /// Claude Code's effort levels, lowest first.
+    static let claudeEffortOrder: [AgentReasoningEffort] = [.low, .medium, .high, .xhigh, .max]
+
+    /// One settings source's effort caps: `maxEffortLevel`, and `modelSettings[key].maxEffortLevel`
+    /// by the key as the user wrote it.
+    struct ClaudeEffortCap: Equatable, Sendable {
+        var maxEffortLevel: AgentReasoningEffort?
+        var models: [String: AgentReasoningEffort] = [:]
+    }
+
+    /// The caps in Claude Code's `get_settings` reply: each source's own settings, or the
+    /// merged `effective` settings from a CLI that reports only those.
+    static func claudeEffortCaps(_ reply: [String: Any]) -> [ClaudeEffortCap] {
+        func level(_ value: Any?) -> AgentReasoningEffort? {
+            (value as? String).map(AgentReasoningEffort.init(rawValue:)).flatMap { claudeEffortOrder.contains($0) ? $0 : nil }
+        }
+        func cap(_ settings: Any?) -> ClaudeEffortCap? {
+            guard let settings = settings as? [String: Any] else { return nil }
+            var cap = ClaudeEffortCap(maxEffortLevel: level(settings["maxEffortLevel"]))
+            for (key, value) in (settings["modelSettings"] as? [String: Any] ?? [:]).prefix(256) {
+                if let found = level((value as? [String: Any])?["maxEffortLevel"]) { cap.models[key] = found }
+            }
+            return cap.maxEffortLevel == nil && cap.models.isEmpty ? nil : cap
+        }
+        if let sources = reply["sources"] as? [Any] {
+            return sources.prefix(64).compactMap { cap(($0 as? [String: Any])?["settings"]) }
+        }
+        return cap(reply["effective"]).map { [$0] } ?? []
+    }
+
+    /// Whether a `modelSettings` key names `model`: a family alias names the alias itself,
+    /// any other key the model it contains. `[1m]` is the same model with a larger window.
+    static func claudeSettingsKey(_ key: String, names model: AgentModelDescriptor) -> Bool {
+        let families: Set<String> = ["opus", "sonnet", "haiku", "fable"]
+        let key = claudeWithoutLongContext(key.trimmingCharacters(in: .whitespaces).lowercased())
+        let id = claudeWithoutLongContext(model.id)
+        if families.contains(key) { return id == key }
+        // A full ID, such as a Bedrock one, names the model it contains.
+        let named = model.resolvedModel.map(claudeWithoutLongContext) ?? (families.contains(id) ? nil : id)
+        guard let named, !named.isEmpty else { return false }
+        return key.contains(named)
+    }
+
+    /// `model` without Claude Code's `[1m]` long-context suffix.
+    static func claudeWithoutLongContext(_ model: String) -> String {
+        model.lowercased().hasSuffix("[1m]") ? String(model.dropLast(4)) : model
+    }
+
+    /// Claude Code lowers any effort above a `maxEffortLevel` to the highest one under it, so
+    /// those levels leave the menu. A model's own cap replaces its source's; `max` caps
+    /// nothing; across sources the lowest wins.
+    static func capClaudeEfforts(_ models: [AgentModelDescriptor], caps: [ClaudeEffortCap]) -> [AgentModelDescriptor] {
+        guard !caps.isEmpty else { return models }
+        return models.map { model in
+            let limits = caps.compactMap { cap in
+                cap.models.first { claudeSettingsKey($0.key, names: model) }?.value ?? cap.maxEffortLevel
+            }.filter { $0 != .max }
+            guard let limit = limits.min(by: { rank($0) < rank($1) }) else { return model }
+            var model = model
+            let allowed = model.reasoningEfforts.filter { rank($0) <= rank(limit) }
+            // A level this build doesn't rank stays: Claude Code decides what it means.
+            model.reasoningEfforts = model.reasoningEfforts.filter { rank($0) < 0 || rank($0) <= rank(limit) }
+            if let effort = model.defaultReasoningEffort, rank(effort) > rank(limit) {
+                model.defaultReasoningEffort = allowed.last
+            }
+            return model
+        }
+    }
+
+    private static func rank(_ effort: AgentReasoningEffort) -> Int {
+        claudeEffortOrder.firstIndex(of: effort) ?? -1
+    }
 }
 
 /// One bounded, short-lived provider handshake. All mutable state lives on its queue.
@@ -322,6 +392,12 @@ private final class AgentModelCatalogDiscovery: @unchecked Sendable {
     private var cursors = Set<String>()
     private var bytes = 0
     private var provider: AgentChatProvider = .codex
+    /// Claude Code's `maxEffortLevel` caps from its settings.
+    private var caps: [AgentModelCatalogService.ClaudeEffortCap] = []
+    /// Claude Code answered `initialize` with its models; only its settings may be missing.
+    private var claudeModelsRead = false
+    /// How long Claude Code may take to answer `get_settings` after its models.
+    static let settingsTimeout: TimeInterval = 3
 
     static func discover(provider: AgentChatProvider, launch: AgentProcess.Launch, directory: String,
                          timeout: TimeInterval) async -> AgentModelCatalogReply {
@@ -330,12 +406,13 @@ private final class AgentModelCatalogDiscovery: @unchecked Sendable {
         return await withCheckedContinuation { continuation in
             discovery.queue.async {
                 discovery.continuation = continuation
-                discovery.queue.asyncAfter(deadline: .now() + timeout) { discovery.finish(success: false) }
+                discovery.queue.asyncAfter(deadline: .now() + timeout) { discovery.finish(success: discovery.claudeModelsRead) }
                 do {
                     discovery.process = try AgentProcess(launch: launch, directory: directory, onLine: { data in
                         discovery.queue.async { discovery.receive(data) }
                     }, onExit: { _, _ in
-                        discovery.queue.async { discovery.finish(success: false) }
+                        // Claude's models count once read, even if it exits before its settings.
+                        discovery.queue.async { discovery.finish(success: discovery.claudeModelsRead) }
                     })
                     if provider == .codex {
                         try discovery.process?.write(["id": 1, "method": "initialize", "params": [
@@ -357,12 +434,27 @@ private final class AgentModelCatalogDiscovery: @unchecked Sendable {
         if provider == .claude {
             guard message["type"] as? String == "control_response",
                   let response = message["response"] as? [String: Any],
-                  response["request_id"] as? String == "1" else { return }
+                  let id = response["request_id"] as? String else { return }
+            if id == "settings" {
+                // An older CLI without `get_settings` answers with an error; its models stay uncapped.
+                if response["subtype"] as? String == "success", let body = response["response"] as? [String: Any] {
+                    caps = AgentModelCatalogService.claudeEffortCaps(body)
+                }
+                finish(success: true)
+                return
+            }
+            guard id == "1" else { return }
             guard response["subtype"] as? String == "success",
                   let body = response["response"] as? [String: Any],
                   let models = body["models"] as? [[String: Any]] else { finish(success: false); return }
             rows = models
-            finish(success: true)
+            claudeModelsRead = true
+            // The settings' effort caps, read once the models are in hand: a CLI that never
+            // answers holds the menu only briefly.
+            do {
+                try process?.write(["type": "control_request", "request_id": "settings", "request": ["subtype": "get_settings"]])
+                queue.asyncAfter(deadline: .now() + Self.settingsTimeout) { self.finish(success: true) }
+            } catch { finish(success: true) }
             return
         }
         guard
@@ -396,7 +488,8 @@ private final class AgentModelCatalogDiscovery: @unchecked Sendable {
         self.continuation = nil
         process?.stop()
         process = nil
-        let models = provider == .claude ? AgentModelCatalogService.claudeDescriptors(rows)
+        let models = provider == .claude
+            ? AgentModelCatalogService.capClaudeEfforts(AgentModelCatalogService.claudeDescriptors(rows), caps: caps)
             : AgentModelCatalogService.descriptors(rows, cache: false)
         continuation.resume(returning: .init(models: success ? models : [],
                                              source: success ? "live" : nil))

@@ -19,6 +19,20 @@ internal final class ClaudeAgentRuntime {
     private var contextUsage: AgentContextUsage?
     private var contextModel: String?
     private var contextWindows: [String: Int] = [:]
+    /// The latest root message's usage as `message_start` gave it, merged with each
+    /// `message_delta`'s cumulative counts while it streams.
+    private var streamUsage: [String: Any]?
+    private var streamModel: String?
+    /// The process-wide `modelUsage` ledger at the previous result, which the next one is
+    /// measured against; nil when unknown, as for a resumed session whose CLI restores its
+    /// ledger from before this process.
+    private var ledger: ClaudeModelLedger?
+    /// The process resumed a session, so a CLI that restores the session's ledger starts above zero.
+    private var resumedProcess = false
+    /// Claude Code's version, from its `system/init`.
+    private(set) var cliVersion: String?
+    /// `CLAUDE_CODE_AUTO_COMPACT_WINDOW` as the process was started with it, in tokens.
+    var autoCompactWindow: Int?
     private var reasoning: [String: AgentChatItem] = [:]
     private var reasoningStreamBlocks: [Int: String] = [:]
     private var nextReasoningBlock: [String: Int] = [:]
@@ -56,6 +70,19 @@ internal final class ClaudeAgentRuntime {
 
     init(onEvent: @escaping @Sendable (AgentRuntimeEvent) -> Void) { self.onEvent = onEvent }
 
+    /// A new Claude process starts: its `modelUsage` ledger starts at zero, unless it resumes
+    /// a session with a CLI that restores the session's ledger (checked at `system/init`).
+    func startProcess(resuming: Bool) {
+        ledger = ClaudeModelLedger()
+        resumedProcess = resuming
+        cliVersion = nil
+    }
+
+    /// The context size at which Claude compacts by itself, when a window below the model's is set.
+    var autoCompactThreshold: Int? {
+        Self.autoCompactThreshold(window: autoCompactWindow, contextWindow: contextUsage?.contextWindow)
+    }
+
     func beginTurn() {
         messageID = nil; blocks.removeAll(); partialInputs.removeAll(); shownPartialFields.removeAll()
         reasoning.removeAll(); reasoningStreamBlocks.removeAll()
@@ -92,6 +119,12 @@ internal final class ClaudeAgentRuntime {
             if message["subtype"] as? String == "init" { reportServers(message["mcp_servers"] as? [[String: Any]] ?? []) }
             if message["subtype"] as? String == "init", let list = message["capabilities"] as? [Any] {
                 capabilities = Set(list.prefix(256).compactMap { $0 as? String })
+            }
+            if message["subtype"] as? String == "init", let version = (message["claude_code_version"] as? String).flatMap({ $0.utf8.count <= 64 ? $0 : nil }) {
+                cliVersion = version
+                // From 2.1.280 a resumed session's ledger carries its earlier spend, so the first
+                // result has no baseline in this process.
+                if resumedProcess, agentVersion(version, atLeast: Self.ledgerRestoringVersion) { ledger = nil }
             }
             receiveNotice(message)
         case "stream_event":
@@ -192,17 +225,20 @@ internal final class ClaudeAgentRuntime {
             // modelUsage aggregates billed input across requests (and possibly subagents).
             // Only its capacity is usable as context telemetry.
             if let models = message["modelUsage"] as? [String: [String: Any]] {
-                for (model, usage) in models {
+                for (model, usage) in models.prefix(64) {
                     if let window = agentContextWindow(usage["contextWindow"]) { contextWindows[model] = window }
                 }
                 if let model = contextModel, var usage = contextUsage,
-                   let window = contextWindows[model], usage.contextWindow != window {
+                   let window = contextWindow(model), usage.contextWindow != window {
                     usage.contextWindow = window
                     contextUsage = usage
                     onEvent(.contextUsage(usage))
                 }
             }
-            if let usage = Self.turnUsage(message, model: contextModel) { onEvent(.turnUsage(usage)) }
+            let current = ClaudeModelLedger(message["modelUsage"])
+            let spent = ledger.flatMap { previous in current.flatMap { previous.delta(to: $0) } }
+            if let current { ledger = current }
+            if let usage = Self.turnUsage(message, model: contextModel, ledger: spent) { onEvent(.turnUsage(usage)) }
             // The result string repeats the final assistant answer. Never append it again.
             for (id, text) in texts { onEvent(.itemUpdate(AgentChatItem(id: id, kind: .assistant, text: text))) }
             // A command such as `/cost` answers with its result alone; show that once.
@@ -275,13 +311,20 @@ internal final class ClaudeAgentRuntime {
     }
 
     /// A `result`'s usage: tokens across the turn's requests, its cost, model and stop reason.
-    static func turnUsage(_ message: [String: Any], model: String?) -> AgentTurnUsage? {
-        let usage = message["usage"] as? [String: Any]
-        var input = agentTokenCount(usage?["input_tokens"])
-        for key in ["cache_read_input_tokens", "cache_creation_input_tokens"] {
-            if let value = agentTokenCount(usage?[key]) { input = (input ?? 0) + value }
+    /// `ledger` is what the process's `modelUsage` grew by over the turn: it also counts the
+    /// turn's agents and compaction, which the result's own usage leaves out, so it replaces
+    /// that usage when it holds at least as much.
+    static func turnUsage(_ message: [String: Any], model: String?, ledger: ClaudeModelLedger.Usage? = nil) -> AgentTurnUsage? {
+        let breakdown = ClaudeUsageBreakdown(message["usage"] as? [String: Any])
+        var input = breakdown.input
+        for value in [breakdown.cacheRead, breakdown.cacheCreation] {
+            if let value { input = (input ?? 0) + value }
         }
-        let output = agentTokenCount(usage?["output_tokens"])
+        var output = breakdown.output
+        if let ledger, let main = input, let written = output, ledger.input >= main, ledger.output >= written {
+            input = ledger.input
+            output = ledger.output
+        }
         let cost = (message["total_cost_usd"] as? NSNumber)?.doubleValue
         let stop = (message["stop_reason"] as? String) ?? (message["subtype"] as? String).flatMap { $0.hasPrefix("error_max") ? $0 : nil }
         let resolved = model ?? (message["modelUsage"] as? [String: Any])?.keys.sorted().first
@@ -295,6 +338,8 @@ internal final class ClaudeAgentRuntime {
     /// were still running, so the caller can say they were stopped.
     @discardableResult
     func endProcess() -> Int {
+        ledger = nil
+        streamUsage = nil
         backgroundTasks.removeAll()
         backgroundTools.removeAll()
         children.removeAll()
@@ -473,7 +518,18 @@ internal final class ClaudeAgentRuntime {
         case "message_start":
             let message = event["message"] as? [String: Any]
             messageID = message?["id"] as? String
+            streamUsage = message?["usage"] as? [String: Any]
+            streamModel = message?["model"] as? String
             if let message { recordContext(message) }
+        case "message_delta":
+            // Its usage is the message's so far: a count it gives replaces the start's, one it
+            // leaves out or sends as null keeps it.
+            guard let delta = event["usage"] as? [String: Any], let start = streamUsage else { return }
+            let merged = Self.mergeStreamUsage(start, delta)
+            streamUsage = merged
+            var message: [String: Any] = ["usage": merged]
+            if let streamModel { message["model"] = streamModel }
+            recordContext(message)
             blocks.removeAll()
             reasoningStreamBlocks.removeAll()
         case "content_block_start":
@@ -612,25 +668,80 @@ internal final class ClaudeAgentRuntime {
     }
 
     private func recordContext(_ message: [String: Any]) {
-        guard let usage = message["usage"] as? [String: Any],
-              let input = agentTokenCount(usage["input_tokens"]) else { return }
-        var tokens = input
-        for key in ["cache_read_input_tokens", "cache_creation_input_tokens"] {
-            let count: Int
-            if let value = usage[key] {
-                guard let parsed = agentTokenCount(value) else { return }
-                count = parsed
-            } else { count = 0 }
-            let sum = tokens.addingReportingOverflow(count)
-            guard !sum.overflow else { return }
-            tokens = sum.partialValue
-        }
+        guard let usage = message["usage"] as? [String: Any], let tokens = Self.contextTokens(usage) else { return }
         let model = message["model"] as? String
-        let current = AgentContextUsage(usedTokens: tokens, contextWindow: model.flatMap { contextWindows[$0] })
+        let current = AgentContextUsage(usedTokens: tokens, contextWindow: model.flatMap(contextWindow))
         contextModel = model
         guard current != contextUsage else { return }
         contextUsage = current
         onEvent(.contextUsage(current))
+    }
+
+    /// The window Claude Code reported for `model`. It drops a `[1m]` suffix before sending a
+    /// model, so the window of `claude-opus-5-5[1m]` is reported under `claude-opus-5-5`.
+    private func contextWindow(_ model: String) -> Int? {
+        if let window = contextWindows[model] { return window }
+        let plain = AgentModelCatalogService.claudeWithoutLongContext(model)
+        return contextWindows[plain] ?? contextWindows.first { AgentModelCatalogService.claudeWithoutLongContext($0.key) == plain }?.value
+    }
+
+    /// The tokens a message's request held in context. After an advisor call the message's
+    /// totals count the same context twice, so its last `message` iteration is read instead.
+    static func contextTokens(_ usage: [String: Any]) -> Int? {
+        let sample = (usage["iterations"] as? [[String: Any]])?.last { $0["type"] as? String == "message" } ?? usage
+        guard let input = agentTokenCount(sample["input_tokens"]) else { return nil }
+        var tokens = input
+        for key in ["cache_read_input_tokens", "cache_creation_input_tokens"] {
+            let count: Int
+            if let value = sample[key], !(value is NSNull) {
+                guard let parsed = agentTokenCount(value) else { return nil }
+                count = parsed
+            } else if key == "cache_creation_input_tokens", let split = ClaudeUsageBreakdown.cacheCreationSplit(sample) {
+                count = (split.fiveMinute ?? 0) + (split.oneHour ?? 0)
+            } else { count = 0 }
+            let sum = tokens.addingReportingOverflow(count)
+            guard !sum.overflow else { return nil }
+            tokens = sum.partialValue
+        }
+        return tokens
+    }
+
+    /// `message_delta` usage merged into `message_start`'s: counts are cumulative for the
+    /// message, so a delta's replaces the start's, and one that is null or absent keeps it.
+    static func mergeStreamUsage(_ start: [String: Any], _ delta: [String: Any]) -> [String: Any] {
+        var merged = start
+        for key in ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens"] {
+            if let value = agentTokenCount(delta[key]) { merged[key] = value }
+        }
+        for key in ["iterations", "cache_creation", "output_tokens_details"] where delta[key] != nil && !(delta[key] is NSNull) {
+            merged[key] = delta[key]
+        }
+        return merged
+    }
+
+    /// Claude compacts this many tokens short of a window set below the model's own.
+    static let autoCompactReserve = 33_000
+
+    /// From this version a resumed session's `modelUsage` ledger carries its earlier spend.
+    static let ledgerRestoringVersion = "2.1.280"
+
+    /// `CLAUDE_CODE_AUTO_COMPACT_WINDOW` in tokens: a count, or one with `k` or `m`, such as
+    /// `400k` or `1M`. Nil outside the 100,000 to 1,000,000 Claude Code takes.
+    static func autoCompactWindow(_ raw: String?) -> Int? {
+        guard var text = raw?.trimmingCharacters(in: .whitespaces).lowercased(), !text.isEmpty, text.count <= 32 else { return nil }
+        var scale = 1.0
+        if text.hasSuffix("k") { scale = 1_000; text.removeLast() } else if text.hasSuffix("m") { scale = 1_000_000; text.removeLast() }
+        guard let number = Double(text.trimmingCharacters(in: .whitespaces)), number.isFinite, number > 0 else { return nil }
+        let tokens = (number * scale).rounded()
+        guard tokens >= 100_000, tokens <= 1_000_000 else { return nil }
+        return Int(tokens)
+    }
+
+    /// When Claude compacts by itself: `autoCompactReserve` short of a window set below the
+    /// model's; a window at or above the model's never applies.
+    static func autoCompactThreshold(window: Int?, contextWindow: Int?) -> Int? {
+        guard let window, window > autoCompactReserve, contextWindow.map({ window < $0 }) ?? true else { return nil }
+        return window - autoCompactReserve
     }
 
     private func append(_ text: String) {
@@ -814,4 +925,90 @@ final class AgentSubagentTranscript: @unchecked Sendable {
         guard text.utf8.count > maxField else { return text }
         return String(decoding: text.utf8.prefix(maxField), as: UTF8.self) + "\n[Truncated]"
     }
+}
+
+/// A Claude message's or result's usage, read the way Claude Code reports it.
+struct ClaudeUsageBreakdown: Equatable {
+    var input: Int?
+    var cacheRead: Int?
+    /// Tokens written to the prompt cache, from `cache_creation_input_tokens` or, without it,
+    /// the sum of its five-minute and one-hour parts.
+    var cacheCreation: Int?
+    var cacheCreationFiveMinute: Int?
+    var cacheCreationOneHour: Int?
+    var output: Int?
+    /// The output tokens spent thinking, at most `output`.
+    var thinking: Int?
+
+    init(_ usage: [String: Any]?) {
+        let usage = usage ?? [:]
+        input = agentTokenCount(usage["input_tokens"])
+        cacheRead = agentTokenCount(usage["cache_read_input_tokens"])
+        let split = Self.cacheCreationSplit(usage)
+        cacheCreationFiveMinute = split?.fiveMinute
+        cacheCreationOneHour = split?.oneHour
+        cacheCreation = agentTokenCount(usage["cache_creation_input_tokens"])
+            ?? split.map { ($0.fiveMinute ?? 0) + ($0.oneHour ?? 0) }
+        output = agentTokenCount(usage["output_tokens"])
+        let thinking = agentTokenCount((usage["output_tokens_details"] as? [String: Any])?["thinking_tokens"])
+        self.thinking = thinking.map { value in output.map { Swift.min(value, $0) } ?? value }
+    }
+
+    /// `usage.cache_creation`'s split by cache lifetime; nil when it gives neither part.
+    static func cacheCreationSplit(_ usage: [String: Any]) -> (fiveMinute: Int?, oneHour: Int?)? {
+        guard let creation = usage["cache_creation"] as? [String: Any] else { return nil }
+        let fiveMinute = agentTokenCount(creation["ephemeral_5m_input_tokens"])
+        let oneHour = agentTokenCount(creation["ephemeral_1h_input_tokens"])
+        return fiveMinute == nil && oneHour == nil ? nil : (fiveMinute, oneHour)
+    }
+}
+
+/// Claude Code's `modelUsage`: each model's input (with cache reads and writes) and output
+/// over the whole process, which grows with every request, its agents' and compaction's too.
+struct ClaudeModelLedger: Equatable {
+    struct Usage: Equatable {
+        var input: Int
+        var output: Int
+    }
+    var models: [String: Usage] = [:]
+
+    init() {}
+
+    /// Nil when absent, empty or unreadable: a process that did work never reports an empty ledger.
+    init?(_ value: Any?) {
+        guard let entries = value as? [String: Any], !entries.isEmpty, entries.count <= 256 else { return nil }
+        for (model, entry) in entries {
+            let fields = entry as? [String: Any] ?? [:]
+            guard let input = agentTokenCount(fields["inputTokens"]), let output = agentTokenCount(fields["outputTokens"]) else { return nil }
+            let cached = (agentTokenCount(fields["cacheReadInputTokens"]) ?? 0) + (agentTokenCount(fields["cacheCreationInputTokens"]) ?? 0)
+            models[model] = Usage(input: input + cached, output: output)
+        }
+    }
+
+    /// What the ledger grew by to reach `current`; nil when a counter went backwards or a
+    /// model vanished, as when the CLI's ledger restarted.
+    func delta(to current: ClaudeModelLedger) -> Usage? {
+        for (model, before) in models {
+            guard let after = current.models[model], after.input >= before.input, after.output >= before.output else { return nil }
+        }
+        var total = Usage(input: 0, output: 0)
+        for (model, after) in current.models {
+            total.input += after.input - (models[model]?.input ?? 0)
+            total.output += after.output - (models[model]?.output ?? 0)
+        }
+        return total
+    }
+}
+
+/// Whether dotted version `version` is at least `minimum`, comparing numbers part by part.
+internal func agentVersion(_ version: String, atLeast minimum: String) -> Bool {
+    func parts(_ text: String) -> [Int] {
+        text.split(separator: "-").first.map { $0.split(separator: ".").map { Int($0.prefix { $0.isNumber }) ?? 0 } } ?? []
+    }
+    let left = parts(version), right = parts(minimum)
+    for index in 0..<max(left.count, right.count) {
+        let a = index < left.count ? left[index] : 0, b = index < right.count ? right[index] : 0
+        if a != b { return a > b }
+    }
+    return true
 }

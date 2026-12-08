@@ -151,6 +151,9 @@ public final class Server: @unchecked Sendable {
             guard AgentCommandCache.caches(provider), let directory = try? catalog.project(project).directory else { return }
             commandCache.record(provider, directory: directory.rawValue, commands: commands)
         }
+        agents.onClaudeRateLimit = { providerID, update in
+            Task { await usageLimits.apply(update, providerID: providerID) }
+        }
         agents.cachedCommands = { provider, project in
             guard AgentCommandCache.caches(provider), let directory = try? catalog.project(project).directory else { return nil }
             return commandCache.commands(provider, directory: directory.rawValue)

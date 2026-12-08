@@ -1218,11 +1218,13 @@ final class AgentSessionsTests: XCTestCase {
         XCTAssertEqual(afterBusy, working)
     }
 
-    func testClaudeSelectionChangeRestartsWithResumeAndNilClearsBothOverrides() async throws {
-        let root = try root(), box = AgentRuntimeBox()
+    /// A running Claude changes model and effort in place, so the conversation keeps its
+    /// runtime, its process and its background agents; the runtime gets each selection.
+    func testClaudeSelectionChangeKeepsTheRunningRuntime() async throws {
+        let root = try root(), box = AgentRuntimeBox(), created = AgentRuntimeResumes()
         let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { provider, _, resume, callback in
             XCTAssertEqual(provider, .claude)
-            if box.runtime != nil { XCTAssertEqual(resume, "provider-resume-id") }
+            created.append(resume)
             let runtime = FakeAgentRuntime(callback)
             runtime.onSend = { callback(.status(.idle)) }
             box.install(runtime)
@@ -1236,14 +1238,16 @@ final class AgentSessionsTests: XCTestCase {
         let selected = try await sessions.handle(.send(session: session, text: "two", model: "claude-opus-5-5", reasoningEffort: .max))
         XCTAssertEqual(selected.providerSession, "provider-resume-id")
         XCTAssertEqual(selected.reasoningEffort, .max)
-        XCTAssertFalse(old === box.runtime)
-        old.callback(.providerSession("stale"))
+        XCTAssertTrue(old === box.runtime, "no restart for a new effort")
         let reset = try await sessions.handle(.send(session: session, text: "default", model: nil, reasoningEffort: nil))
         XCTAssertNil(reset.model)
         XCTAssertNil(reset.reasoningEffort)
         XCTAssertEqual(reset.providerSession, "provider-resume-id")
-        XCTAssertEqual(box.runtime?.models, [nil])
-        XCTAssertEqual(box.runtime?.efforts, [nil])
+        XCTAssertTrue(old === box.runtime, "nor for a new model")
+        XCTAssertEqual(created.values.count, 1)
+        XCTAssertEqual(box.runtime?.models, ["claude-opus-5-5", "claude-opus-5-5", nil])
+        XCTAssertEqual(box.runtime?.efforts, [.low, .max, nil])
+        XCTAssertFalse(reset.items.contains { $0.text.contains("restarts Claude") })
     }
 
     func testSuccessfulTurnWithoutProviderIDHandsOffItsHistoryAfterRestart() async throws {

@@ -367,6 +367,8 @@ final class AgentSessions: @unchecked Sendable {
     var composerCatalog: (@Sendable (AgentComposerContextRequest) async throws -> AgentComposerContextReply)?
     /// Hears the slash commands a provider reports in a conversation, with its provider and project.
     var onCommandDescriptors: ((AgentChatProvider, ProjectId, [AgentCommandDescriptor]) -> Void)?
+    /// A usage window Claude reported during a turn, with the ID of the provider that ran it.
+    var onClaudeRateLimit: ((String, ClaudeRateLimitUpdate) -> Void)?
     /// The commands a provider last reported in a project, for a conversation that has none yet.
     var cachedCommands: ((AgentChatProvider, ProjectId) -> [AgentCommandDescriptor]?)?
     var stopping = false
@@ -1332,13 +1334,9 @@ final class AgentSessions: @unchecked Sendable {
             if !config.enabled, entry.snapshot.providerSession == nil || switching {
                 throw ServiceError(.badRequest, "\(config.title) is turned off. Turn it on in Settings › Agents, or choose another provider.")
             }
+            // A running Claude changes model and effort in place (`set_model`, `apply_flag_settings`),
+            // keeping its process and background agents; it restarts itself only if refused.
             let restart = switching
-                || (provider == .claude && (model != entry.snapshot.model || effort != entry.snapshot.reasoningEffort))
-            if restart, !switching {
-                guard !entry.hasSuccessfulTurn || entry.snapshot.providerSession != nil else {
-                    throw ServiceError(.badRequest, "The provider has not supplied a session ID to resume this conversation")
-                }
-            }
             if entry.runtime == nil, entry.hasSuccessfulTurn, entry.snapshot.providerSession == nil,
                !handingOff, entry.handoffFrom == nil {
                 throw ServiceError(.badRequest, "The provider has not supplied a session ID to resume this conversation")
@@ -1354,8 +1352,7 @@ final class AgentSessions: @unchecked Sendable {
                 throw ServiceError(.badRequest, error.localizedDescription)
             }
             if restart, entry.runtime != nil {
-                retireRuntime(entry, reason: switching ? "the provider changed"
-                    : "the model or reasoning effort changed, which restarts Claude")
+                retireRuntime(entry, reason: "the provider changed")
             }
             if switching || model != entry.snapshot.model {
                 entry.snapshot.contextUsage = nil
@@ -1848,6 +1845,9 @@ final class AgentSessions: @unchecked Sendable {
             persist(entry)
         case .approvalGrant(let grant):
             if !entry.approvalGrants.contains(grant) { entry.approvalGrants.append(grant) }
+            return
+        case .claudeRateLimit(let update):
+            onClaudeRateLimit?(providers(entry.snapshot.providerID, entry.snapshot.provider).id, update)
             return
         case .commandDescriptors(let descriptors):
             entry.snapshot.commandDescriptors = Array(descriptors.filter(\.isValid).prefix(256))

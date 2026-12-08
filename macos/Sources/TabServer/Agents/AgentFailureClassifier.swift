@@ -43,15 +43,26 @@ enum AgentFailureClassifier {
 
     /// A Claude `result` frame with `is_error`. `resuming` says the process was started to
     /// resume a session and hasn't started it: only then can the result mean it is gone.
+    /// `rateLimited`: the turn met a usage limit, from a `rate_limit_event` or a blocked
+    /// assistant message, which tells a `blocking_limit` stop from a full context.
     static func claudeResult(_ message: [String: Any], provider: String = AgentChatProvider.claude.name,
-                             resuming: Bool = false) -> AgentTurnFailure {
-        let errors = (message["errors"] as? [Any])?.compactMap { $0 as? String } ?? []
+                             resuming: Bool = false, rateLimited: Bool = false) -> AgentTurnFailure {
+        let errors = claudeErrors(message)
         let text = ([message["result"] as? String] + errors.map { Optional($0) }).compactMap { $0 }
             .filter { !$0.isEmpty }.joined(separator: "\n")
         let status = (message["api_error_status"] as? NSNumber)?.intValue
         let subtype = message["subtype"] as? String
         if resuming, claudeResumeFoundNothing(text) {
             return failure(.sessionNotFound, provider: provider, detail: diagnostic(text), code: subtype)
+        }
+        if let stop = claudeTerminalFailure(message, provider: provider, detail: text, rateLimited: rateLimited) { return stop }
+        if status == 403 {
+            // Claude Code labels a refusal `authentication_failed` too, but signing in again
+            // can't grant access, so its own words say what was refused.
+            let line = diagnostic(text).flatMap(headline)
+            return AgentTurnFailure(kind: .unknown, message: line.map { "\(provider) was refused access: \($0)" }
+                                        ?? "\(provider) was refused access to this request.",
+                                    detail: diagnostic(text), recovery: nil, code: "403")
         }
         if subtype == "error_max_turns" || subtype == "error_max_budget_usd" {
             let what = subtype == "error_max_turns" ? "the most turns it may take" : "its spending limit"
@@ -60,6 +71,67 @@ enum AgentFailureClassifier {
         }
         return classify(text.isEmpty ? (subtype ?? "The turn failed.") : text, provider: provider, status: status,
                         code: (message["error"] as? String) ?? subtype)
+    }
+
+    /// A Claude result's `errors`, without the CLI's internal `[ede_diagnostic]` lines.
+    static func claudeErrors(_ message: [String: Any]) -> [String] {
+        ((message["errors"] as? [Any])?.compactMap { $0 as? String } ?? []).filter { !$0.hasPrefix("[ede_diagnostic]") }
+    }
+
+    /// Whether a Claude result ended its turn failed: an error result, and one Claude calls a
+    /// success while its `terminal_reason` or API status says it stopped short.
+    static func claudeResultFailed(_ message: [String: Any]) -> Bool {
+        if message["is_error"] as? Bool == true { return true }
+        let reason = message["terminal_reason"] as? String
+        if reason == "aborted_tools" || reason == "aborted_streaming" { return false }
+        if let reason, claudeTerminalReasons.contains(reason) { return true }
+        let status = (message["api_error_status"] as? NSNumber)?.intValue
+        return message["subtype"] as? String == "success" && (status == 429 || status == 529)
+    }
+
+    /// The `terminal_reason` values that end a turn short of its answer.
+    static let claudeTerminalReasons: Set<String> = [
+        "blocking_limit", "rapid_refill_breaker", "prompt_too_long", "malformed_tool_use_exhausted", "budget_exhausted",
+        "structured_output_retry_exhausted", "tool_deferred_unavailable", "turn_setup_failed", "image_error", "model_error",
+    ]
+
+    /// The failure a Claude result's `terminal_reason` names, whatever its `subtype`; nil for
+    /// a reason that isn't a failure, or `api_error`, whose words say more.
+    static func claudeTerminalFailure(_ message: [String: Any], provider: String, detail: String,
+                                      rateLimited: Bool = false) -> AgentTurnFailure? {
+        guard let reason = message["terminal_reason"] as? String, claudeTerminalReasons.contains(reason) else { return nil }
+        let detail = diagnostic(detail)
+        let stopped: (String, AgentTurnFailure.Recovery?) -> AgentTurnFailure = { sentence, recovery in
+            AgentTurnFailure(kind: .unknown, message: "\(provider) stopped: \(sentence)", detail: detail, recovery: recovery, code: reason)
+        }
+        switch reason {
+        case "blocking_limit":
+            // It also means a full context; only a usage limit the turn met says otherwise.
+            return failure(rateLimited ? .usageLimit : .contextTooLong, provider: provider, detail: detail, code: reason)
+        case "prompt_too_long": return failure(.contextTooLong, provider: provider, detail: detail, code: reason)
+        case "rapid_refill_breaker":
+            return AgentTurnFailure(kind: .contextTooLong, message: "\(provider) stopped: the context filled again too quickly after compacting.",
+                                    detail: detail, recovery: .compact, code: reason)
+        case "malformed_tool_use_exhausted": return stopped("it gave up after repeated malformed tool calls.", .retry)
+        case "budget_exhausted": return stopped("the turn's token budget ran out.", .retry)
+        case "structured_output_retry_exhausted": return stopped("it couldn't produce the requested structured output.", .retry)
+        case "tool_deferred_unavailable": return stopped("a deferred tool call couldn't resume because the tool is no longer available.", .retry)
+        case "turn_setup_failed": return stopped("it couldn't start the turn.", .retry)
+        case "image_error": return stopped("an image in the conversation couldn't be processed.", nil)
+        case "model_error": return stopped("the model returned an error.", .retry)
+        default: return nil
+        }
+    }
+
+    /// When a gateway's cooldown ends, from Claude's result for a request it refused with
+    /// `(reset after 1h 2m 3s)`; nil when it gives none.
+    static func claudeGatewayCooldown(_ text: String, now: Date = Date()) -> Date? {
+        guard text.utf8.count <= 64 * 1024, text.contains("429") || text.contains("rate_limit") || text.contains("cooling down"),
+              let regex = try? NSRegularExpression(pattern: #"\(reset after (?:(\d{1,6})h ?)?(?:(\d{1,6})m ?)?(?:(\d{1,6})s)?\)"#),
+              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) else { return nil }
+        func part(_ index: Int) -> Int { Range(match.range(at: index), in: text).flatMap { Int(text[$0]) } ?? 0 }
+        let seconds = part(1) * 3_600 + part(2) * 60 + part(3)
+        return seconds > 0 ? now.addingTimeInterval(TimeInterval(seconds)) : nil
     }
 
     /// A Codex `turn/completed` or `error` notification's error object.
