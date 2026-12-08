@@ -547,7 +547,8 @@ final class AgentProviderStoreTests: XCTestCase {
                        "currentModelId": "gemini-3.1-pro-low"],
             "configOptions": [
                 ["id": "model", "category": "model", "type": "select", "currentValue": "gemini-3.1-pro",
-                 "options": [["value": "gemini-4-neon", "name": "Gemini 4 Neon"], ["value": "gemini-3.1-pro", "name": "Gemini 3.1 Pro"]]],
+                 "options": [["value": "gemini-4-neon", "name": "Gemini 4 Neon"], ["value": "gemini-3.1-pro", "name": "Gemini 3.1 Pro"],
+                             ["value": "gemini-pro-orchestrator", "name": "Orchestrator"]]],
                 ["id": "thought_level", "category": "thought_level", "type": "select", "currentValue": "low",
                  "options": [["value": "low", "name": "Low"], ["value": "high", "name": "High"]]],
                 ["id": "mode", "category": "mode", "type": "select", "currentValue": "default",
@@ -556,10 +557,16 @@ final class AgentProviderStoreTests: XCTestCase {
         ]
         let options = AcpSessionOptions(response)
         let models = options.descriptors()
-        XCTAssertEqual(models.map(\.id), ["gemini-4-neon", "gemini-3.1-pro"])
+        XCTAssertEqual(models.map(\.id), ["gemini-4-neon", "gemini-3.1-pro", "gemini-pro-orchestrator"])
         XCTAssertEqual(models[0].reasoningEfforts, [.low, .high, .xhigh])
         XCTAssertEqual(models[1].reasoningEfforts, [.low, .high])
+        XCTAssertEqual(models[2].reasoningEfforts, [], "a model without variants doesn't take the current model's levels")
         XCTAssertTrue(models[1].isDefault)
+        // An ID as `agy models` prints it is the listed family at the level it names.
+        XCTAssertTrue(options.split("gemini-4-neon-xhigh") == ("gemini-4-neon", "xhigh"))
+        XCTAssertTrue(options.split("gemini-4-neon") == ("gemini-4-neon", nil))
+        XCTAssertTrue(options.split("gemini-9-ultra-high") == ("gemini-9-ultra-high", nil), "an unlisted family stays as asked")
+        XCTAssertTrue(options.split("gemini-4-neon-fast") == ("gemini-4-neon-fast", nil))
         XCTAssertEqual(options.planMode, "plan")
         XCTAssertNil(options.fullAccessMode, "agy has no mode that skips approvals; Tab approves instead")
     }

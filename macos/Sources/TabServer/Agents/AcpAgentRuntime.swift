@@ -102,6 +102,20 @@ struct AcpSessionOptions: Equatable {
         modeChoices.first { $0.id.lowercased() == "auto" }?.id
     }
 
+    /// The reasoning levels a model ID may end in, as Antigravity's `gemini-4-neon-xhigh`.
+    static let levelSuffixes = ["minimal", "low", "medium", "high", "xhigh", "max"]
+
+    /// A model ID as the agent lists it, with the reasoning level it names: `gemini-4-neon-xhigh`,
+    /// as `agy models` prints it, is the listed `gemini-4-neon` at `xhigh` when the full ID isn't
+    /// listed itself. Other IDs are as given, with no level.
+    func split(_ id: String) -> (model: String, level: String?) {
+        let listed = Set(modelChoices.map(\.id))
+        guard !listed.contains(id), let dash = id.lastIndex(of: "-") else { return (id, nil) }
+        let family = String(id[..<dash]), level = String(id[id.index(after: dash)...])
+        guard listed.contains(family), Self.levelSuffixes.contains(level) else { return (id, nil) }
+        return (family, level)
+    }
+
     /// The descriptors the model menu lists, each with the reasoning levels the agent offers.
     /// The reasoning option lists only the current model's levels; where the model list also
     /// names each family's variants, such as Antigravity's `gemini-4-neon-xhigh`, those say
@@ -116,7 +130,9 @@ struct AcpSessionOptions: Equatable {
         return modelChoices.compactMap { choice in
             guard seen.insert(choice.id).inserted else { return nil }
             let named = levels.filter { variants.contains(choice.id + "-" + $0.rawValue) }
-            let efforts = named.isEmpty ? efforts : named
+            // The reasoning option is the current model's; a model listed without variants of its
+            // own, such as Antigravity's orchestrator, has no levels to choose from.
+            let efforts = !named.isEmpty ? named : variants.isEmpty || choice.id == model ? efforts : []
             let descriptor = AgentModelDescriptor(id: choice.id, title: choice.name, reasoningEfforts: efforts,
                                                   defaultReasoningEffort: defaultEffort, isDefault: choice.id == model)
             return (try? AgentModelCatalogReply(models: [descriptor]).validate()) == nil ? nil : descriptor
@@ -1131,7 +1147,8 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
     /// Sets the model, reasoning level and mode the next prompt runs with, one request at a time.
     private func select(model: String?, effort: AgentReasoningEffort?, completion: @escaping (Result<Void, Error>) -> Void) {
         var steps: [(@escaping (Result<Void, Error>) -> Void) throws -> Void] = []
-        let targetModel = model ?? initialModel
+        let requested = (model ?? initialModel).map { options.split($0) }
+        let targetModel = requested?.model
         if let targetModel, targetModel != options.model {
             if let option = options.option("model") {
                 steps.append { done in try self.setOption(option.id, value: targetModel, done) }
@@ -1147,10 +1164,14 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
                 onEvent(.item(AgentChatItem(kind: .notice, text: "\(name) doesn't let Tab choose its model, so it uses the one it is set up with.")))
             }
         }
-        if let option = options.option("thought_level") {
-            let target = effort?.rawValue ?? initialEffort
-            if let target, target != option.current, option.choices.contains(where: { $0.id == target }) {
-                steps.append { done in try self.setOption(option.id, value: target, done) }
+        // Checked once the model step has run: each model has its own levels.
+        // A level the chosen model's ID names wins; the starting model's yields to a chosen level.
+        let named = model == nil ? nil : requested?.level
+        if let target = named ?? effort?.rawValue ?? requested?.level ?? initialEffort {
+            steps.append { done in
+                guard let option = self.options.option("thought_level"), target != option.current,
+                      option.choices.contains(where: { $0.id == target }) else { return done(.success(())) }
+                try self.setOption(option.id, value: target, done)
             }
         }
         let mode: String?

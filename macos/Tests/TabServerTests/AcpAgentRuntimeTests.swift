@@ -100,6 +100,34 @@ final class AcpAgentRuntimeTests: XCTestCase {
         XCTAssertEqual(recorder.statuses, [.working, .idle])
     }
 
+    /// An ID that names a level, as `agy models` prints `gemini-4-neon-xhigh`, picks the listed
+    /// model and then its level, checked against the levels the new model offers.
+    func testAModelIDWithALevelPicksTheModelThenItsOwnLevel() async throws {
+        let recorder = AgentRuntimeRecorder()
+        let fast = Self.options.replacingOccurrences(of: #""currentValue":"m-default""#, with: #""currentValue":"m-fast""#)
+            .replacingOccurrences(of: #"{"value":"high","name":"High"}"#, with: #"{"value":"xhigh","name":"Extra high"}"#)
+        let (runtime, fixture) = try runtime("""
+        take
+        \(Self.initialize)
+        take
+        emit '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses-1","configOptions":\(Self.options)}}'
+        take
+        emit '{"jsonrpc":"2.0","id":3,"result":{"configOptions":\(fast)}}'
+        take
+        emit '{"jsonrpc":"2.0","id":4,"result":{}}'
+        take
+        emit '{"jsonrpc":"2.0","id":5,"result":{"stopReason":"end_turn"}}'
+        hold
+        """, recorder: recorder)
+        try await runtime.send(text: "Hi", model: "m-fast-xhigh", reasoningEffort: nil)
+        try await wait(for: recorder) { recorder.statuses.last == .idle }
+        let sent = try fixture.messages()
+        XCTAssertEqual(sent.map { $0["method"] as? String }, ["initialize", "session/new", "session/set_config_option",
+                                                               "session/set_config_option", "session/prompt"])
+        XCTAssertEqual((sent[2]["params"] as? [String: Any])?["value"] as? String, "m-fast")
+        XCTAssertEqual((sent[3]["params"] as? [String: Any])?["value"] as? String, "xhigh")
+    }
+
     func testPermissionRequestsAskThenSendTheChosenOption() async throws {
         let recorder = AgentRuntimeRecorder()
         let (runtime, fixture) = try runtime("""

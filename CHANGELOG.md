@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.194.9 - 2026-12-08
+
+### Fixed
+
+- Antigravity takes a model ID with its thinking level, and models without levels no longer offer the current model's.
+
 ## 0.194.8 - 2026-12-08
 
 ### Fixed
