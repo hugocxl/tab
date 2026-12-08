@@ -40,4 +40,16 @@ final class AcpSessionUpdatesTests: XCTestCase {
         XCTAssertEqual(steps.map { $0["status"] }, ["completed", "running", "pending"])
         XCTAssertEqual(steps.map { $0["text"] }, ["Read the code", "Fix the bug", "Test"])
     }
+
+    func testAnUpdateForARunningToolDoesNotSplitTheMessage() throws {
+        let (updates, recorder) = updates()
+        try receive(updates, #"{"sessionUpdate":"tool_call","toolCallId":"r1","title":"npm test","kind":"execute","status":"in_progress","rawInput":{"CommandLine":"npm test","IsDaemon":true}}"#)
+        try receive(updates, #"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"```swift\nlet a"}}"#)
+        try receive(updates, #"{"sessionUpdate":"tool_call_update","toolCallId":"r1","status":"completed"}"#)
+        try receive(updates, #"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":" = 1\n```"}}"#)
+        XCTAssertEqual(recorder.transcript.values.filter { $0.kind == .assistant }.map(\.text), ["```swift\nlet a = 1\n```"])
+        try receive(updates, #"{"sessionUpdate":"tool_call","toolCallId":"r2","title":"ls","kind":"execute","status":"in_progress","rawInput":{"CommandLine":"ls","IsDaemon":true}}"#)
+        try receive(updates, #"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Next."}}"#)
+        XCTAssertEqual(recorder.transcript.values.filter { $0.kind == .assistant }.count, 2, "a new tool still separates messages")
+    }
 }

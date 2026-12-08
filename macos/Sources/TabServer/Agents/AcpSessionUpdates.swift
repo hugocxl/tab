@@ -117,8 +117,13 @@ internal final class AcpSessionUpdates {
             remember(item)
         case "tool_call", "tool_call_update":
             if stepList(update) { break }
-            openMessage = nil
-            openThought = nil
+            // A new tool separates the text around it; an update for one already shown, which
+            // can come mid-token, doesn't, so a code fence or a word isn't split in two.
+            if let callID = update["toolCallId"] as? String, items[itemID(forToolCall: callID)] == nil,
+               carried[itemID(forToolCall: callID)] == nil {
+                openMessage = nil
+                openThought = nil
+            }
             toolCall(update)
         case "plan":
             let entries = update["entries"] as? [[String: Any]] ?? []

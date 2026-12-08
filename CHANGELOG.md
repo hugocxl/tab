@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.193.9 - 2026-12-08
+
+### Fixed
+
+- An ACP agent's reply keeps its code blocks whole when a running tool reports progress mid-sentence.
+
 ## 0.193.8 - 2026-12-08
 
 ### Fixed
