@@ -12,6 +12,17 @@ final class AgentInteractionContractTests: XCTestCase {
         XCTAssertEqual(try WireJSON.decode(AgentChatSnapshot.self, from: bytes), snapshot)
     }
 
+    func testQuestionWithoutCustomAnswerFlagStillTakesAWrittenAnswer() throws {
+        let legacy = #"{"id":"q1","title":"Pick","options":[{"label":"A"}],"multiple":false,"secret":false,"required":true}"#
+        let question = try WireJSON.decode(AgentQuestionnaire.Question.self, from: Data(legacy.utf8))
+        XCTAssertNil(question.allowsCustomAnswer)
+        XCTAssertTrue(question.takesWrittenAnswer)
+        let closed = AgentQuestionnaire.Question(id: "q1", title: "Pick", options: [.init(label: "A")], allowsCustomAnswer: false)
+        XCTAssertFalse(closed.takesWrittenAnswer)
+        XCTAssertEqual(try WireJSON.decode(AgentQuestionnaire.Question.self, from: WireJSON.encode(closed)), closed)
+        XCTAssertTrue(AgentQuestionnaire.Question(id: "q2", title: "Say", allowsCustomAnswer: false).takesWrittenAnswer)
+    }
+
     func testSubmissionAndRevisionFencedEditsRoundTrip() throws {
         let session = SessionId()
         let prompt = AgentPrompt(text: "Plan it", model: "model", effort: .high, provider: .codex, planMode: true)

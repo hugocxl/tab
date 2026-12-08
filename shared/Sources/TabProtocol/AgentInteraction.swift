@@ -83,11 +83,17 @@ public struct AgentQuestionnaire: Codable, Hashable, Sendable {
         public var required: Bool
         /// A short label the provider gives the question, such as "Auth method"; older builds omit it.
         public var header: String?
+        /// Whether a question with options also takes a written answer of the person's own.
+        /// False offers only the options; older builds omit it, and their questions take one.
+        public var allowsCustomAnswer: Bool?
+        /// Whether the form offers a written answer beside the options.
+        public var takesWrittenAnswer: Bool { options.isEmpty || allowsCustomAnswer != false }
         /// A question; only `id` and `title` are required.
         public init(id: String, title: String, options: [Option] = [], multiple: Bool = false,
-                    secret: Bool = false, required: Bool = true, header: String? = nil) {
+                    secret: Bool = false, required: Bool = true, header: String? = nil, allowsCustomAnswer: Bool? = nil) {
             self.id = id; self.title = title; self.options = options; self.multiple = multiple
             self.secret = secret; self.required = required; self.header = header
+            self.allowsCustomAnswer = allowsCustomAnswer
         }
     }
     /// The questions, in the order to ask them.

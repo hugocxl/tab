@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.192.4 - 2026-12-08
+
+### Fixed
+
+- Antigravity questions keep their order, take an Other answer in place and no longer refuse forms of seven or more.
+
 ## 0.192.3 - 2026-12-08
 
 ### Fixed

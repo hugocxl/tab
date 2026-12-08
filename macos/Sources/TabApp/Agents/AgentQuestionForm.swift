@@ -240,7 +240,7 @@ final class AgentQuestionView: ThemedView, NSTextFieldDelegate {
         for (id, answers) in values {
             guard let block = blocks.first(where: { $0.question.id == id }) else { continue }
             let labels = Set(block.choices.map(\.title))
-            let written = answers.filter { !labels.contains($0) }.joined(separator: ", ")
+            let written = block.question.takesWrittenAnswer ? answers.filter { !labels.contains($0) }.joined(separator: ", ") : ""
             // A single choice is either an option or a written answer, never both.
             let chosen = block.question.multiple || written.isEmpty ? answers : []
             block.choices.forEach { $0.state = chosen.contains($0.title) ? .on : .off }
@@ -635,7 +635,7 @@ private final class AgentQuestionBlock: NSView {
     var isEnabled = true {
         didSet {
             choices.forEach { $0.isEnabled = isEnabled }
-            field.isEnabled = isEnabled
+            field.isEnabled = isEnabled && question.takesWrittenAnswer
         }
     }
 
@@ -664,6 +664,9 @@ private final class AgentQuestionBlock: NSView {
         answerBox = AgentAnswerBox(secret: question.secret)
         answerBox.field.placeholderString = question.options.isEmpty ? "Your answer" : "Or write your own answer"
         answerBox.field.setAccessibilityLabel(question.title)
+        // A question that takes only its options has no written answer to offer.
+        answerBox.isHidden = !question.takesWrittenAnswer
+        answerBox.field.isEnabled = question.takesWrittenAnswer
         super.init(frame: .zero)
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
@@ -720,6 +723,7 @@ private final class AgentQuestionBlock: NSView {
             y += height + Self.optionGap
         }
         if !choices.isEmpty { y += 2 }
+        guard question.takesWrittenAnswer else { return max(0, y - Self.optionGap - 2) }
         let boxHeight = answerBox.height(for: width)
         if apply { answerBox.frame = NSRect(x: 0, y: y, width: width, height: boxHeight) }
         return y + boxHeight

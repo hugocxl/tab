@@ -616,7 +616,7 @@ private final class QuestionBlock: UIStackView {
     var isEnabled = true {
         didSet {
             choices.forEach { $0.isEnabled = isEnabled }
-            field.isEnabled = isEnabled
+            field.isEnabled = isEnabled && question.takesWrittenAnswer
         }
     }
 
@@ -674,8 +674,11 @@ private final class QuestionBlock: UIStackView {
         field.accessibilityLabel = question.title
         field.addAction(UIAction { [weak self] _ in self?.typed() }, for: .editingChanged)
         if !question.options.isEmpty { setCustomSpacing(10, after: choices[choices.count - 1]) }
-        addArrangedSubview(field)
-        field.heightAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
+        // A question that takes only its options has no written answer to offer.
+        if question.takesWrittenAnswer {
+            addArrangedSubview(field)
+            field.heightAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
+        }
         refreshChoices()
     }
 
@@ -693,7 +696,7 @@ private final class QuestionBlock: UIStackView {
     func restore(_ answers: [String]) {
         let labels = Set(question.options.map(\.label))
         chosen = Set(answers.filter { labels.contains($0) })
-        field.text = answers.filter { !labels.contains($0) }.joined(separator: ", ")
+        field.text = question.takesWrittenAnswer ? answers.filter { !labels.contains($0) }.joined(separator: ", ") : ""
         refreshChoices()
     }
 

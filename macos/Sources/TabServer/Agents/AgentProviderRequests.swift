@@ -40,6 +40,8 @@ enum AgentProviderRequests {
     struct ElicitationField {
         enum Kind { case string, number, integer, boolean, single([String: String]), multiple([String: String]) }
         var kind: Kind
+        /// The text field a written answer goes to, as `<id>_other` beside choice `<id>`.
+        var other: String?
     }
 
     struct Unsupported: LocalizedError {
@@ -225,49 +227,80 @@ enum AgentProviderRequests {
     }
 
     /// The MCP form schema as questions; anything but flat strings, numbers, booleans and
-    /// enums is refused rather than half shown.
+    /// enums is refused rather than half shown. An optional text field `<id>__other` or
+    /// `<id>_other` beside an optional choice `<id>`, or an "Other" field beside a list (as
+    /// Antigravity's `ask_question` sends), is that question's written answer, asked with it.
     static func elicitationForm(_ schema: [String: Any], message: String) throws -> (AgentQuestionnaire, [String: ElicitationField]) {
         guard schema["type"] as? String == "object", let properties = schema["properties"] as? [String: Any], !properties.isEmpty else {
             throw Unsupported(reason: "The form has no fields Tab can show.")
         }
         let required = Set(schema["required"] as? [String] ?? [])
-        var questions: [AgentQuestionnaire.Question] = []
-        var fields: [String: ElicitationField] = [:]
-        for name in properties.keys.sorted() {
+        var parsed: [String: (question: AgentQuestionnaire.Question, field: ElicitationField)] = [:]
+        for name in properties.keys {
             guard let property = properties[name] as? [String: Any] else { throw Unsupported(reason: "The field \(name) has no schema.") }
             let title = [property["title"] as? String ?? name, property["description"] as? String].compactMap { $0 }.joined(separator: " — ")
             let isRequired = required.contains(name)
             switch property["type"] as? String {
             case "string":
                 if let options = titledOptions(property["oneOf"]) ?? plainOptions(property["enum"], names: property["enumNames"]) {
-                    questions.append(.init(id: name, title: title, options: options.map { .init(label: $0.title) }, required: isRequired))
-                    fields[name] = .init(kind: .single(Dictionary(options.map { ($0.title, $0.value) }, uniquingKeysWith: { first, _ in first })))
+                    parsed[name] = (.init(id: name, title: title, options: options.map { .init(label: $0.title) }, required: isRequired,
+                                          allowsCustomAnswer: false),
+                                    .init(kind: .single(Dictionary(options.map { ($0.title, $0.value) }, uniquingKeysWith: { first, _ in first }))))
                 } else {
-                    questions.append(.init(id: name, title: title, required: isRequired))
-                    fields[name] = .init(kind: .string)
+                    parsed[name] = (.init(id: name, title: title, required: isRequired), .init(kind: .string))
                 }
             case "number", "integer":
-                questions.append(.init(id: name, title: title, required: isRequired))
-                fields[name] = .init(kind: property["type"] as? String == "integer" ? .integer : .number)
+                parsed[name] = (.init(id: name, title: title, required: isRequired),
+                                .init(kind: property["type"] as? String == "integer" ? .integer : .number))
             case "boolean":
-                questions.append(.init(id: name, title: title, options: [.init(label: "Yes"), .init(label: "No")], required: isRequired))
-                fields[name] = .init(kind: .boolean)
+                parsed[name] = (.init(id: name, title: title, options: [.init(label: "Yes"), .init(label: "No")], required: isRequired,
+                                      allowsCustomAnswer: false), .init(kind: .boolean))
             case "array":
                 let items = property["items"] as? [String: Any]
                 guard let options = titledOptions(items?["anyOf"]) ?? plainOptions(items?["enum"], names: nil) else {
                     throw Unsupported(reason: "The field \(name) is a list Tab can't show.")
                 }
-                questions.append(.init(id: name, title: title, options: options.map { .init(label: $0.title) }, multiple: true, required: isRequired))
-                fields[name] = .init(kind: .multiple(Dictionary(options.map { ($0.title, $0.value) }, uniquingKeysWith: { first, _ in first })))
+                parsed[name] = (.init(id: name, title: title, options: options.map { .init(label: $0.title) }, multiple: true,
+                                      required: isRequired, allowsCustomAnswer: false),
+                                .init(kind: .multiple(Dictionary(options.map { ($0.title, $0.value) }, uniquingKeysWith: { first, _ in first }))))
             default:
                 throw Unsupported(reason: "The field \(name) has a type Tab can't show.")
             }
         }
+        // Fold each written-answer field into its choice, so it is asked, and counted, once.
+        var folded = Set<String>()
+        for name in parsed.keys.sorted() {
+            guard let entry = parsed[name] else { continue }
+            let other: String?
+            switch entry.field.kind {
+            case .single where !required.contains(name):
+                other = ["\(name)__other", "\(name)_other"].first { candidate in
+                    if case .string? = parsed[candidate]?.field.kind { return !required.contains(candidate) }
+                    return false
+                }
+            case .multiple:
+                let candidate = "\(name)_other"
+                let property = properties[candidate] as? [String: Any]
+                guard case .string? = parsed[candidate]?.field.kind, property?["title"] as? String == "Other" else { other = nil; break }
+                other = candidate
+            default: other = nil
+            }
+            guard let other, !folded.contains(name) else { continue }
+            folded.insert(other)
+            parsed[name]?.question.allowsCustomAnswer = true
+            parsed[name]?.field.other = other
+        }
+        var names = parsed.keys.filter { !folded.contains($0) }.sorted()
+        // Antigravity numbers its questions q1, q2 … q10; ask them in that order, not as text.
+        if names.allSatisfy({ $0.count > 1 && $0.first == "q" && $0.dropFirst().allSatisfy { ("0"..."9").contains($0) } }) {
+            names.sort { (Int($0.dropFirst()) ?? .max, $0) < (Int($1.dropFirst()) ?? .max, $1) }
+        }
+        let questions = names.compactMap { parsed[$0]?.question }
         guard questions.count <= 12 else { throw Unsupported(reason: "The form has more fields than Tab shows.") }
         let form = AgentQuestionnaire(questions: questions)
         do { try form.validate() } catch { throw Unsupported(reason: "The form is too large or repeats a choice.") }
         _ = message
-        return (form, fields)
+        return (form, parsed.filter { !folded.contains($0.key) }.mapValues(\.field))
     }
 
     private static func titledOptions(_ value: Any?) -> [(title: String, value: String)]? {
@@ -302,10 +335,18 @@ enum AgentProviderRequests {
                 guard first == "Yes" || first == "No" else { throw AgentRuntimeError("Choose Yes or No.") }
                 content[name] = first == "Yes"
             case .single(let options):
-                guard let value = options[first] else { throw AgentRuntimeError("Choose one of the offered options.") }
-                content[name] = value
+                if let value = options[first] { content[name] = value }
+                else if let other = field.other { content[other] = first }
+                else { throw AgentRuntimeError("Choose one of the offered options.") }
             case .multiple(let options):
                 let mapped = values.compactMap { options[$0] }
+                let written = values.filter { options[$0] == nil }
+                if let other = field.other, !written.isEmpty {
+                    // The options chosen go to the list, what was written to its "Other" field.
+                    if !mapped.isEmpty { content[name] = mapped }
+                    content[other] = written.joined(separator: "\n")
+                    continue
+                }
                 guard mapped.count == values.count else { throw AgentRuntimeError("Choose only the offered options.") }
                 content[name] = mapped
             }
