@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.194.3 - 2026-12-08
+
+### Fixed
+
+- Antigravity no longer updates itself under a running conversation.
+
 ## 0.194.2 - 2026-12-08
 
 ### Fixed

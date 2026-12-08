@@ -414,7 +414,7 @@ final class AgentProviderStoreTests: XCTestCase {
         XCTAssertNil(AcpAuthentication.method(methods, provider: .gemini, hasKey: false), "other agents never start a browser sign-in")
         XCTAssertTrue(AcpAuthentication.asksForBrowser(Data("Open the following link to authenticate the ACP server: https://accounts.google.com/o/oauth2/v2/auth?x=1".utf8)))
         XCTAssertFalse(AcpAuthentication.asksForBrowser(Data("Starting server".utf8)))
-        XCTAssertEqual(AgentProviderLaunch.environment(.builtIn(.antigravity), base: [:])["AGY_CLI_DISABLE_AUTO_UPDATE"], "1")
+        XCTAssertEqual(AgentProviderLaunch.environment(.builtIn(.antigravity), base: [:])["AGY_CLI_DISABLE_AUTO_UPDATE"], "true")
         XCTAssertEqual(AgentProviderLaunch.sessionArguments(.builtIn(.antigravity)), ["acp"])
     }
 

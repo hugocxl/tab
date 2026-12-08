@@ -764,7 +764,8 @@ enum AgentProviderLaunch {
         // Tab updates it from Settings instead.
         if provider.kind == .grok { environment["GROK_DISABLE_AUTOUPDATER"] = "1" }
         if provider.kind == .antigravity {
-            environment["AGY_CLI_DISABLE_AUTO_UPDATE"] = "1"
+            // agy's docs give "true"; with "1" the interactive CLI keeps updating itself.
+            environment["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
             environment["PYTHONUNBUFFERED"] = "1"
         }
         for variable in provider.environment where !variable.name.isEmpty {
