@@ -79,7 +79,10 @@ final class SettingsTests: XCTestCase {
     }
 
     func testEveryRowAPageShowsIsInTheSearchIndex() async throws {
-        host.providers = AgentProvidersState(settings: AgentProviderSettings(providers: [.builtIn(.claude), .builtIn(.codex)]))
+        // An Antigravity signed in with a key shows its sign-in method and key.
+        let agy = AgentProviderConfig(id: "antigravity", kind: .antigravity,
+                                      environment: [AgentProviderVariable(name: "GEMINI_API_KEY", value: "key")])
+        host.providers = AgentProvidersState(settings: AgentProviderSettings(providers: [.builtIn(.claude), .builtIn(.codex), agy]))
         let store = makeStore()
         store.updateRemoteAccess(RemoteAccessState(revision: 1, settings: RemoteAccessSettings(enabled: true), status: .listening))
         store.loadServerSettings()

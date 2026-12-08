@@ -196,6 +196,8 @@ public enum SettingsCatalog {
         SettingItem("agent-provider-status", "Status", "Whether this provider can run conversations, and the step that fixes it when it can't.", .agents, "Provider", subpage: .agentProvider),
         SettingItem("agent-provider-version", "Version", "The installed version, the latest release and the oldest one Tab works with.", .agents, "Provider", subpage: .agentProvider),
         SettingItem("agent-provider-sign-in", "Sign-in", "", .agents, "Provider", subpage: .agentProvider),
+        SettingItem("agent-provider-sign-in-method", "Sign-in method", "Your Google account uses its Antigravity plan; an API key bills usage to the key.", .agents, "Sign-in", subpage: .agentProvider),
+        SettingItem("agent-provider-sign-in-key", "API key", "Saved under the provider's variables, in plain text on this Mac.", .agents, "Sign-in", subpage: .agentProvider),
         SettingItem("agent-provider-name", "Name", "Shown in the model menu, AI usage and on agent panes.", .agents, "General", subpage: .agentProvider),
         SettingItem("agent-provider-id", "ID", "Conversations name their provider by it.", .agents, "General", subpage: .agentProvider),
         SettingItem("agent-provider-accent", "Accent color", "A dot beside the provider's logo in the model menu and AI usage, to tell accounts apart.", .agents, "General", subpage: .agentProvider),

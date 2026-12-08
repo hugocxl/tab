@@ -127,6 +127,7 @@ extension SettingsModel {
         if let warning = Self.sharedAccountWarning(provider, state: state) {
             b.note("agent-provider-sign-in", warning, error: true)
         }
+        if provider.kind == .antigravity { buildAntigravitySignIn(b, provider: provider, update: update) }
 
         // General
         b.row("agent-provider-name", b.field("agent-provider-name", provider.name ?? "", placeholder: provider.kind.name) { text in
@@ -211,9 +212,46 @@ extension SettingsModel {
         }
     }
 
+    /// Antigravity's sign-in methods Tab offers, each chosen by the variable that holds its key;
+    /// the Google account has none.
+    static let antigravitySignIns: [(variable: String?, title: String)] = [
+        (nil, "Google account"), ("GEMINI_API_KEY", "Gemini API key"), ("GOOGLE_API_KEY", "Agent Platform API key"),
+    ]
+
+    /// The key variable `provider`'s sign-in method uses, the first it sets; nil for the Google account.
+    static func antigravityKeyVariable(_ provider: AgentProviderConfig) -> String? {
+        antigravitySignIns.compactMap(\.variable).first { name in provider.environment.contains { $0.name == name } }
+    }
+
+    /// The sign-in method, and only the chosen method's key field.
+    private func buildAntigravitySignIn(_ b: SettingsPageBuilder, provider: AgentProviderConfig,
+                                        update: @escaping (String, @escaping (inout AgentProviderConfig) -> Void) -> Void) {
+        let chosen = Self.antigravityKeyVariable(provider)
+        let choices = Self.antigravitySignIns.map { Choice(id: $0.variable ?? "account", title: $0.title) }
+        b.row("agent-provider-sign-in-method", b.popUp("agent-provider-sign-in-method", choices, selected: chosen ?? "account") { id in
+            let variable = id == "account" ? nil : id
+            guard variable != chosen else { return }
+            update("agent-provider-sign-in-method") { config in
+                let keys = Set(Self.antigravitySignIns.compactMap(\.variable))
+                config.environment.removeAll { keys.contains($0.name) }
+                if let variable { config.environment.append(AgentProviderVariable(name: variable, value: "")) }
+            }
+        })
+        guard let chosen else { return }
+        let value = provider.environment.first { $0.name == chosen }?.value ?? ""
+        b.row("agent-provider-sign-in-key", b.field("agent-provider-sign-in-key", value, placeholder: chosen, monospaced: true,
+                                                    secret: true) { text in
+            update("agent-provider-sign-in-key") { config in
+                guard let index = config.environment.firstIndex(where: { $0.name == chosen }) else { return }
+                config.environment[index].value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }, description: "Saved as \(chosen) under the provider's variables, in plain text on this Mac.")
+    }
+
     private func buildVariables(_ b: SettingsPageBuilder, provider: AgentProviderConfig,
                                 update: @escaping (String, @escaping (inout AgentProviderConfig) -> Void) -> Void) {
-        for (index, variable) in provider.environment.enumerated() {
+        let signInKey = provider.kind == .antigravity ? Self.antigravityKeyVariable(provider) : nil
+        for (index, variable) in provider.environment.enumerated() where variable.name != signInKey {
             let value = b.field("agent-provider-variables/\(index)", variable.value, placeholder: "Value", label: "\(variable.name) value",
                                 monospaced: true, secret: Self.isSecretVariable(variable.name)) { text in
                 update("agent-provider-variables") { config in
@@ -600,7 +638,8 @@ extension SettingsModel {
             if provider.apiKey != nil { return "“\(other.title)” uses the same API key, so both are one account." }
             guard let folder = provider.signInFolder else {
                 return "\(provider.kind.name) keeps one account sign-in per Mac, so this is the same account as “\(other.title)”. "
-                    + "Add an API key under Variables to use another account."
+                    + (provider.kind == .antigravity ? "Choose an API key as its sign-in method to use another account."
+                        : "Add an API key under Variables to use another account.")
             }
             return "“\(other.title)” also signs in from \(folder), so both are one account. "
                 + "Set a folder of its own above, then sign in, to use another account."

@@ -1114,8 +1114,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         guard (error as? AcpError)?.isAuthRequired == true else { return nil }
         let config = launch.provider ?? .builtIn(provider)
         let environment = AgentProviderLaunch.environment(config, base: ProcessInfo.processInfo.environment)
-        let hasKey = provider.spec.apiKeyVariables.contains { environment[$0]?.isEmpty == false }
-        return AcpAuthentication.method(initialized?["authMethods"] as? [[String: Any]] ?? [], provider: provider, hasKey: hasKey)
+        return AcpAuthentication.method(initialized?["authMethods"] as? [[String: Any]] ?? [], provider: provider, environment: environment)
     }
 
     private func authenticate(_ method: String, completion: @escaping (Result<Void, Error>) -> Void) {
@@ -1906,14 +1905,20 @@ struct AcpError: LocalizedError {
 
 /// How Tab signs an ACP agent in without a browser or a terminal.
 enum AcpAuthentication {
-    /// An API key method when the provider's variables hold a key; for Antigravity, its Google
-    /// sign-in, which reuses the account `agy` keeps in the keychain. Nil leaves it signed out.
-    static func method(_ methods: [[String: Any]], provider: AgentChatProvider, hasKey: Bool) -> String? {
+    /// An API key method when the provider's variables hold a key; for Antigravity, the method
+    /// its key chooses (`antigravityMethod`), else its Google sign-in, which reuses the account
+    /// `agy` keeps. Nil leaves it signed out.
+    static func method(_ methods: [[String: Any]], provider: AgentChatProvider, environment: [String: String]) -> String? {
         let ids = methods.compactMap { $0["id"] as? String }
+        if provider == .antigravity {
+            let wanted = antigravityMethod(environment: environment)
+            if ids.contains(wanted) { return wanted }
+        }
+        let hasKey = provider.spec.apiKeyVariables.contains { environment[$0]?.isEmpty == false }
         if hasKey, let key = ids.first(where: { $0.lowercased().contains("api-key") || $0.lowercased().contains("api_key") }) {
             return key
         }
-        if provider == .antigravity, ids.contains("oauth-personal") { return "oauth-personal" }
+        if provider == .antigravity, ids.contains(antigravityGoogle) { return antigravityGoogle }
         return nil
     }
 

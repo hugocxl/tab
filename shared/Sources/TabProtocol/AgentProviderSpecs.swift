@@ -105,11 +105,12 @@ extension AgentChatProvider {
                               documentationURL: "https://github.com/openai/codex")
         case .antigravity:
             // `agy acp` 1.5.1 lets clients other than Zed use every model. Google sign-ins live in
-            // the system keychain, so another config folder wouldn't be another account.
+            // the system keychain, so another config folder wouldn't be another account. A Gemini
+            // API key signs in with `gemini-api-key`, a Google (Agent Platform) one with `agent-platform`.
             AgentProviderSpec(name: "Antigravity CLI", vendor: "Google", wire: .acp, executable: "agy",
                               sessionArguments: ["acp"], argumentsExample: "e.g. --sandbox", selfUpdateArguments: ["update"],
                               installCommand: "Download it from https://antigravity.google/download",
-                              signInCommand: "agy", minimumVersion: "1.5.1", apiKeyVariables: ["GEMINI_API_KEY"],
+                              signInCommand: "agy", minimumVersion: "1.5.1", apiKeyVariables: ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
                               documentationURL: "https://antigravity.google/product/antigravity-cli",
                               releaseManifest: "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/{target}.json")
         case .gemini:

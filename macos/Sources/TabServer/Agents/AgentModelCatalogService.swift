@@ -120,7 +120,7 @@ actor AgentModelCatalogService {
                     // Node CLIs such as Gemini load their settings before they answer.
                     return await AcpModelDiscovery.discover(launch: launch, directory: directory.path,
                                                             timeout: max(timeout, Self.acpTimeout), provider: provider,
-                                                            hasKey: provider.spec.apiKeyVariables.contains { environment[$0]?.isEmpty == false },
+                                                            environment: environment,
                                                             appData: appData)
                 }
                 return await AgentModelCatalogDiscovery.discover(provider: provider, launch: launch,
@@ -409,7 +409,7 @@ private final class AcpModelDiscovery: @unchecked Sendable {
     private var bytes = 0
     private var models: [AgentModelDescriptor] = []
     private var provider: AgentChatProvider = .acp
-    private var hasKey = false
+    private var environment: [String: String] = [:]
     private var authenticated = false
     private var methods: [[String: Any]] = []
     /// Where Antigravity keeps its sessions, so this one's files can be removed; nil for other agents.
@@ -419,11 +419,11 @@ private final class AcpModelDiscovery: @unchecked Sendable {
     private let started = Date()
 
     static func discover(launch: AgentProcess.Launch, directory: String, timeout: TimeInterval,
-                         provider: AgentChatProvider, hasKey: Bool, appData: URL? = nil) async -> AgentModelCatalogReply {
+                         provider: AgentChatProvider, environment: [String: String], appData: URL? = nil) async -> AgentModelCatalogReply {
         let discovery = AcpModelDiscovery()
         discovery.directory = directory
         discovery.provider = provider
-        discovery.hasKey = hasKey
+        discovery.environment = environment
         discovery.appData = appData
         return await withCheckedContinuation { continuation in
             discovery.queue.async {
@@ -465,7 +465,7 @@ private final class AcpModelDiscovery: @unchecked Sendable {
         }
         let error = message["error"] as? [String: Any]
         if message["id"] as? Int == 2, let error, !authenticated, (error["code"] as? NSNumber)?.intValue == -32000,
-           let method = AcpAuthentication.method(methods, provider: provider, hasKey: hasKey) {
+           let method = AcpAuthentication.method(methods, provider: provider, environment: environment) {
             // Signed in as the runtime would be, then asked again.
             authenticated = true
             try? write(3, "authenticate", ["methodId": method])

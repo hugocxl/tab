@@ -498,9 +498,10 @@ final class AgentProviderStore: @unchecked Sendable {
             (health.auth, health.account) = codexAuth(status.map { $0.stdoutText + "\n" + $0.stderrText } ?? "",
                                                       succeeded: status?.succeeded == true)
         case .antigravity:
-            if environment["GEMINI_API_KEY"]?.isEmpty == false {
-                (health.auth, health.account) = (.signedIn, "Gemini API key")
-            } else {
+            switch AcpAuthentication.antigravityMethod(environment: environment) {
+            case "gemini-api-key": (health.auth, health.account) = (.signedIn, "Gemini API key")
+            case "agent-platform": (health.auth, health.account) = (.signedIn, "Agent Platform API key")
+            default:
                 let status = run(["models"])
                 (health.auth, health.account) = antigravityAuth(status.map { $0.stdoutText + "\n" + $0.stderrText } ?? "",
                                                                 succeeded: status?.succeeded == true)
@@ -555,7 +556,7 @@ final class AgentProviderStore: @unchecked Sendable {
         let keys = spec.apiKeyVariables.isEmpty ? "" : ", or add \(spec.apiKeyVariables[0]) under Variables"
         switch provider.kind {
         case .antigravity:
-            return "Run `agy` in a terminal and sign in with Google\(keys)."
+            return "Run `agy` in a terminal and sign in with Google, or choose an API key as its sign-in method in Settings › Agents."
         case .gemini:
             return "Run `gemini` in a terminal\(with) and sign in with your Gemini Code Assist account\(keys). Personal Google accounts use Antigravity CLI."
         default:

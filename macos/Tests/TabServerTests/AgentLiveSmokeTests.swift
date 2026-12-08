@@ -38,7 +38,7 @@ final class AgentLiveSmokeTests: XCTestCase {
         XCTAssertTrue(health.installed, health.message ?? "")
         XCTAssertNotNil(health.version)
         XCTAssertEqual(health.auth, .signedOut, "a new home has no Google sign-in")
-        XCTAssertEqual(health.message, "Run `agy` in a terminal and sign in with Google, or add GEMINI_API_KEY under Variables.")
+        XCTAssertEqual(health.message, "Run `agy` in a terminal and sign in with Google, or choose an API key as its sign-in method in Settings › Agents.")
         let latest = await AgentProviderLatestVersions().latest(.manifest(try XCTUnwrap(AgentProviderRelease.manifestURL(
             AgentChatProvider.antigravity.spec.releaseManifest ?? ""))))
         XCTAssertEqual(latest, health.version, "a fresh install is the latest")

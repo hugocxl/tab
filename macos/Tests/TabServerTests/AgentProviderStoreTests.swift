@@ -477,10 +477,13 @@ final class AgentProviderStoreTests: XCTestCase {
                                                          succeeded: false) == (.signedOut, nil))
         XCTAssertTrue(AgentProviderStore.antigravityAuth("Fetching available models...\n  gemini-4-neon\n", succeeded: true) == (.signedIn, "Google account"))
         let methods: [[String: Any]] = [["id": "oauth-personal"], ["id": "oauth-business"], ["id": "gemini-api-key"], ["id": "agent-platform"]]
-        XCTAssertEqual(AcpAuthentication.method(methods, provider: .antigravity, hasKey: false), "oauth-personal",
+        XCTAssertEqual(AcpAuthentication.method(methods, provider: .antigravity, environment: [:]), "oauth-personal",
                        "the keychain sign-in agy made in a terminal is reused")
-        XCTAssertEqual(AcpAuthentication.method(methods, provider: .antigravity, hasKey: true), "gemini-api-key")
-        XCTAssertNil(AcpAuthentication.method(methods, provider: .gemini, hasKey: false), "other agents never start a browser sign-in")
+        XCTAssertEqual(AcpAuthentication.method(methods, provider: .antigravity, environment: ["GEMINI_API_KEY": "k"]), "gemini-api-key")
+        XCTAssertEqual(AcpAuthentication.method(methods, provider: .antigravity, environment: ["GOOGLE_API_KEY": "k"]), "agent-platform",
+                       "a Google Cloud key signs in to Agent Platform")
+        XCTAssertEqual(AcpAuthentication.method(methods, provider: .antigravity, environment: ["GOOGLE_API_KEY": ""]), "oauth-personal")
+        XCTAssertNil(AcpAuthentication.method(methods, provider: .gemini, environment: [:]), "other agents never start a browser sign-in")
         XCTAssertTrue(AcpAuthentication.asksForBrowser(Data("Open the following link to authenticate the ACP server: https://accounts.google.com/o/oauth2/v2/auth?x=1".utf8)))
         XCTAssertFalse(AcpAuthentication.asksForBrowser(Data("Starting server".utf8)))
         XCTAssertEqual(AgentProviderLaunch.environment(.builtIn(.antigravity), base: [:])["AGY_CLI_DISABLE_AUTO_UPDATE"], "true")

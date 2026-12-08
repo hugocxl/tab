@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.195.0 - 2026-12-08
+
+### Added
+
+- Antigravity providers choose how they sign in: your Google account, a Gemini API key or an Agent Platform API key.
+
 ## 0.194.10 - 2026-12-08
 
 ### Fixed

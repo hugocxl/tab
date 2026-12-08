@@ -713,10 +713,16 @@ final class AddProviderSheet: SheetWindow {
 
     private func signIn(_ spec: AgentProviderSpec) -> [NSView] {
         let account = spec.signInCommand.map { "Account (\($0))" } ?? "Account"
-        let method = PopUp(items: [PopUp.Item(id: "account", title: account), PopUp.Item(id: "key", title: "API key")],
-                           selected: draft.useAPIKey ? "key" : "account", label: "Sign-in method")
+        // Antigravity names each key by the method it signs in with.
+        let antigravity = draft.kind == .antigravity
+        let items = antigravity
+            ? SettingsModel.antigravitySignIns.map { PopUp.Item(id: $0.variable ?? "account", title: $0.title) }
+            : [PopUp.Item(id: "account", title: account), PopUp.Item(id: "key", title: "API key")]
+        let method = PopUp(items: items, selected: draft.useAPIKey ? (antigravity ? draft.apiKeyVariable : "key") : "account",
+                           label: "Sign-in method")
         method.onChange = { [weak self] id in
-            self?.draft.useAPIKey = id == "key"
+            self?.draft.useAPIKey = id != "account"
+            if antigravity, id != "account" { self?.draft.apiKeyVariable = id }
             self?.show(.config)
         }
         let perMac = spec.homeVariable == nil
@@ -724,7 +730,7 @@ final class AddProviderSheet: SheetWindow {
         var views: [NSView] = [DialogParts.field("Sign-in method", DialogParts.row([method, DialogParts.spacer()])),
                                DialogParts.note("An account uses its subscription; an API key bills usage to the key.\(perMac)")]
         guard draft.useAPIKey else { return views }
-        if spec.apiKeyVariables.count > 1 {
+        if spec.apiKeyVariables.count > 1, !antigravity {
             let variable = PopUp(items: spec.apiKeyVariables.map { PopUp.Item(id: $0, title: $0) }, selected: draft.apiKeyVariable,
                                  label: "Key variable")
             variable.onChange = { [weak self] in self?.draft.apiKeyVariable = $0 }
