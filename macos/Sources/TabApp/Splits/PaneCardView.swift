@@ -30,6 +30,8 @@ final class PaneCardView: HoverView {
     private var actionButtons: [HeaderButton] = []
     private var extraButtons: [HeaderButton] = []
     private let zoomButton: HeaderButton
+    private var splitButtons: [HeaderButton] = []
+    private var closeButton: HeaderButton?
     private let body = FlippedView()
     private let dropOverlay = DropPreviewView()
     private var cardDropActive = false
@@ -116,6 +118,8 @@ final class PaneCardView: HoverView {
         zoomButton.shortcut = .toggleZoomPane
         close.shortcut = .closePane
         actionButtons = [split, down, zoomButton, close]
+        splitButtons = [split, down]
+        closeButton = close
         for button in actionButtons {
             button.translatesAutoresizingMaskIntoConstraints = true
             header.addSubview(button)
@@ -210,6 +214,7 @@ final class PaneCardView: HoverView {
             case .done?, .idle?, nil: progressGlyph.style = .none
             }
         }
+        updateClosedViewButtons(model)
         let actions = controller.headerActions
         if actions.map(\.id) != extraButtons.map(\.identifier?.rawValue) || zip(actions, extraButtons).contains(where: { $0.isActive != $1.isActive }) {
             extraButtons.forEach { $0.removeFromSuperview() }
@@ -224,6 +229,21 @@ final class PaneCardView: HoverView {
             updateControls()
         }
         needsLayout = true
+    }
+
+    /// A coordinated project's closed view: no pane splits there, its
+    /// coordinator pane can't close, and it can't zoom while it shows alone.
+    /// A thread pane beside it keeps Zoom and Close.
+    private func updateClosedViewButtons(_ model: AppModel) {
+        let coordinated = model.state.paneProject(pane).map(model.isCoordinatedProject) ?? false
+        let coordinator = coordinated && model.isCoordinatorPane(pane)
+        let alone = model.tab(holding: pane).map { $0.panes.count <= 1 } ?? true
+        let hidden: [(HeaderButton, Bool)] = splitButtons.map { ($0, coordinated) }
+            + [(zoomButton, coordinator && alone)] + (closeButton.map { [($0, coordinator)] } ?? [])
+        for (button, isHidden) in hidden where button.isHidden != isHidden {
+            button.isHidden = isHidden
+            needsLayout = true
+        }
     }
 
     /// A title ending in a path shows the path muted: "zsh ~/code".
@@ -292,7 +312,7 @@ final class PaneCardView: HoverView {
             trailingView.frame = CGRect(x: right, y: ((height - size.height) / 2).rounded(), width: size.width, height: size.height)
             right -= Metrics.controlGap
         }
-        for button in (extraButtons + actionButtons).reversed() {
+        for button in (extraButtons + actionButtons).reversed() where !button.isHidden {
             let side = HeaderButton.side
             right -= side
             button.frame = CGRect(x: right, y: (height - side) / 2, width: side, height: side)

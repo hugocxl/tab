@@ -15,7 +15,7 @@ extension AppModel {
 
     /// A new terminal in `project`, switching to it.
     public func newTerminal(in project: ProjectId, command: String? = nil, directory: ServerPath? = nil) {
-        guard let target = state.project(project) else { return }
+        guard let target = state.project(project), !target.isCoordinated else { return }
         clearSelectedWorktreeCreation()
         let launch = Self.launch(in: target, directory: directory ?? newPaneDirectory(in: target), command: command)
         edit { state in
@@ -56,6 +56,7 @@ extension AppModel {
             newTerminal()
             return
         }
+        guard !project.isCoordinated else { return }
         let launch = Self.launch(in: project, directory: newPaneDirectory(in: project))
         edit { state in _ = try state.splitPane(pane, edge: edge, launch: launch) }
         focusActiveContent()
@@ -63,6 +64,7 @@ extension AppModel {
 
     /// Opens a running session of `project` that no tab shows.
     public func openExistingSession(_ session: SessionId, in project: ProjectId) {
+        guard !isCoordinatedProject(project) else { return }
         clearSelectedWorktreeCreation()
         edit { state in
             guard state.project(project) != nil else { return }
@@ -95,7 +97,7 @@ extension AppModel {
     /// yet gets one holding the pane.
     @discardableResult
     public func newPane(_ kind: PaneKind, in project: ProjectId, tab: TabId? = nil, edge: Direction = .right) -> PaneId? {
-        guard let target = state.project(project) else { return nil }
+        guard let target = state.project(project), !target.isCoordinated else { return nil }
         clearSelectedWorktreeCreation()
         let shown = tab.flatMap { id in target.tabs.first { $0.id == id } } ?? (target.home ? nil : target.tabs.first)
         let anchor = shown.flatMap { tab in
@@ -146,6 +148,8 @@ extension AppModel {
     public func newAgent(in project: ProjectId? = nil, provider: TabCore.AgentChatProvider = .claude) -> PaneId? {
         let target = project ?? currentProject.id
         guard let project = state.project(target) else { return nil }
+        // A coordinated project shows its coordinator alone; threads open through `openProjectThread`.
+        guard !project.isCoordinated || coordinatedProjectAcceptsCoordinator(project) else { return nil }
         clearSelectedWorktreeCreation()
         var opened: PaneId?
         guard edit({ opened = try $0.openAgent(target, provider: provider) }) else { return nil }
@@ -165,6 +169,10 @@ extension AppModel {
             return shown
         }
         guard let project = state.project(request.project) else { return nil }
+        // A coordinated project splits in nothing; only its coordinator opens, into its empty tab.
+        if project.isCoordinated {
+            guard request.kind == .agent, coordinatedProjectAcceptsCoordinator(project) else { return nil }
+        }
         let provider = request.provider ?? .claude
         let content: PaneContent = request.kind == .agent
             ? .agent(session: request.session, provider: provider) : .terminal(session: request.session)
@@ -200,7 +208,7 @@ extension AppModel {
     /// else in its project.
     @discardableResult
     public func add(_ request: AppNewPane) -> PaneId? {
-        guard let project = state.project(request.project) else { return nil }
+        guard let project = state.project(request.project), !project.isCoordinated else { return nil }
         let content: PaneContent
         var line: Int?
         do {
@@ -261,6 +269,9 @@ extension AppModel {
     @discardableResult
     func openExistingAgent(_ snapshot: AgentChatSnapshot) -> PaneId? {
         guard let project = state.project(snapshot.project) else { return nil }
+        if project.isCoordinated {
+            return openProjectThread(session: snapshot.session, provider: snapshot.provider, in: project.id)
+        }
         var opened: PaneId?
         guard edit({ opened = try $0.openAgent(project.id, session: snapshot.session, provider: snapshot.provider) }) else { return nil }
         connectOnDemand(project.serverId)
@@ -272,6 +283,7 @@ extension AppModel {
     /// the project's editor for it. `line` and `column` are 1-based.
     @discardableResult
     public func openEditor(project: ProjectId, path: String, line: Int? = nil, column: Int? = nil) -> PaneId? {
+        guard !isCoordinatedProject(project) else { return nil }
         var opened: PaneId?
         guard edit({ opened = try $0.openEditorPane(project, path: RemoteFileCopy.reference(for: path) ?? Self.relative(path, in: $0.project(project))) }),
               let pane = opened else { return nil }
@@ -284,6 +296,7 @@ extension AppModel {
     /// Opens a file's working tree or staged diff, or focuses the open one.
     @discardableResult
     public func openDiff(project: ProjectId, path: String, staged: Bool) -> PaneId? {
+        guard !isCoordinatedProject(project) else { return nil }
         var opened: PaneId?
         guard edit({ opened = try $0.openDiffPane(project, path: Self.relative(path, in: $0.project(project)), staged: staged) })
         else { return nil }
@@ -294,6 +307,7 @@ extension AppModel {
     /// Opens a browser pane in `project` (the current one by default).
     @discardableResult
     public func openBrowser(url: String? = nil, project: ProjectId? = nil, profile: String? = nil, select: Bool = true) -> PaneId? {
+        guard !isCoordinatedProject(project ?? currentProject.id) else { return nil }
         let browser: BrowserPane
         do {
             browser = try newBrowserState(url: url, profile: profile == "" ? nil : profile)
@@ -314,6 +328,7 @@ extension AppModel {
     @discardableResult
     public func openSimulator(project: ProjectId? = nil, select: Bool = true) -> PaneId? {
         let target = project ?? currentProject.id
+        guard !isCoordinatedProject(target) else { return nil }
         var opened: PaneId?
         guard edit({ opened = try $0.openSimulator(target, SimulatorPane(), select: select).1 }) else { return nil }
         if select { focusActiveContent() }
@@ -420,6 +435,11 @@ extension AppModel {
     /// detaches when Settings closes terminals that way.
     public func closePane(_ pane: PaneId? = nil) {
         guard let pane = pane ?? activePane else { return }
+        if let project = coordinatedProject(of: pane) {
+            // The coordinator stays; a thread closes back to it, its conversation kept.
+            if !isCoordinatorPane(pane) { closeProjectThread(in: project.id) }
+            return
+        }
         Task {
             guard await controller(for: pane)?.willClose() ?? true else { return }
             if let project = worktreeClosingLastPane(pane) {
@@ -457,6 +477,7 @@ extension AppModel {
     /// terminal (Cmd+Shift+W). Closing a worktree's tab removes the worktree.
     public func closeTab() {
         let project = currentProject
+        guard !project.isCoordinated else { return }
         if project.kind == .worktree { return closeWorktree(project.id) }
         guard let tab = activeTab else { return }
         closePanes(tab.panes.map(\.id))
@@ -466,10 +487,11 @@ extension AppModel {
     public func close(_ target: SidebarListing.Target) {
         switch target {
         case .tab(let id):
-            guard let tab = state.projects.lazy.flatMap(\.tabs).first(where: { $0.id == id }) else { return }
+            guard let tab = state.projects.lazy.flatMap(\.tabs).first(where: { $0.id == id }),
+                  !state.projects.contains(where: { $0.isCoordinated && $0.tabs.contains { $0.id == id } }) else { return }
             closePanes(tab.panes.map(\.id))
         case .project(let id):
-            guard let project = state.project(id) else { return }
+            guard let project = state.project(id), !project.isCoordinated else { return }
             if project.kind == .worktree { return closeWorktree(id) }
             let selected = state.window.selectedTab[id]
             guard let tab = project.tabs.first(where: { $0.id == selected }) ?? project.tabs.first else { return }

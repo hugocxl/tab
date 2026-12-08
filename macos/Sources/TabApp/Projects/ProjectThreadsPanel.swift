@@ -1,0 +1,758 @@
+import AppKit
+import Combine
+import TabClient
+import TabCore
+import TabProtocol
+
+/// Which threads the Threads panel lists.
+enum ProjectThreadFilter: String, CaseIterable, Sendable {
+    case all, active, needsYou
+
+    var title: String {
+        switch self {
+        case .all: "All"
+        case .active: "Active"
+        case .needsYou: "Needs you"
+        }
+    }
+
+    /// Whether `thread` belongs under this filter.
+    func includes(_ thread: CoordinatedProjectThread) -> Bool {
+        switch self {
+        case .all: true
+        case .active: thread.status == .working || thread.status == .waiting
+        case .needsYou: ProjectThreadPresentation.needsYou(thread)
+        }
+    }
+}
+
+/// What a thread row shows, kept apart from the views so it can be tested.
+enum ProjectThreadPresentation {
+    /// The threads matching `filter` whose title, note or model contains `query`, in order.
+    static func filter(_ threads: [CoordinatedProjectThread], filter: ProjectThreadFilter,
+                       query: String) -> [CoordinatedProjectThread] {
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return threads.filter { thread in
+            guard filter.includes(thread) else { return false }
+            guard !query.isEmpty else { return true }
+            return [thread.title, thread.note, thread.model].contains { $0?.localizedCaseInsensitiveContains(query) == true }
+        }
+    }
+
+    /// Whether the thread waits on the person: a question, an approval, a failure or an unseen result.
+    static func needsYou(_ thread: CoordinatedProjectThread) -> Bool {
+        thread.attention != nil || thread.status == .waiting || thread.status == .failed
+    }
+
+    static func mark(_ thread: CoordinatedProjectThread) -> ProjectStatusMark.State {
+        if thread.status == .failed || thread.attention == .failed { return .failed }
+        if thread.status == .working { return .working }
+        if thread.status == .waiting || thread.attention != nil { return .attention }
+        if thread.status == .idle && thread.turnCount > 0 { return .done }
+        return .none
+    }
+
+    /// The muted line under the title: why it waits, else its note, else its model and age.
+    @MainActor
+    static func detail(_ thread: CoordinatedProjectThread, now: Date = Date()) -> String {
+        switch thread.attention {
+        case .needsApproval?: return "Waiting for approval"
+        case .needsInput?: return "Waiting for answer"
+        case .failed?: return "Failed"
+        default: break
+        }
+        if thread.status == .failed { return "Failed" }
+        if thread.status == .waiting { return "Waiting for you" }
+        if let note = thread.note?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty { return note }
+        let parts = [thread.model, (thread.updatedAt ?? thread.createdAt).map { ProjectFormat.relative($0, now: now) }]
+        let line = parts.compactMap(\.self).joined(separator: " · ")
+        return line.isEmpty ? (thread.status == .working ? "Working" : "Not started") : line
+    }
+
+    static func count(_ count: Int) -> String {
+        count == 1 ? "1 thread" : "\(count) threads"
+    }
+}
+
+/// The Threads tab of a coordinated project: every thread the coordinator or the person
+/// started, with a search box and a status filter on top, newest first. Clicking a thread
+/// opens its agent pane; the footer starts a new one.
+@MainActor
+final class ProjectThreadsPanelContent: RightPanelContent {
+    let panelId = ProjectPanelRegistry.threadsId
+    let view: NSView
+
+    private let model: AppModel
+    private let callbacks: ProjectPanelCallbacks
+    private let card = NativePanelCard()
+    private let footer = RightSidebarFooter()
+    private let spinner = Spinner()
+    private var refreshButton: ChromeButton?
+    private var addButton: ChromeButton?
+    private let searchBox = ProjectSearchBox(placeholder: "Search threads")
+    private let filterPicker = ProjectPillPicker(titles: ProjectThreadFilter.allCases.map(\.title))
+    private let scroll = ScrollView()
+    private let stack = NSStackView()
+    private let message = NativeMessageView()
+    private lazy var reloader = ProjectReloadCoalescer { [weak self] in await self?.load() }
+    private var changes: AnyCancellable?
+    private var composer: NSPopover?
+
+    private(set) var target: ProjectPanelTarget?
+    private(set) var threads: [CoordinatedProjectThread] = []
+    private(set) var filter: ProjectThreadFilter = .all
+    private(set) var query = ""
+    private var failure: String?
+    private var loaded = false
+    private var visible = false
+
+    init(model: AppModel, callbacks: ProjectPanelCallbacks) {
+        self.model = model
+        self.callbacks = callbacks
+        view = card
+        build()
+        projectDidChange(model.currentProject)
+    }
+
+    private func build() {
+        card.theme = model.theme
+        card.drawsCard = false
+        card.setAccessibilityLabel("Threads")
+        footer.theme = model.theme
+        footer.title = "Threads"
+        addButton = footer.addButton(.plus, label: "New Thread") { [weak self] in self?.showComposer() }
+        refreshButton = footer.addButton(.refresh, label: "Refresh") { [weak self] in self?.reload() }
+        spinner.isHidden = true
+        footer.setSpinner(spinner)
+
+        searchBox.onChange = { [weak self] text in
+            self?.query = text
+            self?.render()
+        }
+        filterPicker.onSelect = { [weak self] index in
+            self?.setFilter(ProjectThreadFilter.allCases[index])
+        }
+        let top = NSStackView(views: [searchBox, filterPicker])
+        top.orientation = .vertical
+        top.alignment = .leading
+        top.spacing = Metrics.gutter
+        top.edgeInsets = NSEdgeInsets(top: 0, left: RightSidebarFooter.innerInset, bottom: Metrics.gutter,
+                                      right: RightSidebarFooter.outerInset)
+        searchBox.widthAnchor.constraint(equalTo: top.widthAnchor, constant: -(top.edgeInsets.left + top.edgeInsets.right)).isActive = true
+
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 2
+        stack.edgeInsets = NSEdgeInsets(top: 0, left: RightSidebarFooter.innerInset - 4, bottom: Metrics.gutter,
+                                        right: RightSidebarFooter.outerInset - 4)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        scroll.content.addSubview(stack)
+        stack.pinEdges(to: scroll.content)
+        message.theme = model.theme
+        message.isHidden = true
+
+        for subview in [top, scroll, message, footer] as [NSView] {
+            subview.translatesAutoresizingMaskIntoConstraints = false
+            card.addSubview(subview)
+        }
+        NSLayoutConstraint.activate([
+            top.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+            top.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+            top.topAnchor.constraint(equalTo: card.topAnchor),
+            scroll.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: top.bottomAnchor),
+            scroll.bottomAnchor.constraint(equalTo: footer.topAnchor),
+            message.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+            message.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+            message.topAnchor.constraint(equalTo: top.bottomAnchor),
+            message.bottomAnchor.constraint(equalTo: footer.topAnchor),
+            footer.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+            footer.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+            footer.bottomAnchor.constraint(equalTo: card.bottomAnchor),
+        ])
+        card.onColorsChange = { [weak self] in self?.render() }
+        render()
+    }
+
+    // MARK: RightPanelContent
+
+    func projectDidChange(_ project: Project?) {
+        let next = ProjectPanelTarget(project)
+        guard next != target else { return }
+        target = next
+        threads = []
+        failure = nil
+        loaded = false
+        composer?.close()
+        render()
+        if visible { reload() }
+    }
+
+    func didShow() {
+        visible = true
+        changes = model.changes.sink { [weak self] changes in
+            guard changes.contains(.activity) || changes.contains(.state) else { return }
+            self?.modelChanged(changes)
+        }
+        reload()
+    }
+
+    func didHide() {
+        visible = false
+        changes = nil
+        composer?.close()
+    }
+
+    func focusContent() {
+        searchBox.focus()
+    }
+
+    private func modelChanged(_ changes: Set<ModelChange>) {
+        if changes.contains(.state) {
+            let next = ProjectPanelTarget(model.currentProject)
+            if next != target {
+                projectDidChange(model.currentProject)
+                return
+            }
+        }
+        reload()
+    }
+
+    // MARK: Loading
+
+    func reload() {
+        guard target != nil else { return }
+        reloader.request()
+    }
+
+    private func load() async {
+        guard let target else { return }
+        guard let client = model.sideClient(for: target.id) else {
+            failure = loaded ? nil : "Connecting…"
+            render()
+            return
+        }
+        setBusy(true)
+        defer { setBusy(false) }
+        do {
+            let reply = try await client.projectRequest(.listThreads(project: target.id))
+            guard self.target == target else { return }
+            guard case .threads(let list) = reply else { throw ClientError.unexpectedReply("threads") }
+            threads = list
+            failure = nil
+            loaded = true
+        } catch {
+            guard self.target == target else { return }
+            failure = ProjectFormat.error(error)
+        }
+        render()
+    }
+
+    private func setBusy(_ busy: Bool) {
+        spinner.isHidden = !busy
+        refreshButton?.isHidden = busy
+    }
+
+    func setFilter(_ filter: ProjectThreadFilter) {
+        self.filter = filter
+        if let index = ProjectThreadFilter.allCases.firstIndex(of: filter) { filterPicker.selected = index }
+        render()
+    }
+
+    // MARK: Rendering
+
+    /// The threads the list shows now.
+    var shownThreads: [CoordinatedProjectThread] {
+        ProjectThreadPresentation.filter(threads, filter: filter, query: query)
+    }
+
+    /// The rows shown now.
+    var rows: [ProjectThreadRow] { stack.arrangedSubviews.compactMap { $0 as? ProjectThreadRow } }
+    var messageText: String { message.isHidden ? "" : message.text }
+
+    private func render() {
+        let theme = model.theme
+        footer.title = loaded && !threads.isEmpty ? ProjectThreadPresentation.count(threads.count) : "Threads"
+        addButton?.isEnabled = target != nil
+        for view in stack.arrangedSubviews {
+            stack.removeArrangedSubview(view)
+            view.removeFromSuperview()
+        }
+        guard target != nil else {
+            showPlaceholder("No project open", detail: "Open a project to see its threads.", icon: .layers)
+            return
+        }
+        if let failure, threads.isEmpty {
+            showMessage(failure)
+            return
+        }
+        if !loaded {
+            showMessage("Loading…")
+            return
+        }
+        if threads.isEmpty {
+            showPlaceholder("No threads yet.",
+                            detail: "Ask the coordinator to work on something and its threads will show up here.",
+                            icon: .conversation)
+            return
+        }
+        let shown = shownThreads
+        if shown.isEmpty {
+            showPlaceholder("No threads match.", detail: "Try another filter or search.", icon: .search)
+            return
+        }
+        message.isHidden = true
+        scroll.isHidden = false
+        let active = target.flatMap { callbacks.activeThread($0.id) }
+        for thread in shown {
+            let row = ProjectThreadRow(thread: thread, theme: theme)
+            row.isSelected = thread.id == active
+            row.onClick = { [weak self] in self?.open(thread) }
+            row.menuProvider = { [weak self] in self?.menu(for: thread) }
+            stack.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: stack.widthAnchor,
+                                       constant: -(stack.edgeInsets.left + stack.edgeInsets.right)).isActive = true
+        }
+    }
+
+    private func showMessage(_ text: String) {
+        message.set(text)
+        message.isHidden = text.isEmpty
+        scroll.isHidden = true
+    }
+
+    private func showPlaceholder(_ title: String, detail: String, icon: AppIcon) {
+        message.setPlaceholder(title, detail: detail, icon: icon)
+        message.isHidden = false
+        scroll.isHidden = true
+    }
+
+    // MARK: Actions
+
+    private func open(_ thread: CoordinatedProjectThread) {
+        guard let target else { return }
+        callbacks.openThread(thread, target.id)
+        render()
+    }
+
+    func menu(for thread: CoordinatedProjectThread) -> NSMenu {
+        let menu = NSMenu()
+        menu.addItem(ActionMenuItem("Open Thread") { [weak self] in self?.open(thread) })
+        let running = thread.status == .working || thread.status == .waiting
+        if running {
+            menu.addItem(ActionMenuItem("Stop Thread") { [weak self] in self?.stop(thread) })
+        } else {
+            menu.addItem(.separator())
+            menu.addItem(ActionMenuItem("Delete Thread") { [weak self] in self?.delete(thread) })
+        }
+        return menu
+    }
+
+    private func stop(_ thread: CoordinatedProjectThread) {
+        guard let target, let client = model.client(for: target.id) else { return }
+        Task { @MainActor [weak self] in
+            do {
+                _ = try await client.agentChat(.stop(session: thread.id, descendants: true))
+            } catch {
+                self?.toast("Couldn't stop the thread: \(ProjectFormat.error(error))")
+            }
+            self?.reload()
+        }
+    }
+
+    private func delete(_ thread: CoordinatedProjectThread) {
+        guard let target, let client = model.client(for: target.id) else { return }
+        Task { @MainActor [weak self] in
+            let confirmed = await self?.model.presenter?.confirm(
+                title: "Delete “\(thread.title)”?",
+                message: "Its conversation is removed for good.", confirm: "Delete", destructive: true) ?? true
+            guard confirmed else { return }
+            do {
+                _ = try await client.agentConversation(.delete(session: thread.id))
+                self?.threads.removeAll { $0.id == thread.id }
+                self?.render()
+            } catch {
+                self?.toast("Couldn't delete the thread: \(ProjectFormat.error(error))")
+            }
+            self?.reload()
+        }
+    }
+
+    private func toast(_ text: String) {
+        model.presenter?.showToast(text, style: .error)
+    }
+
+    // MARK: New thread
+
+    private func showComposer() {
+        guard target != nil, let anchor = addButton else { return }
+        composer?.close()
+        let controller = ProjectThreadComposer(theme: model.theme)
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.contentViewController = controller
+        controller.onCancel = { [weak popover] in popover?.close() }
+        controller.onSubmit = { [weak self, weak controller] title, prompt in
+            controller?.setBusy(true)
+            self?.createThread(title: title, prompt: prompt) { ok in
+                controller?.setBusy(false)
+                if ok { popover.close() }
+            }
+        }
+        composer = popover
+        popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
+        controller.focus()
+    }
+
+    private func createThread(title: String?, prompt: String, completion: @escaping @MainActor (Bool) -> Void) {
+        guard let target, let client = model.sideClient(for: target.id) else {
+            toast("Not connected to the project's computer.")
+            completion(false)
+            return
+        }
+        let request = CoordinatedProjectThreadCreate(project: target.id, title: title, prompt: prompt)
+        do {
+            try request.validate()
+        } catch {
+            toast("The title or task is too long.")
+            completion(false)
+            return
+        }
+        Task { @MainActor [weak self] in
+            do {
+                let reply = try await client.projectRequest(.createThread(request))
+                guard case .thread(let snapshot) = reply else { throw ClientError.unexpectedReply("thread") }
+                completion(true)
+                guard let self else { return }
+                await self.load()
+                let thread = self.threads.first { $0.id == snapshot.session }
+                    ?? CoordinatedProjectThread(id: snapshot.session, title: title ?? Self.title(from: prompt),
+                                                provider: snapshot.provider, providerID: snapshot.providerID,
+                                                model: snapshot.model, status: snapshot.status)
+                self.callbacks.openThread(thread, target.id)
+            } catch {
+                self?.toast("Couldn't start the thread: \(ProjectFormat.error(error))")
+                completion(false)
+            }
+        }
+    }
+
+    /// A short title from the task's first line.
+    static func title(from prompt: String) -> String {
+        let line = prompt.split(whereSeparator: \.isNewline).first.map(String.init) ?? prompt
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        return trimmed.count > 60 ? String(trimmed.prefix(59)) + "…" : trimmed
+    }
+}
+
+// MARK: - Views
+
+/// One thread: the provider's logo with its status, its title and a muted detail line.
+final class ProjectThreadRow: ProjectRowView {
+    let thread: CoordinatedProjectThread
+    private let logo = NSImageView()
+    private let mark = ProjectStatusMark()
+    private let titleLabel: NSTextField
+    private let detailLabel: NSTextField
+
+    init(thread: CoordinatedProjectThread, theme: AppTheme) {
+        self.thread = thread
+        titleLabel = makeLabel(thread.title.isEmpty ? "Untitled thread" : thread.title, font: AppFont.bodyMedium)
+        detailLabel = makeLabel(ProjectThreadPresentation.detail(thread), font: AppFont.small)
+        super.init(frame: .zero)
+        self.theme = theme
+        logo.translatesAutoresizingMaskIntoConstraints = false
+        logo.imageScaling = .scaleProportionallyUpOrDown
+        titleLabel.lineBreakMode = .byWordWrapping
+        titleLabel.maximumNumberOfLines = 2
+        titleLabel.cell?.truncatesLastVisibleLine = true
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        detailLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        mark.theme = theme
+        mark.state = ProjectThreadPresentation.mark(thread)
+
+        let text = NSStackView(views: [titleLabel, detailLabel])
+        text.orientation = .vertical
+        text.alignment = .leading
+        text.spacing = 2
+        text.translatesAutoresizingMaskIntoConstraints = false
+        for view in [logo, text, mark] as [NSView] { addSubview(view) }
+        NSLayoutConstraint.activate([
+            logo.widthAnchor.constraint(equalToConstant: 16),
+            logo.heightAnchor.constraint(equalToConstant: 16),
+            logo.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            logo.topAnchor.constraint(equalTo: topAnchor, constant: 9),
+            text.leadingAnchor.constraint(equalTo: logo.trailingAnchor, constant: 8),
+            text.topAnchor.constraint(equalTo: topAnchor, constant: 7),
+            text.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -7),
+            text.trailingAnchor.constraint(equalTo: mark.leadingAnchor, constant: -6),
+            mark.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            mark.topAnchor.constraint(equalTo: topAnchor, constant: 10),
+            titleLabel.widthAnchor.constraint(equalTo: text.widthAnchor),
+            detailLabel.widthAnchor.constraint(equalTo: text.widthAnchor),
+        ])
+        setAccessibilityLabel("\(titleLabel.stringValue). \(detailLabel.stringValue)")
+        toolTip = thread.title
+        themeDidChange()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override func layout() {
+        super.layout()
+        let width = titleLabel.frame.width
+        if width > 0, titleLabel.preferredMaxLayoutWidth != width {
+            titleLabel.preferredMaxLayoutWidth = width
+            titleLabel.invalidateIntrinsicContentSize()
+        }
+    }
+
+    override func themeDidChange() {
+        super.themeDidChange()
+        logo.image = AgentLogo.image(for: thread.provider.activityProvider, size: 16, theme: theme)
+        titleLabel.textColor = theme.fg
+        detailLabel.textColor = ProjectThreadPresentation.mark(thread) == .failed ? theme.danger : theme.fgMuted
+    }
+}
+
+/// A rounded search field with a magnifying glass and a placeholder.
+final class ProjectSearchBox: ThemedView, NSTextFieldDelegate {
+    var onChange: ((String) -> Void)?
+    private let glyph = NSImageView()
+    let field = NSTextField(string: "")
+    private let placeholder: String
+
+    init(placeholder: String) {
+        self.placeholder = placeholder
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        layer?.cornerRadius = 14
+        layer?.cornerCurve = .continuous
+        field.isBordered = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.font = AppFont.body
+        field.usesSingleLineMode = true
+        field.cell?.isScrollable = true
+        field.cell?.wraps = false
+        field.delegate = self
+        field.setAccessibilityLabel(placeholder)
+        field.translatesAutoresizingMaskIntoConstraints = false
+        glyph.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(glyph)
+        addSubview(field)
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 28),
+            glyph.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 9),
+            glyph.centerYAnchor.constraint(equalTo: centerYAnchor),
+            glyph.widthAnchor.constraint(equalToConstant: 14),
+            glyph.heightAnchor.constraint(equalToConstant: 14),
+            field.leadingAnchor.constraint(equalTo: glyph.trailingAnchor, constant: 6),
+            field.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            field.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    var text: String { field.stringValue }
+
+    func focus() {
+        window?.makeFirstResponder(field)
+    }
+
+    func controlTextDidChange(_ notification: Notification) {
+        onChange?(field.stringValue)
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        guard selector == #selector(NSResponder.cancelOperation(_:)) else { return false }
+        if field.stringValue.isEmpty {
+            window?.makeFirstResponder(nil)
+        } else {
+            field.stringValue = ""
+            onChange?("")
+        }
+        return true
+    }
+
+    override func themeDidChange() {
+        layer?.backgroundColor = theme.hover.cgColor
+        glyph.image = AppIcon.search.image(size: 14, color: theme.fgMuted)
+        field.textColor = theme.fg
+        field.placeholderAttributedString = NSAttributedString(string: placeholder, attributes: [
+            .foregroundColor: theme.fgMuted, .font: AppFont.body,
+        ])
+    }
+}
+
+/// A row of pills, one of them chosen.
+final class ProjectPillPicker: ThemedView {
+    var onSelect: ((Int) -> Void)?
+    var selected = 0 { didSet { if selected != oldValue { themeDidChange() } } }
+    private var pills: [ProjectPill] = []
+
+    init(titles: [String]) {
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        pills = titles.enumerated().map { index, title in
+            let pill = ProjectPill(title: title)
+            pill.onClick = { [weak self] in
+                guard let self else { return }
+                self.selected = index
+                self.onSelect?(index)
+            }
+            return pill
+        }
+        let row = NSStackView(views: pills)
+        row.orientation = .horizontal
+        row.spacing = 4
+        addSubview(row)
+        row.pinEdges(to: self)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.radioGroup)
+        themeDidChange()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override func themeDidChange() {
+        for (index, pill) in pills.enumerated() {
+            pill.theme = theme
+            pill.isOn = index == selected
+        }
+    }
+}
+
+/// One pill of `ProjectPillPicker`.
+final class ProjectPill: HoverView {
+    var onClick: (() -> Void)?
+    var isOn = false { didSet { update() } }
+    private let label: NSTextField
+
+    init(title: String) {
+        label = makeLabel(title, font: AppFont.footnoteMedium)
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        layer?.cornerRadius = 11
+        layer?.cornerCurve = .continuous
+        addSubview(label)
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 22),
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+        setAccessibilityElement(true)
+        setAccessibilityRole(.radioButton)
+        setAccessibilityLabel(title)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override func mouseDown(with event: NSEvent) {}
+
+    override func mouseUp(with event: NSEvent) {
+        guard bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+        onClick?()
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        onClick?()
+        return true
+    }
+
+    override func hoverDidChange() { update() }
+    override func themeDidChange() { update() }
+
+    private func update() {
+        let fill: NSColor? = isOn ? theme.sidebarSelection : (isHovered ? theme.hover : nil)
+        layer?.backgroundColor = fill?.cgColor
+        label.textColor = isOn ? theme.fg : theme.fgMuted
+        setAccessibilityValue(isOn ? 1 : 0)
+    }
+}
+
+/// The New Thread popover: an optional title and the task, which becomes the thread's first message.
+final class ProjectThreadComposer: NSViewController {
+    var onSubmit: ((String?, String) -> Void)?
+    var onCancel: (() -> Void)?
+    private let theme: AppTheme
+    private let titleField = NSTextField(string: "")
+    private let prompt = ProjectTextBox(placeholder: "What should the thread do?")
+    private let startButton = PillButton("Start Thread", style: .primary)
+    private let cancelButton = PillButton("Cancel")
+    private let spinner = Spinner()
+
+    init(theme: AppTheme) {
+        self.theme = theme
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override func loadView() {
+        let root = ThemedView(frame: NSRect(x: 0, y: 0, width: 320, height: 240))
+        root.theme = theme
+        let heading = makeLabel("New thread", font: AppFont.header, color: theme.fg)
+        titleField.placeholderString = "Title (optional)"
+        titleField.font = AppFont.body
+        titleField.bezelStyle = .roundedBezel
+        titleField.translatesAutoresizingMaskIntoConstraints = false
+        prompt.theme = theme
+        prompt.textView.onSave = { [weak self] in self?.submit() }
+        prompt.onChange = { [weak self] _ in self?.updateButton() }
+        startButton.onPress = { [weak self] in self?.submit() }
+        startButton.keyEquivalent = "\r"
+        startButton.keyEquivalentModifierMask = .command
+        cancelButton.onPress = { [weak self] in self?.onCancel?() }
+        cancelButton.keyEquivalent = "\u{1b}"
+        spinner.isHidden = true
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let buttons = NSStackView(views: [spinner, spacer, cancelButton, startButton])
+        buttons.orientation = .horizontal
+        buttons.spacing = Metrics.gutter
+        let column = NSStackView(views: [heading, titleField, prompt, buttons])
+        column.orientation = .vertical
+        column.alignment = .leading
+        column.spacing = 10
+        column.edgeInsets = NSEdgeInsets(top: 14, left: 14, bottom: 14, right: 14)
+        root.addSubview(column)
+        column.pinEdges(to: root)
+        for view in [titleField, prompt, buttons] as [NSView] {
+            view.widthAnchor.constraint(equalTo: column.widthAnchor, constant: -28).isActive = true
+        }
+        NSLayoutConstraint.activate([
+            root.widthAnchor.constraint(equalToConstant: 320),
+            prompt.heightAnchor.constraint(equalToConstant: 110),
+        ])
+        view = root
+        updateButton()
+    }
+
+    func focus() {
+        view.window?.makeFirstResponder(prompt.textView)
+    }
+
+    func setBusy(_ busy: Bool) {
+        spinner.isHidden = !busy
+        busy ? spinner.startAnimation(nil) : spinner.stopAnimation(nil)
+        startButton.isEnabled = !busy && hasPrompt
+        titleField.isEnabled = !busy
+        prompt.isEditable = !busy
+    }
+
+    private var hasPrompt: Bool { !prompt.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    private func updateButton() {
+        startButton.isEnabled = hasPrompt
+    }
+
+    private func submit() {
+        guard hasPrompt, startButton.isEnabled else { return }
+        let title = titleField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        onSubmit?(title.isEmpty ? nil : title, prompt.string.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+}

@@ -186,6 +186,8 @@ extension RequestBody {
             try registration?.validate()
         case .automation(let request):
             try request.validate()
+        case .coordinatedProject(let request):
+            try request.validate()
         case .git(let request):
             try request.validate()
         case .files(let request):
@@ -401,6 +403,8 @@ extension ReplyBody {
         case .agentProviders(let state):
             try state.settings.validate()
             guard state.health.count <= AgentProviderSettings.maxProviders else { throw .badRequest }
+        case .coordinatedProject(let reply):
+            try reply.validate()
         case .agentProviderHealth(let health):
             if health.provider.utf8.count > 64 { throw .badRequest }
         case .serverWorking(let work):

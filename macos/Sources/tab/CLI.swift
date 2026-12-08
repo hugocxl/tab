@@ -27,6 +27,8 @@ enum CLI {
             try BrowserCommandRunner.run(batch)
         case .integrations(let action, let json):
             try await Integrations.run(action, json: json)
+        case .thread(let thread, let json):
+            try await Threads.run(thread, json: json, host: invocation.host)
         case .stdio(let start):
             try StdioBridge.serve(try LocalServer.profile(), start: start)
         case .manage(let manage):

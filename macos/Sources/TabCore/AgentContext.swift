@@ -20,6 +20,34 @@ public struct AgentContext: Hashable, Sendable {
             case project
             /// A Git worktree of the named project.
             case worktree(of: String?)
+            /// A coordinated project: a coordinator agent and the threads it starts share its
+            /// instructions, memory and files.
+            case coordinated(Coordinated)
+        }
+
+        /// What every agent in a coordinated project shares, read live from its folder.
+        public struct Coordinated: Hashable, Sendable {
+            /// This agent is the project's coordinator, not one of its threads.
+            public var isCoordinator: Bool
+            /// The project's goal.
+            public var description: String
+            public var instructions: String
+            /// `MEMORY.md`.
+            public var memory: String
+            /// The names of the files in `memory/`.
+            public var memoryFiles: [String]
+            /// The names of the files in `files/`.
+            public var contextFiles: [String]
+
+            public init(isCoordinator: Bool, description: String = "", instructions: String = "", memory: String = "",
+                        memoryFiles: [String] = [], contextFiles: [String] = []) {
+                self.isCoordinator = isCoordinator
+                self.description = description
+                self.instructions = instructions
+                self.memory = memory
+                self.memoryFiles = memoryFiles
+                self.contextFiles = contextFiles
+            }
         }
 
         public var name: String
@@ -57,7 +85,11 @@ public struct AgentContext: Hashable, Sendable {
 
     /// The instructions, in Markdown.
     public var text: String {
-        [location, vocabulary, computers, rules].compactMap { $0 }.joined(separator: "\n\n")
+        if case .coordinated(let info)? = project?.kind, let project {
+            return ([location, coordinatedRole(info, project: project)] + coordinatedShared(info, project: project)
+                + [computers, coordinatedRules]).compactMap { $0 }.joined(separator: "\n\n")
+        }
+        return [location, vocabulary, computers, rules].compactMap { $0 }.joined(separator: "\n\n")
     }
 
     private var command: String {
@@ -88,6 +120,9 @@ public struct AgentContext: Hashable, Sendable {
         case .project: "You work in the project \(folder); it is one tab in the sidebar."
         case .worktree(let parent):
             "You work in \(folder), a Git worktree\(parent.map { " of \($0)" } ?? ""); it is one tab in the sidebar."
+        case .coordinated:
+            "You work in the project \(folder), a coordinated project: Tab shows it as one conversation with its " +
+                "threads, not as panes you can split or open."
         }
         return "# Tab\n\n" + opening + " " + belongs
     }
@@ -124,6 +159,70 @@ public struct AgentContext: Hashable, Sendable {
         own pane or tab ends you once the command returns, so finish your reply first; a worktree's tab removes \
         the worktree. If that would lose anything, the command fails and says what: ask the user, and with their \
         yes add `--force`.
+        """
+    }
+
+    // MARK: Coordinated projects
+
+    /// What a coordinator or a thread does in its project.
+    private func coordinatedRole(_ info: Project.Coordinated, project: Project) -> String {
+        guard info.isCoordinator else {
+            return """
+            ## Your role
+
+            You are a thread of the project \(project.name). Its coordinator gave you one task: focus on it, and \
+            don't start work beyond it. When you finish, fail or need a decision, end your turn with a clear report: \
+            what you did, what you found, what changed and where, and anything left open. Tab sends that report to \
+            the coordinator, which decides what happens next.
+            """
+        }
+        return """
+        ## Your role
+
+        You are the coordinator of the project \(project.name). The user talks to you about the whole project. \
+        Do small things yourself; split larger or parallel work into threads, each an agent with one clear task:
+
+        - `tab thread new [--title "<title>"] [--provider <id>] [--model <model>] [--effort <effort>] -- "<task>"` \
+        starts a thread in this project. A thread sees only its task and the project's shared context below, so \
+        make the task self-contained. Leave out the options to use the project's thread defaults.
+        - `tab agent list --children` lists your threads, `tab agent read <id>` reads one, \
+        `tab agent send <id> "<message>"` steers one, and `tab agent stop <id>` stops one.
+        - When a thread finishes, fails or waits, Tab sends you its report as your next message, so end your turn \
+        instead of waiting on it.
+
+        Keep the project's memory current: record decisions, findings and open questions in `MEMORY.md`, and \
+        longer notes as files in `memory/`, both in \(project.directory). Every thread reads them when it starts.
+        """
+    }
+
+    /// The goal, instructions, memory and files every agent in the project shares.
+    private func coordinatedShared(_ info: Project.Coordinated, project: Project) -> [String?] {
+        func trimmed(_ text: String) -> String? {
+            let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return text.isEmpty ? nil : text
+        }
+        let goal = trimmed(info.description).map { "## Project goal\n\n\($0)" }
+        let instructions = trimmed(info.instructions).map { "## Project instructions\n\n\($0)" }
+        var memory: String?
+        let memoryText = trimmed(info.memory)
+        if memoryText != nil || !info.memoryFiles.isEmpty {
+            var parts = ["## Project memory"]
+            if let memoryText { parts.append("From `MEMORY.md`:\n\n\(memoryText)") }
+            if !info.memoryFiles.isEmpty {
+                parts.append("More notes in `memory/` (\(project.directory)/memory), read when relevant:\n\n"
+                    + info.memoryFiles.map { "- `\($0)`" }.joined(separator: "\n"))
+            }
+            memory = parts.joined(separator: "\n\n")
+        }
+        let files = info.contextFiles.isEmpty ? nil : "## Shared context files\n\nIn `files/` (\(project.directory)/files), " +
+            "read when relevant:\n\n" + info.contextFiles.map { "- `\($0)`" }.joined(separator: "\n")
+        return [goal, instructions, memory, files]
+    }
+
+    private var coordinatedRules: String {
+        """
+        Run commands in your own shell; this project has no panes to open. Close or stop only threads and \
+        processes you started, unless the user asks. `tab --help` lists every command.
         """
     }
 

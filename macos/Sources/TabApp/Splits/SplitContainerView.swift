@@ -508,8 +508,10 @@ final class SplitContainerView: ThemedView {
     }
 
     func handleCommandMouseDown(_ event: NSEvent) -> Bool {
+        // A coordinated project's closed view keeps its coordinator first and
+        // its thread beside it, so its panes don't move.
         guard creatingView.isHidden, event.modifierFlags.contains(.command), let tab, tab.zoomed == nil, tab.panes.count > 1,
-              let window, event.window === window else { return false }
+              !model.currentProject.isCoordinated, let window, event.window === window else { return false }
         let point = convert(event.locationInWindow, from: nil)
         guard let source = SplitGeometry.frames(tab.layout, in: content, scale: scale)
             .first(where: { $0.1.contains(point) })?.0 else { return false }

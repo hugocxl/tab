@@ -100,6 +100,7 @@ extension AppModel {
                 let catalog = try await main.catalog()
                 guard connection.main === main else { return }
                 applyCatalog(server, catalog)
+                if main.supports(.coordinatedProjects) { refreshCoordinatedProjects(on: server) }
                 // Icons and Git facts load while the rest of the server's state does.
                 refreshGit(server: server)
                 refreshProjectIcons(server: server)
@@ -151,7 +152,7 @@ extension AppModel {
         }
     }
 
-    private func refreshCatalog(_ server: ServerId) async {
+    func refreshCatalog(_ server: ServerId) async {
         guard let main = connections[server]?.main, state.projectIntents(server).isEmpty else { return }
         do {
             applyCatalog(server, try await main.catalog())
@@ -364,6 +365,8 @@ extension AppModel {
                 Task { await refreshTabs(server) }
             case .agentProviders:
                 agentProvidersChangedAction?(server)
+            case .coordinatedProjects:
+                refreshCoordinatedProjects(on: server)
             case .unknown: break
             }
         case .sessionMetadata(let session, let metadata):

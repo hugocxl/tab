@@ -44,6 +44,8 @@ struct ActivityCardData: Equatable {
             case file(String)
             /// A page's favicon.
             case image(NSImage)
+            /// A UI glyph, such as a coordinated project's icon.
+            case symbol(AppIcon)
         }
 
         enum Status: Equatable {
@@ -155,6 +157,13 @@ struct ActivityCardData: Equatable {
     /// Another computer's card while its server isn't connected: dimmed,
     /// but selecting it still connects.
     var offline: Bool
+    /// The computer a coordinated project runs on, named when more than one could.
+    var host: Host?
+
+    struct Host: Equatable {
+        var name: String
+        var remote: Bool
+    }
 
     /// The pane the card's title row stands for: a lone pane, else the most
     /// pressing one, else the one the title names, else the focused one.
@@ -343,6 +352,81 @@ struct ActivityCardData: Equatable {
                        topic: topic, subtasks: notifications.showsInTabs(.working) ? subtasks : [])
     }
 
+    /// A coordinated project's card: its icon and name, what its coordinator and
+    /// threads are doing, with the threads at work listed below, and its
+    /// computer when `showsHost`.
+    @MainActor
+    static func coordinated(project: Project, showsHost: Bool, model: AppModel) -> ActivityCardData {
+        let snapshot = model.coordinatedSnapshot(for: project.id)
+        let name = snapshot?.config.name ?? project.name
+        let icon = AppIcon(rawValue: snapshot?.config.icon ?? AppIcon.layers.rawValue) ?? .layers
+        let server = project.serverId
+        let connection = model.connections[server]
+        let coordinator = snapshot?.config.coordinatorSession
+        let agent = coordinator.flatMap { connection?.agent($0) }
+        var statuses: [PaneRow.Status] = [coordinator.map { sessionStatus($0, server: server, model: model) } ?? .idle]
+        statuses += project.tabs.flatMap(\.panes).map { paneStatus($0, server: server, model: model) }
+        let threads = model.coordinatedProjectThreads[project.id] ?? []
+        statuses += threads.map { threadStatus($0, server: server, model: model) }
+        let lead = statuses.max { $0.urgency < $1.urgency } ?? .idle
+        let notifications = model.settings.notifications
+        let working = threads.filter { threadStatus($0, server: server, model: model) == .working }
+        let subtasks = working.map { thread in
+            PaneRow.Subtask(id: thread.id.description, icon: .agent(thread.provider.activityProvider), title: thread.title,
+                            shell: false, since: thread.startedAt)
+        }
+        let since: Date?
+        switch lead {
+        case .working, .blocked, .paused: since = agent?.workingSince.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) }
+        default: since = nil
+        }
+        let row = PaneRow(id: PaneId(uuid: project.id.uuid), icon: .symbol(icon), title: name, detail: agent?.note,
+                          status: lead, workingSince: since, active: true, topic: nil,
+                          subtasks: notifications.showsInTabs(.working) ? subtasks : [])
+        let status: Status
+        switch lead {
+        case .blocked, .done: status = .attention
+        case .error: status = .error
+        case .working, .progress: status = .working
+        case .paused: status = .paused
+        case .background: status = .background
+        case .running: status = .running
+        case .idle: status = .idle
+        }
+        return ActivityCardData(
+            headline: .agent(provider: agent?.provider ?? (snapshot?.config.coordinatorProvider ?? .claude).activityProvider,
+                             task: agent?.title),
+            title: name, name: nil, branch: nil, base: nil, baseAhead: nil, baseBehind: nil, primary: false, pullRequest: nil,
+            status: status, panes: [row],
+            selected: model.selectedWorktreeCreation == nil && model.currentProject.id == project.id,
+            unavailable: project.status == .missing,
+            offline: !server.isLocal && model.connectionState(server).isOffline,
+            host: showsHost ? Host(name: model.projectHostName(for: server), remote: !server.isLocal) : nil
+        )
+    }
+
+    /// What a coordinated project's thread is doing: its live activity once the
+    /// server reports it, else what the project's thread list said.
+    @MainActor
+    static func threadStatus(_ thread: CoordinatedProjectThread, server: ServerId, model: AppModel) -> PaneRow.Status {
+        if model.connections[server]?.agent(thread.id) != nil {
+            return sessionStatus(thread.id, server: server, model: model)
+        }
+        let notifications = model.settings.notifications
+        switch thread.status {
+        case .working: return notifications.showsInTabs(.working) ? .working : .idle
+        case .waiting: return notifications.showsInTabs(.blocked) ? .blocked : .idle
+        case .failed: return notifications.showsInTabs(.error) ? .error : .idle
+        case .idle, .closed: break
+        }
+        switch thread.attention {
+        case .needsApproval?, .needsInput?: return notifications.showsInTabs(.blocked) ? .blocked : .idle
+        case .failed?: return notifications.showsInTabs(.error) ? .error : .idle
+        case .finished?: return notifications.showsInTabs(.done) ? .done : .idle
+        default: return .idle
+        }
+    }
+
     /// What a tab is about, the same whichever pane is focused: its custom
     /// title, else the task of its lead agent (the one waiting for you, else
     /// working, else the first), its worktree's branch, then the first
@@ -402,10 +486,17 @@ struct ActivityCardData: Equatable {
     /// counts as work, and a usage limit or a paused queue holds an agent up.
     @MainActor
     static func paneStatus(_ pane: Pane, server: ServerId, model: AppModel) -> PaneRow.Status {
-        guard let session = pane.content.activitySession, let connection = model.connections[server] else { return .idle }
+        guard let session = pane.content.activitySession else { return .idle }
+        let sending = (model.panes.controller(for: pane.id) as? AgentPaneController)?.submitting == true
+        return sessionStatus(session, sending: sending, server: server, model: model)
+    }
+
+    /// What one terminal or agent session is doing, by the rules of `paneStatus`.
+    @MainActor
+    static func sessionStatus(_ session: SessionId, sending: Bool = false, server: ServerId, model: AppModel) -> PaneRow.Status {
+        guard let connection = model.connections[server] else { return .idle }
         let notifications = model.settings.notifications
         let agent = connection.agent(session)
-        let sending = (model.panes.controller(for: pane.id) as? AgentPaneController)?.submitting == true
         if sending && notifications.showsInTabs(.working) { return .working }
         if agent?.condition == .failed {
             if notifications.showsInTabs(.error) { return .error }

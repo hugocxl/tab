@@ -37,5 +37,7 @@ public protocol WindowActions: AnyObject {
     func renameWorkspace(_ id: WorkspaceId, anchor: NSView?)
     /// Add Project: the Open Project page, or a Local/Remote choice.
     func addProject(anchor: NSView?)
+    /// The New Project sheet, for a coordinated project.
+    func newCoordinatedProject(anchor: NSView?)
     func showSettings()
 }

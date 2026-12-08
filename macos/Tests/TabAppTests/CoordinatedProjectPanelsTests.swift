@@ -1,0 +1,237 @@
+import AppKit
+import TabCore
+import TabProtocol
+import XCTest
+@testable import TabApp
+
+@MainActor
+final class CoordinatedProjectPanelsTests: XCTestCase {
+    private func model() throws -> AppModel {
+        _ = NSApplication.shared
+        return AppModel(dirs: try ModelFixtures.profile())
+    }
+
+    /// A coordinated project as its server describes it, decoded the way `state.json` is.
+    private func coordinatedProject() throws -> Project {
+        let json = """
+        {"id":"\(ProjectId())","name":"Launch","serverId":"\(ServerId.local)","directory":"/tmp/launch","kind":"coordinated"}
+        """
+        return try JSONDecoder().decode(Project.self, from: Data(json.utf8))
+    }
+
+    private func thread(_ title: String, status: AgentChatStatus, attention: AgentAttention.Reason? = nil,
+                        note: String? = nil, model: String? = nil, turns: Int = 0) -> CoordinatedProjectThread {
+        CoordinatedProjectThread(id: SessionId(), title: title, provider: .claude, model: model, status: status,
+                                 attention: attention, note: note, turnCount: turns)
+    }
+
+    // MARK: Registry
+
+    func testRegistryMakesEveryProjectPanelAndNothingElse() throws {
+        let model = try model()
+        for id in ProjectPanelRegistry.panelIds {
+            let panel = try XCTUnwrap(ProjectPanelRegistry.makePanel(id: id, model: model, callbacks: ProjectPanelCallbacks()))
+            XCTAssertEqual(panel.panelId, id)
+        }
+        XCTAssertTrue(ProjectPanelRegistry.makePanel(id: "project-threads", model: model, callbacks: ProjectPanelCallbacks())
+            is ProjectThreadsPanelContent)
+        XCTAssertTrue(ProjectPanelRegistry.makePanel(id: "project-context", model: model, callbacks: ProjectPanelCallbacks())
+            is ProjectContextPanelContent)
+        XCTAssertTrue(ProjectPanelRegistry.makePanel(id: "project-settings", model: model, callbacks: ProjectPanelCallbacks())
+            is ProjectSettingsPanelContent)
+        XCTAssertNil(ProjectPanelRegistry.makePanel(id: "files", model: model, callbacks: ProjectPanelCallbacks()))
+        XCTAssertNil(ProjectPanelRegistry.makePanel(id: "", model: model, callbacks: ProjectPanelCallbacks()))
+    }
+
+    func testIconCatalogResolvesChoicesAndFallsBackToLayers() {
+        XCTAssertEqual(ProjectIconCatalog.choices.count, 12)
+        XCTAssertEqual(Set(ProjectIconCatalog.choices.map(\.id)).count, 12)
+        for choice in ProjectIconCatalog.choices {
+            XCTAssertEqual(ProjectIconCatalog.icon(for: choice.id), choice.icon)
+            XCTAssertNotNil(choice.icon.image(size: 16), "\(choice.id) has no glyph")
+        }
+        XCTAssertEqual(ProjectIconCatalog.icon(for: "brain"), .brain)
+        XCTAssertEqual(ProjectIconCatalog.icon(for: nil), .layers)
+        XCTAssertEqual(ProjectIconCatalog.icon(for: "🚀"), .layers)
+        XCTAssertEqual(ProjectIconCatalog.icon(for: ""), .layers)
+    }
+
+    // MARK: Lifecycle
+
+    func testPanelsSurviveProjectChangesAndShowingWithoutAServer() throws {
+        let model = try model()
+        let project = try coordinatedProject()
+        for id in ProjectPanelRegistry.panelIds {
+            let panel = try XCTUnwrap(ProjectPanelRegistry.makePanel(id: id, model: model, callbacks: ProjectPanelCallbacks()))
+            panel.view.frame = NSRect(x: 0, y: 0, width: 320, height: 600)
+            panel.projectDidChange(nil)
+            panel.didShow()
+            panel.projectDidChange(project)
+            panel.view.layoutSubtreeIfNeeded()
+            panel.projectDidChange(nil)
+            panel.didHide()
+            panel.didShow()
+            panel.focusContent()
+            panel.didHide()
+        }
+    }
+
+    func testPanelsShowNoProjectForAnOrdinaryFolder() throws {
+        let model = try model()
+        let threads = ProjectThreadsPanelContent(model: model, callbacks: ProjectPanelCallbacks())
+        threads.projectDidChange(model.currentProject)
+        XCTAssertNil(threads.target)
+        XCTAssertEqual(threads.messageText, "No project open")
+        let context = ProjectContextPanelContent(model: model, callbacks: ProjectPanelCallbacks())
+        context.projectDidChange(nil)
+        XCTAssertEqual(context.messageText, "No project open")
+        let settings = ProjectSettingsPanelContent(model: model, callbacks: ProjectPanelCallbacks())
+        settings.projectDidChange(nil)
+        XCTAssertEqual(settings.messageText, "No project open")
+
+        let project = try coordinatedProject()
+        threads.projectDidChange(project)
+        XCTAssertEqual(threads.target?.id, project.id)
+        XCTAssertEqual(threads.messageText, "Loading…")
+    }
+
+    // MARK: Threads
+
+    func testThreadFiltersAndSearch() {
+        let working = thread("Fix login bug", status: .working, model: "opus")
+        let waiting = thread("Write release notes", status: .waiting, attention: .needsApproval)
+        let failed = thread("Migrate database", status: .failed, attention: .failed)
+        let finished = thread("Refactor parser", status: .idle, attention: .finished, turns: 2)
+        let done = thread("Update icons", status: .idle, note: "Shipped the new set", turns: 3)
+        let all = [working, waiting, failed, finished, done]
+
+        XCTAssertEqual(ProjectThreadPresentation.filter(all, filter: .all, query: ""), all)
+        XCTAssertEqual(ProjectThreadPresentation.filter(all, filter: .active, query: ""), [working, waiting])
+        XCTAssertEqual(ProjectThreadPresentation.filter(all, filter: .needsYou, query: ""), [waiting, failed, finished])
+        XCTAssertEqual(ProjectThreadPresentation.filter(all, filter: .all, query: "  LOGIN "), [working])
+        XCTAssertEqual(ProjectThreadPresentation.filter(all, filter: .all, query: "new set"), [done])
+        XCTAssertEqual(ProjectThreadPresentation.filter(all, filter: .all, query: "opus"), [working])
+        XCTAssertEqual(ProjectThreadPresentation.filter(all, filter: .active, query: "icons"), [])
+    }
+
+    func testThreadStatusAndDetail() {
+        XCTAssertEqual(ProjectThreadPresentation.mark(thread("a", status: .working)), .working)
+        XCTAssertEqual(ProjectThreadPresentation.mark(thread("a", status: .waiting)), .attention)
+        XCTAssertEqual(ProjectThreadPresentation.mark(thread("a", status: .idle, attention: .finished)), .attention)
+        XCTAssertEqual(ProjectThreadPresentation.mark(thread("a", status: .failed)), .failed)
+        XCTAssertEqual(ProjectThreadPresentation.mark(thread("a", status: .idle, turns: 1)), .done)
+        XCTAssertEqual(ProjectThreadPresentation.mark(thread("a", status: .idle)), .none)
+
+        XCTAssertEqual(ProjectThreadPresentation.detail(thread("a", status: .waiting, attention: .needsApproval)),
+                       "Waiting for approval")
+        XCTAssertEqual(ProjectThreadPresentation.detail(thread("a", status: .waiting, attention: .needsInput)),
+                       "Waiting for answer")
+        XCTAssertEqual(ProjectThreadPresentation.detail(thread("a", status: .failed)), "Failed")
+        XCTAssertEqual(ProjectThreadPresentation.detail(thread("a", status: .working, note: "Running tests")), "Running tests")
+        XCTAssertEqual(ProjectThreadPresentation.detail(thread("a", status: .idle, model: "gpt-5")), "gpt-5")
+        XCTAssertEqual(ProjectThreadPresentation.count(1), "1 thread")
+        XCTAssertEqual(ProjectThreadPresentation.count(3), "3 threads")
+        XCTAssertEqual(ProjectThreadsPanelContent.title(from: "Fix the build\nthen run tests"), "Fix the build")
+    }
+
+    func testThreadMenuOffersStopOnlyWhileRunning() throws {
+        let panel = ProjectThreadsPanelContent(model: try model(), callbacks: ProjectPanelCallbacks())
+        let running = panel.menu(for: thread("a", status: .working)).items.map(\.title)
+        XCTAssertEqual(running, ["Open Thread", "Stop Thread"])
+        let idle = panel.menu(for: thread("a", status: .idle)).items.filter { !$0.isSeparatorItem }.map(\.title)
+        XCTAssertEqual(idle, ["Open Thread", "Delete Thread"])
+    }
+
+    func testThreadFilterSelectionUpdatesShownThreads() throws {
+        let panel = ProjectThreadsPanelContent(model: try model(), callbacks: ProjectPanelCallbacks())
+        panel.setFilter(.needsYou)
+        XCTAssertEqual(panel.filter, .needsYou)
+        XCTAssertTrue(panel.shownThreads.isEmpty)
+    }
+
+    // MARK: Context
+
+    func testMemoryNamesAndPreviews() {
+        XCTAssertEqual(ProjectContextRules.memoryName("decisions"), "decisions.md")
+        XCTAssertEqual(ProjectContextRules.memoryName("  plan.txt "), "plan.txt")
+        XCTAssertNil(ProjectContextRules.memoryName(""))
+        XCTAssertNil(ProjectContextRules.memoryName("MEMORY"))
+        XCTAssertNil(ProjectContextRules.memoryName("../escape"))
+        XCTAssertNil(ProjectContextRules.memoryName(".hidden"))
+        XCTAssertNil(ProjectContextRules.memoryName("a/b"))
+
+        XCTAssertEqual(ProjectContextRules.preview(""), "Empty")
+        XCTAssertEqual(ProjectContextRules.preview("\n\n# Goals\n- ship"), "Goals")
+        XCTAssertEqual(ProjectContextRules.text(Data("hello".utf8)), "hello")
+        XCTAssertNil(ProjectContextRules.text(Data([0x68, 0x00, 0x69])))
+        XCTAssertNil(ProjectContextRules.text(Data([0xFF, 0xFE, 0xFD])))
+    }
+
+    func testContextFooterTitleShowsTotalSize() {
+        let config = CoordinatedProjectConfig(project: ProjectId(), name: "Launch")
+        XCTAssertEqual(ProjectContextRules.footerTitle(nil), "Context")
+        XCTAssertEqual(ProjectContextRules.footerTitle(CoordinatedProjectSnapshot(revision: 1, config: config)), "Context")
+        let title = ProjectContextRules.footerTitle(CoordinatedProjectSnapshot(revision: 1, config: config, totalBytes: 42_000))
+        XCTAssertTrue(title.hasPrefix("Context · "), title)
+        XCTAssertTrue(title.contains("42"), title)
+    }
+
+    func testDocumentsEditOnlyMemory() {
+        XCTAssertTrue(ProjectContextDocument.mainMemory.isEditable)
+        XCTAssertEqual(ProjectContextDocument.mainMemory.name, "MEMORY.md")
+        XCTAssertTrue(ProjectContextDocument.memory("a.md").isEditable)
+        XCTAssertFalse(ProjectContextDocument.contextFile("spec.pdf").isEditable)
+    }
+
+    // MARK: Settings
+
+    func testModelRulesPickProvidersAndBuildUpdates() {
+        var custom = AgentProviderConfig(id: "claude-work", kind: .claude, name: "Claude Work")
+        custom.enabled = true
+        var disabled = AgentProviderConfig(id: "codex", kind: .codex)
+        disabled.enabled = false
+        let state = AgentProvidersState(settings: AgentProviderSettings(providers: [.builtIn(.claude), custom, disabled]))
+        let choices = ProjectModelRules.providers(state)
+        XCTAssertEqual(choices.map(\.id), ["claude", "claude-work"])
+        XCTAssertEqual(ProjectModelRules.selected(choices, kind: .claude, id: "claude-work")?.title, "Claude Work")
+        XCTAssertEqual(ProjectModelRules.selected(choices, kind: .claude, id: nil)?.id, "claude")
+        XCTAssertNil(ProjectModelRules.selected(choices, kind: nil, id: nil))
+
+        let project = ProjectId()
+        let pick = ProjectModelRules.providerUpdate(project, role: .threads, choice: choices[1])
+        XCTAssertEqual(pick.threadProvider, .claude)
+        XCTAssertEqual(pick.threadProviderID, "claude-work")
+        XCTAssertTrue(pick.clearThreadModel)
+        XCTAssertNil(pick.coordinatorProvider)
+
+        XCTAssertEqual(ProjectModelRules.modelUpdate(project, role: .coordinator, model: "opus").coordinatorModel, "opus")
+        XCTAssertTrue(ProjectModelRules.modelUpdate(project, role: .coordinator, model: nil).clearCoordinatorModel)
+
+        let reset = ProjectModelRules.effortUpdates(project, role: .coordinator, model: "opus", effort: nil)
+        XCTAssertEqual(reset.count, 2)
+        XCTAssertTrue(reset[0].clearCoordinatorModel)
+        XCTAssertEqual(reset[1].coordinatorModel, "opus")
+        XCTAssertEqual(ProjectModelRules.effortUpdates(project, role: .threads, model: nil, effort: .high).first?.threadEffort, .high)
+
+        let models = [AgentModelDescriptor(id: "a", title: "A", reasoningEfforts: [.low]),
+                      AgentModelDescriptor(id: "b", title: "B", reasoningEfforts: [.medium, .high], isDefault: true)]
+        XCTAssertEqual(ProjectModelRules.efforts(models, model: "a"), [.low])
+        XCTAssertEqual(ProjectModelRules.efforts(models, model: nil), [.medium, .high])
+    }
+
+    func testModelPopupsOfferDefaultProviderOnlyWhileUnset() {
+        let popups = ProjectModelPopups()
+        let choices = [ProjectProviderChoice(id: "claude", kind: .claude, title: "Claude")]
+        popups.update(providers: choices, selected: nil, models: [], model: nil, efforts: [], effort: nil)
+        XCTAssertEqual(popups.providerPopup.itemTitles, ["Default", "Claude"])
+        XCTAssertFalse(popups.modelPopup.isEnabled)
+
+        let models = [AgentModelDescriptor(id: "opus", title: "Opus", reasoningEfforts: [.high])]
+        popups.update(providers: choices, selected: choices[0], models: models, model: "sonnet",
+                      efforts: [.high], effort: nil)
+        XCTAssertEqual(popups.providerPopup.itemTitles, ["Claude"])
+        XCTAssertEqual(popups.modelPopup.itemTitles, ["Default", "Opus", "sonnet"])
+        XCTAssertEqual(popups.modelPopup.titleOfSelectedItem, "sonnet")
+        XCTAssertEqual(popups.effortPopup.itemTitles, ["Default", "High"])
+    }
+}

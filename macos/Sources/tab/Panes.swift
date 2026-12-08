@@ -24,6 +24,7 @@ enum Panes {
             return
         }
         if case .browser(let url, let profile) = pane.content {
+            try await refuseCoordinatedBrowser(pane)
             let environment = ProcessInfo.processInfo.environment
             let caller = (environment["TAB_AGENT_ID"] ?? environment["TAB_SESSION_ID"]).flatMap(SessionId.init(string:))
             var invocation = BrowserInvocation.open(url: url, profile: profile, project: pane.project,
@@ -38,6 +39,7 @@ enum Panes {
         let caller = pane.placement == .pane ? caller(server: client.server.server) : nil
         if let content = try await content(pane, client: client) {
             let project = try await project(pane, client: client, target: target)
+            try refuseCoordinated(project)
             let request = AppNewPane(content: try file(content, in: project), project: project.id, beside: caller,
                                      placement: pane.placement, edge: pane.edge, anchor: pane.beside)
             do {
@@ -54,6 +56,7 @@ enum Panes {
         var providerID: String?
         switch pane.content {
         case .terminal(let selector?, _, _):
+            if pane.placement == .pane { try refuseCoordinated(try await project(pane, client: client, target: target)) }
             let session = try await Sessions.calling(selector, client: client)
             guard let info = try await client.sessions().first(where: { $0.id == session }) else {
                 throw CLIError("session \(session) isn't running")
@@ -63,6 +66,7 @@ enum Panes {
             record = Sessions.record(info)
         case .terminal(nil, let directory, let command):
             let project = try await project(pane, client: client, target: target)
+            try refuseCoordinated(project)
             let session = try await Sessions.start(in: project, directory: directory, command: command, client: client,
                                                    target: target)
             shown = AppPane(kind: .terminal, session: session.id, project: session.project, beside: caller,
@@ -70,6 +74,9 @@ enum Panes {
             record = Sessions.record(session)
         case .agent(let name, let text):
             try checkStart(pane.start, client: client)
+            if let thread = try await thread(pane, provider: name, message: text, client: client, target: target) {
+                return Output.record(agentRecord(thread), columns: ["id"], json: json)
+            }
             // Before the worktree, so a provider that can't start leaves none behind.
             let (provider, id) = try await Agents.provider(name, sending: text != nil, model: pane.start.model,
                                                            client: client)
@@ -87,6 +94,9 @@ enum Panes {
             guard let source = agent.flatMap(SessionId.init(string:)) ?? Agents.hostingAgent(server: client.server.server)
             else { throw CLIError("give an agent ID; this isn't a Tab agent on that server") }
             try checkStart(pane.start, client: client)
+            if pane.placement == .pane, pane.start.worktree == nil {
+                try refuseCoordinated(try await project(pane, client: client, target: target))
+            }
             var project: ProjectId?
             if pane.start.worktree != nil {
                 project = try await agentProject(pane, client: client, target: target)
@@ -176,6 +186,49 @@ enum Panes {
     static func project(_ pane: CLIPane, client: ServerClient, target: Target) async throws -> ProjectDescriptor {
         guard pane.placement == .pane else { return try Sessions.home(try await client.catalog().projects) }
         return try await Sessions.project(pane.project, client: client, target: target)
+    }
+
+    /// Refuses a pane in a coordinated project, which Tab shows as its conversation and
+    /// threads, with no panes to split or open.
+    static func refuseCoordinated(_ project: ProjectDescriptor) throws {
+        guard project.isCoordinated else { return }
+        throw CLIError("\(project.name) is a coordinated project, which has no panes; it runs threads, "
+            + "so start one with tab thread new -- \"<task>\"")
+    }
+
+    /// `refuseCoordinated` for a browser, which opens without the server: asks it only
+    /// when the pane would open in a project other than Home.
+    static func refuseCoordinatedBrowser(_ pane: CLIPane) async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard pane.placement == .pane,
+              pane.project != nil || environment["TAB_AGENT_ID"] != nil || environment["TAB_SESSION_ID"] != nil else { return }
+        let target = Target(host: nil)
+        guard let client = try? await target.connect(start: false) else { return }
+        defer { client.close() }
+        // A project the server can't name is the browser's to report.
+        guard client.supports(.coordinatedProjects),
+              let project = try? await project(pane, client: client, target: target) else { return }
+        try refuseCoordinated(project)
+    }
+
+    /// In a coordinated project, a new agent pane with a message starts a thread there
+    /// instead, as `tab thread new` does, and one without a message is refused; nil
+    /// elsewhere, or with a worktree, which is a project of its own.
+    static func thread(_ pane: CLIPane, provider: String?, message: String?, client: ServerClient,
+                       target: Target) async throws -> AgentChatSnapshot? {
+        guard pane.placement == .pane, pane.start.worktree == nil, client.supports(.coordinatedProjects) else { return nil }
+        let project = try await project(pane, client: client, target: target)
+        guard project.isCoordinated else { return nil }
+        guard let message else {
+            throw CLIError("\(project.name) is a coordinated project, which has no panes; "
+                + "start a thread with tab thread new -- \"<task>\"")
+        }
+        guard pane.start.access == nil else {
+            throw CLIError("\(project.name) is a coordinated project, where a thread gets the coordinator's access; "
+                + "leave out --access")
+        }
+        return try await Threads.create(in: project, title: nil, prompt: message, provider: provider,
+                                        model: pane.start.model, effort: pane.start.effort, client: client)
     }
 
     static func agentRecord(_ snapshot: AgentChatSnapshot) -> JSONValue {

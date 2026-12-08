@@ -98,7 +98,7 @@ enum CLICommands {
     }
 
     static let groups: [CLIGroup] = [
-        session, agent, automation, mcp, project, worktree, exec, git, files, activity, settings, mobile, server, simulator, forward,
+        session, agent, thread, automation, mcp, project, worktree, exec, git, files, activity, settings, mobile, server, simulator, forward,
         pane, tab, browser, integrations, stdio,
     ]
 
@@ -552,6 +552,49 @@ enum CLICommands {
         email, each window and every model with its reasoning efforts.
         """)
 
+    static let thread = CLIGroup(
+        name: "thread", summary: "Threads of a coordinated project, each an agent with one task", section: .server,
+        commands: [
+            CLICommandSpec("thread new", ["[--project PROJECT] [--title TITLE] [--provider PROVIDER] [--model MODEL] [--effort EFFORT] -- PROMPT..."],
+                           "Start a thread in the project and send it PROMPT; prints its ID",
+                           values: ["--project", "--title", "--provider", "--model", "--effort"], json: true,
+                           literal: true) { a in
+                var title: String?
+                if let given = a.value("--title") {
+                    let trimmed = given.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty, trimmed.count <= CoordinatedProjectConfig.maxName else {
+                        throw CLIError("--title needs 1 to \(CoordinatedProjectConfig.maxName) characters")
+                    }
+                    title = trimmed
+                }
+                let provider = a.value("--provider")
+                if let provider, !AgentProviderConfig.isValidID(provider) {
+                    throw CLIError("--provider is a provider's ID from tab agent providers, such as claude-work, or a kind such as claude or codex")
+                }
+                let start = try agentStart(a, worktree: false)
+                guard let prompt = try message(a) else { throw CLIError("give the thread its task after --") }
+                return .thread(.new(project: a.value("--project"), title: title, provider: provider, model: start.model,
+                                    effort: start.effort, prompt: prompt), json: a.json)
+            },
+            CLICommandSpec("thread list", ["[--project PROJECT]"], "The project's threads, newest first",
+                           values: ["--project"], json: true) { a in
+                .thread(.list(project: a.value("--project")), json: a.json)
+            },
+        ],
+        notes: """
+        A coordinated project is one conversation with its coordinator, plus the
+        threads it starts. Each thread is an agent with one task; it sees only
+        that task and the project's instructions, memory and files, so make the
+        task self-contained. When a thread finishes, fails or waits, Tab sends
+        its report to the coordinator.
+
+        PROJECT defaults to the project this command runs in. Without --provider,
+        --model or --effort, a thread uses the project's thread defaults. EFFORT
+        is low, medium, high, xhigh, max or ultra, as its provider offers.
+        Read, message and stop a thread with tab agent, using the ID new prints.
+        list prints the columns id, name, status, provider, model and title.
+        """)
+
     static let activity = CLIGroup(
         name: "activity", summary: "Agent states and unread events", section: .server,
         commands: [
@@ -896,6 +939,10 @@ enum CLICommands {
         default Home, where it becomes a new tab. To add a tab of its own, use
         tab tab new. EDGE is left, right (the default), up or down: the side of
         your pane, or of the --beside pane, the new one opens on.
+
+        A coordinated project has no panes: there, pane new agent -- MESSAGE
+        starts a thread instead, as tab thread new does, and other panes are
+        refused.
 
         PANE names a pane the app shows: an ID or a unique start of one (at least
         4 characters) from pane list, the ID or name of the terminal or agent it

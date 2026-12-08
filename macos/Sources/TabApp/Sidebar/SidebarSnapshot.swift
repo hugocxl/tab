@@ -50,6 +50,11 @@ struct SidebarSnapshot: Equatable {
     var query: String
     var showsHostHeaders: Bool
     var hosts: [HostEntry]
+    /// Whether the root Projects section shows: a project is listed, or a
+    /// computer can take a new one while nothing is filtered.
+    var showsProjects: Bool
+    /// The coordinated projects' cards, at the root above every host.
+    var projects: [CardEntry]
 
     @MainActor
     init(model: AppModel) {
@@ -129,5 +134,12 @@ struct SidebarSnapshot: Equatable {
             }.filter { !$0.terminals.isEmpty || !$0.groups.isEmpty }
         }
         showsHostHeaders = self.hosts.count > 1
+        let showsHost = model.hasMultipleHostsConfigured
+        projects = listing.coordinatedProjects.compactMap { id in
+            guard let project = model.state.project(id) else { return nil }
+            return CardEntry(target: .project(id), data: ActivityCardData.coordinated(project: project, showsHost: showsHost, model: model))
+        }
+        showsProjects = !projects.isEmpty
+            || (query.trimmingCharacters(in: .whitespaces).isEmpty && model.availableProjectHosts.contains(where: \.ready))
     }
 }

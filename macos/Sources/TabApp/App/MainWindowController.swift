@@ -282,13 +282,21 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, A
         NewWorktreeDialog.present(model: model, parent: parent, on: window)
     }
 
+    public func newCoordinatedProject(anchor: NSView?) {
+        NewCoordinatedProjectDialog.present(model: model, on: window)
+    }
+
     public func rename(project: ProjectId, anchor: NSView?) {
         guard let target = model.state.project(project) else { return }
         let title = target.parentId == nil ? "Rename Project" : "Rename Worktree"
         TextPrompt.show(title: title, value: target.name, confirm: "Rename", anchor: anchor, in: window) { [weak self] name in
             guard let self else { return nil }
             guard !name.isEmpty else { return "Enter a name." }
-            self.model.renameProject(project, to: name)
+            if target.isCoordinated {
+                self.model.renameCoordinatedProject(project, to: name)
+            } else {
+                self.model.renameProject(project, to: name)
+            }
             return nil
         }
     }

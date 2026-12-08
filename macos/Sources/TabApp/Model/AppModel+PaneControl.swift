@@ -22,6 +22,13 @@ extension AppModel {
             presenter?.bringToFront()
         case .close:
             let pane = try selector.resolve(request.pane)
+            if let project = coordinatedProject(of: pane) {
+                guard !isCoordinatorPane(pane) else {
+                    throw ModelError("it's the coordinator of the project \(project.name), which stays open")
+                }
+                closeProjectThread(in: project.id)
+                return .bool(true)
+            }
             if worktreeClosingLastPane(pane) != nil {
                 throw ModelError("it's the worktree's last pane, and closing it removes the worktree; use tab tab close")
             }
@@ -35,6 +42,9 @@ extension AppModel {
             focusActiveContent()
         case .closeTab:
             let (project, tab) = try resolveTab(request.pane, selector: selector)
+            guard !project.isCoordinated else {
+                throw ModelError("the project \(project.name) keeps its coordinator's tab open")
+            }
             let panes = tab.panes.map(\.id)
             let own = caller.map(panes.contains) ?? false
             if project.kind == .worktree {

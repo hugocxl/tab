@@ -125,6 +125,15 @@ extension ClientConnection {
                     reply(id, .error(errorReply(error)))
                 }
             }
+        case .coordinatedProject(let request):
+            let caller = agent
+            DispatchQueue.global(qos: .userInitiated).async { [self] in
+                do {
+                    reply(id, .coordinatedProject(try server.coordinatedProject(request, caller: caller)))
+                } catch {
+                    reply(id, .error(errorReply(error)))
+                }
+            }
         case .openTunnel(let host, let port):
             tunnels.open(host: host, port: port, channel: { [weak self] in self?.reserveChannel() ?? ChannelId(0) }) {
                 [weak self] body in self?.reply(id, body)
@@ -360,7 +369,7 @@ extension ClientConnection {
 
         case .hello, .ping, .unknown, .authenticate, .pair, .git, .files, .exec, .cancelExec, .agentChat, .agentConversation, .agentCheckpoint, .agentAttachment,
              .agentComposerContext, .agentModelCatalog, .agentUsageLimits, .checkAgentProviders, .probeAgentProvider, .agentHistory, .importAgentHistory, .openTunnel, .closeTunnel, .listSimulators, .simulatorAction, .attachSimulator,
-             .detachSimulator, .simulatorScreenshot, .simulatorDrive, .automation:
+             .detachSimulator, .simulatorScreenshot, .simulatorDrive, .automation, .coordinatedProject:
             throw ServiceError(.badRequest, "Unexpected request")
         }
     }

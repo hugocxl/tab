@@ -58,6 +58,8 @@ public final class Server: @unchecked Sendable {
     let machine: MachineInfo
     let agentHistory: AgentHistory
     let agentTitles: AgentTitles
+    /// The folders of coordinated projects, under `projects/`.
+    let coordinatedProjects: CoordinatedProjectStore
     let shellIntegration: ShellIntegration?
     let lifecycle = DispatchQueue(label: "tab.server.lifecycle", qos: .utility)
     /// Ends the terminals of closed panes, which can take a while, away from
@@ -145,10 +147,17 @@ public final class Server: @unchecked Sendable {
         agents.providers = { id, kind in agentProviders.provider(id, kind: kind) }
         agents.composerCatalog = { request in try await composerService.catalog(request) }
         agents.launchEnvironment = ["TAB_SERVER_ID": catalog.serverId.description]
-        agents.projectContext = { id in
+        let coordinatedProjects = CoordinatedProjectStore(root: dirs.root.appendingPathComponent("projects", isDirectory: true))
+        self.coordinatedProjects = coordinatedProjects
+        agents.projectContext = { id, session in
             guard let project = try? catalog.project(id) else { return nil }
-            let kind: AgentContext.Project.Kind = project.home ? .home : project.kind == .worktree
-                ? .worktree(of: project.parentId.flatMap { try? catalog.project($0).name }) : .project
+            let kind: AgentContext.Project.Kind = if project.home {
+                .home
+            } else if project.kind == .worktree {
+                .worktree(of: project.parentId.flatMap { try? catalog.project($0).name })
+            } else {
+                Server.coordinatedContext(coordinatedProjects, project: project, session: session) ?? .project
+            }
             return AgentContext.Project(name: project.name, directory: project.directory.rawValue, kind: kind)
         }
         let infrastructure = InfrastructureStore(url: dirs.infrastructure)
@@ -207,6 +216,9 @@ public final class Server: @unchecked Sendable {
         AgentLoginEnvironment.shared.prepare()
         agentProviders.onStateChange = { [weak self] revision in
             self?.broadcast(.changed(topic: .agentProviders, revision: revision))
+        }
+        coordinatedProjects.onChange = { [weak self] revision in
+            self?.broadcast(.changed(topic: .coordinatedProjects, revision: revision))
         }
         agents.publishActivity()
         agents.changed = { [weak self] session, revision in
@@ -560,12 +572,19 @@ public final class Server: @unchecked Sendable {
         }
         switch intent.mutation {
         case .create(let project):
-            if existing == nil, let added = try? catalog.project(project.id) {
+            if existing == nil, !project.isCoordinated, let added = try? catalog.project(project.id) {
                 services.git?.runDefaultBranchCommands(added, closing: false)
             }
         case .delete(let project):
             if let existing, (try? catalog.project(project)) == nil {
-                services.git?.runDefaultBranchCommands(existing, closing: true)
+                if existing.isCoordinated {
+                    // Its folder is the server's own, so it goes with the project.
+                    do { try coordinatedProjects.remove(project) } catch {
+                        ServerLog.error("coordinated project \(project)'s folder not removed: \(error)")
+                    }
+                } else {
+                    services.git?.runDefaultBranchCommands(existing, closing: true)
+                }
             }
         case .rename, .pruneWorktree:
             break

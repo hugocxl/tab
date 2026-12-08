@@ -341,6 +341,14 @@ final class PaletteSource: PaletteDataSource {
         commands.append(RootCommand(id: "remote_servers", title: "Remote Servers…", category: .remote,
                                     target: .run { [weak self] in self?.model.showRemoteServersSettings() }))
         command(.openSettings, "Open Settings", .settings)
+        if current.isCoordinated {
+            // A coordinated project's closed view: no other panes, files, Git or worktrees.
+            let git: Set<String> = ["switch_branch", "git_changes", "new_branch"]
+            commands.removeAll { command in
+                ShortcutId(rawValue: command.id).map(Actions.closedViewBlocked.contains) == true
+                    || git.contains(command.id) || command.id.hasPrefix("pane_")
+            }
+        }
         return commands
     }
 

@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.188.0 - 2026-12-08
+
+### Added
+
+- Coordinated projects with a coordinator agent, threads, shared context and memory.
+
 ## 0.187.0 - 2026-12-08
 
 ### Changed

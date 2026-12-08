@@ -16,9 +16,25 @@ final class Actions {
         model.activePane.flatMap { model.panes.controller(for: $0) } as? TerminalPane
     }
 
+    /// Commands a coordinated project's closed view leaves out: it shows one
+    /// coordinator pane and the thread it inspects, with no files, Git,
+    /// worktrees or other panes.
+    static let closedViewBlocked: Set<ShortcutId> = [
+        .toggleFiles, .toggleSourceControl, .goToFile, .findInFiles, .newWorktree, .switchWorktree,
+        .splitRight, .splitDown, .newTab, .newAgent, .newClaudeAgent, .newCodexAgent,
+        .newTabInProject, .newAgentInProject, .existingTerminals, .closeTab,
+        .newAgentPane, .newBrowserPane, .newSimulatorPane, .newAgentPaneBelow, .newBrowserPaneBelow, .newSimulatorPaneBelow,
+    ]
+
+    /// Whether `id` does something in the project shown now.
+    func isAvailable(_ id: ShortcutId) -> Bool {
+        !(model.currentProject.isCoordinated && Self.closedViewBlocked.contains(id))
+    }
+
     /// Runs `id`; false when it does nothing here, so the key goes on.
     @discardableResult
     func perform(_ id: ShortcutId) -> Bool {
+        guard isAvailable(id) else { return false }
         if let pane = model.activePane,
            let browser = model.controller(for: pane) as? BrowserPaneContent,
            browser.controller.perform(id) { return true }

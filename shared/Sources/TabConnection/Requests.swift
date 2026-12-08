@@ -471,6 +471,14 @@ extension ServerClient {
         return result
     }
 
+    /// Creates, reads or changes a coordinated project. Servers without
+    /// `Feature.coordinatedProjects` reply `unsupported`.
+    public func coordinatedProject(_ change: CoordinatedProjectRequest) async throws -> CoordinatedProjectReply {
+        let reply = try await request(.coordinatedProject(change))
+        guard case .coordinatedProject(let result) = reply else { throw unexpected(reply) }
+        return result
+    }
+
     /// Tells the server where to push this phone's notifications, or with `nil` to stop.
     public func registerPush(_ registration: PushRegistration?) async throws {
         let reply = try await request(.registerPush(registration))

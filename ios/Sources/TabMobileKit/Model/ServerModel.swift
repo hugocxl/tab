@@ -351,7 +351,7 @@ public final class ServerModel: Identifiable {
             case .catalog: Task { try? await readCatalog() }
             case .activity: Task { try? await readActivity() }
             case .simulators: listSimulators()
-            default: break
+            case .sessions, .remoteAccess, .agentProviders, .coordinatedProjects, .unknown: break
             }
         case .agentChatChanged(let session, let revision):
             agents[session]?.changed(revision: revision)

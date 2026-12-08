@@ -1,0 +1,308 @@
+import Foundation
+import TabCore
+import TabProtocol
+
+/// The folders of coordinated projects, one per project under `<root>/<project-id>/`:
+///
+/// - `project.json`: the project's `CoordinatedProjectConfig`.
+/// - `INSTRUCTIONS.md`: its instructions, which win over the copy in `project.json`.
+/// - `MEMORY.md` and `memory/`: what its agents remember between conversations.
+/// - `files/`: context files every agent in it may read.
+///
+/// Agents work in the folder and may change any of these on disk, so snapshots read them
+/// again every time. Every change made here raises `revision` and reports it to `onChange`.
+final class CoordinatedProjectStore: @unchecked Sendable {
+    let root: URL
+    /// Hears the new revision after every change made through the store.
+    var onChange: (@Sendable (UInt64) -> Void)?
+
+    private let lock = NSLock()
+    /// Starts from the clock so it keeps growing across server restarts.
+    private var currentRevision = UInt64(max(0, Date().timeIntervalSince1970 * 1000))
+
+    static let configName = "project.json"
+    static let instructionsName = "INSTRUCTIONS.md"
+    static let memoryFolder = "memory"
+    static let filesFolder = "files"
+
+    init(root: URL) {
+        self.root = root
+    }
+
+    var revision: UInt64 { lock.withLock { currentRevision } }
+
+    // MARK: Projects
+
+    func folder(_ project: ProjectId) -> URL {
+        root.appendingPathComponent(project.description, isDirectory: true)
+    }
+
+    func exists(_ project: ProjectId) -> Bool {
+        FileManager.default.fileExists(atPath: folder(project).appendingPathComponent(Self.configName).path)
+    }
+
+    /// The projects with a folder here, whether or not the catalog still has them.
+    func projects() -> [ProjectId] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []
+        return names.compactMap { ProjectId(string: $0) }.filter(exists).sorted()
+    }
+
+    /// Makes the project's folder with its settings, empty memory and empty folders.
+    @discardableResult
+    func create(_ config: CoordinatedProjectConfig) throws -> URL {
+        try mutate {
+            let folder = folder(config.project)
+            guard !FileManager.default.fileExists(atPath: folder.path) else {
+                throw ServiceError(.badRequest, "The project's folder already exists")
+            }
+            do {
+                try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true,
+                                                        attributes: [.posixPermissions: 0o700])
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false,
+                                                        attributes: [.posixPermissions: 0o700])
+                for name in [Self.memoryFolder, Self.filesFolder] {
+                    try FileManager.default.createDirectory(at: folder.appendingPathComponent(name, isDirectory: true),
+                                                            withIntermediateDirectories: false)
+                }
+                try write(Data(), to: folder.appendingPathComponent(CoordinatedProjectFile.mainMemory))
+                try save(config, in: folder)
+            } catch {
+                try? FileManager.default.removeItem(at: folder)
+                throw failed(error)
+            }
+            return folder
+        }
+    }
+
+    /// The project's settings, with the instructions as `INSTRUCTIONS.md` has them now.
+    func config(_ project: ProjectId) throws -> CoordinatedProjectConfig {
+        try lock.withLock { try readConfig(project) }
+    }
+
+    /// Changes the project's settings and writes them back; returns them.
+    @discardableResult
+    func update(_ project: ProjectId, _ edit: (inout CoordinatedProjectConfig) throws -> Void) throws -> CoordinatedProjectConfig {
+        try mutate {
+            var config = try readConfig(project)
+            let before = config
+            try edit(&config)
+            config.project = project
+            guard config != before else { return config }
+            config.updatedAt = Date()
+            try save(config, in: folder(project))
+            return config
+        }
+    }
+
+    /// Deletes the project's folder and everything in it.
+    func remove(_ project: ProjectId) throws {
+        try mutate {
+            let folder = folder(project)
+            guard FileManager.default.fileExists(atPath: folder.path) else { return }
+            do { try FileManager.default.removeItem(at: folder) } catch { throw failed(error) }
+        }
+    }
+
+    /// The project as it is on disk now.
+    func snapshot(_ project: ProjectId) throws -> CoordinatedProjectSnapshot {
+        try lock.withLock {
+            let config = try readConfig(project)
+            let folder = folder(project)
+            let memoryURL = folder.appendingPathComponent(CoordinatedProjectFile.mainMemory)
+            let memoryData = (try? readRegular(memoryURL, limit: CoordinatedProjectConfig.maxMemory)) ?? Data()
+            let memoryFiles = list(folder.appendingPathComponent(Self.memoryFolder, isDirectory: true), kind: .memory)
+            let contextFiles = list(folder.appendingPathComponent(Self.filesFolder, isDirectory: true), kind: .contextFile)
+            let loose = [memoryURL, folder.appendingPathComponent(Self.instructionsName),
+                         folder.appendingPathComponent(Self.configName)].compactMap(regularSize).reduce(0, +)
+            let total = (memoryFiles + contextFiles).reduce(loose) { $0 + $1.size }
+            return CoordinatedProjectSnapshot(revision: currentRevision, config: config,
+                                              memory: String(decoding: memoryData, as: UTF8.self),
+                                              memoryFiles: memoryFiles, contextFiles: contextFiles, totalBytes: total)
+        }
+    }
+
+    // MARK: Files
+
+    /// A memory or context file's bytes, at most `Limits.maxFileBytes`.
+    func read(_ project: ProjectId, kind: CoordinatedProjectFile.Kind, name: String) throws -> Data {
+        try lock.withLock {
+            _ = try readConfig(project)
+            return try readRegular(try fileURL(project, kind: kind, name: name), limit: Limits.maxFileBytes)
+        }
+    }
+
+    /// Replaces `MEMORY.md` or a file in `memory/`.
+    func writeMemory(_ project: ProjectId, name: String, content: String) throws {
+        guard content.utf8.count <= CoordinatedProjectConfig.maxMemory else {
+            throw ServiceError(.badRequest, "Memory files hold at most \(CoordinatedProjectConfig.maxMemory) bytes")
+        }
+        try mutate {
+            _ = try readConfig(project)
+            let url = try fileURL(project, kind: .memory, name: name)
+            try refuseLink(url)
+            try write(Data(content.utf8), to: url)
+        }
+    }
+
+    /// Adds or replaces a context file in `files/`.
+    func addContextFile(_ project: ProjectId, name: String, data: Data) throws {
+        guard data.count <= Limits.maxFileBytes else {
+            throw ServiceError(.badRequest, "Context files sent this way hold at most \(Limits.maxFileBytes) bytes")
+        }
+        try mutate {
+            _ = try readConfig(project)
+            let url = try fileURL(project, kind: .contextFile, name: name)
+            try refuseLink(url)
+            try write(data, to: url)
+        }
+    }
+
+    /// Moves `source`, a finished upload, into `files/` as `name`, replacing a file of that name.
+    func importContextFile(_ project: ProjectId, from source: URL, name: String) throws {
+        try mutate {
+            _ = try readConfig(project)
+            let url = try fileURL(project, kind: .contextFile, name: name)
+            try refuseLink(url)
+            guard regularSize(source) != nil else { throw ServiceError(.badPath, "The upload is not a file") }
+            do {
+                if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+                try FileManager.default.moveItem(at: source, to: url)
+            } catch {
+                throw failed(error)
+            }
+        }
+    }
+
+    /// Deletes a context file or a file in `memory/`; for `MEMORY.md`, empties it.
+    func delete(_ project: ProjectId, kind: CoordinatedProjectFile.Kind, name: String) throws {
+        try mutate {
+            _ = try readConfig(project)
+            let url = try fileURL(project, kind: kind, name: name)
+            try refuseLink(url)
+            if kind == .memory, name == CoordinatedProjectFile.mainMemory {
+                try write(Data(), to: url)
+                return
+            }
+            guard FileManager.default.fileExists(atPath: url.path) else {
+                throw ServiceError(.badPath, "There is no file \(name)")
+            }
+            do { try FileManager.default.removeItem(at: url) } catch { throw failed(error) }
+        }
+    }
+
+    /// Where a file of the project is. Names are checked again here, whatever the request
+    /// checked, so no name reaches outside the project's folder.
+    func fileURL(_ project: ProjectId, kind: CoordinatedProjectFile.Kind, name: String) throws -> URL {
+        do {
+            try CoordinatedProjectFile.validateName(name)
+        } catch {
+            throw ServiceError(.badPath, "\(name) is not a plain file name")
+        }
+        let folder = folder(project)
+        let url: URL = switch kind {
+        case .memory where name == CoordinatedProjectFile.mainMemory: folder.appendingPathComponent(name)
+        case .memory: folder.appendingPathComponent(Self.memoryFolder, isDirectory: true).appendingPathComponent(name)
+        case .contextFile: folder.appendingPathComponent(Self.filesFolder, isDirectory: true).appendingPathComponent(name)
+        }
+        guard url.standardizedFileURL.path.hasPrefix(folder.standardizedFileURL.path + "/") else {
+            throw ServiceError(.badPath, "\(name) is outside the project")
+        }
+        return url
+    }
+
+    /// Raises the revision for a change made elsewhere, such as a new thread, so clients read
+    /// the project again.
+    func touched() {
+        do { try mutate {} } catch { ServerLog.error("coordinated projects revision not raised: \(error)") }
+    }
+
+    // MARK: Private
+
+    /// Runs a change under the lock, then reports the new revision.
+    private func mutate<T>(_ body: () throws -> T) throws -> T {
+        let (value, revision) = try lock.withLock { () throws -> (T, UInt64) in
+            let value = try body()
+            currentRevision += 1
+            return (value, currentRevision)
+        }
+        onChange?(revision)
+        return value
+    }
+
+    /// Call under `lock`.
+    private func readConfig(_ project: ProjectId) throws -> CoordinatedProjectConfig {
+        let folder = folder(project)
+        let data: Data
+        do {
+            data = try readRegular(folder.appendingPathComponent(Self.configName), limit: 1024 * 1024)
+        } catch {
+            throw ServiceError.unknownProject(project)
+        }
+        var config: CoordinatedProjectConfig
+        do {
+            config = try WireJSON.decode(CoordinatedProjectConfig.self, from: data)
+        } catch {
+            throw ServiceError(.persistenceFailed, "The project's settings can't be read")
+        }
+        config.project = project
+        if let instructions = try? readRegular(folder.appendingPathComponent(Self.instructionsName),
+                                               limit: CoordinatedProjectConfig.maxInstructions * 4) {
+            config.instructions = String(decoding: instructions, as: UTF8.self)
+        }
+        return config
+    }
+
+    private func save(_ config: CoordinatedProjectConfig, in folder: URL) throws {
+        do {
+            try write(try WireJSON.encode(config), to: folder.appendingPathComponent(Self.configName))
+            try write(Data(config.instructions.utf8), to: folder.appendingPathComponent(Self.instructionsName))
+        } catch let error as ServiceError {
+            throw error
+        } catch {
+            throw failed(error)
+        }
+    }
+
+    private func write(_ data: Data, to url: URL) throws {
+        do { try AtomicFile.write(data, to: url, permissions: 0o644) } catch { throw failed(error) }
+    }
+
+    /// The plain files in `folder`, by name; links, folders and hidden files are left out.
+    private func list(_ folder: URL, kind: CoordinatedProjectFile.Kind) -> [CoordinatedProjectFile] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        return names.sorted().compactMap { name in
+            guard (try? CoordinatedProjectFile.validateName(name)) != nil else { return nil }
+            let url = folder.appendingPathComponent(name)
+            guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey,
+                                                                 .contentModificationDateKey]),
+                  values.isRegularFile == true, values.isSymbolicLink != true else { return nil }
+            return CoordinatedProjectFile(name: name, size: UInt64(max(0, values.fileSize ?? 0)),
+                                          modifiedAt: values.contentModificationDate, kind: kind)
+        }
+    }
+
+    /// The size of a plain file that isn't a link, or nil.
+    private func regularSize(_ url: URL) -> UInt64? {
+        var info = stat()
+        guard lstat(url.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { return nil }
+        return UInt64(max(0, info.st_size))
+    }
+
+    private func refuseLink(_ url: URL) throws {
+        var info = stat()
+        if lstat(url.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFLNK {
+            throw ServiceError(.badPath, "\(url.lastPathComponent) is a link")
+        }
+    }
+
+    private func readRegular(_ url: URL, limit: Int) throws -> Data {
+        guard let size = regularSize(url) else { throw ServiceError(.badPath, "There is no file \(url.lastPathComponent)") }
+        guard size <= UInt64(limit) else { throw ServiceError(.badRequest, "\(url.lastPathComponent) is too large to read here") }
+        do { return try Data(contentsOf: url) } catch { throw failed(error) }
+    }
+
+    private func failed(_ error: Error) -> ServiceError {
+        if let error = error as? ServiceError { return error }
+        return ServiceError(.persistenceFailed, "The project's files can't be changed: \(error.localizedDescription)")
+    }
+}

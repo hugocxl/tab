@@ -169,8 +169,9 @@ final class SidebarCardView: HoverView {
         listRows = list
         // Skip a name the title or the project row already shows.
         let name = data.name.flatMap { $0 == header?.title || $0 == data.title ? nil : $0 }
-        showsLocation = name != nil || data.branch != nil || data.pullRequest != nil
+        showsLocation = name != nil || data.branch != nil || data.pullRequest != nil || data.host != nil
         var locationParts: [(text: String, tone: LocationTone)] = []
+        if let host = data.host { locationParts.append((host.name, .name)) }
         if let name { locationParts.append((name, .name)) }
         if let branch = data.branch { locationParts.append((branch, .name)) }
         if let base = data.base {
@@ -206,7 +207,7 @@ final class SidebarCardView: HoverView {
         alphaValue = data.unavailable || data.offline ? 0.5 : 1
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
-        let parts = [headerLabel?.stringValue, titleLabel.stringValue, data.name, data.branch, data.primary ? "primary" : nil,
+        let parts = [headerLabel?.stringValue, titleLabel.stringValue, data.host?.name, data.name, data.branch, data.primary ? "primary" : nil,
                      data.pullRequest.map { "pull request \($0)" }, data.offline ? "not connected" : nil]
         let paneTitles: [String] = data.panes.flatMap { [$0.title] + $0.subtasks.map(\.title) }
         setAccessibilityLabel((parts.compactMap { $0 } + paneTitles).filter { !$0.isEmpty }.joined(separator: ", "))
@@ -284,8 +285,10 @@ final class SidebarCardView: HoverView {
             headerIcon?.image = AppIcon.folder.image(size: Self.iconSide, theme: theme)
         }
         if headerIcon?.image?.isTemplate ?? false { headerIcon?.contentTintColor = theme.fgDim }
-        // A plain branch line, else the Home tab's folder.
-        if data.branch != nil || data.base != nil || data.primary {
+        // The computer a coordinated project runs on, a plain branch line, else the Home tab's folder.
+        if let host = data.host {
+            locationIcon.image = (host.remote ? AppIcon.serverRack : AppIcon.laptop).image(size: Self.iconSide, color: theme.fgDim)
+        } else if data.branch != nil || data.base != nil || data.primary {
             locationIcon.image = AppIcon.gitBranch.image(size: Self.iconSide, color: theme.fgDim)
         } else {
             locationIcon.image = AppIcon.folder.image(size: Self.iconSide, theme: theme)
@@ -840,6 +843,42 @@ final class HostHeaderRow: ThemedView {
     }
 }
 
+/// The heading above the coordinated projects, with New Project.
+final class ProjectsHeaderRow: ThemedView {
+    var onNew: ((NSView) -> Void)?
+
+    private let titleLabel = makeLabel("Projects", font: AppFont.footnoteMedium)
+    private let plus = ChromeButton(AppIcon.plus, label: "New Project", side: 22, glyph: 13)
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        addSubview(titleLabel)
+        addSubview(plus)
+        plus.onPress = { [weak self] button in self?.onNew?(button) }
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel("Projects")
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: 28) }
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    override func themeDidChange() {
+        titleLabel.textColor = theme.fgDim
+    }
+
+    override func layout() {
+        super.layout()
+        let side: CGFloat = 22
+        plus.frame = CGRect(x: bounds.width - side - 4, y: ((bounds.height - side) / 2).rounded(), width: side, height: side)
+        let height = titleLabel.intrinsicContentSize.height
+        titleLabel.frame = CGRect(x: 10, y: ((bounds.height - height) / 2).rounded(),
+                                  width: max(plus.frame.minX - 16, 0), height: height)
+    }
+}
+
 /// A project's collapsible header with its icon, name and workspace actions.
 final class ProjectHeaderRow: HoverView {
     let project: ProjectId
@@ -1078,6 +1117,7 @@ private extension ActivityCardData.PaneRow.Icon {
         case .command(let command): command.image(size: size, hue: command.signatureHue ?? .green, theme: theme)
         case .file(let name): FileIcon.image(for: name, theme: theme, size: size)
         case .image(let favicon): favicon
+        case .symbol(let icon): icon.image(size: size, theme: theme)
         // Each kind's mark carries its own hue: terminal green, agent indigo,
         // browser blue, simulator purple.
         case .kind(let kind): kind.glyph.image(size: size, theme: theme)

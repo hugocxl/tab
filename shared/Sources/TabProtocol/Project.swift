@@ -3,13 +3,18 @@ import Foundation
 public enum ProjectKind: OpenEnum {
     /// A Git worktree of its parent project.
     case worktree
+    /// A coordinated project: a managed folder of shared instructions, memory and files,
+    /// with a coordinator agent that delegates work to threads. Sent by servers with
+    /// `Feature.coordinatedProjects`.
+    case coordinated
     case unknown(String)
 
-    public static let knownCases: [ProjectKind] = [.worktree]
+    public static let knownCases: [ProjectKind] = [.worktree, .coordinated]
 
     public var rawValue: String {
         switch self {
         case .worktree: "worktree"
+        case .coordinated: "coordinated"
         case .unknown(let value): value
         }
     }
@@ -35,6 +40,9 @@ public struct ProjectDescriptor: Hashable, Codable, Sendable {
         self.kind = kind
         self.parentId = parentId
     }
+
+    /// Whether this is a coordinated project; see `ProjectKind.coordinated`.
+    public var isCoordinated: Bool { kind == .coordinated }
 
     /// A new project, named after its folder.
     public static func new(directory: ServerPath) -> ProjectDescriptor {

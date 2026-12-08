@@ -86,6 +86,8 @@ public struct Project: Codable, Equatable, Sendable, Identifiable {
 
     /// Another computer's Home, which stands for its server.
     public var isRemoteHome: Bool { home && !serverId.isLocal }
+    /// A coordinated project, whose folder the server manages; see `ProjectKind.coordinated`.
+    public var isCoordinated: Bool { kind == .coordinated }
 
     /// Only this computer's folders can be checked here. Another computer's
     /// projects keep what their server last said.

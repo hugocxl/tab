@@ -212,9 +212,13 @@ public enum Topic: OpenEnum {
     /// sign-in or an install finished; read `readAgentProviders` again. Sent by servers with
     /// `Feature.agentProviderEvents`.
     case agentProviders
+    /// A coordinated project's settings, memory, files or threads changed; read them again.
+    /// Sent by servers with `Feature.coordinatedProjects`.
+    case coordinatedProjects
     case unknown(String)
 
-    public static let knownCases: [Topic] = [.catalog, .sessions, .activity, .remoteAccess, .simulators, .tabs, .agentProviders]
+    public static let knownCases: [Topic] = [.catalog, .sessions, .activity, .remoteAccess, .simulators, .tabs, .agentProviders,
+                                             .coordinatedProjects]
 
     public var rawValue: String {
         switch self {
@@ -225,6 +229,7 @@ public enum Topic: OpenEnum {
         case .simulators: "simulators"
         case .tabs: "tabs"
         case .agentProviders: "agentProviders"
+        case .coordinatedProjects: "coordinatedProjects"
         case .unknown(let value): value
         }
     }
@@ -354,6 +359,11 @@ public enum RequestBody: Hashable, Codable, Sendable {
     /// Servers without `Feature.automations` reply `unsupported`.
     case automation(AgentAutomationRequest)
 
+    // Coordinated projects
+    /// Creates, reads and changes coordinated projects, their files and threads.
+    /// Servers without `Feature.coordinatedProjects` reply `unsupported`.
+    case coordinatedProject(CoordinatedProjectRequest)
+
     // Tunnels
     /// Connects to `host:port` from the server; `host` resolves there.
     case openTunnel(host: String, port: UInt16)
@@ -444,6 +454,7 @@ public enum RequestBody: Hashable, Codable, Sendable {
         case "readRemoteAccess": self = .readRemoteAccess
         case "registerPush": self = .registerPush(try? c("registration"))
         case "automation": self = .automation(try c("request"))
+        case "coordinatedProject": self = .coordinatedProject(try c("request"))
         case "writeRemoteAccess": self = .writeRemoteAccess(try c("settings"))
         case "startPairing": self = .startPairing(hosts: try c("hosts"))
         case "cancelPairing": self = .cancelPairing
@@ -643,6 +654,9 @@ public enum RequestBody: Hashable, Codable, Sendable {
         case .automation(let request):
             var c = try TaggedEncoding(encoder, "automation")
             try c(request, "request")
+        case .coordinatedProject(let request):
+            var c = try TaggedEncoding(encoder, "coordinatedProject")
+            try c(request, "request")
         case .writeRemoteAccess(let settings):
             var c = try TaggedEncoding(encoder, "writeRemoteAccess")
             try c(settings, "settings")
@@ -756,6 +770,7 @@ public enum ReplyBody: Hashable, Codable, Sendable {
     /// The phone's push registration was saved or removed.
     case pushRegistered
     case automation(AgentAutomationReply)
+    case coordinatedProject(CoordinatedProjectReply)
     /// The events this client now delivers notifications for.
     case activityClaimed([UInt64])
 
@@ -837,6 +852,7 @@ public enum ReplyBody: Hashable, Codable, Sendable {
         case "activityAcknowledged": self = .activityAcknowledged
         case "pushRegistered": self = .pushRegistered
         case "automation": self = .automation(try c("reply"))
+        case "coordinatedProject": self = .coordinatedProject(try c("reply"))
         case "activityClaimed": self = .activityClaimed(try c("events"))
         case "authenticated": self = .authenticated
         case "paired": self = .paired(try c("paired"))
@@ -978,6 +994,9 @@ public enum ReplyBody: Hashable, Codable, Sendable {
         case .pushRegistered: try TaggedEncoding(encoder, "pushRegistered")
         case .automation(let reply):
             var c = try TaggedEncoding(encoder, "automation")
+            try c(reply, "reply")
+        case .coordinatedProject(let reply):
+            var c = try TaggedEncoding(encoder, "coordinatedProject")
             try c(reply, "reply")
         case .activityClaimed(let events):
             var c = try TaggedEncoding(encoder, "activityClaimed")

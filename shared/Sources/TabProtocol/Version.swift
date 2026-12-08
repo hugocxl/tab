@@ -92,12 +92,16 @@ public struct Feature: RawRepresentable, Hashable, Codable, Sendable {
     /// checks change, so clients read them again instead of asking on a timer.
     public static let agentProviderEvents = Feature(rawValue: "agentProviderEvents")
 
+    /// The server keeps coordinated projects (`ProjectKind.coordinated`), answers
+    /// `RequestBody.coordinatedProject` and sends `changed(topic: .coordinatedProjects)`.
+    public static let coordinatedProjects = Feature(rawValue: "coordinatedProjects")
+
     /// Features this build's server supports.
     public static let all: [Feature] = [.terminalInput, .sessionEnvironment, .fileSearch, .fileByteRanges, .pullRequestPreview,
                                         .fileWriteParents, .agentStateReports, .tunnels, .simulators, .fileRoots,
                                         .panePositioning, .gitGraph, .agentLineage, .restartKeepingTerminals,
                                         .mobilePush, .gitDrafts, .automations, .agentNativePermissionModes, .agentTaskStop,
-                                        .agentProviderEvents]
+                                        .agentProviderEvents, .coordinatedProjects]
 }
 
 /// What kind of program a client is.

@@ -158,6 +158,12 @@ public final class AppModel {
     public internal(set) var selectedWorktreeCreation: UUID?
     /// Worktree projects being removed.
     public internal(set) var worktreeRemovals: Set<ProjectId> = []
+    /// What each server last said of its coordinated projects, by project.
+    public internal(set) var coordinatedProjects: [ProjectId: CoordinatedProjectSnapshot] = [:]
+    /// Each coordinated project's threads, newest first, once read.
+    public internal(set) var coordinatedProjectThreads: [ProjectId: [CoordinatedProjectThread]] = [:]
+    /// The coordinated-projects reads underway, by server, so a burst of changes reads once.
+    var coordinatedProjectsRefreshTasks: [ServerId: Task<Void, Never>] = [:]
     /// Worktrees with a removal or close underway, from its first question
     /// on, so a second click doesn't start another.
     var pendingWorktreeRemovals: Set<ProjectId> = []
@@ -390,7 +396,8 @@ public final class AppModel {
     func listingBuilder() -> SidebarListingBuilder {
         SidebarListingBuilder(
             state: state, appearance: appearance, servers: settings.servers, query: nameFilter,
-            repositories: Set(state.projects.map(\.id).filter { shownGit($0)?.isRepository ?? false })
+            repositories: Set(state.projects.map(\.id).filter { shownGit($0)?.isRepository ?? false }),
+            coordinated: coordinatedProjects
         )
     }
 

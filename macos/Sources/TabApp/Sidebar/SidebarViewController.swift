@@ -89,7 +89,12 @@ final class SidebarViewController: NSViewController {
         commandPalette.onPress = { [weak self] _ in self?.actions?.openPalette(.root) }
         newTab.onPress = { [weak self] button in
             guard let self else { return }
-            self.model.newTabMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height), in: button)
+            let menu = self.model.newTabMenu()
+            menu.addItem(.separator())
+            menu.addItem(ClosureMenuItem("New Project…", enabled: self.model.availableProjectHosts.contains(where: \.ready)) {
+                [weak self, weak button] in self?.actions?.newCoordinatedProject(anchor: button)
+            })
+            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height), in: button)
         }
         filter.hostMenu = { [weak self] in self?.hostMenu() }
         filter.contextMenu = { [weak self] in self?.filterMenu() }
@@ -239,24 +244,37 @@ final class SidebarViewController: NSViewController {
 
     private func buildExpanded(_ snapshot: SidebarSnapshot) {
         var cardNumber = 0
+        if snapshot.showsProjects {
+            append(.projectsHeader, 0) { [unowned self] in
+                let header = ProjectsHeaderRow()
+                header.onNew = { [weak self] anchor in self?.actions?.newCoordinatedProject(anchor: anchor) }
+                return header
+            }
+            appendCards(snapshot.projects, cardNumber: &cardNumber, firstSpacing: 2)
+        }
         for (index, host) in snapshot.hosts.enumerated() {
             if snapshot.showsHostHeaders {
                 let title = host.title, remote = !host.server.isLocal, match = snapshot.query
                 append(.host(host.server), HostHeaderContent(title: title, remote: remote, match: match),
-                       spacing: index > 0 ? 20 : Self.rowSpacing) {
+                       spacing: index > 0 || snapshot.showsProjects ? 20 : Self.rowSpacing) {
                     HostHeaderRow(title: title, remote: remote, match: match)
                 }
             }
-            buildHost(host, cardNumber: &cardNumber)
+            buildHost(host, spacing: index == 0 && snapshot.showsProjects && !snapshot.showsHostHeaders ? 20 : nil,
+                      cardNumber: &cardNumber)
         }
     }
 
-    private func buildHost(_ host: SidebarSnapshot.HostEntry, cardNumber: inout Int) {
-        if let cards = host.openTabs { return buildOpenTabs(cards, creating: host.groups.flatMap(\.creating), cardNumber: &cardNumber) }
-        appendCards(host.terminals, cardNumber: &cardNumber)
-        for group in host.groups {
+    /// `spacing` sets the gap above the host's first row, when it follows the projects without a heading.
+    private func buildHost(_ host: SidebarSnapshot.HostEntry, spacing: CGFloat? = nil, cardNumber: inout Int) {
+        let firstSpacing = spacing ?? Self.rowSpacing
+        if let cards = host.openTabs {
+            return buildOpenTabs(cards, creating: host.groups.flatMap(\.creating), firstSpacing: firstSpacing, cardNumber: &cardNumber)
+        }
+        appendCards(host.terminals, cardNumber: &cardNumber, firstSpacing: firstSpacing)
+        for (index, group) in host.groups.enumerated() {
             let first = rows.count
-            appendHeader(group)
+            appendHeader(group, spacing: index == 0 && host.terminals.isEmpty ? firstSpacing : Self.rowSpacing)
             let collapsed = collapsedProjects.contains(group.project)
             appendCards(collapsed ? [] : group.cards, cardNumber: &cardNumber, firstSpacing: 2)
             let showCreating = !collapsed || group.creating.contains(where: \.selected)
@@ -269,8 +287,9 @@ final class SidebarViewController: NSViewController {
 
     /// Open Tabs: the host's open tabs in the listing's order, each card
     /// naming its project.
-    private func buildOpenTabs(_ cards: [SidebarSnapshot.CardEntry], creating: [SidebarSnapshot.CreatingEntry], cardNumber: inout Int) {
-        appendCards(cards, cardNumber: &cardNumber)
+    private func buildOpenTabs(_ cards: [SidebarSnapshot.CardEntry], creating: [SidebarSnapshot.CreatingEntry],
+                               firstSpacing: CGFloat = rowSpacing, cardNumber: inout Int) {
+        appendCards(cards, cardNumber: &cardNumber, firstSpacing: firstSpacing)
         for entry in creating { appendCreating(entry) }
     }
 
@@ -360,20 +379,21 @@ final class SidebarViewController: NSViewController {
         let target = card.target
         view.onClick = { [weak self] in self?.model.select(target) }
         view.onHover = { [weak self] in self?.model.prepare(target) }
-        view.onClose = { [weak self] in self?.model.close(target) }
+        // Coordinated projects stay; only tabs and checkouts close.
+        if !isCoordinated(target) { view.onClose = { [weak self] in self?.model.close(target) } }
         view.onPaneClick = { [weak self] pane in self?.model.focusPane(pane) }
         view.menuProvider = { [weak self, weak view] in self?.cardMenu(card, anchor: view) }
         return view
     }
 
-    private func appendHeader(_ group: SidebarSnapshot.GroupEntry) {
+    private func appendHeader(_ group: SidebarSnapshot.GroupEntry, spacing: CGFloat = rowSpacing) {
         guard let project = model.state.project(group.project) else { return }
         var cardsOnly = group
         cardsOnly.cards = []
         cardsOnly.creating = []
         let content = HeaderContent(group: cardsOnly, status: project.status, directory: project.directory,
                                     remoteName: model.serverName(project.serverId), match: model.nameFilter)
-        append(.project(project.id), content) { [unowned self] in
+        append(.project(project.id), content, spacing: spacing) { [unowned self] in
             let header = ProjectHeaderRow(
                 project: project, title: group.title, icon: group.icon, remoteName: content.remoteName,
                 canCreateWorktree: group.canCreateWorktree, match: content.match
@@ -470,7 +490,37 @@ final class SidebarViewController: NSViewController {
         return NSMenu.make(items)
     }
 
+    private func isCoordinated(_ target: SidebarListing.Target) -> Bool {
+        guard case .project(let id) = target else { return false }
+        return model.state.project(id)?.isCoordinated ?? false
+    }
+
+    /// A coordinated project's menu: its settings, renaming, archiving and deleting.
+    func coordinatedProjectMenu(_ id: ProjectId, anchor: NSView?) -> NSMenu {
+        NSMenu.make([
+            ClosureMenuItem("Project Settings") { [weak self] in
+                self?.model.selectProject(id)
+                self?.model.selectRightPanel("project-settings")
+            },
+            ClosureMenuItem("Rename…") { [weak self, weak anchor] in self?.renameCoordinatedProject(id, anchor: anchor) },
+            .separator(),
+            ClosureMenuItem("Archive Project") { [weak self] in self?.model.setCoordinatedProjectArchived(id, true) },
+            ClosureMenuItem("Delete Project…") { [weak self] in self?.model.confirmDeleteCoordinatedProject(id) },
+        ])
+    }
+
+    private func renameCoordinatedProject(_ id: ProjectId, anchor: NSView?) {
+        guard let project = model.state.project(id) else { return }
+        let name = model.coordinatedSnapshot(for: id)?.config.name ?? project.name
+        TextPrompt.show(title: "Rename Project", value: name, confirm: "Rename", anchor: anchor, in: view.window) { [weak self] name in
+            guard !name.isEmpty else { return "Enter a name." }
+            self?.model.renameCoordinatedProject(id, to: name)
+            return nil
+        }
+    }
+
     private func cardMenu(_ card: SidebarSnapshot.CardEntry, anchor: NSView?) -> NSMenu? {
+        if case .project(let id) = card.target, isCoordinated(card.target) { return coordinatedProjectMenu(id, anchor: anchor) }
         switch card.target {
         case .tab(let tab):
             guard let project = model.state.projects.first(where: { $0.tabs.contains { $0.id == tab } })?.id else { return nil }

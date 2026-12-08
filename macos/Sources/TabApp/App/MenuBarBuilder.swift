@@ -66,7 +66,11 @@ enum MenuBarBuilder {
             if let selector = selectors[id] {
                 item = NSMenuItem(title: title, action: selector, keyEquivalent: "")
             } else {
-                item = ClosureMenuItem(title) { [weak actions] in actions?.perform(id) }
+                item = NSMenuItem(title: title, action: #selector(ShortcutMenuTarget.run(_:)), keyEquivalent: "")
+                let target = ShortcutMenuTarget(id: id, actions: actions)
+                item.target = target
+                // A menu item holds its target weakly; this keeps it alive.
+                item.representedObject = target
             }
             if let chord = keymap.chord(id) { apply(chord, to: item) }
             return item
@@ -111,5 +115,24 @@ enum MenuBarBuilder {
             }
             return nil
         }
+    }
+}
+
+/// Runs a shortcut from the menu bar, and disables it where it does nothing,
+/// such as splitting panes in a coordinated project.
+@MainActor
+private final class ShortcutMenuTarget: NSObject, NSMenuItemValidation {
+    let id: ShortcutId
+    weak var actions: Actions?
+
+    init(id: ShortcutId, actions: Actions) {
+        self.id = id
+        self.actions = actions
+    }
+
+    @objc func run(_ sender: Any?) { actions?.perform(id) }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        actions?.isAvailable(id) ?? false
     }
 }

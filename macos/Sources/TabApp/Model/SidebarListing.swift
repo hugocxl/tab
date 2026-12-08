@@ -49,16 +49,19 @@ public struct SidebarListing: Equatable {
     }
 
     public var hosts: [Host]
+    /// Coordinated projects, listed at the root above every host, whichever
+    /// computer keeps them.
+    public var coordinatedProjects: [ProjectId] = []
     public var terminals: [(project: ProjectId, tab: TabId)] { hosts.flatMap(\.terminals) }
     public var groups: [Group] { hosts.flatMap(\.groups) }
 
     public static func == (left: SidebarListing, right: SidebarListing) -> Bool {
-        left.hosts == right.hosts
+        left.hosts == right.hosts && left.coordinatedProjects == right.coordinatedProjects
     }
 
-    /// Cards in sidebar order, for the number shortcuts.
+    /// Cards in sidebar order, for the number shortcuts: the coordinated projects first.
     public var targets: [Target] {
-        hosts.flatMap(\.targets)
+        coordinatedProjects.map { .project($0) } + hosts.flatMap(\.targets)
     }
 
     /// Top-level projects in sidebar order, for Ctrl+1–9 and next/previous.
@@ -74,14 +77,17 @@ public struct SidebarListingBuilder {
     public var query: String
     /// Projects known to be Git repositories.
     public var repositories: Set<ProjectId>
+    /// What the servers last said of their coordinated projects.
+    public var coordinated: [ProjectId: CoordinatedProjectSnapshot]
 
     public init(state: AppState, appearance: Appearance, servers: [ServerEntry], query: String,
-                repositories: Set<ProjectId>) {
+                repositories: Set<ProjectId>, coordinated: [ProjectId: CoordinatedProjectSnapshot] = [:]) {
         self.state = state
         self.appearance = appearance
         self.servers = servers
         self.query = query
         self.repositories = repositories
+        self.coordinated = coordinated
     }
 
     public func build() -> SidebarListing {
@@ -123,7 +129,27 @@ public struct SidebarListingBuilder {
             }
             return host
         }
-        return SidebarListing(hosts: hosts)
+        return SidebarListing(hosts: hosts, coordinatedProjects: coordinatedProjects(needle))
+    }
+
+    /// Every computer's coordinated projects not archived, oldest first. A
+    /// project whose settings aren't read yet counts as not archived, so none
+    /// vanish while their server connects.
+    func coordinatedProjects(_ needle: String) -> [ProjectId] {
+        let projects = state.projects.enumerated().filter { _, project in
+            guard project.isCoordinated, coordinated[project.id]?.config.archived != true else { return false }
+            return needle.isEmpty || hostMatches(project.serverId, needle) || matches(coordinatedName(project), needle)
+        }
+        return projects.sorted { left, right in
+            let leftDate = coordinated[left.element.id]?.config.createdAt ?? left.element.createdAt ?? .distantPast
+            let rightDate = coordinated[right.element.id]?.config.createdAt ?? right.element.createdAt ?? .distantPast
+            return leftDate != rightDate ? leftDate < rightDate : left.offset < right.offset
+        }.map(\.element.id)
+    }
+
+    /// A coordinated project's name, as its settings give it once read.
+    public func coordinatedName(_ project: Project) -> String {
+        coordinated[project.id]?.config.name ?? project.name
     }
 
     /// `host`'s cards with a pane open, by when their tab opened. Tabs saved
@@ -215,6 +241,7 @@ public struct SidebarListingBuilder {
     public func listedParents(everyHost: Bool = false) -> [Project] {
         var parents = state.projects.filter { project in
             project.parentId == nil
+                && !project.isCoordinated
                 && (!project.home || project.isRemoteHome)
                 && state.isListed(project)
                 && (everyHost || appearance.sidebarHost.matches(project.serverId))

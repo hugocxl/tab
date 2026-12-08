@@ -334,8 +334,8 @@ final class AgentSessions: @unchecked Sendable {
     var providers: @Sendable (String?, AgentChatProvider) -> AgentProviderConfig = { _, kind in .builtIn(kind) }
     /// The folder holding this Tab's `tab`, put first on agents' `PATH`.
     var cliDirectory: String?
-    /// The project an agent works in, as its instructions describe it.
-    var projectContext: @Sendable (ProjectId) -> AgentContext.Project? = { _ in nil }
+    /// The project an agent works in, as its instructions describe it to that conversation.
+    var projectContext: @Sendable (ProjectId, SessionId) -> AgentContext.Project? = { _, _ in nil }
     /// The user's computers and this one, so an agent knows where it runs.
     var infrastructure: @Sendable () -> Infrastructure? = { nil }
     var machine: MachineInfo?
@@ -1489,7 +1489,7 @@ final class AgentSessions: @unchecked Sendable {
                 environment["TAB_AGENT_ID"] = id.description
                 environment[AgentContext.providedVariable] = "1"
                 let context = AgentContext(place: .agentPane(agent: id.description),
-                                           project: projectContext(entry.snapshot.project),
+                                           project: projectContext(entry.snapshot.project, id),
                                            cli: cliDirectory.map { ($0 as NSString).appendingPathComponent(Executable.cli) },
                                            infrastructure: infrastructure(), machine: machine)
                 runtime.prepare(AgentLaunch(environment: environment, path: cliDirectory, forkSource: entry.forkSource,

@@ -43,6 +43,10 @@ public protocol ServerAPI: AnyObject, Sendable {
     func tabs() async throws -> TabsSnapshot
     func mutateTabs(_ intent: TabIntent) async throws -> UInt64
     func listFolders(_ path: ServerPath) async throws -> [ServerPath]
+    /// Creates, reads or changes a coordinated project; see `Feature.coordinatedProjects`.
+    func coordinatedProject(_ request: CoordinatedProjectRequest) async throws -> CoordinatedProjectReply
+    /// Sends `bytes` as a file kept with `session` on the server, and returns its path there.
+    func upload(session: SessionId, name: String, bytes: Data) async throws -> ServerPath
 
     func activity() async throws -> ActivitySnapshot
     func acknowledgeActivity(_ events: [UInt64]) async throws
@@ -142,6 +146,14 @@ extension ServerAPI {
 
     public func importAgentHistory(_ request: AgentHistoryImport) async throws -> AgentChatSnapshot {
         throw ModelError("Past conversations are unsupported by this server.")
+    }
+
+    public func coordinatedProject(_ request: CoordinatedProjectRequest) async throws -> CoordinatedProjectReply {
+        throw ClientError.server(ErrorReply(code: .unsupported, message: "This server predates projects."))
+    }
+
+    public func upload(session: SessionId, name: String, bytes: Data) async throws -> ServerPath {
+        throw ClientError.server(ErrorReply(code: .unsupported, message: "This server can't take uploads."))
     }
 
     public func openTunnel(host: String, port: UInt16) async throws -> Tunnel {

@@ -38,6 +38,8 @@ public enum CLICommand: Hashable, Sendable {
     case browserBatch(BrowserBatch)
     /// The skill and hooks of the coding agents on this computer.
     case integrations(CLIIntegrations, json: Bool)
+    /// Threads of a coordinated project on a server: this computer's, or the one `--host` names.
+    case thread(CLIThread, json: Bool)
     /// Joins stdin and stdout to the server, for clients on other computers.
     case stdio(BridgeStart)
     /// Answers an ssh prompt for the running app.
@@ -92,6 +94,16 @@ public enum CLIAgent: Hashable, Sendable {
     /// Posts a one-line status about the work of the agent this command runs in, or of
     /// `agent`, an agent it started; nil text clears it.
     case status(agent: String?, text: String?)
+}
+
+/// The threads of a coordinated project: agents that each work on one task under its
+/// coordinator. A missing project is the one this command runs in.
+public enum CLIThread: Hashable, Sendable {
+    /// Starts a thread with `prompt` as its task. A missing provider, model or effort takes
+    /// the project's thread defaults.
+    case new(project: String?, title: String?, provider: String?, model: String?, effort: AgentReasoningEffort?,
+             prompt: String)
+    case list(project: String?)
 }
 
 /// Prompts the server sends to a new agent on a schedule.

@@ -51,9 +51,21 @@ public protocol RightPanelContent: AnyObject {
 public typealias RightPanelFactory = @MainActor (String, AppModel) -> RightPanelContent?
 
 extension AppModel {
-    /// All right-sidebar tabs contributed by active plugins, in order.
+    /// The right sidebar's tabs for the project shown now: a coordinated
+    /// project's Threads, Context and Settings with AI Usage, else every
+    /// active plugin's, in order.
     public var rightSidebarPanels: [RightPanelDescriptor] {
-        plugins.sidebarPanels
+        guard currentProject.isCoordinated else { return plugins.sidebarPanels }
+        let own = [
+            RightPanelDescriptor(id: ProjectRightPanelId.threads, pluginId: ProjectRightPanelId.pluginId, title: "Threads",
+                                 icon: .conversation, order: 10),
+            RightPanelDescriptor(id: ProjectRightPanelId.context, pluginId: ProjectRightPanelId.pluginId, title: "Context",
+                                 icon: .fileText, order: 20),
+            RightPanelDescriptor(id: ProjectRightPanelId.settings, pluginId: ProjectRightPanelId.pluginId, title: "Settings",
+                                 icon: .settings, order: 25),
+        ]
+        let kept = plugins.sidebarPanels.filter { ProjectRightPanelId.allowedPluginPanelIds.contains($0.id) }
+        return (own + kept).sorted { $0.order < $1.order }
     }
 
     /// All left-sidebar footer buttons contributed by active plugins, in order.
@@ -61,12 +73,36 @@ extension AppModel {
         plugins.sidebarFooterItems
     }
 
-    /// The panel open on the right, if any active plugin provides it.
+    /// The panel open on the right, if the project shown now offers it.
     public var rightPanel: String? {
-        guard activeTab?.zoomed == nil else { return nil }
-        guard let id = appearance.sidePanel.panelId else { return nil }
-        guard plugins.sidebarPanel(id) != nil || rightPanelFactory != nil else { return nil }
-        return id
+        guard activeTab?.zoomed == nil, let id = appearance.sidePanel.panelId else { return nil }
+        return shownRightPanel(for: id)
+    }
+
+    /// What the right sidebar shows for the stored `id` in the project shown
+    /// now. A coordinated project shows its own tab in place of Files or
+    /// Source Control, and another project its last regular one in place of
+    /// a coordinated project's, so each kind keeps the tab it last showed.
+    private func shownRightPanel(for id: String) -> String? {
+        if currentProject.isCoordinated {
+            let offered = Set(rightSidebarPanels.map(\.id))
+            if offered.contains(id) { return id }
+            if let last = lastProjectSidePanel, offered.contains(last) { return last }
+            return ProjectRightPanelId.threads
+        }
+        if ProjectRightPanelId.all.contains(id) {
+            let regular = plugins.sidebarPanels
+            if let last = appearance.lastSidePanel.panelId, regular.contains(where: { $0.id == last }) { return last }
+            return regular.first?.id
+        }
+        return offersRightPanel(id) ? id : nil
+    }
+
+    /// Whether the project shown now has `panelId` as a right-sidebar tab.
+    private func offersRightPanel(_ panelId: String) -> Bool {
+        if currentProject.isCoordinated { return rightSidebarPanels.contains { $0.id == panelId } }
+        if ProjectRightPanelId.all.contains(panelId) { return false }
+        return plugins.sidebarPanel(panelId) != nil || rightPanelFactory != nil
     }
 
     /// Whether the right sidebar is visible (either showing a plugin panel or
@@ -79,7 +115,7 @@ extension AppModel {
 
     /// Opens the right sidebar on `panelId`, or closes it when `panelId` shows.
     public func toggleRightPanel(_ panelId: String) {
-        guard plugins.sidebarPanel(panelId) != nil || rightPanelFactory != nil else { return }
+        guard offersRightPanel(panelId) else { return }
         if rightPanel == panelId {
             closeRightSidebar()
         } else {
@@ -87,15 +123,19 @@ extension AppModel {
         }
     }
 
-    /// Shows `panelId` in the right sidebar, opening it when it is closed.
+    /// Shows `panelId` in the right sidebar, opening it when it is closed. A
+    /// coordinated project's choice is remembered apart, leaving the tab
+    /// other projects reopen on as it was.
     public func selectRightPanel(_ panelId: String) {
-        guard plugins.sidebarPanel(panelId) != nil || rightPanelFactory != nil else { return }
+        guard offersRightPanel(panelId) else { return }
         guard rightPanel != panelId else { return }
         if activeTab?.zoomed != nil { toggleZoom() }
         rightSidebarShowingEmpty = false
+        let coordinated = currentProject.isCoordinated
+        if coordinated { lastProjectSidePanel = panelId }
         updateAppearance { appearance in
             appearance.sidePanel = .panel(panelId)
-            appearance.lastSidePanel = .panel(panelId)
+            if !coordinated { appearance.lastSidePanel = .panel(panelId) }
         }
         rightPanelAwaitingFocus = panelId
         notify(.panel)
@@ -123,8 +163,8 @@ extension AppModel {
             notify(.panel)
             return
         }
-        if let last = appearance.lastSidePanel.panelId,
-           available.contains(where: { $0.id == last }) || rightPanelFactory != nil {
+        let last = currentProject.isCoordinated ? lastProjectSidePanel : appearance.lastSidePanel.panelId
+        if let last, offersRightPanel(last) {
             selectRightPanel(last)
         } else if let first = available.first {
             selectRightPanel(first.id)
@@ -141,11 +181,41 @@ extension AppModel {
     /// The content of `panelId`, made once while its plugin stays active.
     public func rightPanelContent(_ panelId: String) -> RightPanelContent? {
         if let existing = rightPanels[panelId] { return existing }
-        let content = plugins.makePanelContent(panelId) ?? rightPanelFactory?(panelId, self)
+        let content: RightPanelContent?
+        if ProjectRightPanelId.all.contains(panelId) {
+            content = projectRightPanelFactory?(panelId, self)
+                ?? ProjectPanelRegistry.makePanel(id: panelId, model: self, callbacks: defaultProjectPanelCallbacks)
+        } else {
+            content = plugins.makePanelContent(panelId) ?? rightPanelFactory?(panelId, self)
+        }
         if let content {
             rightPanels[panelId] = content
         }
         return content
+    }
+
+    /// Connects the built-in project right-sidebar panels to this model.
+    private var defaultProjectPanelCallbacks: ProjectPanelCallbacks {
+        ProjectPanelCallbacks(
+            openThread: { [weak self] thread, project in
+                self?.openProjectThread(session: thread.id, provider: thread.provider, in: project)
+            },
+            activeThread: { [weak self] project in
+                self?.activeProjectThread(in: project)
+            },
+            onSnapshotUpdated: { [weak self] project, snapshot in
+                guard let self else { return }
+                self.coordinatedProjects[project] = snapshot
+                self.notify(.state)
+                self.notify(.activity)
+            },
+            onRequestDeleteProject: { [weak self] project in
+                self?.confirmDeleteCoordinatedProject(project)
+            },
+            onOpenSettingsPanel: { [weak self] in
+                self?.selectRightPanel(ProjectRightPanelId.settings)
+            }
+        )
     }
 
     /// The right panel's width, remembered across launches.
