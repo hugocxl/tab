@@ -50,10 +50,15 @@ Tab includes rules and rendering adapted from T3 Code:
   tool identity, and Vercel fx's model, mode, subagent and `SKILL.md` rules
   (`AcpRegistryService.swift`, `AcpRegistryInstaller.swift`, `AcpRegistryQuirks.swift`,
   `AcpLearnedModelOptions.swift`, `AcpMcpBridge.swift`, `FxAcpSupport.swift`).
+- Codex's agent threads, background terminals, service tiers, `additionalContext` chunking
+  and restoring, MCP startup reporting, reset-credit redemption and in-app sign-in, as T3
+  Code's Codex adapter and provider drive them (`CodexSubagentTracker.swift`,
+  `CodexBackgroundTerminals.swift`, `CodexServiceTier.swift`, `CodexContextInjection.swift`,
+  `CodexMcpServers.swift`, `AgentResetCreditCoordinator.swift`, `CodexCliAuthService.swift`).
 
 Source: https://github.com/pingdotgg/t3code
 Reference revision: `e5909e53c32a9d5b51caf6352d1f17fd73e86db7` (Antigravity ports:
-`2ec1392f1a96e0b652fb5ab7b2dad52cd4443443`)
+`2ec1392f1a96e0b652fb5ab7b2dad52cd4443443`; Codex ports: `08adf303c1f713038453303d81b86d58379bbb02`)
 
 MIT License
 

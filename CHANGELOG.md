@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.198.1 - 2026-12-09
+
+### Changed
+
+- Codex streams subagents, manages background terminals, supports reset credits and in-app sign-in.
+
 ## 0.198.0 - 2026-12-09
 
 ### Added

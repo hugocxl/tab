@@ -49,6 +49,11 @@ internal final class CodexAgentRuntime {
     private var finalAnswerTexts: [String: Set<String>] = [:]
     /// Final answers a retry interrupted, by ID, and the turn of each: a later answer replaces them.
     private var retriedFinalAnswers: [String: String] = [:]
+    /// The terminal each running command runs in, by item ID, when Codex names one.
+    private var commandProcesses: [String: String] = [:]
+    /// Commands still running in a background terminal after their turn completed, by item
+    /// ID, with the terminal's process ID: they stay open until they end or are stopped.
+    private(set) var backgroundCommands: [String: String] = [:]
 
     init(onEvent: @escaping @Sendable (AgentRuntimeEvent) -> Void) { self.onEvent = onEvent }
 
@@ -189,6 +194,12 @@ internal final class CodexAgentRuntime {
                     }
                 }
             case "commandExecution":
+                if complete {
+                    commandProcesses[id] = nil
+                    backgroundCommands[id] = nil
+                } else if let process = CodexBackgroundTerminals.processID(native), commandProcesses.count < 256 {
+                    commandProcesses[id] = process
+                }
                 let output = native["aggregatedOutput"] as? String ?? items[id]?.detail
                 let exit = (native["exitCode"] as? Int).map { "\nExit code: \($0)" } ?? ""
                 item = AgentChatItem(id: id, kind: .tool, text: native["command"] as? String ?? "Command",
@@ -352,7 +363,19 @@ internal final class CodexAgentRuntime {
                 terminalReasoningOrder.removeAll { $0 == turnID }; terminalReasoningOrder.append(turnID)
                 if terminalReasoningOrder.count > 64 { terminalReasoningStatuses.removeValue(forKey: terminalReasoningOrder.removeFirst()) }
             }
+            // A command in a background terminal outlives a turn that completed; Stop ends it.
+            let completed = turn?["status"] as? String == "completed"
+            var retained: [String: AgentChatItem] = [:]
             for (id, var item) in items where !item.isComplete {
+                if let process = commandProcesses[id] ?? backgroundCommands[id], item.tool?.presentation == .command {
+                    if completed {
+                        backgroundCommands[id] = process
+                        retained[id] = item
+                        continue
+                    }
+                    backgroundCommands[id] = nil
+                    commandProcesses[id] = nil
+                }
                 item.isComplete = true
                 if item.workContext?.itemType == "proposed_plan" {
                     let completed = turn?["status"] as? String == "completed"
@@ -380,9 +403,42 @@ internal final class CodexAgentRuntime {
                 items[id] = item
                 onEvent(.item(item))
             }
-            items.removeAll()
+            items = retained
+            commandProcesses = commandProcesses.filter { retained[$0.key] != nil }
             reasoningParts.removeAll()
         default: break
+        }
+    }
+
+    /// Settles the commands kept open past their turn: those whose terminal isn't in `live`
+    /// ended without Codex saying how, so they read as cancelled. Nil, when Codex can't list
+    /// its terminals, ends them all as completed, as a turn's end did before.
+    func settleBackgroundCommands(live: Set<String>?) {
+        for (id, process) in backgroundCommands.sorted(by: { $0.key < $1.key }) where live?.contains(process) != true {
+            backgroundCommands[id] = nil
+            guard var item = items.removeValue(forKey: id) else { continue }
+            item.isComplete = true
+            item.tool?.status = live == nil ? .completed : .interrupted
+            item.tool?.completedAt = Date()
+            var context = item.workContext ?? AgentChatWorkContext()
+            context.sourceStatus = live == nil ? "completed" : "cancelled"
+            item.workContext = context
+            onEvent(.item(item))
+        }
+    }
+
+    /// Ends every command kept open past its turn, as Stop ends their terminals.
+    func stopBackgroundCommands() {
+        for (id, _) in backgroundCommands.sorted(by: { $0.key < $1.key }) {
+            backgroundCommands[id] = nil
+            guard var item = items.removeValue(forKey: id) else { continue }
+            item.isComplete = true
+            item.tool?.status = .interrupted
+            item.tool?.completedAt = Date()
+            var context = item.workContext ?? AgentChatWorkContext()
+            context.sourceStatus = "interrupted"
+            item.workContext = context
+            onEvent(.item(item))
         }
     }
 

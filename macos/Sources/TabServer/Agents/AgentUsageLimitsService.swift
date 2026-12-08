@@ -26,12 +26,84 @@ actor AgentUsageLimitsService {
     private var antigravityReadAt: [String: Date] = [:]
     static let antigravityInterval: TimeInterval = 5 * 60
 
+    private let coordinator: AgentResetCreditCoordinator
+    private let consumer: ResetCreditConsumer
+    private let confirmationDelays: [TimeInterval]
+    private let sleep: @Sendable (TimeInterval) async -> Void
+
     init(providers: @escaping @Sendable () -> [AgentProviderConfig],
          now: @escaping @Sendable () -> Date = { Date() },
-         probe: Probe? = nil) {
+         probe: Probe? = nil,
+         coordinator: AgentResetCreditCoordinator = .shared,
+         consumer: ResetCreditConsumer? = nil,
+         confirmationDelays: [TimeInterval] = AgentResetCreditCoordinator.confirmationDelays,
+         sleep: @escaping @Sendable (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) }) {
         self.configs = providers
         self.now = now
         self.probe = probe ?? { config in await AgentUsageLimitsProbe.read(config) }
+        self.coordinator = coordinator
+        self.consumer = consumer ?? { config, key in try await AgentUsageLimitsService.consumeResetCredit(config, idempotencyKey: key) }
+        self.confirmationDelays = confirmationDelays
+        self.sleep = sleep
+    }
+
+    // MARK: Reset credits
+
+    /// Redeems one rate-limit reset credit for `consume`'s account, the way
+    /// `account/rateLimitResetCredit/consume` does; tests stand in for it.
+    typealias ResetCreditConsumer = @Sendable (AgentProviderConfig, String) async throws -> AgentResetCreditCoordinator.Outcome
+
+    /// The account a Codex provider's reset credits belong to: providers sharing a Codex home
+    /// share its sign-in, and so its credits.
+    static func resetCreditAccount(_ config: AgentProviderConfig) -> String {
+        AgentProviderLaunch.sharedHome(config)
+    }
+
+    /// The reset credits the Codex provider `providerID` last reported.
+    func resetCredits(providerID: String?) async -> CodexResetCredits? {
+        guard let config = codexConfig(providerID) else { return nil }
+        return await coordinator.credits(account: Self.resetCreditAccount(config))
+    }
+
+    /// Redeems one of the Codex account's reset credits, then reads its limits again until
+    /// they show the reset. Throws when the reset applied but the new limits couldn't be read.
+    func redeemResetCredit(providerID: String?) async throws -> AgentResetCreditCoordinator.Outcome {
+        guard let config = codexConfig(providerID) else {
+            throw ServiceError(.badRequest, "Reset credits are only for Codex accounts.")
+        }
+        let consume = consumer
+        let outcome = try await coordinator.redeem(account: Self.resetCreditAccount(config)) { key in
+            try await consume(config, key)
+        }
+        let id = config.id
+        let before = lastRead[id]?.checkedAt ?? cached?.1.providers.first { $0.providerId == id }?.checkedAt
+        let confirmed = await AgentResetCreditCoordinator.confirm(outcome, before: before, delays: confirmationDelays,
+                                                                  sleep: sleep) { [weak self] in
+            guard let self else { return nil }
+            let reply = await self.handle(AgentUsageLimitsRequest(forceRefresh: true))
+            return reply.providers.first { $0.providerId == id || ($0.providerId == nil && $0.provider == .codex) }
+                .map { AgentUsageLimitsReading(checkedAt: $0.checkedAt, failed: $0.failure != nil) }
+        }
+        guard confirmed else {
+            throw AgentRuntimeError("The reset was applied, but Codex could not confirm the new limits. Refresh to check.")
+        }
+        return outcome
+    }
+
+    private func codexConfig(_ providerID: String?) -> AgentProviderConfig? {
+        configs().first { $0.kind == .codex && ($0.id == providerID || (providerID == nil && $0.id == AgentChatProvider.codex.rawValue)) }
+    }
+
+    /// Asks a short-lived `codex app-server` to redeem one credit with `idempotencyKey`.
+    static func consumeResetCredit(_ config: AgentProviderConfig, idempotencyKey: String) async throws -> AgentResetCreditCoordinator.Outcome {
+        let client = try await CodexAppServerClient.open(config)
+        defer { client.close() }
+        let response = try await client.request("account/rateLimitResetCredit/consume",
+                                                params: CodexJSON(object: ["idempotencyKey": idempotencyKey]), timeout: 20)
+        guard let outcome = (response.object["outcome"] as? String).flatMap(AgentResetCreditCoordinator.Outcome.init(rawValue:)) else {
+            throw AgentRuntimeError("Codex returned an unexpected reset credit answer.")
+        }
+        return outcome
     }
 
     /// Forgets the cached reading, as after configured providers change.
@@ -548,6 +620,8 @@ final class AgentUsageLimitsProbe: @unchecked Sendable {
     private var identity: (account: String?, plan: String?)?
     /// Codex's limits, held until `account/read` answers too.
     private var heldLimits: AgentUsageLimits?
+    /// The account a Codex reading's reset credits are kept under.
+    private var creditsAccount: String?
 
     private init(provider: AgentChatProvider, request: Request) {
         self.provider = provider
@@ -601,6 +675,7 @@ final class AgentUsageLimitsProbe: @unchecked Sendable {
         let launch = AgentProcess.Launch(executable: executable, arguments: arguments, environment: environment)
         let probe = AgentUsageLimitsProbe(provider: provider, request: request)
         probe.cleanup = cleanup
+        if provider == .codex { probe.creditsAccount = AgentUsageLimitsService.resetCreditAccount(config) }
         return await withCheckedContinuation { continuation in
             probe.queue.async { probe.start(launch, directory: directory, continuation: continuation) }
         }
@@ -739,6 +814,10 @@ final class AgentUsageLimitsProbe: @unchecked Sendable {
                 try process?.write(["id": 4, "method": "config/read", "params": ["includeLayers": false]])
             } catch { fail("Codex stopped before it reported usage.") }
         } else if id == 2 {
+            if let account = creditsAccount {
+                let credits = CodexResetCredits(result)
+                Task { await AgentResetCreditCoordinator.shared.record(credits, account: account) }
+            }
             let limits = AgentUsageLimitsService.codexLimits(result, checkedAt: Date())
             if identity != nil { finish(limits) } else { heldLimits = limits }
         }

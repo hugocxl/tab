@@ -883,6 +883,8 @@ final class AgentSubagentTranscript: @unchecked Sendable {
 
     private(set) var items: [AgentChatItem] = []
     private(set) lazy var runtime = ClaudeAgentRuntime(onEvent: { [weak self] event in self?.apply(event) })
+    /// A Codex agent's own thread, read the way the conversation's thread is.
+    private(set) lazy var codexRuntime = CodexAgentRuntime(onEvent: { [weak self] event in self?.apply(event) })
 
     private func apply(_ event: AgentRuntimeEvent) {
         switch event {

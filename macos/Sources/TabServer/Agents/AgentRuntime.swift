@@ -171,6 +171,30 @@ internal final class AgentRuntime: @unchecked Sendable {
     private var retryStartedAt: Date?
     /// Turns Tab ended itself, whose late completion must not end the next turn.
     private var endedCodexTurns: Set<String> = []
+    /// The agents Codex started, each in its own thread.
+    private lazy var codexAgents: CodexSubagentTracker = makeCodexAgents()
+    /// Commands running in Codex's background terminals, which outlive their turns.
+    private var codexTerminals = CodexBackgroundTerminals()
+    /// Codex's MCP servers: those starting, failures told, and stdio servers threads hold.
+    private var codexMcp = CodexMcpServers()
+    /// Whether the conversation shows MCP servers starting, so only that is cleared.
+    private var codexMcpActivityShown = false
+    /// Sign-ins to MCP servers waiting for Codex to say they finished, by server name.
+    private var codexMcpSignIns: [String: CheckedContinuation<Bool, Error>] = [:]
+    /// The service tier chosen for this conversation; nil leaves the launch's or Codex's own.
+    private var chosenServiceTier: String?
+    /// The tier the person's Codex config chooses, once read.
+    private var codexConfiguredServiceTier: String?
+    /// The tier Codex's thread holds, as last sent or reported.
+    private var appliedServiceTier: String?
+    /// Codex's `model/list` entries, by model, once read.
+    private var codexModelEntries: [String: [String: Any]] = [:]
+    /// The Codex version, from its `initialize` answer.
+    private var codexVersion: String?
+    /// The `additionalContext` last sent to the thread, restored after an older Codex compacts it away.
+    private var codexSentContext: [String: Any]?
+    /// The thread compacted during the running turn.
+    private var codexCompacted = false
     /// Whether Codex's config sets how its reasoning is summarized; nil until a turn's defaults
     /// are read, and then no summary is asked for, leaving Codex's own (also `auto`).
     private var codexSummaryConfigured: Bool?
@@ -258,6 +282,10 @@ internal final class AgentRuntime: @unchecked Sendable {
                 self.turnSerial += 1
                 self.interruptRequested = false
                 self.turnMessages.removeAll()
+                if self.provider == .codex {
+                    self.codexAgents.beginTurn()
+                    self.codexCompacted = false
+                }
                 self.onEvent(.status(.working))
                 let submit: (Result<[String: Any], Error>) -> Void = { result in
                     do {
@@ -350,10 +378,21 @@ internal final class AgentRuntime: @unchecked Sendable {
                         // follow-up it took from one a stop dropped.
                         let client = UUID().uuidString.lowercased()
                         if self.pendingCodexSteers.count < 64 { self.pendingCodexSteers.insert(client) }
-                        try self.request("turn/steer", params: ["threadId": thread, "expectedTurnId": turn, "clientUserMessageId": client,
-                            "input": AgentAttachments.codexInput(text: text, attachments: attachments)]) { result in
-                            do { _ = try result.get(); continuation.resume() }
-                            catch {
+                        let steer = {
+                            try self.request("turn/steer", params: ["threadId": thread, "expectedTurnId": turn, "clientUserMessageId": client,
+                                "input": AgentAttachments.codexInput(text: text, attachments: attachments)]) { result in
+                                do { _ = try result.get(); continuation.resume() }
+                                catch {
+                                    self.pendingCodexSteers.remove(client)
+                                    continuation.resume(throwing: error)
+                                }
+                            }
+                        }
+                        // A tier changed since the turn started holds for the follow-up too.
+                        guard let tier = self.codexServiceTier(model: self.codex.model), tier != self.appliedServiceTier else { return try steer() }
+                        try self.request("thread/settings/update", params: CodexServiceTier.settingsUpdate(threadID: thread, tier: tier)) { result in
+                            if case .success = result { self.appliedServiceTier = tier }
+                            do { try steer() } catch {
                                 self.pendingCodexSteers.remove(client)
                                 continuation.resume(throwing: error)
                             }
@@ -451,7 +490,8 @@ internal final class AgentRuntime: @unchecked Sendable {
         } else {
             try request("initialize", params: Self.codexInitializeParams(), completion: { result in
                 do {
-                    _ = try result.get()
+                    let initialized = try result.get()
+                    self.codexVersion = CodexContextInjection.version(userAgent: initialized["userAgent"] as? String)
                     try self.write(["method": "initialized"])
                     var params: [String: Any] = ["cwd": self.directory,
                         "approvalPolicy": Self.codexApprovalPolicy(self.accessMode),
@@ -459,7 +499,8 @@ internal final class AgentRuntime: @unchecked Sendable {
                         "sandbox": self.accessMode == .fullAccess ? "danger-full-access" : self.accessMode == .ask ? "read-only" : "workspace-write",
                         "config": Self.codexThreadConfig(effort: reasoningEffort?.rawValue)]
                     if let model { params["model"] = model }
-                    if let instructions = self.launch.instructions { params["developerInstructions"] = instructions }
+                    // Tab's instructions go with each turn as `additionalContext`, which plan
+                    // mode's own instructions don't replace.
                     if let resumeSession = self.resumeSession { params["threadId"] = resumeSession }
                     let method = self.resumeSession == nil ? "thread/start" : forking ? "thread/fork" : "thread/resume"
                     let point = forking ? self.launch.forkPoint : nil
@@ -487,6 +528,7 @@ internal final class AgentRuntime: @unchecked Sendable {
                                 throw AgentRuntimeError("Codex did not return a thread ID.")
                             }
                             self.threadID = id
+                            self.codexAgents.root = id
                             if forking {
                                 self.resumeSession = id
                                 self.nameForkedCodexThread(id, thread: thread)
@@ -497,7 +539,17 @@ internal final class AgentRuntime: @unchecked Sendable {
                                 self.codex.model = model
                                 self.onEvent(.resolvedModel(model))
                             }
-                            completion(.success(response))
+                            if let tier = response["serviceTier"] as? String { self.appliedServiceTier = tier }
+                            let history = CodexContextInjection.historyItems(self.launch.injectHistory)
+                            guard method == "thread/start", !history.isEmpty else { return completion(.success(response)) }
+                            // A conversation handed over from another provider becomes the new
+                            // thread's own history; a Codex without the request reads it as before.
+                            try self.request("thread/inject_items", params: ["threadId": id, "items": history]) { injected in
+                                if case .failure(let error) = injected {
+                                    ServerLog.info("codex history not injected: \(error.localizedDescription.prefix(200))")
+                                }
+                                completion(.success(response))
+                            }
                         } catch { completion(.failure(error)) }
                     }
                 } catch { completion(.failure(error)) }
@@ -677,6 +729,12 @@ internal final class AgentRuntime: @unchecked Sendable {
                     if let effort { params["effort"] = effort }
                     // Reasoning summaries unless the person's config chose how Codex writes them.
                     if self.codexSummaryConfigured == false { params["summary"] = "auto" }
+                    if let context = self.codexAdditionalContext() {
+                        params["additionalContext"] = context
+                        self.codexSentContext = context
+                    }
+                    let tier = self.codexServiceTier(model: wireModel)
+                    if let tier { params["serviceTier"] = tier }
                     if self.planModeConfigured, let collaborationModel = wireModel {
                         params["collaborationMode"] = ["mode": self.planMode ? "plan" : "default",
                             "settings": ["model": collaborationModel, "reasoning_effort": effort as Any? ?? NSNull(),
@@ -688,6 +746,7 @@ internal final class AgentRuntime: @unchecked Sendable {
                         do {
                             let response = try result.get()
                             self.model = model
+                            if let tier { self.appliedServiceTier = tier }
                             if let wireModel {
                                 self.codex.model = wireModel
                                 self.onEvent(.resolvedModel(wireModel))
@@ -754,9 +813,14 @@ internal final class AgentRuntime: @unchecked Sendable {
                 if let summary = config["model_reasoning_summary"], !(summary is NSNull) {
                     self.codexSummaryConfigured = true
                 } else { self.codexSummaryConfigured = false }
+                self.codexConfiguredServiceTier = CodexServiceTier.configured(config)
+                try self.reloadThreadIfMcpServerRemoved(config: config)
                 try self.codexModels { result in
                     do {
                         let models = try result.get()
+                        for entry in models.prefix(512) {
+                            if let id = (entry["model"] ?? entry["id"]) as? String { self.codexModelEntries[id] = entry }
+                        }
                         let defaultModel = config["model"] as? String
                             ?? models.first(where: { $0["isDefault"] as? Bool == true })?["model"] as? String
                         let effectiveModel = model ?? defaultModel
@@ -1211,6 +1275,8 @@ internal final class AgentRuntime: @unchecked Sendable {
 
     func interrupt() async throws {
         try await perform {
+            // Codex's agents and background terminals run on after `turn/interrupt`; Stop ends them.
+            if self.provider == .codex { self.stopCodexBackgroundWork() }
             guard self.busy else { return }
             self.interruptRequested = true
             if self.provider == .claude {
@@ -1288,6 +1354,12 @@ internal final class AgentRuntime: @unchecked Sendable {
         if provider == .codex, ready, !failed, let threadID, let process {
             // Unloads the thread before Codex stops, so its writer lock is released for the
             // other Codex clients at once, then stops it a moment later.
+            // Agents and background terminals don't stop with the thread's turn: a rewind or a
+            // closed conversation ends them first.
+            for (method, params) in codexStopRequests(threadID: threadID) {
+                sequence += 1
+                try? process.write(["id": sequence, "method": method, "params": params])
+            }
             sequence += 1
             if (try? process.write(["id": sequence, "method": "thread/unsubscribe", "params": ["threadId": threadID]])) != nil {
                 unsubscribed = true
@@ -1721,9 +1793,18 @@ internal final class AgentRuntime: @unchecked Sendable {
             }
         }
         observeCodexChildren(method: method, params: params)
-        // Agents Codex starts run in threads of their own; their notifications must not
-        // end or fill this conversation's turn.
-        if message["id"] == nil, let thread = params["threadId"] as? String, let threadID, thread != threadID { return }
+        if observeCodexServers(method: method, params: params) { return }
+        if method == "item/started" || method == "item/completed", let item = params["item"] as? [String: Any] {
+            let thread = params["threadId"] as? String ?? threadID
+            codexAgents.observe(item: item, thread: thread)
+            observeCodexTerminal(item, thread: thread, completed: method == "item/completed")
+        }
+        // Agents Codex starts run in threads of their own: their notifications fill their own
+        // steps, and never end or fill this conversation's turn.
+        if message["id"] == nil, let thread = params["threadId"] as? String, let threadID, thread != threadID {
+            codexAgents.receive(message, source: source)
+            return
+        }
         if method == "thread/tokenUsage/updated", params["threadId"] as? String != threadID { return }
         if method == "item/started" || method == "item/completed", let item = params["item"] as? [String: Any] {
             observeCodexItem(item)
@@ -1740,6 +1821,12 @@ internal final class AgentRuntime: @unchecked Sendable {
         }
         codex.receive(message, source: source)
         if method == "turn/started", let turn = params["turn"] as? [String: Any] { turnID = turn["id"] as? String }
+        if method == "item/completed", (params["item"] as? [String: Any])?["type"] as? String == "contextCompaction" { codexCompacted = true }
+        if method == "thread/settings/updated", let tier = CodexServiceTier.updated(params) { appliedServiceTier = tier }
+        if method == "turn/completed" {
+            if !codex.backgroundCommands.isEmpty { reconcileCodexTerminals() }
+            restoreCodexContextIfCompacted()
+        }
         if method == "thread/name/updated", params["threadId"] as? String == threadID {
             let name = (params["threadName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             onEvent(.sessionTitle(name.flatMap { $0.isEmpty ? nil : String($0.prefix(256)) }))
@@ -1964,6 +2051,9 @@ internal final class AgentRuntime: @unchecked Sendable {
         let completions = Array(pending.values)
         pending.removeAll()
         for completion in completions { completion(.failure(error)) }
+        let signIns = Array(codexMcpSignIns.values)
+        codexMcpSignIns.removeAll()
+        for signIn in signIns { signIn.resume(throwing: error) }
     }
 
     /// Ends the runtime for a failure it can't carry on after, such as its process exiting,
@@ -2130,8 +2220,16 @@ extension AgentRuntime {
             return
         }
         guard method == "item/started" || method == "item/completed",
-              let item = params["item"] as? [String: Any], item["type"] as? String == "collabAgentToolCall",
-              let id = item["id"] as? String else { return }
+              let item = params["item"] as? [String: Any], let id = item["id"] as? String else { return }
+        if item["type"] as? String == "subAgentActivity", let thread = item["agentThreadId"] as? String {
+            if item["kind"] as? String == "started", codexChildren[thread] == nil, codexChildren.count < Self.maxTrackedChildren {
+                codexChildren[thread] = (id, (item["agentPath"] as? String).map { String($0.prefix(200)) })
+            } else if ["completed", "interrupted", "failed", "errored"].contains(item["kind"] as? String ?? "") {
+                expireChildRequests(toolUseID: nil, childAgentID: thread)
+            }
+            return
+        }
+        guard item["type"] as? String == "collabAgentToolCall" else { return }
         let title = (item["prompt"] as? String).map { String($0.split(whereSeparator: \.isNewline).first?.prefix(200) ?? "") }
         for thread in item["receiverThreadIds"] as? [String] ?? [] where codexChildren[thread] == nil {
             guard codexChildren.count < Self.maxTrackedChildren else { break }
@@ -2289,5 +2387,281 @@ extension AgentRuntime {
             self.settleCodexSteers()
             self.completeTurn()
         }
+    }
+
+    // MARK: Codex agents and background terminals
+
+    fileprivate func makeCodexAgents() -> CodexSubagentTracker {
+        let tracker = CodexSubagentTracker(request: { [weak self] method, params, completion in
+            guard let self else { return }
+            do { try self.request(method, params: params, completion: completion) } catch { completion(.failure(error)) }
+        }, emit: { [weak self] event in self?.onEvent(event) })
+        tracker.onDirectChildFinished = { [weak self] child in self?.wakeForFinishedAgent(child) }
+        return tracker
+    }
+
+    /// Codex doesn't wake a conversation whose turn ended when an agent it started finishes,
+    /// which would leave the agent's result unread: a turn of the provider's own reads it.
+    /// A running turn gets the result from Codex itself.
+    fileprivate func wakeForFinishedAgent(_ child: CodexSubagentTracker.Child) {
+        guard provider == .codex, !busy, !closed, !failed, ready, let threadID else { return }
+        busy = true
+        providerInitiatedTurn = true
+        turnSerial += 1
+        interruptRequested = false
+        onEvent(.providerTurn(reason: "An agent finished"))
+        onEvent(.status(.working))
+        var params: [String: Any] = ["threadId": threadID,
+                                     "input": AgentAttachments.codexInput(text: CodexSubagentTracker.wakeText(child), attachments: [])]
+        applyCodexTurnPolicy(&params)
+        if let tier = codexServiceTier(model: codex.model) { params["serviceTier"] = tier }
+        let serial = turnSerial
+        do {
+            try request("turn/start", params: params) { result in
+                guard self.busy, self.turnSerial == serial else { return }
+                switch result {
+                case .success(let response):
+                    if self.turnID == nil, let turn = response["turn"] as? [String: Any] { self.turnID = turn["id"] as? String }
+                case .failure(let error):
+                    ServerLog.error("codex did not wake for a finished agent: \(error.localizedDescription.prefix(200))")
+                    self.completeTurn()
+                }
+            }
+        } catch { completeTurn() }
+    }
+
+    /// Notes the terminal a running command runs in, and forgets it when the command ends.
+    fileprivate func observeCodexTerminal(_ item: [String: Any], thread: String?, completed: Bool) {
+        guard item["type"] as? String == "commandExecution", let id = item["id"] as? String else { return }
+        let status = item["status"] as? String
+        if completed || (status != nil && status != "inProgress") { return codexTerminals.ended(itemID: id) }
+        guard let thread, let process = CodexBackgroundTerminals.processID(item) else { return }
+        codexTerminals.track(threadID: thread, processID: process, itemID: id)
+    }
+
+    /// Stops what outlives a Codex turn: agents below the conversation, and its background
+    /// terminals, which `turn/interrupt` leaves running.
+    fileprivate func stopCodexBackgroundWork() {
+        guard let threadID else { return }
+        codexAgents.interruptDescendants(of: threadID)
+        for terminal in codexTerminals.takeAll() {
+            try? request("thread/backgroundTerminals/terminate",
+                         params: ["threadId": terminal.threadID, "processId": terminal.processID]) { result in
+                // A thread Codex already unloaded took its terminals with it.
+                if case .failure(let error) = result {
+                    ServerLog.info("codex background terminal not terminated: \(error.localizedDescription.prefix(200))")
+                }
+            }
+        }
+        codex.stopBackgroundCommands()
+    }
+
+    /// The requests that stop agents and terminals before the thread unloads, written without
+    /// waiting for answers.
+    fileprivate func codexStopRequests(threadID: String) -> [(String, [String: Any])] {
+        var requests: [(String, [String: Any])] = []
+        for id in codexAgents.descendants(of: threadID) {
+            if let turn = codexAgents.child(id)?.activeTurn { requests.append(("turn/interrupt", ["threadId": id, "turnId": turn])) }
+        }
+        for terminal in codexTerminals.takeAll() {
+            requests.append(("thread/backgroundTerminals/terminate", ["threadId": terminal.threadID, "processId": terminal.processID]))
+        }
+        return requests
+    }
+
+    /// Asks Codex which background terminals still run once a turn completed with commands
+    /// open: those whose terminal ended settle; a Codex without the request ends them all.
+    fileprivate func reconcileCodexTerminals(cursor: String? = nil, live: Set<String> = [], pages: Int = 0) {
+        guard let threadID else { return }
+        var params: [String: Any] = ["threadId": threadID]
+        if let cursor { params["cursor"] = cursor }
+        do {
+            try request("thread/backgroundTerminals/list", params: params) { result in
+                switch result {
+                case .success(let response):
+                    let page = CodexBackgroundTerminals.page(response)
+                    let live = live.union(page.processIDs)
+                    if let next = page.next, pages + 1 < CodexBackgroundTerminals.maxPages {
+                        return self.reconcileCodexTerminals(cursor: next, live: live, pages: pages + 1)
+                    }
+                    self.codexTerminals.reconcile(threadID: threadID, live: live)
+                    self.codex.settleBackgroundCommands(live: live)
+                case .failure:
+                    self.codex.settleBackgroundCommands(live: nil)
+                }
+            }
+        } catch { codex.settleBackgroundCommands(live: nil) }
+    }
+
+    // MARK: Codex service tiers and context
+
+    /// The tier a turn on `model` asks for: the conversation's choice or its launch's, else the config's.
+    fileprivate func codexServiceTier(model: String?) -> String? {
+        CodexServiceTier.resolve(chosen: chosenServiceTier ?? launch.serviceTier, configured: codexConfiguredServiceTier,
+                                 model: model.flatMap { codexModelEntries[$0] })
+    }
+
+    /// The `additionalContext` each turn carries: Tab's instructions and the launch's entries.
+    fileprivate func codexAdditionalContext() -> [String: Any]? {
+        var entries: [CodexContextInjection.Entry] = []
+        if let instructions = launch.instructions { entries.append(.init(key: "tab_runtime", value: instructions)) }
+        entries += launch.contextEntries
+        return CodexContextInjection.additionalContext(entries)
+    }
+
+    /// A Codex older than 0.171 drops `additionalContext` when it compacts the thread and only
+    /// sends it again when it changes: once the turn that compacted ends, it is restored.
+    /// Items injected mid-turn would make the turn sample again.
+    fileprivate func restoreCodexContextIfCompacted() {
+        guard codexCompacted else { return }
+        codexCompacted = false
+        guard CodexContextInjection.compactionDropsContext(version: codexVersion), let threadID,
+              let context = codexSentContext else { return }
+        let items = CodexContextInjection.injectItems(context)
+        guard !items.isEmpty else { return }
+        try? request("thread/inject_items", params: ["threadId": threadID, "items": items]) { result in
+            if case .failure(let error) = result {
+                ServerLog.info("codex context not restored after compaction: \(error.localizedDescription.prefix(200))")
+            }
+        }
+    }
+
+    // MARK: Codex MCP servers
+
+    /// MCP servers starting, failing and signing in; true when the notification is used up.
+    fileprivate func observeCodexServers(method: String?, params: [String: Any]) -> Bool {
+        switch method {
+        case "mcpServer/startupStatus/updated":
+            if let thread = params["threadId"] as? String, let threadID, thread != threadID, codexAgents.child(thread) != nil {
+                return true // An agent's servers are its own.
+            }
+            guard let update = codexMcp.startupStatus(params) else { return true }
+            if let activity = update.activity {
+                codexMcpActivityShown = true
+                onEvent(.activity(AgentChatActivity(kind: .starting, message: activity)))
+            } else if codexMcpActivityShown {
+                codexMcpActivityShown = false
+                onEvent(.activity(nil))
+            }
+            if let failure = update.failure { onEvent(.item(CodexMcpServers.notice(failure))) }
+            return true
+        case "mcpServer/oauthLogin/completed":
+            guard let name = params["name"] as? String else { return true }
+            let success = params["success"] as? Bool == true
+            let error = (params["error"] as? String).flatMap { $0.isEmpty ? nil : String($0.prefix(1024)) }
+            onEvent(.item(AgentChatItem(kind: .notice, text: success ? "Signed in to MCP server \(name.prefix(128))."
+                                            : "Signing in to MCP server \(name.prefix(128)) didn't finish.",
+                                        detail: success ? nil : error, workContext: .init(itemType: "mcp_sign_in"))))
+            codexMcpSignIns.removeValue(forKey: name)?.resume(returning: success)
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Loads the thread afresh when a stdio MCP server it holds left the config: Codex keeps
+    /// the server for a loaded thread, and only unsubscribing and resuming drops it.
+    fileprivate func reloadThreadIfMcpServerRemoved(config: [String: Any]) throws {
+        guard let threadID else { return }
+        guard codexMcp.pinned[threadID] != nil else { return codexMcp.pin(thread: threadID, config: config) }
+        guard codexMcp.needsFreshLoad(thread: threadID, config: config) else { return }
+        try request("thread/unsubscribe", params: ["threadId": threadID]) { _ in
+            var params: [String: Any] = ["threadId": threadID, "cwd": self.directory, "excludeTurns": true,
+                                         "approvalPolicy": Self.codexApprovalPolicy(self.accessMode),
+                                         "approvalsReviewer": self.codexReviewer,
+                                         "config": Self.codexThreadConfig(effort: self.reasoningEffort?.rawValue)]
+            if let model = self.codex.model { params["model"] = model }
+            try? self.request("thread/resume", params: params) { result in
+                if case .failure(let error) = result {
+                    ServerLog.info("codex thread not reloaded for MCP servers: \(error.localizedDescription.prefix(200))")
+                }
+            }
+        }
+    }
+
+    /// Runs a Codex request on the runtime's queue and returns its answer.
+    fileprivate func codexCall(_ method: String, params: [String: Any]) async throws -> CodexJSON {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<CodexJSON, Error>) in
+            queue.async {
+                do {
+                    guard !self.closed, !self.failed, self.ready, self.provider == .codex else {
+                        throw AgentRuntimeError("Codex isn't running for this conversation.")
+                    }
+                    try self.request(method, params: params) { result in
+                        continuation.resume(with: result.map { CodexJSON(object: $0) })
+                    }
+                } catch { continuation.resume(throwing: error) }
+            }
+        }
+    }
+}
+
+// MARK: Codex requests outside a turn
+
+extension AgentRuntime {
+    /// Chooses the Codex service tier, such as `fast`, from the next turn on; a running turn
+    /// changes at once with `thread/settings/update`. Nil goes back to the launch's or Codex's own.
+    func setServiceTier(_ tier: String?) async throws {
+        let tier = tier?.trimmingCharacters(in: .whitespacesAndNewlines)
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            queue.async {
+                self.chosenServiceTier = tier.flatMap { $0.isEmpty ? nil : String($0.prefix(64)) }
+                guard self.provider == .codex, self.busy, self.ready, !self.closed, !self.failed, let threadID = self.threadID else {
+                    return continuation.resume()
+                }
+                let wanted = self.codexServiceTier(model: self.codex.model)
+                guard wanted != self.appliedServiceTier else { return continuation.resume() }
+                do {
+                    try self.request("thread/settings/update", params: CodexServiceTier.settingsUpdate(threadID: threadID, tier: wanted)) { result in
+                        if case .success = result { self.appliedServiceTier = wanted }
+                        continuation.resume(with: result.map { _ in () })
+                    }
+                } catch { continuation.resume(throwing: error) }
+            }
+        }
+    }
+
+    /// Codex's MCP servers and how each stands, from `mcpServerStatus/list`.
+    func mcpServerStatuses() async throws -> [CodexMcpServers.Status] {
+        var statuses: [CodexMcpServers.Status] = []
+        var cursor: String?
+        for _ in 0..<16 {
+            var params: [String: Any] = ["limit": 100]
+            if let cursor { params["cursor"] = cursor }
+            let page = CodexMcpServers.statuses(try await codexCall("mcpServerStatus/list", params: params).object)
+            statuses += page.statuses
+            guard let next = page.next else { break }
+            cursor = next
+        }
+        return statuses
+    }
+
+    /// Starts signing in to MCP server `name`; returns the page to open. The transcript says
+    /// when Codex reports the sign-in finished, and `waitForMcpSignIn(_:)` waits for it.
+    func startMcpSignIn(_ name: String) async throws -> URL {
+        var params: [String: Any] = ["name": name]
+        if let threadID = queue.sync(execute: { threadID }) { params["threadId"] = threadID }
+        let response = try await codexCall("mcpServer/oauth/login", params: params).object
+        guard let link = response["authorizationUrl"] as? String, let url = URL(string: link),
+              ["http", "https"].contains(url.scheme?.lowercased() ?? "") else {
+            throw AgentRuntimeError("Codex returned an invalid sign-in link for MCP server \(name.prefix(128)).")
+        }
+        return url
+    }
+
+    /// Whether the sign-in to MCP server `name` finished well, once Codex says.
+    func waitForMcpSignIn(_ name: String) async throws -> Bool {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Bool, Error>) in
+            queue.async {
+                self.codexMcpSignIns.removeValue(forKey: name)?.resume(throwing: AgentRuntimeError("A newer sign-in replaced this one."))
+                guard !self.closed, !self.failed else { return continuation.resume(throwing: AgentRuntimeError("Agent stopped.")) }
+                self.codexMcpSignIns[name] = continuation
+            }
+        }
+    }
+
+    /// Has Codex read its MCP servers' config again, for threads loaded from now on.
+    func reloadMcpServers() async throws {
+        _ = try await codexCall("config/mcpServer/reload", params: [:])
     }
 }

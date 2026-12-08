@@ -804,7 +804,10 @@ final class AgentRuntimeTests: XCTestCase {
         await fulfillment(of: [completed], timeout: 5)
         let sent = try codexFixture.messages()
         XCTAssertEqual(sent[2]["method"] as? String, "thread/start")
-        XCTAssertEqual((sent[2]["params"] as? [String: Any])?["developerInstructions"] as? String, "You are running inside Tab.")
+        XCTAssertNil((sent[2]["params"] as? [String: Any])?["developerInstructions"], "Plan mode's instructions would replace them")
+        let context = (sent[3]["params"] as? [String: Any])?["additionalContext"] as? [String: Any]
+        XCTAssertEqual((context?["tab_runtime"] as? [String: Any])?["value"] as? String, "You are running inside Tab.")
+        XCTAssertEqual((context?["tab_runtime"] as? [String: Any])?["kind"] as? String, "application")
     }
 
     func testCodexForkStartsAThreadForkAndResumesTheNewThreadAfterwards() async throws {

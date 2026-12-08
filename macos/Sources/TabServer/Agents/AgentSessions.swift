@@ -74,6 +74,14 @@ struct AgentLaunch: Sendable, Equatable {
     var mcpServers: [AcpMcpServer] = []
     /// Where an ACP agent's learned per-model options and confirmed sign-in method are kept.
     var stateDirectory: URL?
+    /// Context a Codex turn carries beside `instructions`, such as workspace notes or text an
+    /// MCP server wrote, sent as `additionalContext`.
+    var contextEntries: [CodexContextInjection.Entry] = []
+    /// A conversation handed to Codex from another provider, given to its new thread as
+    /// history with `thread/inject_items`.
+    var injectHistory: [CodexContextInjection.HistoryMessage] = []
+    /// The Codex service tier turns ask for, such as `fast`; nil leaves Codex's own.
+    var serviceTier: String?
 }
 
 extension AgentSessions {

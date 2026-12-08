@@ -298,7 +298,10 @@ final class AgentProviderStore: @unchecked Sendable {
     /// The paths to watch, each with the providers it concerns: where one that needs signing
     /// in keeps its sign-in, and the folders on PATH for one not installed. A signed-in
     /// provider isn't watched, as its CLI rewrites those files whenever it runs; a sign-out
-    /// shows at its next check, or when a conversation says so.
+    /// shows at its next check, or when a conversation says so. Codex is the exception: its
+    /// `auth.json` changes only when it signs in, out or refreshes its sign-in, so it stays
+    /// watched and `codex logout` or a switch of account elsewhere shows at once. A Codex home
+    /// that doesn't exist yet is waited for.
     static func watchTargets(_ state: AgentProvidersState, environment: [String: String]) -> [String: Set<String>] {
         var targets: [String: Set<String>] = [:]
         for provider in state.settings.providers where provider.enabled {
@@ -310,6 +313,8 @@ final class AgentProviderStore: @unchecked Sendable {
                 paths = explicit + (launch["PATH"] ?? "").split(separator: ":").map(String.init).filter { $0.hasPrefix("/") }
             } else if health.auth == .signedOut {
                 paths = AgentProviderLaunch.signInLocations(provider, environment: environment)
+            } else if provider.kind == .codex {
+                paths = AgentProviderLaunch.signInLocations(provider, environment: environment).filter { $0.hasSuffix("/auth.json") }
             } else {
                 continue
             }
@@ -641,9 +646,17 @@ final class AgentProviderStore: @unchecked Sendable {
         case .claude:
             (health.auth, health.account, health.email) = claudeAuth(run(["auth", "status", "--json"])?.stdout ?? Data())
         case .codex:
-            let status = run(["login", "status"])
-            (health.auth, health.account) = codexAuth(status.map { $0.stdoutText + "\n" + $0.stderrText } ?? "",
-                                                      succeeded: status?.succeeded == true)
+            // Codex's own `account/read` names the account, its plan and a custom provider
+            // that needs no sign-in; a Codex without it is asked `codex login status`. An
+            // unprepared check, as the Add Provider dialog's, doesn't start the app server.
+            if prepare, let reading = CodexAccountProbe.read(executable: executable, arguments: AgentProviderLaunch.homeArguments(provider),
+                                                    environment: environment) {
+                (health.auth, health.account, health.email) = (reading.auth, reading.account, reading.email)
+            } else {
+                let status = run(["login", "status"])
+                (health.auth, health.account) = codexAuth(status.map { $0.stdoutText + "\n" + $0.stderrText } ?? "",
+                                                          succeeded: status?.succeeded == true)
+            }
         case .antigravity:
             switch AcpAuthentication.antigravityMethod(environment: environment) {
             case "gemini-api-key": (health.auth, health.account) = (.signedIn, "Gemini API key")
