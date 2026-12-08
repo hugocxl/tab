@@ -437,6 +437,8 @@ extension AcpAgentRuntimeTests {
 }
 
 extension AcpAgentRuntimeTests {
+    private static let antigravity15Initialize = #"emit '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentInfo":{"name":"agy","version":"agy_acp_server_1.5.26"},"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"resume":{}}}}}'"#
+
     func testAntigravityReadsItsFilesWhereItsArgumentsPutThem() {
         let home = ["HOME": "/Users/someone"]
         XCTAssertEqual(AntigravityAppData.root(arguments: ["acp"], environment: home).path,
@@ -445,6 +447,36 @@ extension AcpAgentRuntimeTests {
                        "/Users/someone/.gemini/custom")
         XCTAssertEqual(AntigravityAppData.root(arguments: ["acp", "--gemini_dir=/srv/g", "--app_data_dir=x"], environment: home).path,
                        "/srv/g/x")
+    }
+
+    /// A held turn waits for the user's answer: its quiet spell doesn't cancel the question.
+    func testAHeldTurnKeepsAQuestionUntilTheUserAnswers() async throws {
+        let recorder = AgentRuntimeRecorder()
+        let (runtime, fixture) = try runtime("""
+        take
+        \(Self.antigravityInitialize)
+        take
+        emit '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"agy-1"}}'
+        take
+        \(Self.update(#"{"sessionUpdate":"tool_call","toolCallId":"wake","title":"Running schedule","kind":"other","status":"in_progress"}"#))
+        emit '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
+        sleep 0.2
+        \(Self.update(#"{"sessionUpdate":"tool_call_update","toolCallId":"wake","status":"completed"}"#))
+        emit '{"jsonrpc":"2.0","id":"perm-1","method":"session/request_permission","params":{"sessionId":"agy-1","toolCall":{"toolCallId":"t1","title":"Deploy","kind":"execute","rawInput":{"command":"make deploy"}},"options":[{"optionId":"yes","name":"Allow","kind":"allow_once"},{"optionId":"no","name":"Reject","kind":"reject_once"}]}}'
+        take
+        hold
+        """, provider: .antigravity, recorder: recorder)
+        runtime.quietAfterWork = 0.3
+        try await runtime.setAccess(.ask)
+        try await runtime.send(text: "Deploy at noon", model: nil, reasoningEffort: nil)
+        try await wait(for: recorder) { recorder.transcript["acp-permission:perm-1"] != nil }
+        try await Task.sleep(for: .milliseconds(900))
+        XCTAssertNil(recorder.transcript["acp-permission:perm-1"]?.approval?.outcome, "the question is still pending")
+        XCTAssertEqual(recorder.statuses.last, .waiting)
+        try await runtime.decide(request: "acp-permission:perm-1", decision: "yes", answers: nil)
+        try await wait(for: recorder) { recorder.statuses.last == .idle }
+        let answer = try XCTUnwrap(try fixture.messages().first { $0["id"] as? String == "perm-1" })
+        XCTAssertEqual((answer["result"] as? [String: Any])?["outcome"] as? [String: String], ["outcome": "selected", "optionId": "yes"])
     }
 }
 

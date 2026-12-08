@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.193.2 - 2026-12-08
+
+### Fixed
+
+- A question an agent asks after its prompt answered stays open until you answer, instead of expiring in ten seconds.
+
 ## 0.193.1 - 2026-12-08
 
 ### Fixed

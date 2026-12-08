@@ -577,8 +577,16 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         let wait = updates.holdsTurn ? quietWhileWorking : quietAfterWork
         queue.asyncAfter(deadline: .now() + wait) { [weak self] in
             guard let self, self.busy, self.promptSettled, self.holdGeneration == generation else { return }
+            // A question or approval waiting on the user holds the turn: ending it would
+            // cancel what they are about to answer.
+            if !self.permissions.isEmpty || !self.elicitations.isEmpty { return self.touchHold() }
             self.endHeldTurn(interrupted: false)
         }
+    }
+
+    /// A request the agent asked or the user answered is progress on a held turn.
+    private func touchHoldIfHeld() {
+        if busy, promptSettled { touchHold() }
     }
 
     /// Ends a held turn: one whose prompt already answered.
@@ -1075,6 +1083,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         }
         onEvent(.item(row))
         onEvent(.status(.waiting))
+        touchHoldIfHeld()
     }
 
     /// Whether Tab allows `permission` itself, after the policy: a grant the person made
@@ -1116,6 +1125,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
                 try self.write(["jsonrpc": "2.0", "id": permission.wireID, "result": ["outcome": ["outcome": "cancelled"]]])
                 self.permissions.removeValue(forKey: id)
                 self.lastHeard = Date()
+                self.touchHoldIfHeld()
                 self.settle(permission, text: "Declined", outcome: .init(kind: .decline, title: "Declined", source: .user))
                 self.onEvent(.status(self.permissions.isEmpty && self.elicitations.isEmpty ? (self.busy ? .working : .idle) : .waiting))
                 return
@@ -1199,6 +1209,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         elicitations[key] = Elicitation(wireID: wireID, row: row, presentation: presentation)
         onEvent(.item(row))
         onEvent(.status(.waiting))
+        touchHoldIfHeld()
     }
 
     private func resolveElicitation(_ id: String, decision: String, answers: [String: [String]]?) throws {
@@ -1219,6 +1230,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         elicitations.removeValue(forKey: id)
         try write(["jsonrpc": "2.0", "id": elicitation.wireID, "result": result])
         lastHeard = Date()
+        touchHoldIfHeld()
         var row = elicitation.row
         row.text = AgentProviderRequests.outcomeText(choice.kind, title: choice.title)
         row.isComplete = true
@@ -1240,6 +1252,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
             permissions.removeValue(forKey: id)
             try write(["jsonrpc": "2.0", "id": permission.wireID, "result": ["outcome": ["outcome": "cancelled"]]])
             lastHeard = Date()
+            touchHoldIfHeld()
             settle(permission, text: "Declined", outcome: .init(decision: choice.id, kind: choice.kind, title: choice.title,
                                                                  source: automatic ? .automatic : .user))
             onEvent(.status(permissions.isEmpty && elicitations.isEmpty ? (busy ? .working : .idle) : .waiting))
@@ -1258,6 +1271,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         permissions.removeValue(forKey: id)
         try write(["jsonrpc": "2.0", "id": permission.wireID, "result": ["outcome": ["outcome": "selected", "optionId": sent]]])
         lastHeard = Date()
+        touchHoldIfHeld()
         let text = automatic ? "Automatically approved" : AgentProviderRequests.outcomeText(choice.kind, title: choice.title)
         settle(permission, text: text, outcome: .init(decision: choice.id, kind: choice.kind, title: choice.title,
                                                        source: automatic ? .automatic : .user))
@@ -1317,6 +1331,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         } else {
             return
         }
+        touchHoldIfHeld()
         onEvent(.status(permissions.isEmpty && elicitations.isEmpty ? (busy ? .working : .idle) : .waiting))
     }
 
