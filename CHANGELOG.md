@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.194.10 - 2026-12-08
+
+### Fixed
+
+- A spent Antigravity limit stops only the models it meters, Gemini or Claude and GPT.
+
 ## 0.194.9 - 2026-12-08
 
 ### Fixed

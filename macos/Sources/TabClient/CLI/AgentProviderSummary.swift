@@ -148,10 +148,23 @@ public struct AgentProviderSummary: Hashable, Sendable {
         usage.windows.filter { window in
             guard window.usedPercent >= 100, window.kind != .monthly || !window.id.contains("spend"),
                   window.resetsAt.map({ $0 > now }) ?? true else { return false }
+            if usage.provider == .antigravity, let families = antigravityFamilies(window) {
+                guard let model = model?.lowercased() else { return false }
+                return families.contains { model.hasPrefix($0) }
+            }
             guard let scope = scope(window) else { return true }
             guard let model else { return false }
             return token(model).contains(scope)
         }.max { ($0.resetsAt ?? .distantFuture) < ($1.resetsAt ?? .distantFuture) }
+    }
+
+    /// The models an Antigravity window meters, by the start of their IDs: its Gemini buckets
+    /// (`gemini-5h`, `gemini-weekly`) the Gemini models, its third-party ones (`3p-5h`) Claude
+    /// and GPT. Nil for a bucket Tab doesn't know.
+    static func antigravityFamilies(_ window: AgentUsageWindow) -> [String]? {
+        if window.id.hasPrefix("gemini-") { return ["gemini"] }
+        if window.id.hasPrefix("3p-") { return ["claude", "gpt"] }
+        return nil
     }
 
     /// The model a window is for, from a label such as `Weekly · Fable`; nil for the whole plan.

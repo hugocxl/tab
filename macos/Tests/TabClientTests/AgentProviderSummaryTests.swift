@@ -54,6 +54,21 @@ final class AgentProviderSummaryTests: XCTestCase {
                                             models: nil).status(now: now).hasPrefix("limit reached until"), true)
     }
 
+    /// Antigravity meters Gemini models and Claude and GPT models apart, so a spent bucket
+    /// stops only its own family.
+    func testASpentAntigravityBucketStopsOnlyItsFamily() {
+        let spent = AgentUsageLimits(provider: .antigravity, windows: [
+            AgentUsageWindow(id: "gemini-5h", kind: .session, label: "Session · Gemini Models", usedPercent: 100, resetsAt: later),
+            AgentUsageWindow(id: "3p-5h", kind: .session, label: "Session · Claude and GPT models", usedPercent: 40, resetsAt: later),
+        ], checkedAt: now)
+        XCTAssertEqual(AgentProviderSummary.spentWindow(spent, model: "gemini-4-neon-xhigh", now: now)?.id, "gemini-5h")
+        XCTAssertNil(AgentProviderSummary.spentWindow(spent, model: "claude-opus-5-5", now: now))
+        XCTAssertNil(AgentProviderSummary.spentWindow(spent, model: nil, now: now), "the provider still runs the others")
+        var thirdParty = spent
+        thirdParty.windows[1].usedPercent = 100
+        XCTAssertEqual(AgentProviderSummary.spentWindow(thirdParty, model: "gpt-6", now: now)?.id, "3p-5h")
+    }
+
     func testProvidersSignedInToOneAccountShareItsReading() {
         let first = AgentProviderConfig(id: "claude", kind: .claude, home: "~/.claude-work")
         let second = AgentProviderConfig(id: "claude-review", kind: .claude, home: "~/.claude-work")
