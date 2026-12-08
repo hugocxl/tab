@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.196.2 - 2026-12-08
+
+### Fixed
+
+- Return confirms a destructive confirmation, such as closing a worktree, and Escape still cancels.
+
 ## 0.196.1 - 2026-12-08
 
 ### Fixed

@@ -49,12 +49,18 @@ public enum ConfirmSheet {
         button.hasDestructiveAction = destructive
         alert.addButton(withTitle: "Cancel")
         alert.window.appearance = theme.nsAppearance
+        // NSAlert takes Return away from a destructive button each time it
+        // lays itself out, so Return is given back once the alert is up:
+        // the user asked for this action, and the keyboard confirms it.
+        let restoreReturn = { button.keyEquivalent = "\r" }
         guard let window else {
+            if destructive { RunLoop.main.perform(inModes: [.modalPanel], block: restoreReturn) }
             completion(alert.runModal() == .alertFirstButtonReturn)
             return
         }
         alert.beginSheetModal(for: window) { response in
             completion(response == .alertFirstButtonReturn)
         }
+        if destructive { restoreReturn() }
     }
 }
