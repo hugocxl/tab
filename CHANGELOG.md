@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.196.1 - 2026-12-08
+
+### Fixed
+
+- Agent links to files outside the project, such as Antigravity's notes, open in Tab from any Mac.
+
 ## 0.196.0 - 2026-12-08
 
 ### Changed

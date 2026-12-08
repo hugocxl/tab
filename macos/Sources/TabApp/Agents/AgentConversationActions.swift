@@ -438,7 +438,13 @@ final class AgentConversationProjectActions {
     func openEditor(_ target: String, reveal: Bool) throws {
         let context = try context()
         guard let position = AgentConversationFileTarget.parse(target) else { throw ModelError("Invalid editor file target.") }
-        let relative = try AgentConversationFileActions.resolve(position.path, scope: context.scope)
+        let relative: String
+        do { relative = try AgentConversationFileActions.resolve(position.path, scope: context.scope) }
+        catch where position.path.hasPrefix("/") {
+            // Agents also link files they keep outside the project, such as Antigravity's artifacts.
+            try openOutsideProject(position.path, line: position.line, column: position.column, reveal: reveal, context: context)
+            return
+        }
         if reveal {
             guard context.project.serverId == .local else { throw ModelError("Finder cannot reveal files on another server.") }
             NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: context.project.directory.rawValue).appendingPathComponent(relative)])
@@ -446,6 +452,38 @@ final class AgentConversationProjectActions {
         }
         guard context.model.openEditor(project: context.scope.project, path: relative, line: position.line, column: position.column) != nil else {
             throw ModelError("The file could not be opened in Tab.")
+        }
+    }
+
+    /// Opens an absolute path outside the conversation's project the way a terminal
+    /// link does: in the editor of the project that owns it, else as a read-only copy
+    /// read through the server's Home, so it also opens from another Mac.
+    private func openOutsideProject(_ path: String, line: Int?, column: Int?, reveal: Bool,
+                                    context: (model: AppModel, project: Project, client: ServerAPI, scope: AgentConversationFileActions.Scope)) throws {
+        let model = context.model, server = context.project.serverId
+        if reveal {
+            guard server == .local else { throw ModelError("Finder cannot reveal files on another server.") }
+            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+            return
+        }
+        guard let owner = RemoteFileCopy.project(for: path, server: server, in: model.state.projects) else {
+            throw ModelError("This file is outside this server’s projects and Home.")
+        }
+        if !owner.home, !owner.isCoordinated {
+            guard model.openEditor(project: owner.id, path: path, line: line, column: column) != nil else {
+                throw ModelError("The file could not be opened in Tab.")
+            }
+            return
+        }
+        guard let side = model.sideClient(for: owner.id) else { throw ModelError("The project server is offline.") }
+        let project = context.scope.project, name = model.serverName(server) ?? "the server"
+        Task { [weak model] in
+            do {
+                let copy = try await RemoteFileCopy.download(path, project: owner.id, directory: owner.directory, serverName: name, through: side)
+                guard let model, model.openEditor(project: project, path: copy.path, line: line, column: column) != nil else { return }
+            } catch {
+                model?.report("Could not open a copy: \(error.message)")
+            }
         }
     }
 
