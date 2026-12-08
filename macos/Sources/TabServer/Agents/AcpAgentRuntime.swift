@@ -225,8 +225,11 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
     private var sendAttempt = 0
     /// The send waiting for its session to open and its prompt to go out.
     private var opening: CheckedContinuation<Void, Error>?
-    /// When the agent last said anything: a response, a request or an update.
-    private var lastHeard = Date()
+    /// When the agent last said anything: a response, a request or an update, in system
+    /// uptime, which stands still while the Mac sleeps, as the watch's own timers do: a long
+    /// sleep isn't silence, and a turn the Mac slept through isn't taken for stuck on wake.
+    private var lastHeard = AcpAgentRuntime.uptime
+    private static var uptime: TimeInterval { ProcessInfo.processInfo.systemUptime }
     private var watchGeneration = 0
     /// How long a prompt may go without a word from the agent before the conversation says
     /// so, and before Tab takes it for stuck and stops it: while nothing runs, and while
@@ -234,7 +237,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
     /// any word from the agent restarts it, so a long turn that keeps working is never cut short.
     var stallLimits = AgentStallLimits()
     /// The silence the stall notice was last shown for, by when it began, so it shows once per silence.
-    private var noticedSilence: Date?
+    private var noticedSilence: TimeInterval?
     private var planMode = false
     private var accessMode: AgentAccessMode = .standard
     private var noticedModel = false
@@ -351,7 +354,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         }
     }
 
-    private func prompt(text: String, attachments: [StagedAgentAttachment], beginTurn: Bool = true) throws {
+    private func prompt(text: String, attachments: [StagedAgentAttachment], beginTurn: Bool = true, steering: Bool = false) throws {
         guard sessionID != nil else { throw AgentRuntimeError("\(name) has no session.") }
         let capabilities = (initialized?["agentCapabilities"] as? [String: Any])?["promptCapabilities"] as? [String: Any]
         let images = capabilities?["image"] as? Bool == true
@@ -383,11 +386,11 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         blocks += content
         if beginTurn { promptRetries = 0 }
         lastPrompt = blocks
-        try send(prompt: blocks, beginTurn: beginTurn)
+        try send(prompt: blocks, beginTurn: beginTurn, steering: steering)
     }
 
     /// Sends `blocks` as the session's next prompt, which ends the turn when it answers.
-    private func send(prompt blocks: [[String: Any]], beginTurn: Bool) throws {
+    private func send(prompt blocks: [[String: Any]], beginTurn: Bool, steering: Bool = false) throws {
         guard let sessionID else { throw AgentRuntimeError("\(name) has no session.") }
         promptProgressed = false
         if beginTurn { updates.beginTurn() }
@@ -400,7 +403,9 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         let requestID = try request("session/prompt", params: ["sessionId": sessionID, "prompt": blocks], timeout: nil) { [weak self] result in
             self?.finishTurn(result, generation: generation)
         }
-        lastHeard = Date()
+        // A steer adds to a prompt already out: it isn't a word from the agent, so the
+        // silence the turn had kept counting toward the stall limits.
+        if !steering { lastHeard = Self.uptime }
         watch(prompt: requestID, generation: generation)
     }
 
@@ -412,14 +417,14 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
     private func watch(prompt requestID: String, generation: Int) {
         watchGeneration += 1
         let watch = watchGeneration
-        let wait = max(0.01, nextStallCheck(silent: Date().timeIntervalSince(lastHeard)))
+        let wait = max(0.01, nextStallCheck(silent: Self.uptime - lastHeard))
         queue.asyncAfter(deadline: .now() + wait) { [weak self] in
             guard let self, self.watchGeneration == watch, generation == self.promptGeneration,
                   self.busy, !self.promptSettled, !self.closed, !self.failed,
                   self.pending[requestID] != nil else { return }
             // A question for the user waits on the user, not the agent.
-            if !self.permissions.isEmpty || !self.elicitations.isEmpty { self.lastHeard = Date() }
-            let silent = Date().timeIntervalSince(self.lastHeard)
+            if !self.permissions.isEmpty || !self.elicitations.isEmpty { self.lastHeard = Self.uptime }
+            let silent = Self.uptime - self.lastHeard
             let (notice, stop) = self.stallLimit
             if let stop, silent >= stop { return self.stalled(prompt: requestID, after: stop) }
             if silent >= notice, self.noticedSilence != self.lastHeard {
@@ -642,7 +647,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
                 self.holdGeneration += 1
                 try self.prompt(text: text, attachments: attachments, beginTurn: true)
             } else {
-                try self.prompt(text: text, attachments: attachments, beginTurn: false)
+                try self.prompt(text: text, attachments: attachments, beginTurn: false, steering: true)
             }
         }
     }
@@ -1124,7 +1129,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
                 // request is answered `cancelled`, which refuses this call only.
                 try self.write(["jsonrpc": "2.0", "id": permission.wireID, "result": ["outcome": ["outcome": "cancelled"]]])
                 self.permissions.removeValue(forKey: id)
-                self.lastHeard = Date()
+                self.lastHeard = Self.uptime
                 self.touchHoldIfHeld()
                 self.settle(permission, text: "Declined", outcome: .init(kind: .decline, title: "Declined", source: .user))
                 self.onEvent(.status(self.permissions.isEmpty && self.elicitations.isEmpty ? (self.busy ? .working : .idle) : .waiting))
@@ -1229,7 +1234,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         }
         elicitations.removeValue(forKey: id)
         try write(["jsonrpc": "2.0", "id": elicitation.wireID, "result": result])
-        lastHeard = Date()
+        lastHeard = Self.uptime
         touchHoldIfHeld()
         var row = elicitation.row
         row.text = AgentProviderRequests.outcomeText(choice.kind, title: choice.title)
@@ -1251,7 +1256,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         if decision == Self.declineOnce {
             permissions.removeValue(forKey: id)
             try write(["jsonrpc": "2.0", "id": permission.wireID, "result": ["outcome": ["outcome": "cancelled"]]])
-            lastHeard = Date()
+            lastHeard = Self.uptime
             touchHoldIfHeld()
             settle(permission, text: "Declined", outcome: .init(decision: choice.id, kind: choice.kind, title: choice.title,
                                                                  source: automatic ? .automatic : .user))
@@ -1270,7 +1275,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         }
         permissions.removeValue(forKey: id)
         try write(["jsonrpc": "2.0", "id": permission.wireID, "result": ["outcome": ["outcome": "selected", "optionId": sent]]])
-        lastHeard = Date()
+        lastHeard = Self.uptime
         touchHoldIfHeld()
         let text = automatic ? "Automatically approved" : AgentProviderRequests.outcomeText(choice.kind, title: choice.title)
         settle(permission, text: text, outcome: .init(decision: choice.id, kind: choice.kind, title: choice.title,
@@ -1360,7 +1365,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
             }
             return
         }
-        lastHeard = Date()
+        lastHeard = Self.uptime
         let method = message["method"] as? String
         if method == nil, let wireID = message["id"] {
             guard let completion = pending.removeValue(forKey: agentRuntimeID(wireID)) else { return }

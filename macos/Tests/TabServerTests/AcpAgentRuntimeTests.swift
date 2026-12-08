@@ -478,6 +478,28 @@ extension AcpAgentRuntimeTests {
         let answer = try XCTUnwrap(try fixture.messages().first { $0["id"] as? String == "perm-1" })
         XCTAssertEqual((answer["result"] as? [String: Any])?["outcome"] as? [String: String], ["outcome": "selected", "optionId": "yes"])
     }
+
+    /// A steer adds to the prompt but isn't the agent speaking, so the stall count goes on.
+    func testASteerDoesNotPutOffTheStallLimit() async throws {
+        let recorder = AgentRuntimeRecorder()
+        let (runtime, _) = try runtime("""
+        take
+        \(Self.antigravity15Initialize)
+        take
+        emit '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"agy-1"}}'
+        take
+        take
+        hold
+        """, provider: .antigravity, recorder: recorder)
+        runtime.prepare(AgentLaunch(stallLimits: AgentStallLimits(noticeAfter: 0.5, noticeAfterWhileToolsRun: 0.5, stopAfter: 1.5)))
+        let start = Date()
+        try await runtime.send(text: "Think hard", model: nil, reasoningEffort: nil)
+        try await Task.sleep(for: .milliseconds(900))
+        try await runtime.steer(text: "Also check the tests", attachments: [])
+        try await wait(for: recorder) { recorder.statuses.last == .failed }
+        XCTAssertEqual(recorder.runtimeFailures.last?.code, "stalled")
+        XCTAssertLessThan(Date().timeIntervalSince(start), 2.3, "the steer didn't restart the count")
+    }
 }
 
 final class AcpSessionOptionsTests: XCTestCase {

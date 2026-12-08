@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.193.3 - 2026-12-08
+
+### Fixed
+
+- An ACP agent's turn survives the Mac sleeping, and steering it no longer puts off the stall limit.
+
 ## 0.193.2 - 2026-12-08
 
 ### Fixed
