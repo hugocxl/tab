@@ -200,8 +200,11 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
     private var promptGeneration = 0
     /// For Antigravity: highest SQLite step index before the current prompt, to detect silent API errors.
     private var antigravityStepBeforePrompt: Int?
-    /// Test seam for Antigravity's native conversation database directory.
-    var antigravityConversationsDirectory: URL = AntigravityTurnOutcome.defaultConversationsDirectory
+    /// Antigravity's app data root, where its step logs and brain are, as its process was started.
+    private var antigravityAppData = AntigravityAppData.root(arguments: [], environment: [:])
+    /// Test seam: the app data root to read in place of the one `agy` would write to.
+    var antigravityAppDataOverride: URL?
+    private var antigravityConversationsDirectory: URL { AntigravityAppData.conversations(antigravityAppData) }
     /// The turn's prompt has answered, but work it started goes on, such as a command the agent
     /// waits on or a scheduled wake, and the agent will reply by itself. Also set for a turn the
     /// agent began on its own. Such a turn ends after a quiet spell.
@@ -727,6 +730,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         scratch = AgentProviderLaunch.scratchDirectory(config)
         if let scratch { environment["TMPDIR"] = scratch.path }
         let arguments = AgentProviderLaunch.sessionArguments(config)
+        antigravityAppData = antigravityAppDataOverride ?? AntigravityAppData.root(arguments: arguments, environment: environment)
         let launch = try launchOverride ?? AgentProcess.Launch(
             executable: AgentProviderLaunch.executable(config, environment: environment),
             arguments: arguments, environment: environment)

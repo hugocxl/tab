@@ -9,15 +9,53 @@ internal struct AntigravityTurnFailure: Equatable, Sendable {
     var verificationURL: String?
 }
 
+/// Where `agy` keeps a session's own files: `<home>/<gemini dir>/<app data dir>`, by default
+/// `~/.gemini/antigravity-cli` (`agy help acp`), with `conversations/<session>.db`, its step log,
+/// and `brain/<session>/`, its transcript, subagents and inbox. Arguments the provider's
+/// settings add, `--gemini-dir` and `--app-data-dir`, move it as they move `agy`'s.
+internal enum AntigravityAppData {
+    static let defaultGeminiDirectory = ".gemini"
+    static let defaultAppDataDirectory = "antigravity-cli"
+
+    /// The app data root `agy` started with `arguments` and `environment` writes to.
+    static func root(arguments: [String], environment: [String: String]) -> URL {
+        let home = environment["HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory()
+        let gemini = value(of: ["--gemini-dir", "--gemini_dir"], in: arguments) ?? defaultGeminiDirectory
+        let appData = value(of: ["--app-data-dir", "--app_data_dir"], in: arguments) ?? defaultAppDataDirectory
+        let geminiURL = resolve(gemini, against: URL(fileURLWithPath: home, isDirectory: true))
+        return resolve(appData, against: geminiURL)
+    }
+
+    static func conversations(_ root: URL) -> URL { root.appendingPathComponent("conversations", isDirectory: true) }
+    static func brain(_ root: URL) -> URL { root.appendingPathComponent("brain", isDirectory: true) }
+
+    /// The last value a flag takes, as `--flag value` or `--flag=value`.
+    private static func value(of names: [String], in arguments: [String]) -> String? {
+        var found: String?
+        var index = arguments.startIndex
+        while index < arguments.endIndex {
+            let argument = arguments[index]
+            if names.contains(argument), index + 1 < arguments.endIndex {
+                found = arguments[index + 1]
+                index += 2
+                continue
+            }
+            for name in names where argument.hasPrefix(name + "=") { found = String(argument.dropFirst(name.count + 1)) }
+            index += 1
+        }
+        return found.flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    private static func resolve(_ path: String, against base: URL) -> URL {
+        let expanded = AgentProviderLaunch.expand(path)
+        return expanded.hasPrefix("/") ? URL(fileURLWithPath: expanded, isDirectory: true)
+            : base.appendingPathComponent(expanded, isDirectory: true)
+    }
+}
+
 internal enum AntigravityTurnOutcome {
     private static let errorStepType = 17
     private static let maxPayloadBytes = 16_384
-
-    /// Default location where `agy acp` stores per-session SQLite conversation logs.
-    static var defaultConversationsDirectory: URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".gemini/antigravity-acp/conversations", isDirectory: true)
-    }
 
     static func databaseURL(sessionID: String, in directory: URL) -> URL? {
         guard !sessionID.isEmpty,
@@ -33,7 +71,7 @@ internal enum AntigravityTurnOutcome {
     }
 
     /// The highest `idx` in `steps` before a prompt begins, or `-1` if the log doesn't exist yet.
-    static func lastStepIndex(sessionID: String, in directory: URL = defaultConversationsDirectory) -> Int? {
+    static func lastStepIndex(sessionID: String, in directory: URL) -> Int? {
         guard let url = databaseURL(sessionID: sessionID, in: directory) else { return nil }
         guard FileManager.default.fileExists(atPath: url.path) else { return -1 }
         return withReadOnlyDatabase(at: url) { db in
@@ -48,7 +86,7 @@ internal enum AntigravityTurnOutcome {
 
     /// Inspects the last step added after `previousIndex`; returns a failure if it is an error step.
     static func detectError(sessionID: String, after previousIndex: Int,
-                            in directory: URL = defaultConversationsDirectory) -> AntigravityTurnFailure? {
+                            in directory: URL) -> AntigravityTurnFailure? {
         guard let url = databaseURL(sessionID: sessionID, in: directory),
               FileManager.default.fileExists(atPath: url.path) else { return nil }
         return withReadOnlyDatabase(at: url) { db -> AntigravityTurnFailure? in

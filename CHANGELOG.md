@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.193.1 - 2026-12-08
+
+### Fixed
+
+- Antigravity's hidden upstream errors are found again, as Tab reads its session logs where agy 1.5 writes them.
+
 ## 0.193.0 - 2026-12-08
 
 ### Added

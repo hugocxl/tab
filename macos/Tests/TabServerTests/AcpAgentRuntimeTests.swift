@@ -23,6 +23,8 @@ final class AcpAgentRuntimeTests: XCTestCase {
                                          arguments: [fixture.script.path, fixture.log.path], environment: AgentProcess.environment())
         let runtime = AcpAgentRuntime(provider: provider, directory: fixture.directory.path, resumeSession: resume,
                                       launch: launch, requestTimeout: 5, onEvent: { recorder.receive($0) })
+        // Antigravity's own files are read from the fixture, never the real `~/.gemini`.
+        runtime.antigravityAppDataOverride = fixture.directory.appendingPathComponent("agy", isDirectory: true)
         return (runtime, fixture)
     }
 
@@ -431,6 +433,18 @@ extension AcpAgentRuntimeTests {
         let verify = AntigravityTurnOutcome.parseErrorPayload(#"{"error":{"code":403,"status":"PERMISSION_DENIED","details":[{"reason":"VALIDATION_REQUIRED","metadata":{"validation_url":"https://accounts.google.com/verify"}}]}}"#)
         XCTAssertEqual(verify.verificationURL, "https://accounts.google.com/verify")
         XCTAssertTrue(verify.message.contains("account verification"))
+    }
+}
+
+extension AcpAgentRuntimeTests {
+    func testAntigravityReadsItsFilesWhereItsArgumentsPutThem() {
+        let home = ["HOME": "/Users/someone"]
+        XCTAssertEqual(AntigravityAppData.root(arguments: ["acp"], environment: home).path,
+                       "/Users/someone/.gemini/antigravity-cli", "agy acp writes under antigravity-cli by default")
+        XCTAssertEqual(AntigravityAppData.root(arguments: ["acp", "--app-data-dir", "custom"], environment: home).path,
+                       "/Users/someone/.gemini/custom")
+        XCTAssertEqual(AntigravityAppData.root(arguments: ["acp", "--gemini_dir=/srv/g", "--app_data_dir=x"], environment: home).path,
+                       "/srv/g/x")
     }
 }
 
