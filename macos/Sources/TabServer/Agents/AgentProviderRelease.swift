@@ -88,9 +88,43 @@ enum AgentProviderRelease {
             try? FileManager.default.removeItem(at: target)
             try FileManager.default.moveItem(at: staging, to: target)
         }
+        // A conversation still running the version linked until now keeps it until the next update.
+        let previous = linkedVersion(at: linkURL(spec, home: home), versions: versions)
         try link(binary, at: linkURL(spec, home: home))
         log.append("Installed in \(target.path) and linked as \(linkURL(spec, home: home).path).")
+        let removed = prune(versions, keeping: Set([manifest.version] + (previous.map { [$0] } ?? [])),
+                            executableInArchive: executableInArchive)
+        if !removed.isEmpty { log.append("Removed older versions: \(removed.joined(separator: ", ")).") }
         return log.joined(separator: "\n")
+    }
+
+    /// The version folder in `versions` that `link` points into, if it does.
+    static func linkedVersion(at link: URL, versions: URL) -> String? {
+        guard let destination = try? FileManager.default.destinationOfSymbolicLink(atPath: link.path) else { return nil }
+        let target = URL(fileURLWithPath: destination, relativeTo: link.deletingLastPathComponent()).standardizedFileURL.path
+        let prefix = versions.standardizedFileURL.path + "/"
+        guard target.hasPrefix(prefix) else { return nil }
+        return target.dropFirst(prefix.count).split(separator: "/").first.map(String.init)
+    }
+
+    /// Removes the version folders Tab installed in `versions` other than those `keeping` names:
+    /// only real folders named as a version that hold the release's executable, so nothing
+    /// someone else put there, and never through a linked `versions` folder. Returns their names.
+    @discardableResult
+    static func prune(_ versions: URL, keeping: Set<String>, executableInArchive: String) -> [String] {
+        let manager = FileManager.default
+        guard (try? manager.attributesOfItem(atPath: versions.path))?[.type] as? FileAttributeType == .typeDirectory,
+              let entries = try? manager.contentsOfDirectory(atPath: versions.path) else { return [] }
+        var removed: [String] = []
+        for name in entries.sorted() where !keeping.contains(name)
+            && name.range(of: #"^\d+\.\d+\.\d+$"#, options: .regularExpression) != nil {
+            let folder = versions.appendingPathComponent(name, isDirectory: true)
+            let executable = folder.appendingPathComponent(executableInArchive)
+            guard (try? manager.attributesOfItem(atPath: folder.path))?[.type] as? FileAttributeType == .typeDirectory,
+                  (try? manager.attributesOfItem(atPath: executable.path))?[.type] as? FileAttributeType == .typeRegular else { continue }
+            if (try? manager.removeItem(at: folder)) != nil { removed.append(name) }
+        }
+        return removed
     }
 
     /// Points `link` at `binary`, replacing only a link, never a file someone else put there.

@@ -288,6 +288,41 @@ final class AgentProviderStoreTests: XCTestCase {
         XCTAssertEqual(AgentProviderInstallation.detect(custom, spec: spec, environment: [:], home: home), .manual)
     }
 
+    /// After an update, only the releases Tab unpacked go, never the new one, the one linked
+    /// until now (a conversation may still run it) or anything else in the folder.
+    func testReleasePruningRemovesOnlyTabsInactiveVersions() throws {
+        let home = try root()
+        let spec = AgentChatProvider.antigravity.spec
+        let versions = AgentProviderRelease.versionsDirectory(spec, home: home)
+        func release(_ name: String, executable: Bool = true) throws {
+            let folder = versions.appendingPathComponent(name, isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            if executable { FileManager.default.createFile(atPath: folder.appendingPathComponent("antigravity").path, contents: Data()) }
+        }
+        for name in ["1.5.1", "1.5.2", "1.5.3", ".1.5.4-abcd1234"] { try release(name) }
+        try release("1.5.0", executable: false)
+        try release("notes")
+        let elsewhere = home.appendingPathComponent("elsewhere/1.4.9", isDirectory: true)
+        try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: elsewhere.appendingPathComponent("antigravity").path, contents: Data())
+        try FileManager.default.createSymbolicLink(at: versions.appendingPathComponent("1.4.9"), withDestinationURL: elsewhere)
+
+        let link = AgentProviderRelease.linkURL(spec, home: home)
+        try AgentProviderRelease.link(versions.appendingPathComponent("1.5.2/antigravity"), at: link)
+        XCTAssertEqual(AgentProviderRelease.linkedVersion(at: link, versions: versions), "1.5.2")
+
+        let removed = AgentProviderRelease.prune(versions, keeping: ["1.5.3", "1.5.2"], executableInArchive: "antigravity")
+        XCTAssertEqual(removed, ["1.5.1"])
+        XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: versions.path)),
+                       ["1.5.0", "1.5.2", "1.5.3", ".1.5.4-abcd1234", "notes", "1.4.9"])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: elsewhere.appendingPathComponent("antigravity").path))
+
+        // A versions folder that is itself a link is never pruned through.
+        let linked = home.appendingPathComponent("linked-versions")
+        try FileManager.default.createSymbolicLink(at: linked, withDestinationURL: versions)
+        XCTAssertEqual(AgentProviderRelease.prune(linked, keeping: [], executableInArchive: "antigravity"), [])
+    }
+
     func testInstallationsAreReadFromTheExecutablesRealPath() throws {
         let directory = try root()
         let spec = AgentChatProvider.gemini.spec
