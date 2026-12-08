@@ -456,7 +456,7 @@ extension AcpAgentRuntimeTests {
     /// A refusal from agy is its quota, even with no session log to read.
     func testAntigravityRefusalIsItsQuota() async throws {
         let recorder = AgentRuntimeRecorder()
-        let (runtime, _) = try runtime("""
+        let (runtime, fixture) = try runtime("""
         take
         \(Self.antigravityInitialize)
         take
@@ -465,9 +465,13 @@ extension AcpAgentRuntimeTests {
         emit '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"refusal","usage":{"inputTokens":120,"cachedReadTokens":3000,"outputTokens":40,"thoughtTokens":30}}}'
         hold
         """, provider: .antigravity, recorder: recorder)
+        try AntigravityChildWorkTests.writeTranscript([AntigravityChildWorkTests.line(0, "USER_INPUT"),
+                                                       AntigravityChildWorkTests.line(1, "PLANNER_RESPONSE", model: "gemini-4-neon-high")],
+                                                      root: fixture.directory.appendingPathComponent("agy"), conversation: "agy-1")
         try await runtime.send(text: "Go", model: nil, reasoningEffort: nil)
         try await wait(for: recorder) { recorder.statuses.last == .idle }
         XCTAssertEqual(recorder.turnFailures.last?.kind, .usageLimit)
+        XCTAssertEqual(recorder.resolvedModels.last, "gemini-4-neon-high", "the model agy ran, from its transcript")
         let usage = recorder.snapshot.compactMap { if case .turnUsage(let usage) = $0 { return usage }; return nil }.last
         XCTAssertEqual(usage?.inputTokens, 3120, "Antigravity's input leaves out what it read from its cache")
         XCTAssertEqual(usage?.outputTokens, 40, "and its output already counts its thinking")

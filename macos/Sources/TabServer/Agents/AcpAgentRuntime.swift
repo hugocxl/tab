@@ -533,9 +533,13 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
             if provider == .antigravity, let counted = input, let cached = agentTokenCount(usage?["cachedReadTokens"]) {
                 input = counted + cached
             }
+            // agy names the model it ran, which an Orchestrator model chooses, only in its transcript.
+            let executed = provider == .antigravity
+                ? sessionID.flatMap { AntigravityTranscript.executedModel(root: antigravityAppData, conversation: $0) } : nil
+            if let executed, executed != options.model { onEvent(.resolvedModel(executed)) }
             onEvent(.turnUsage(AgentTurnUsage(inputTokens: input,
                                               outputTokens: agentTokenCount(usage?["outputTokens"]),
-                                              model: options.model, stopReason: reason)))
+                                              model: executed ?? options.model, stopReason: reason)))
             if !cancelled, provider == .antigravity, reason == "end_turn" || reason == "refusal",
                let outcome = antigravityOutcome(stopReason: reason, now: Date()) {
                 return failTurn(outcome)

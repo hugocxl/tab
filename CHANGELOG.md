@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.193.15 - 2026-12-08
+
+### Changed
+
+- Antigravity turns report the model agy actually ran, such as the one an Orchestrator model chose.
+
 ## 0.193.14 - 2026-12-08
 
 ### Fixed
