@@ -39,9 +39,12 @@ Tab includes rules and rendering adapted from T3 Code:
 - The file-name override rules used by the file-icon resolver.
 - The terminal-output rendering of tool results: SGR contrast correction and the
   64-line live window with a bounded scrollback tail.
+- The rules Antigravity follows to find skills (roots, `skills.json` and plugins) and to
+  fold `ask_question`'s "Other" fields, as documented by T3 Code's Antigravity driver.
 
 Source: https://github.com/pingdotgg/t3code
-Reference revision: `e5909e53c32a9d5b51caf6352d1f17fd73e86db7`
+Reference revision: `e5909e53c32a9d5b51caf6352d1f17fd73e86db7` (Antigravity rules:
+`2ec1392f1a96e0b652fb5ab7b2dad52cd4443443`)
 
 MIT License
 

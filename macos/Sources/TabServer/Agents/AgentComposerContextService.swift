@@ -46,7 +46,7 @@ actor AgentComposerContextService {
                 }
                 let file = parent.appendingPathComponent(reported.lastPathComponent)
                 guard let instructions = readRegularFile(file, anchor: parent),
-                      !["false", "no", "off", "0"].contains(frontmatter(instructions)["user-invocable"]?.lowercased() ?? "") else {
+                      !["false", "no", "off", "0"].contains(Self.frontmatter(instructions)["user-invocable"]?.lowercased() ?? "") else {
                     reply.truncated = true; continue
                 }
                 let skill = AgentComposerSkill(id: item.path, name: item.name, description: String(item.description.prefix(512)),
@@ -68,6 +68,7 @@ actor AgentComposerContextService {
     func handle(_ request: AgentComposerContextRequest, environment: [String: String]? = nil) throws -> AgentComposerContextReply {
         let environment = environment ?? self.environment()
         let project = try projectDirectory(request.project)
+        if request.provider == .antigravity { return try antigravitySkills(in: project) }
         var ancestors = [project]
         var parent = project.deletingLastPathComponent()
         while parent.path != "/", ancestors.count < 32 {
@@ -86,10 +87,7 @@ actor AgentComposerContextService {
             if let configured = environment["CODEX_HOME"], !configured.isEmpty {
                 roots.append((URL(fileURLWithPath: configured), "skills", false))
             } else { roots.append((home, ".codex/skills", false)) }
-        case .antigravity:
-            // Project skills, then the user's own, as `agy` reads them.
-            roots = ancestors.flatMap { [($0, ".gemini/skills", false), ($0, ".agents/skills", false), ($0, ".agent/skills", false)] }
-            roots += [(home, ".gemini/config/skills", false), (home, ".gemini/antigravity-cli/skills", false)]
+        case .antigravity: break
         case .gemini:
             roots = ancestors.flatMap { [($0, ".gemini/skills", false), ($0, ".agents/skills", false)] }
             let root = environment["GEMINI_CLI_HOME"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) } ?? home
@@ -134,7 +132,7 @@ actor AgentComposerContextService {
             // Stable precedence within a root; project roots always precede global roots.
             for file in candidates.sorted(by: { $0.path < $1.path }) {
                 guard let text = readRegularFile(file, anchor: anchor) else { reply.truncated = true; continue }
-                let metadata = frontmatter(text)
+                let metadata = Self.frontmatter(text)
                 if ["false", "no", "off", "0"].contains(metadata["user-invocable"]?.lowercased() ?? "") {
                     continue
                 }
@@ -160,6 +158,31 @@ actor AgentComposerContextService {
                 reply.skills.append(skill)
             }
             if visited > Self.maxEntries { break }
+        }
+        try reply.validate()
+        return reply
+    }
+
+    /// The skills `agy` loads in `project`, by its own rules; see `AntigravitySkills`.
+    private func antigravitySkills(in project: URL) throws -> AgentComposerContextReply {
+        let found = AntigravitySkills.discover(cwd: project, home: home, byteLimit: AgentComposerContextReply.maxInstructionBytes)
+        var reply = AgentComposerContextReply(skills: [], truncated: found.truncated)
+        var bytes = 0
+        for item in found.skills {
+            guard let text = item.text else { continue }
+            let skill = AgentComposerSkill(id: item.path, name: item.name, description: String(item.description.prefix(512)),
+                                           path: ServerPath(item.path), instructions: text)
+            // Names the visible /skill:name token cannot carry stay out of the menu.
+            guard (try? AgentComposerContextReply(skills: [skill]).validate()) != nil else { continue }
+            let size = skill.id.utf8.count + skill.name.utf8.count + skill.description.utf8.count
+                + skill.path.byteCount + skill.instructions.utf8.count
+            guard reply.skills.count < AgentComposerContextReply.maxSkills, bytes + size <= AgentComposerContextReply.maxCatalogBytes,
+                  !reply.skills.contains(where: { $0.id == skill.id }) else {
+                reply.truncated = true
+                continue
+            }
+            bytes += size
+            reply.skills.append(skill)
         }
         try reply.validate()
         return reply
@@ -223,7 +246,7 @@ actor AgentComposerContextService {
     }
 
     /// Deliberately a small frontmatter subset: scalars and folded/literal descriptions.
-    private func frontmatter(_ text: String) -> [String: String] {
+    static func frontmatter(_ text: String) -> [String: String] {
         let lines = text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
         guard lines.first == "---", let end = lines.dropFirst().firstIndex(of: "---") else { return [:] }
         var result: [String: String] = [:]

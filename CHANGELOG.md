@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.192.2 - 2026-12-08
+
+### Fixed
+
+- The Antigravity skill menu lists the skills agy loads, including linked folders, skill lists and plugins.
+
 ## 0.192.1 - 2026-12-08
 
 ### Fixed
