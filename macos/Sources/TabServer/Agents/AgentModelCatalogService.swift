@@ -93,6 +93,9 @@ actor AgentModelCatalogService {
         let launchEnvironment = AgentLaunchEnvironment.withoutSessionMarkers(environment)
         let override = launch
         let timeout = timeout
+        // Antigravity keeps every session, even one never prompted, and can't delete one.
+        let appData = provider == .antigravity && !AntigravityAppData.movesAppData(config.arguments)
+            ? AntigravityAppData.root(home: home) : nil
         let task = Task.detached { [launchEnvironment] () -> AgentModelCatalogReply in
             do {
                 let arguments: [String]
@@ -117,7 +120,8 @@ actor AgentModelCatalogService {
                     // Node CLIs such as Gemini load their settings before they answer.
                     return await AcpModelDiscovery.discover(launch: launch, directory: directory.path,
                                                             timeout: max(timeout, Self.acpTimeout), provider: provider,
-                                                            hasKey: provider.spec.apiKeyVariables.contains { environment[$0]?.isEmpty == false })
+                                                            hasKey: provider.spec.apiKeyVariables.contains { environment[$0]?.isEmpty == false },
+                                                            appData: appData)
                 }
                 return await AgentModelCatalogDiscovery.discover(provider: provider, launch: launch,
                     directory: directory.path, timeout: timeout)
@@ -394,7 +398,8 @@ private final class AgentModelCatalogDiscovery: @unchecked Sendable {
 
 /// An ACP agent lists its models only for a session: this opens one in the project with no
 /// MCP servers and nothing sent, reads its model and reasoning options, and deletes it
-/// again where the agent can, so it never shows among the agent's own conversations.
+/// again where the agent can, so it never shows among the agent's own conversations. Where
+/// it can't, as with Antigravity, the files of that one session are removed once it exits.
 private final class AcpModelDiscovery: @unchecked Sendable {
     private let queue = DispatchQueue(label: "tab.acp-model-catalog")
     private var process: AgentProcess?
@@ -407,13 +412,19 @@ private final class AcpModelDiscovery: @unchecked Sendable {
     private var hasKey = false
     private var authenticated = false
     private var methods: [[String: Any]] = []
+    /// Where Antigravity keeps its sessions, so this one's files can be removed; nil for other agents.
+    private var appData: URL?
+    /// The session this opened, and when, so only a session made after the start is removed.
+    private var sessionID: String?
+    private let started = Date()
 
     static func discover(launch: AgentProcess.Launch, directory: String, timeout: TimeInterval,
-                         provider: AgentChatProvider, hasKey: Bool) async -> AgentModelCatalogReply {
+                         provider: AgentChatProvider, hasKey: Bool, appData: URL? = nil) async -> AgentModelCatalogReply {
         let discovery = AcpModelDiscovery()
         discovery.directory = directory
         discovery.provider = provider
         discovery.hasKey = hasKey
+        discovery.appData = appData
         return await withCheckedContinuation { continuation in
             discovery.queue.async {
                 discovery.continuation = continuation
@@ -475,7 +486,8 @@ private final class AcpModelDiscovery: @unchecked Sendable {
             case 2:
                 models = AcpSessionOptions(result).descriptors()
                 let session = (capabilities["sessionCapabilities"] as? [String: Any]) ?? [:]
-                if let sessionID = result["sessionId"] as? String, session["delete"] != nil || session["close"] != nil {
+                sessionID = result["sessionId"] as? String
+                if let sessionID, session["delete"] != nil || session["close"] != nil {
                     try write(4, session["delete"] != nil ? "session/delete" : "session/close", ["sessionId": sessionID])
                 } else {
                     finish()
@@ -491,6 +503,13 @@ private final class AcpModelDiscovery: @unchecked Sendable {
         self.continuation = nil
         process?.stop()
         process = nil
+        if let appData, let sessionID {
+            // Once the agent has exited and can't write the session again.
+            let started = started
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 3) {
+                AntigravityAppData.removeConversation(sessionID, root: appData, createdAfter: started)
+            }
+        }
         let listed = Array(models.prefix(AgentModelCatalogReply.maxModels))
         continuation.resume(returning: .init(models: listed, source: listed.isEmpty ? nil : "live"))
     }

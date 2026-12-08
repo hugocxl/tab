@@ -66,6 +66,52 @@ final class AgentModelCatalogServiceTests: XCTestCase {
         XCTAssertNil(AgentModelCatalogService.readCache(home: home, environment: [:]))
     }
 
+    /// Antigravity keeps even a session nothing was sent to and can't delete one, so the files
+    /// of the session discovery opened, and of no other, are removed once it exits.
+    func testAntigravityDiscoverySessionLeavesNothingBehind() async throws {
+        let home = try root()
+        let appData = AntigravityAppData.root(home: home)
+        let conversations = appData.appendingPathComponent("conversations", isDirectory: true)
+        try FileManager.default.createDirectory(at: conversations, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: appData.appendingPathComponent("annotations"), withIntermediateDirectories: true)
+        let kept = "11111111-2222-4333-8444-555555555555"
+        try Data("theirs".utf8).write(to: conversations.appendingPathComponent("\(kept).db"))
+        let session = "dece5706-ba4b-4269-ae0d-883ea0220069"
+        let agent = home.appendingPathComponent("agy-acp.sh")
+        try """
+        #!/bin/sh
+        read -r line
+        echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"list":{},"resume":{}}},"authMethods":[{"id":"oauth-personal"}]}}'
+        read -r line
+        : > "\(conversations.path)/\(session).db"; mkdir -p "\(appData.path)/brain/\(session)"; : > "\(appData.path)/annotations/\(session).pbtxt"
+        echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"\(session)","models":{"currentModelId":"gemini-4-neon","availableModels":[{"modelId":"gemini-4-neon","name":"Gemini 4 Neon"}]}}}'
+        read -r line
+        """.write(to: agent, atomically: true, encoding: .utf8)
+        let launch = AgentProcess.Launch(executable: URL(fileURLWithPath: "/bin/sh"), arguments: [agent.path], environment: AgentProcess.environment())
+        let service = AgentModelCatalogService(home: home, environment: [:], launch: launch, projectDirectory: { _ in home })
+        let reply = try await service.handle(.init(project: ProjectId(), provider: .antigravity))
+        XCTAssertEqual(reply.models.map(\.id), ["gemini-4-neon"])
+        try await Task.sleep(nanoseconds: 4_000_000_000)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: conversations.path), ["\(kept).db"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: appData.appendingPathComponent("brain/\(session)").path))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: appData.appendingPathComponent("annotations").path), [])
+    }
+
+    func testAntigravityConversationRemovalChecksTheIDAndItsAge() throws {
+        let root = try root()
+        let conversations = root.appendingPathComponent("conversations", isDirectory: true)
+        try FileManager.default.createDirectory(at: conversations, withIntermediateDirectories: true)
+        let id = "0a095e69-fd6d-427c-ab1e-569e79fc07fc"
+        try Data().write(to: conversations.appendingPathComponent("\(id).db"))
+        XCTAssertEqual(AntigravityAppData.removeConversation("../\(id)", root: root, createdAfter: .distantPast), [])
+        XCTAssertEqual(AntigravityAppData.removeConversation(id.uppercased(), root: root, createdAfter: .distantPast), [])
+        XCTAssertEqual(AntigravityAppData.removeConversation(id, root: root, createdAfter: Date().addingTimeInterval(60)), [],
+                       "a conversation older than the run is someone else's")
+        XCTAssertEqual(AntigravityAppData.removeConversation(id, root: root, createdAfter: Date().addingTimeInterval(-60)).count, 1)
+        XCTAssertTrue(AntigravityAppData.movesAppData(["--app-data-dir=x"]))
+        XCTAssertFalse(AntigravityAppData.movesAppData(["--sandbox"]))
+    }
+
     func testCatalogLimitsAndMalformedRows() throws {
         let rows = (0..<300).map { row("model-\($0)", priority: $0) }
         XCTAssertEqual(AgentModelCatalogService.descriptors(rows, cache: true).count, AgentModelCatalogReply.maxModels)

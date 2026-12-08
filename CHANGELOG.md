@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.194.8 - 2026-12-08
+
+### Fixed
+
+- Listing Antigravity's models no longer leaves an empty conversation in its history for each project.
+
 ## 0.194.7 - 2026-12-08
 
 ### Fixed
