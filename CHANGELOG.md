@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.198.2 - 2026-12-09
+
+### Changed
+
+- Claude Code supports task lists, live bash output, memory rollback, workflows, skills and MCP elicitations.
+
 ## 0.198.1 - 2026-12-09
 
 ### Changed

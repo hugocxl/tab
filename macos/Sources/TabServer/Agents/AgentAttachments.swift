@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import TabProtocol
 
@@ -154,17 +155,30 @@ internal enum AgentAttachments {
 
     static func claudeContent(text: String, attachments: [StagedAgentAttachment]) -> Any {
         guard !attachments.isEmpty else { return prompt(text: text, attachments: attachments) }
-        var content: [[String: Any]] = [["type": "text", "text": prompt(text: text, attachments: attachments)]]
+        var blocks: [[String: Any]] = []
         for staged in attachments {
             let attachment = staged.attachment
             let mime = attachment.mimeType.lowercased()
             if imageTypes.contains(mime) || mime == "application/pdf" {
-                content.append(["type": mime == "application/pdf" ? "document" : "image",
-                                "source": ["type": "base64", "media_type": mime,
-                                           "data": attachment.data.base64EncodedString()]])
+                blocks.append(["type": mime == "application/pdf" ? "document" : "image",
+                               "source": ["type": "base64", "media_type": mime,
+                                          "data": attachment.data.base64EncodedString()]])
             }
         }
-        return content
+        // Claude expands a `/skill` only when it starts the last text block (#87113): the file
+        // references go first, the files next, and the command last.
+        if let command = claudeSkillCommand(text) {
+            let references = prompt(text: "", attachments: attachments).trimmingCharacters(in: .whitespacesAndNewlines)
+            return ClaudeSkills.dispatchContent(leading: references, command: command, attachmentBlocks: blocks)
+        }
+        return [["type": "text", "text": prompt(text: text, attachments: attachments)]] + blocks
+    }
+
+    /// `text` when it is a `/name …` skill or command invocation Claude expands natively.
+    static func claudeSkillCommand(_ text: String) -> String? {
+        guard text.hasPrefix("/"), let name = text.dropFirst().split(whereSeparator: \.isWhitespace).first,
+              ClaudeSkills.validName(String(name)) else { return nil }
+        return text
     }
 
     static func codexInput(text: String, attachments: [StagedAgentAttachment]) -> [[String: Any]] {
@@ -174,4 +188,57 @@ internal enum AgentAttachments {
         }
         return input
     }
+}
+
+/// Claude refuses a request whose PDFs pass 100 pages, or whose inline files pass 28 MB once
+/// base64 encoded, and the files stay in its session until it compacts. Tab counts what each
+/// conversation's Claude session holds, so a file that would pass either is refused before it
+/// is sent, with a reason, instead of failing the session's every later turn.
+struct ClaudeAttachmentBudget: Equatable, Codable, Sendable {
+    static let maxPages = 100
+    static let maxBytes = 28 * 1024 * 1024
+
+    var pages = 0
+    var bytes = 0
+
+    struct Cost: Equatable {
+        var pages = 0
+        var bytes = 0
+    }
+
+    /// What `attachments` add to the session: PDF pages, and the base64 size of each file sent inline.
+    static func cost(_ attachments: [AgentChatAttachment]) -> Cost {
+        var cost = Cost()
+        for attachment in attachments {
+            let mime = attachment.mimeType.lowercased()
+            guard AgentAttachments.imageTypes.contains(mime) || mime == "application/pdf" else { continue }
+            cost.bytes += (attachment.data.count + 2) / 3 * 4
+            if mime == "application/pdf" { cost.pages += pdfPages(attachment.data) ?? 0 }
+        }
+        return cost
+    }
+
+    static func pdfPages(_ data: Data) -> Int? {
+        guard let provider = CGDataProvider(data: data as CFData), let document = CGPDFDocument(provider) else { return nil }
+        return document.numberOfPages
+    }
+
+    /// Why `cost` can't be sent now, or nil when it fits.
+    func refusal(_ cost: Cost) -> String? {
+        if cost.pages > 0, pages + cost.pages > Self.maxPages {
+            return "Claude can read at most \(Self.maxPages) PDF pages in a conversation until it compacts. This message adds \(cost.pages), and \(pages) are already in use. Compact the conversation with /compact or attach fewer pages."
+        }
+        if cost.bytes > 0, bytes + cost.bytes > Self.maxBytes {
+            return "Claude can hold about 28 MB of attached files in a conversation until it compacts. Compact the conversation with /compact or attach smaller files."
+        }
+        return nil
+    }
+
+    mutating func commit(_ cost: Cost) {
+        pages += cost.pages
+        bytes += cost.bytes
+    }
+
+    /// Claude compacted or the session started afresh: the files it held are gone.
+    mutating func reset() { self = ClaudeAttachmentBudget() }
 }

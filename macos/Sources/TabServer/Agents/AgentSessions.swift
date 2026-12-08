@@ -2838,7 +2838,21 @@ final class AgentSessions: @unchecked Sendable {
         if keepsRuntime { cancelIdleRetire(entry) } else { retireRuntime(entry) }
         let next = fresh
         let previous = archived
+        // Claude's auto-memory notes the removed turns wrote are put back as they were.
+        let memoryRollback = entry.snapshot.provider == .claude && (first || point != nil) ? entry.snapshot.providerSession.map { session in
+            (session: session, head: entry.lastProviderMessage, cursor: point?.message, directory: entry.directory,
+             config: providers(entry.snapshot.providerID, .claude))
+        } : nil
         writer.async { [self] in
+            if let rollback = memoryRollback {
+                let environment = AgentProviderLaunch.environment(rollback.config, base: AgentProcess.environment())
+                let outcome = ClaudeAutoMemoryRollback.rollback(
+                    configDirectory: ClaudeTaskList.configDirectory(environment: environment, directory: rollback.directory),
+                    directory: rollback.directory, session: rollback.session, head: rollback.head, cursor: rollback.cursor)
+                if !outcome.restored.isEmpty || !outcome.deleted.isEmpty || !outcome.skipped.isEmpty {
+                    ServerLog.info("claude memory rollback: restored=\(outcome.restored.count) deleted=\(outcome.deleted.count) kept=\(outcome.skipped.count)")
+                }
+            }
             do {
                 // Copy before committing: a failed archive leaves the original readable. The
                 // conversation keeps its agents' steps too, since its earlier turns still show them.

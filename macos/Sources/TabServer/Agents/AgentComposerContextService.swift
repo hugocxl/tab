@@ -167,8 +167,47 @@ actor AgentComposerContextService {
             }
             if visited > Self.maxEntries { break }
         }
+        if request.provider == .claude { addClaudeSkills(to: &reply, names: &names, bytes: &bytes, project: project, environment: environment) }
         try reply.validate()
         return reply
+    }
+
+    /// The skills Claude Code loads beyond the folders above: managed ones, claude.ai skills
+    /// synced to this Mac, and those of its plugins; a `skillOverrides` entry that turns a
+    /// skill off leaves it out.
+    private func addClaudeSkills(to reply: inout AgentComposerContextReply, names: inout Set<String>, bytes: inout Int,
+                                 project: URL, environment: [String: String]) {
+        let configDirectory = ClaudeTaskList.configDirectory(environment: environment, directory: project.path, home: home.path)
+        let discovered = ClaudeSkills.discover(configDirectory: configDirectory, directory: project.path, arguments: [],
+                                               environment: environment, home: home.path)
+        let disabled = Set(discovered.filter { !$0.enabled }.map { $0.name.lowercased() })
+        reply.skills.removeAll { disabled.contains($0.name.lowercased()) }
+        // The folders read above keep their own, stricter rules; only Claude's other roots add here.
+        var covered = Set([configDirectory.appendingPathComponent("skills"), home.appendingPathComponent(".claude/skills")]
+            .compactMap { canonicalAnchor($0)?.path })
+        var ancestor = project
+        for _ in 0..<32 {
+            if let root = canonicalAnchor(ancestor.appendingPathComponent(".claude/skills")) { covered.insert(root.path) }
+            guard ancestor.path != "/" else { break }
+            ancestor.deleteLastPathComponent()
+        }
+        for found in discovered where found.enabled && found.userInvocable && !names.contains(found.name.lowercased()) {
+            let folder = URL(fileURLWithPath: found.path).deletingLastPathComponent()
+            guard let anchor = canonicalAnchor(folder.deletingLastPathComponent()), !covered.contains(anchor.path) else { continue }
+            let file = anchor.appendingPathComponent(folder.lastPathComponent).appendingPathComponent("SKILL.md")
+            guard let instructions = readRegularFile(file, anchor: anchor) else { reply.truncated = true; continue }
+            let skill = AgentComposerSkill(id: file.path, name: found.name, description: String((found.description ?? "").prefix(512)),
+                                           path: ServerPath(file.path), instructions: instructions)
+            guard (try? AgentComposerContextReply(skills: [skill]).validate()) != nil else { continue }
+            let size = skill.id.utf8.count + skill.name.utf8.count + skill.description.utf8.count + skill.path.byteCount + skill.instructions.utf8.count
+            guard reply.skills.count < AgentComposerContextReply.maxSkills, bytes + size <= AgentComposerContextReply.maxCatalogBytes else {
+                reply.truncated = true
+                continue
+            }
+            names.insert(found.name.lowercased())
+            bytes += size
+            reply.skills.append(skill)
+        }
     }
 
     /// The skills `agy` loads in `project`, by its own rules; see `AntigravitySkills`.
@@ -195,6 +234,7 @@ actor AgentComposerContextService {
         try reply.validate()
         return reply
     }
+
 
     /// Reject symlinks in configuration roots, not just the final SKILL.md file.
     private func safeRoot(anchor: URL, relative: String) -> URL? {
@@ -270,7 +310,7 @@ actor AgentComposerContextService {
             multiline = nil
             guard let colon = line.firstIndex(of: ":") else { continue }
             let key = String(line[..<colon])
-            guard ["name", "description", "user-invocable"].contains(key) else { continue }
+            guard ["name", "description", "user-invocable", "disable-model-invocation"].contains(key) else { continue }
             var value = String(line[line.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
             if value == ">" || value == "|" || value == ">-" || value == "|-" {
                 multiline = key

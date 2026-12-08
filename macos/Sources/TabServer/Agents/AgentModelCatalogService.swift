@@ -426,6 +426,9 @@ private final class AgentModelCatalogDiscovery: @unchecked Sendable {
     private var caps: [AgentModelCatalogService.ClaudeEffortCap] = []
     /// Claude Code answered `initialize` with its models; only its settings may be missing.
     private var claudeModelsRead = false
+    /// With gateway model discovery on, Claude Code refreshes its model list after `initialize`,
+    /// so it is left running this long for the next probe to find a fresh list.
+    private var gatewayDiscoveryWait: TimeInterval = 0
     /// How long Claude Code may take to answer `get_settings` after its models.
     static let settingsTimeout: TimeInterval = 3
     /// Codex's catalog file, and when this Codex started: its catalog is listed once Codex
@@ -442,6 +445,7 @@ private final class AgentModelCatalogDiscovery: @unchecked Sendable {
         let discovery = AgentModelCatalogDiscovery()
         discovery.provider = provider
         discovery.modelsCache = modelsCache
+        if provider == .claude { discovery.gatewayDiscoveryWait = ClaudeCodeModelRoutes.gatewayDiscoveryWait(environment: launch.environment) }
         return await withCheckedContinuation { continuation in
             discovery.queue.async {
                 discovery.continuation = continuation
@@ -538,7 +542,9 @@ private final class AgentModelCatalogDiscovery: @unchecked Sendable {
         guard let continuation else { return }
         self.continuation = nil
         if provider == .codex, let process { stopAfterStartupWork(process, until: Date().addingTimeInterval(Self.startupWorkGrace)) }
-        else { process?.stop() }
+        else if provider == .claude, success, gatewayDiscoveryWait > 0, let process {
+            queue.asyncAfter(deadline: .now() + gatewayDiscoveryWait) { process.stop() }
+        } else { process?.stop() }
         process = nil
         let models = provider == .claude
             ? AgentModelCatalogService.capClaudeEfforts(AgentModelCatalogService.claudeDescriptors(rows), caps: caps)

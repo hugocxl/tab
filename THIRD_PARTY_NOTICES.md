@@ -55,10 +55,16 @@ Tab includes rules and rendering adapted from T3 Code:
   Code's Codex adapter and provider drive them (`CodexSubagentTracker.swift`,
   `CodexBackgroundTerminals.swift`, `CodexServiceTier.swift`, `CodexContextInjection.swift`,
   `CodexMcpServers.swift`, `AgentResetCreditCoordinator.swift`, `CodexCliAuthService.swift`).
+- Claude Code's task list, live shell output, auto-memory rollback, workflow progress,
+  interrupted-turn resume, skill and plugin discovery with native skill dispatch, and
+  cloud model routes, as T3 Code's Claude adapter and drivers read them
+  (`ClaudeTaskList.swift`, `ClaudeTaskOutputTail.swift`, `ClaudeAutoMemoryRollback.swift`,
+  `ClaudeWorkflowProgress.swift`, `ClaudeSessionTranscript.swift`, `ClaudeSkills.swift`,
+  `ClaudeCodeModelRoutes.swift`).
 
 Source: https://github.com/pingdotgg/t3code
 Reference revision: `e5909e53c32a9d5b51caf6352d1f17fd73e86db7` (Antigravity ports:
-`2ec1392f1a96e0b652fb5ab7b2dad52cd4443443`; Codex ports: `08adf303c1f713038453303d81b86d58379bbb02`)
+`2ec1392f1a96e0b652fb5ab7b2dad52cd4443443`; provider ports: `08adf303c1f713038453303d81b86d58379bbb02`)
 
 MIT License
 

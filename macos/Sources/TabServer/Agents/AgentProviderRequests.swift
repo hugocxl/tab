@@ -374,14 +374,16 @@ enum AgentProviderRequests {
         ]
         // Offered only for the narrow grant the server would keep, and named for it, so every
         // client, the phone and older apps included, shows exactly what the button allows.
-        if let grant = AgentRuntime.proposedGrant(request) {
+        // Claude asks hosts not to offer a standing rule for some requests, such as one whose
+        // rule would cover more than the request, or one from a plugin's run.
+        if request["suppress_always_allow_rule"] as? Bool != true, let grant = AgentRuntime.proposedGrant(request) {
             decisions.append(.init(id: "allowAlways", kind: .allowAlways, title: "Always allow " + grant.summary,
                                    consequence: "Allows \(grant.summary) without asking for the rest of this conversation."))
         }
         decisions.append(.init(id: "allow", kind: .allowOnce, title: "Allow", consequence: "Claude runs \(display) this time."))
         var requested: [AgentApprovalRequest.Field] = [.init(label: "Tool", value: display)]
         if let path = request["blocked_path"] as? String { requested.append(.init(label: "Path", value: path)) }
-        let summary = (request["description"] as? String) ?? (request["decision_reason"] as? String)
+        let summary = ((request["description"] as? String) ?? (request["decision_reason"] as? String)).map(ClaudeSettingsLayers.withoutANSI)
         return Presented(request: AgentApprovalRequest(kind: "tool", summary: summary, requested: requested,
                                                        decisions: decisions, origin: origin),
                          offered: ["deny": "deny", "allowAlways": "allowAlways", "allow": "allow"])

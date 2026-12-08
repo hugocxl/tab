@@ -68,7 +68,68 @@ internal final class ClaudeAgentRuntime {
     /// The user stopped the turn, so tools its result leaves unfinished were interrupted.
     var interrupted = false
 
+    /// Claude's task list (`TaskCreate`, `TaskUpdate`, `TaskList`), shown as the live plan.
+    private(set) var taskList = ClaudeTaskList()
+    /// The conversation's task list ID, `CLAUDE_CODE_TASK_LIST_ID`; nil in an agent's own runtime.
+    var taskListID: String?
+    /// Monitors, wakeups and crons the process still waits on.
+    private(set) var holds = ClaudeBackgroundHolds()
+    /// Workflows (`local_workflow` tasks), by task ID, and the tool call that launched each.
+    private var workflows: [String: ClaudeWorkflowProgress] = [:]
+    private var workflowTools: [String: String] = [:]
+    /// Agents an agent started (`spawn_depth` above 1): they belong to their parent, so their
+    /// lifecycle is not the conversation's.
+    private var nestedTasks: Set<String> = []
+    /// The Agent tool call that launched each agent, by its task (agent) ID, so a `SendMessage`
+    /// that resumes one shows its steps on the original row.
+    private var agentTools: [String: String] = [:]
+    /// Tool calls whose agent frames belong to another call's row.
+    private var parentAliases: [String: String] = [:]
+    /// Each tool call's input as Claude sent it, for tools whose results are read with it.
+    private var toolInputs: [String: Any] = [:]
+    /// A foreground shell started, whose output file can be read while it runs.
+    var onForegroundShell: ((_ taskID: String, _ toolUseID: String) -> Void)?
+    /// A tool call settled, with its result or the turn's end.
+    var onToolSettled: ((_ toolUseID: String) -> Void)?
+    /// Claude compacted the conversation, dropping the files it held.
+    var onCompacted: (() -> Void)?
+
     init(onEvent: @escaping @Sendable (AgentRuntimeEvent) -> Void) { self.onEvent = onEvent }
+
+    /// The agents running in the foreground of the turn, by their tool calls, which a
+    /// follow-up would otherwise wait for.
+    var foregroundAgentTools: [String] {
+        subagents.compactMap { $0.background || $0.agentType == "Shell" ? nil : $0.toolUseID }
+            .filter { !$0.hasPrefix("forked-command-") }
+    }
+
+    /// Shows a task list Claude saved before this process, as when a conversation resumes.
+    func restoreTaskList(_ list: ClaudeTaskList) {
+        guard let taskListID, !list.isEmpty, list != taskList else { return }
+        taskList = list
+        onEvent(.item(list.planItem(listID: taskListID)))
+    }
+
+    /// Output a running foreground shell wrote, shown on its row until its result replaces it.
+    func appendLiveOutput(toolUseID: String, text: String) {
+        guard var item = tools[toolUseID], !item.isComplete, !text.isEmpty else { return }
+        var activity = item.tool ?? agentToolActivity(name: item.text, input: nil)
+        var output = (activity.output ?? "") + text
+        if output.utf8.count > Self.maxLiveOutput {
+            output = String(decoding: output.utf8.suffix(Self.maxLiveOutput), as: UTF8.self)
+        }
+        activity.output = output
+        activity.outputIsJSON = false
+        item.tool = activity
+        item.updatedAt = Date()
+        tools[toolUseID] = item
+        onEvent(.item(item))
+    }
+
+    static let maxLiveOutput = 64 * 1024
+
+    /// A turn Claude began by itself, as a scheduled wakeup does.
+    func providerTurnStarted() { holds.turnStarted() }
 
     /// A new Claude process starts: its `modelUsage` ledger starts at zero, unless it resumes
     /// a session with a CLI that restores the session's ledger (checked at `system/init`).
@@ -100,8 +161,18 @@ internal final class ClaudeAgentRuntime {
         }
         // Subagent messages belong to their tool, not the root assistant stream.
         if let parent = message["parent_tool_use_id"], !(parent is NSNull) {
-            if let parent = parent as? String { receiveChild(message, parent: parent, source: source) }
+            if let parent = parent as? String {
+                observeChildTasks(message)
+                receiveChild(message, parent: parentAliases[parent] ?? parent, source: source)
+            }
             return
+        }
+        if message["type"] as? String == "system" {
+            if message["subtype"] as? String == "session_title_changed", let title = message["title"] as? String {
+                let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+                onEvent(.sessionTitle(trimmed.isEmpty ? nil : String(trimmed.prefix(256))))
+            }
+            if message["session_crons"] != nil { holds.sessionCrons(message["session_crons"]) }
         }
         if ["assistant", "user"].contains(message["type"] as? String), let uuid = message["uuid"] as? String {
             onEvent(.providerMessage(uuid))
@@ -147,9 +218,26 @@ internal final class ClaudeAgentRuntime {
                 // Replacement, never an additional delta: SDK emits the assembled message too.
                 onEvent(.item(AgentChatItem(id: id, kind: .assistant, text: texts[id] ?? text)))
             }
-            for (index, block) in content.enumerated() where block["type"] as? String == "tool_use" {
+            let meta = Self.toolUseMeta(message["tool_use_meta"])
+            for (index, block) in content.enumerated() where Self.toolUseTypes.contains(block["type"] as? String ?? "") {
                 capturePlan(nativeID: block["id"] as? String, name: block["name"] as? String, input: block["input"])
-                tool(block, originalInput: source?.value(at: [.key("message"), .key("content"), .index(index), .key("input")]))
+                if let id = block["id"] as? String, let name = block["name"] as? String {
+                    holds.toolUse(id: id, name: name, input: block["input"])
+                    if toolInputs.count < 512 { toolInputs[id] = block["input"] }
+                    // A message to a running or finished agent resumes it; its frames name the launch call.
+                    if name == "SendMessage", let to = (block["input"] as? [String: Any])?["to"] as? String,
+                       let launch = agentTools[to], parentAliases.count < 512 {
+                        parentAliases[id] = launch
+                    }
+                }
+                tool(block, originalInput: source?.value(at: [.key("message"), .key("content"), .index(index), .key("input")]),
+                     displayName: (block["id"] as? String).flatMap { meta[$0] })
+            }
+            // A server tool's result comes in the same assistant message as its call.
+            for block in content {
+                guard let type = block["type"] as? String, Self.serverToolResultTypes.contains(type),
+                      let id = block["tool_use_id"] as? String else { continue }
+                serverToolResult(id: id, type: type, block: block)
             }
         case "user":
             guard let user = message["message"] as? [String: Any],
@@ -199,7 +287,10 @@ internal final class ClaudeAgentRuntime {
                 item.tool = activity
                 tools[id] = item
                 if backgroundTools[id] != nil { backgroundTools[id] = item }
+                onToolSettled?(id)
                 onEvent(media.images.isEmpty ? .item(item) : .toolItem(item, images: media.images))
+                observeToolResult(id: id, name: activity.name ?? item.text, result: message["tool_use_result"] ?? content,
+                                  output: output, failed: failed)
             }
         case "result":
             for (id, var item) in reasoning where !item.isComplete {
@@ -248,6 +339,7 @@ internal final class ClaudeAgentRuntime {
                 onEvent(.item(AgentChatItem(id: id, kind: .assistant, text: result)))
             }
             for (_, var item) in tools where !item.isComplete {
+                onToolSettled?(item.id)
                 item.isComplete = true
                 let denied = (message["permission_denials"] as? [[String: Any]])?.contains {
                     $0["tool_use_id"] as? String == item.id
@@ -269,6 +361,7 @@ internal final class ClaudeAgentRuntime {
             }
             texts.removeAll()
             tools.removeAll()
+            toolInputs.removeAll()
             streamedIDs.removeAll()
             reasoning.removeAll(); reasoningStreamBlocks.removeAll()
             nextReasoningBlock.removeAll(); snapshotReasoningBlock.removeAll(); reasoningSnapshots.removeAll()
@@ -344,6 +437,12 @@ internal final class ClaudeAgentRuntime {
         backgroundTools.removeAll()
         children.removeAll()
         childOrder.removeAll()
+        holds.reset()
+        workflows.removeAll()
+        workflowTools.removeAll()
+        nestedTasks.removeAll()
+        parentAliases.removeAll()
+        toolInputs.removeAll()
         let running = subagents.count
         guard !subagents.isEmpty || !finishedSubagents.isEmpty else { return 0 }
         subagents.removeAll()
@@ -404,17 +503,51 @@ internal final class ClaudeAgentRuntime {
     /// notification when it finishes. Its shell tasks aren't agents.
     private func receiveTask(_ message: [String: Any]) {
         if message["subtype"] as? String == "background_tasks_changed" {
-            reconcileBackgroundTasks(message["tasks"] as? [[String: Any]] ?? [])
+            let tasks = message["tasks"] as? [[String: Any]] ?? []
+            holds.backgroundTasks(Set(tasks.prefix(AgentSubagent.maxCount * 4).compactMap { $0["task_id"] as? String }))
+            reconcileBackgroundTasks(tasks)
             return
         }
         guard let id = message["task_id"] as? String, id.utf8.count <= 1024 else { return }
+        // An agent's own agents are its business: their ends wake nothing at the top.
+        if nestedTasks.contains(id) {
+            if message["subtype"] as? String == "task_notification" { nestedTasks.remove(id) }
+            return
+        }
         switch message["subtype"] as? String {
         case "task_started":
+            if (message["spawn_depth"] as? NSNumber)?.intValue ?? 1 > 1 {
+                if nestedTasks.count < 512 { nestedTasks.insert(id) }
+                return
+            }
             let type = message["task_type"] as? String ?? ""
+            var toolUseID = (message["tool_use_id"] as? String).flatMap { $0.utf8.count <= 1024 ? $0 : nil }
+            let monitor = holds.taskStarted(taskID: id, toolUseID: toolUseID)
+            if type == "local_bash", !monitor, message["is_backgrounded"] as? Bool != true, let toolUseID {
+                onForegroundShell?(id, toolUseID)
+            }
+            // A `context: fork` skill's agent names no tool call; its frames use this parent instead.
+            if toolUseID == nil, type == "local_agent", let skill = (message["description"] as? String)?.trimmingCharacters(in: .whitespaces),
+               skill.count > 1, skill.hasPrefix("/") {
+                toolUseID = "forked-command-" + skill.dropFirst()
+            }
+            // A resumed agent's start names the SendMessage call; its row is the launch call's.
+            if let launch = agentTools[id], let resumed = toolUseID, resumed != launch {
+                if parentAliases.count < 512 { parentAliases[resumed] = launch }
+                toolUseID = launch
+            } else if let toolUseID, type.hasSuffix("agent"), agentTools.count < 512 {
+                agentTools[id] = toolUseID
+            }
+            let workflow = type == ClaudeWorkflowProgress.taskType
+            if workflow {
+                let name = agentSubagentText(message["workflow_name"])
+                workflows[id] = ClaudeWorkflowProgress.merge(workflows[id], name: name ?? agentSubagentText(message["description"]),
+                                                             message: message)
+                if let toolUseID { workflowTools[id] = toolUseID }
+            }
             // A shell the agent left running in the background shows with its agents.
             let shell = type == "local_bash" && message["is_backgrounded"] as? Bool == true && message["owned_by_subagent"] as? Bool != true
-            guard type.hasSuffix("agent") || message["subagent_type"] is String || shell else { return }
-            let toolUseID = (message["tool_use_id"] as? String).flatMap { $0.utf8.count <= 1024 ? $0 : nil }
+            guard type.hasSuffix("agent") || message["subagent_type"] is String || shell || workflow else { return }
             let background = message["is_backgrounded"] as? Bool == true
             if let index = subagents.firstIndex(where: { $0.id == id }) {
                 // Known from the background task list, which doesn't name its tool.
@@ -424,8 +557,8 @@ internal final class ClaudeAgentRuntime {
             } else {
                 guard subagents.count < AgentSubagent.maxCount else { return }
                 subagents.append(AgentSubagent(id: id, toolUseID: toolUseID,
-                    description: agentSubagentText(message["description"]) ?? (shell ? "Shell" : "Agent"),
-                    agentType: shell ? "Shell" : agentSubagentText(message["subagent_type"]), background: background,
+                    description: (workflow ? workflows[id]?.name : nil) ?? agentSubagentText(message["description"]) ?? (shell ? "Shell" : "Agent"),
+                    agentType: shell ? "Shell" : workflow ? "Workflow" : agentSubagentText(message["subagent_type"]), background: background,
                     startedAt: Date()))
             }
             if background, let toolUseID, backgroundTasks[id] == nil, backgroundTasks.count < AgentSubagent.maxCount {
@@ -434,16 +567,26 @@ internal final class ClaudeAgentRuntime {
                     ?? AgentChatItem(id: toolUseID, kind: .tool, text: "Agent", tool: agentToolActivity(name: "Agent", input: nil))
             }
         case "task_progress":
+            if workflows[id] != nil || ClaudeWorkflowProgress.hasSnapshot(message),
+               let merged = ClaudeWorkflowProgress.merge(workflows[id], message: message) {
+                workflows[id] = merged
+                if let toolUseID = workflowTools[id] ?? subagents.first(where: { $0.id == id })?.toolUseID {
+                    onEvent(.subagentSteps(toolUseID: toolUseID, items: merged.steps(toolUseID: toolUseID)))
+                }
+            }
             guard let index = subagents.firstIndex(where: { $0.id == id }) else { return }
             let usage = message["usage"] as? [String: Any]
-            subagents[index].activity = agentSubagentText(message["description"]) ?? subagents[index].activity
+            subagents[index].activity = workflows[id]?.activity ?? agentSubagentText(message["description"]) ?? subagents[index].activity
             subagents[index].toolUses = agentTokenCount(usage?["tool_uses"]) ?? subagents[index].toolUses
             subagents[index].tokens = agentTokenCount(usage?["total_tokens"]) ?? subagents[index].tokens
         case "task_updated":
             guard let status = (message["patch"] as? [String: Any])?["status"] as? String,
-                  let finished = agentSubagentFinish(status), subagents.contains(where: { $0.id == id }) else { return }
+                  let finished = agentSubagentFinish(status) else { return }
+            holds.taskEnded(id)
+            guard subagents.contains(where: { $0.id == id }) else { return }
             finishTask(id, status: finished, summary: nil)
         case "task_notification":
+            holds.taskEnded(id)
             finishTask(id, status: agentSubagentFinish(message["status"] as? String ?? "") ?? .completed,
                        summary: message["summary"] as? String)
             return
@@ -508,6 +651,107 @@ internal final class ClaudeAgentRuntime {
         onEvent(.item(item))
     }
 
+    /// Whether `message` is a nested agent's notification, which ends nothing at the top.
+    func isNestedTaskNotification(_ message: [String: Any]) -> Bool {
+        guard message["type"] as? String == "system", message["subtype"] as? String == "task_notification",
+              let id = message["task_id"] as? String else { return false }
+        return nestedTasks.contains(id)
+    }
+
+    /// What a tool's result tells beyond its row: task list changes, wakeups and crons, a
+    /// workflow's folders, and which agent a launch started.
+    private func observeToolResult(id: String, name: String, result: Any?, output: String?, failed: Bool) {
+        holds.toolResult(id: id, result: result, failed: failed)
+        if ClaudeTaskList.toolNames.contains(name), !failed, let taskListID,
+           taskList.apply(tool: name, input: toolInputs[id], result: result ?? output) {
+            onEvent(.item(taskList.planItem(listID: taskListID)))
+        }
+        if let handles = ClaudeWorkflowProgress.runHandles(result),
+           let task = workflowTools.first(where: { $0.value == id })?.key ?? (result as? [String: Any])?["taskId"] as? String {
+            workflows[task] = ClaudeWorkflowProgress.merge(workflows[task], runHandles: handles, message: [:])
+            if workflowTools[task] == nil, workflowTools.count < 256 { workflowTools[task] = id }
+        }
+        if ["Agent", "Task"].contains(name), let agent = output.flatMap(Self.launchedAgentID), agentTools[agent] == nil, agentTools.count < 512 {
+            agentTools[agent] = id
+        }
+        toolInputs.removeValue(forKey: id)
+    }
+
+    /// The agent an Agent call's result names in its `agentId: … (use SendMessage …)` trailer.
+    static func launchedAgentID(_ output: String) -> String? {
+        guard let line = output.split(separator: "\n").last(where: { $0.hasPrefix("agentId: ") }) else { return nil }
+        let rest = line.dropFirst(9)
+        guard let end = rest.firstIndex(of: " "), rest[end...].hasPrefix(" (use SendMessage") else { return nil }
+        let id = String(rest[..<end])
+        return !id.isEmpty && id.utf8.count <= 128 && id.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }) ? id : nil
+    }
+
+    /// Tasks an agent creates show in the conversation's list: an agent's `TaskCreate`
+    /// result is only the text `Task #3 created successfully: <subject>`.
+    private func observeChildTasks(_ message: [String: Any]) {
+        guard let taskListID, message["type"] as? String == "user",
+              let content = (message["message"] as? [String: Any])?["content"] as? [[String: Any]] else { return }
+        var changed = false
+        for block in content where block["type"] as? String == "tool_result" && block["is_error"] as? Bool != true {
+            let text = block["content"] as? String
+                ?? (block["content"] as? [[String: Any]])?.compactMap { $0["text"] as? String }.joined(separator: "\n")
+            if let text, taskList.applyCreatedText(text) { changed = true }
+        }
+        if changed { onEvent(.item(taskList.planItem(listID: taskListID))) }
+    }
+
+    /// Block types that call a tool: client tools, and those Anthropic's servers or an MCP
+    /// connector run.
+    static let toolUseTypes: Set<String> = ["tool_use", "server_tool_use", "mcp_tool_use"]
+    /// Results of tools that ran on Anthropic's servers, typed by tool.
+    static let serverToolResultTypes: Set<String> = [
+        "mcp_tool_result", "advisor_tool_result", "bash_code_execution_tool_result", "code_execution_tool_result",
+        "text_editor_code_execution_tool_result", "tool_search_tool_result", "web_fetch_tool_result", "web_search_tool_result",
+    ]
+
+    /// `tool_use_meta`: each tool call's display name, with its server's for an MCP tool.
+    static func toolUseMeta(_ value: Any?) -> [String: String] {
+        var names: [String: String] = [:]
+        for entry in (value as? [Any] ?? []).prefix(256) {
+            guard let entry = entry as? [String: Any], let id = entry["id"] as? String, id.utf8.count <= 512,
+                  let title = agentSubagentText(entry["display_name"]).map({ String($0.prefix(200)) }) else { continue }
+            let server = agentSubagentText(entry["server_display_name"]).map { String($0.prefix(200)) }
+            names[id] = server.map { "\($0): \(title)" } ?? title
+        }
+        return names
+    }
+
+    /// Completes a server tool's row with its typed result.
+    private func serverToolResult(id: String, type: String, block: [String: Any]) {
+        var item = tools[id] ?? AgentChatItem(id: id, kind: .tool, text: "Tool", isComplete: false)
+        var activity = item.tool ?? agentToolActivity(name: item.text, input: nil)
+        let content = block["content"]
+        let errorCode = (content as? [String: Any])?["error_code"] as? String
+        let failed = block["is_error"] as? Bool == true || errorCode != nil
+            || ((content as? [String: Any])?["type"] as? String)?.hasSuffix("_error") == true
+        let output = agentToolOutput(content)
+        activity.output = errorCode.map { "Failed: " + $0.replacingOccurrences(of: "_", with: " ") } ?? output
+        activity.outputIsJSON = errorCode == nil && agentToolOutputIsJSON(content)
+        if type == "web_search_tool_result" {
+            let results = (content as? [[String: Any]] ?? []).prefix(32).compactMap { result -> AgentToolActivity.WebResult? in
+                guard result["type"] as? String == "web_search_result" else { return nil }
+                return AgentToolActivity.WebResult(title: result["title"] as? String, url: result["url"] as? String)
+            }
+            if !results.isEmpty { activity.webResults = results }
+        }
+        activity.status = failed ? .failed : .completed
+        activity.completedAt = Date()
+        item.tool = activity
+        item.detail = activity.output
+        item.isComplete = true
+        var context = item.workContext ?? AgentChatWorkContext()
+        context.sourceStatus = failed ? "failed" : "completed"
+        item.workContext = context
+        tools[id] = item
+        onToolSettled?(id)
+        onEvent(.item(item))
+    }
+
     func capturePlan(nativeID: String?, name: String?, input: Any?) {
         guard let nativeID, let name, let item = agentClaudePlanItem(nativeID: nativeID, name: name, input: input) else { return }
         onEvent(.item(item))
@@ -564,7 +808,7 @@ internal final class ClaudeAgentRuntime {
             }
             if let index = event["index"] as? Int, let id = blocks[index], var item = tools[id], let input = partialInputs[id] {
                 item.detail = input
-                item.tool = agentToolActivity(name: item.text, input: input, previous: item.tool)
+                item.tool = agentToolActivity(name: item.tool?.name ?? item.text, input: input, previous: item.tool)
                 tools[id] = item
                 onEvent(.item(item))
             }
@@ -589,7 +833,7 @@ internal final class ClaudeAgentRuntime {
         }
         guard !fields.isEmpty, fields != shownPartialFields[id] else { return }
         shownPartialFields[id] = fields
-        item.tool = agentToolActivity(name: item.text, input: agentRuntimeJSON(fields), previous: item.tool)
+        item.tool = agentToolActivity(name: item.tool?.name ?? item.text, input: agentRuntimeJSON(fields), previous: item.tool)
         tools[id] = item
         onEvent(.item(item))
     }
@@ -649,6 +893,7 @@ internal final class ClaudeAgentRuntime {
         if subtype == "status", compaction?.isComplete == false { return }
         guard let id = (subtype == "compact_boundary" ? compaction?.id : nil) ?? message["uuid"] as? String else { return }
         let now = Date(), completed = subtype == "compact_boundary"
+        if completed { onCompacted?() }
         var item = (completed ? compaction : nil) ?? AgentChatItem(id: id, kind: .tool, text: "Compacting context", isComplete: false,
             createdAt: now, workContext: .init(itemType: "compaction", sourceStatus: "running"))
         item.isComplete = completed; item.updatedAt = now
@@ -755,13 +1000,16 @@ internal final class ClaudeAgentRuntime {
         onEvent(.textDelta(id: id, text: text))
     }
 
-    private func tool(_ block: [String: Any], originalInput: String?) {
+    private func tool(_ block: [String: Any], originalInput: String?, displayName: String? = nil) {
         guard let id = block["id"] as? String else { return }
         var item = tools[id] ?? AgentChatItem(id: id, kind: .tool, text: block["name"] as? String ?? "Tool",
                                             isComplete: false)
+        let name = item.tool?.name ?? block["name"] as? String ?? item.text
         let input = agentRuntimeJSON(block["input"], originalJSON: originalInput)
         item.detail = item.tool?.output ?? input
-        item.tool = agentToolActivity(name: item.text, input: input, previous: item.tool)
+        item.tool = agentToolActivity(name: name, input: input, previous: item.tool)
+        // An MCP tool's own title, such as “Linear: Create issue”, names its row.
+        if let displayName { item.text = displayName }
         tools[id] = item
         onEvent(.item(item))
     }

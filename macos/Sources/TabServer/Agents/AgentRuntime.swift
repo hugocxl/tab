@@ -155,6 +155,21 @@ internal final class AgentRuntime: @unchecked Sendable {
     private var accessMode: AgentAccessMode = .standard
     private var launch = AgentLaunch()
     private lazy var claude = ClaudeAgentRuntime(onEvent: onEvent)
+    /// Live output readers of the running foreground shells, by their tool calls.
+    private var outputTails: [String: ClaudeTaskOutputTail] = [:]
+    /// The environment the running Claude process started with.
+    private var claudeEnvironment: [String: String] = [:]
+    /// What the conversation's Claude session holds of attached PDFs and inline files.
+    private var attachmentBudget = ClaudeAttachmentBudget()
+    /// The messages the running Claude process wrote, to tell when a terminal resumed its session.
+    private var emittedClaudeMessages: Set<String> = []
+    private var emittedClaudeOrder: [String] = []
+    /// The modes Claude's settings turn off, read before each launch.
+    private var claudeLockouts = ClaudeSettingsLayers.Lockouts()
+    /// A forked conversation's title, given to Claude's session once it starts.
+    private var pendingClaudeTitle: String?
+    /// How long a foreground agent may take to move to the background before a follow-up is sent anyway.
+    var backgroundAgentsDeadline: TimeInterval = 5
     private lazy var codex = CodexAgentRuntime(onEvent: onEvent)
     /// The paths and kinds of each Codex `fileChange` item, by item ID: a newer Codex leaves
     /// them off the item's approval request.
@@ -278,6 +293,18 @@ internal final class AgentRuntime: @unchecked Sendable {
                     continuation.resume(throwing: AgentRuntimeError("This provider/model does not support \(reasoningEffort.title) reasoning."))
                     return
                 }
+                do { if self.provider == .claude { _ = try self.reserveAttachments(attachments) } } catch {
+                    continuation.resume(throwing: error)
+                    return
+                }
+                // A terminal `claude --resume` added to the session while this process sat idle:
+                // its process is restarted, so the next message carries on from what it added.
+                if self.provider == .claude, self.ready, self.claudeSessionDiverged() {
+                    do { try self.restartClaudeSelection(because: "the session continued in another Claude Code, which restarts Claude here") } catch {
+                        continuation.resume(throwing: error)
+                        return
+                    }
+                }
                 self.busy = true
                 self.turnSerial += 1
                 self.interruptRequested = false
@@ -361,15 +388,25 @@ internal final class AgentRuntime: @unchecked Sendable {
                     }
                     guard self.busy, self.ready else { throw AgentTurnFinishedError() }
                     if self.provider == .claude {
-                        let input = UUID().uuidString.lowercased()
-                        try self.write(["type": "user", "message": ["role": "user",
-                            "content": AgentAttachments.claudeContent(text: text, attachments: attachments)],
-                            "parent_tool_use_id": NSNull(), "session_id": self.claude.sessionID ?? self.resumeSession ?? "",
-                            // "next" joins the turn at its next step; "now" would cancel the tools
-                            // in flight as if the user refused them, and can break a compaction.
-                            "uuid": input, "priority": "next"])
-                        self.unconsumedClaudeInputs.insert(input)
-                        continuation.resume()
+                        let cost = try self.reserveAttachments(attachments)
+                        let send = {
+                            do {
+                                guard !self.closed, !self.failed else { throw AgentRuntimeError("Agent is closed or failed; open a new agent pane to resume.") }
+                                let input = UUID().uuidString.lowercased()
+                                try self.write(["type": "user", "message": ["role": "user",
+                                    "content": AgentAttachments.claudeContent(text: text, attachments: attachments)],
+                                    "parent_tool_use_id": NSNull(), "session_id": self.claude.sessionID ?? self.resumeSession ?? "",
+                                    // "next" joins the turn at its next step; "now" would cancel the tools
+                                    // in flight as if the user refused them, and can break a compaction.
+                                    "uuid": input, "priority": "next"])
+                                self.attachmentBudget.commit(cost)
+                                self.unconsumedClaudeInputs.insert(input)
+                                continuation.resume()
+                            } catch { continuation.resume(throwing: error) }
+                        }
+                        // A foreground agent holds the turn until it finishes, so the follow-up would
+                        // wait for it: it moves to the background first, as Ctrl+B does.
+                        self.backgroundForegroundAgents(then: send)
                     } else {
                         guard let thread = self.threadID, let turn = self.turnID else {
                             throw AgentRuntimeError("The response is still starting. Try sending again shortly.")
@@ -403,7 +440,7 @@ internal final class AgentRuntime: @unchecked Sendable {
         }
     }
 
-    private func restartClaudeSelection() throws {
+    private func restartClaudeSelection(because reason: String = "the model or reasoning effort changed, which restarts Claude") throws {
         // the source renderer's query identity includes model and effort. Clearing effort must
         // reload provider settings, not silently retain the previous override.
         guard let session = claude.sessionID ?? resumeSession else {
@@ -412,9 +449,10 @@ internal final class AgentRuntime: @unchecked Sendable {
         processGeneration = UUID()
         process?.stop()
         process = nil
+        stopOutputTails()
         let stopped = claude.endProcess()
         if stopped > 0 {
-            onEvent(.item(AgentChatItem(kind: .notice, text: Self.stoppedAgents(stopped, because: "the model or reasoning effort changed, which restarts Claude"))))
+            onEvent(.item(AgentChatItem(kind: .notice, text: Self.stoppedAgents(stopped, because: reason))))
         }
         pending.removeAll() // Only non-awaited interrupt acknowledgments can remain after an idle turn.
         resumeSession = session
@@ -450,6 +488,7 @@ internal final class AgentRuntime: @unchecked Sendable {
                 arguments.append("--fork-session")
                 if let point = launch.forkPoint { arguments += ["--resume-session-at", point] }
             }
+            prepareClaudeLaunch(&environment, arguments: &arguments, model: model, forking: forking, userArguments: config.arguments)
             if let model { arguments += ["--model", model] }
             if let reasoningEffort { arguments += ["--effort", claudeWireEffort(reasoningEffort, model: model)] }
             if let instructions = self.launch.instructions { arguments += ["--append-system-prompt", instructions] }
@@ -479,7 +518,8 @@ internal final class AgentRuntime: @unchecked Sendable {
             }
         })
         if provider == .claude {
-            try request("initialize", params: ["hooks": [:]], completion: { result in
+            // Tab answers Claude's resume-compaction dialog itself; no other dialog is declared.
+            try request("initialize", params: ["hooks": [:], "supportedDialogKinds": ["resume_return"]], completion: { result in
                 if case .success(let response) = result {
                     self.ready = true
                     let descriptors = AgentCommandDiscovery.descriptors(response["commands"] as? [[String: Any]] ?? [])
@@ -688,6 +728,7 @@ internal final class AgentRuntime: @unchecked Sendable {
                     self.claude.clearFinishedSubagents()
                     try self.write(["type": "user", "message": ["role": "user", "content": AgentAttachments.claudeContent(text: text, attachments: attachments)],
                                      "parent_tool_use_id": NSNull(), "session_id": self.claude.sessionID ?? self.resumeSession ?? ""])
+                    self.attachmentBudget.commit(ClaudeAttachmentBudget.cost(attachments.map(\.attachment)))
                     self.hasSubmittedTurn = true
                     continuation.resume()
                 } catch {
@@ -904,6 +945,13 @@ internal final class AgentRuntime: @unchecked Sendable {
         let wanted = planMode ? "plan" : native?.rawValue ?? "default"
         let applied = appliedClaudePlanMode ? "plan" : appliedNativeMode?.rawValue ?? "default"
         guard wanted != applied else { return next(.success([:])) }
+        if !planMode, let native, let locked = claudeModeLockout(native.rawValue) {
+            // Claude's settings turn this mode off, so it would refuse it: said once, before asking.
+            nativeMode = nil
+            onEvent(.nativePermissionMode(nil))
+            onEvent(.item(AgentChatItem(kind: .notice, text: "Claude Code's settings turn off \(locked) mode, so it asks as usual.")))
+            return try applyClaudeMode(then: next)
+        }
         try request("set_permission_mode", params: ["mode": wanted]) { result in
             switch result {
             case .success:
@@ -1179,7 +1227,16 @@ internal final class AgentRuntime: @unchecked Sendable {
         if provider == .claude, choice.kind == .allowAlways, !automatic, proposal == nil {
             throw AgentRuntimeError("This request can only be allowed once.")
         }
-        if provider == .claude {
+        if provider == .claude, approval[Self.claudeElicitationKey] != nil {
+            var result: [String: Any] = ["action": value]
+            if choice.kind == .submit {
+                guard let form = presentation.form else { throw AgentRuntimeError("This request has no form.") }
+                let answers = answers ?? [:]
+                do { try form.validate(answers: answers, cancelled: false) } catch { throw AgentRuntimeError("Answer each required question first.") }
+                result["content"] = try AgentProviderRequests.elicitationContent(answers, fields: presentation.fields)
+            }
+            try write(["type": "control_response", "response": ["subtype": "success", "request_id": id, "response": result]])
+        } else if provider == .claude {
             let input = approval["input"] as? [String: Any] ?? [:]
             let allow = choice.kind.allows
             var response: [String: Any] = ["behavior": allow ? "allow" : "deny"]
@@ -1187,7 +1244,11 @@ internal final class AgentRuntime: @unchecked Sendable {
             if allow { response["updatedInput"] = input }
             else { response["message"] = reason.isEmpty ? "User declined tool execution." : "User declined tool execution: " + reason }
             if let toolID = approval["tool_use_id"] { response["toolUseID"] = toolID }
+            // How the person decided, which Claude records for its permission analytics and hooks.
+            if !automatic { response["decisionClassification"] = choice.kind == .allowAlways ? "user_permanent" : allow ? "user_temporary" : "user_reject" }
             try write(["type": "control_response", "response": ["subtype": "success", "request_id": id, "response": response]])
+            // A refused plan leaves Claude planning: the mode it opened in is asked for again.
+            if !allow, approval["tool_name"] as? String == "ExitPlanMode", planMode { appliedClaudePlanMode = false }
         } else {
             let wireID = approval["wireID"] ?? id
             switch approval["method"] as? String {
@@ -1335,6 +1396,8 @@ internal final class AgentRuntime: @unchecked Sendable {
     }
 
     var runsOtherProcesses: Bool {
+        // A Claude monitor, scheduled wakeup or `/loop` cron would end with the process.
+        if queue.sync(execute: { provider == .claude && process?.isRunning == true && claude.holds.holds() }) { return true }
         let leader: Int32? = queue.sync { process.flatMap { $0.isRunning ? $0.processIdentifier : nil } }
         return leader.map(AgentProcessGroup.hasOtherMembers(leader:)) ?? false
     }
@@ -1367,6 +1430,7 @@ internal final class AgentRuntime: @unchecked Sendable {
             }
         }
         closed = true
+        stopOutputTails()
         if !unsubscribed { process?.stop() }
         resolvePending(AgentRuntimeError("Agent stopped."))
         resolveDeferredSends(AgentRuntimeError("Agent stopped."))
@@ -1445,6 +1509,8 @@ internal final class AgentRuntime: @unchecked Sendable {
         }
         if type == "control_request", let id = message["request_id"] as? String,
            let request = message["request"] as? [String: Any] {
+            if request["subtype"] as? String == "elicitation" { return try presentClaudeElicitation(id: id, request: request) }
+            if request["subtype"] as? String == "request_user_dialog" { return try answerClaudeDialog(id: id, request: request) }
             guard request["subtype"] as? String == "can_use_tool" else {
                 try write(["type": "control_response", "response": ["subtype": "error", "request_id": id,
                             "error": "Tab supports tool approvals only; this interactive request is unsupported."]])
@@ -1497,7 +1563,15 @@ internal final class AgentRuntime: @unchecked Sendable {
             unconsumedClaudeInputs.remove(input.lowercased())
         }
         let subtype = message["subtype"] as? String
-        if type == "system", subtype == "init" { claudeSessionStarted = true }
+        if type == "system", subtype == "init" {
+            claudeSessionStarted = true
+            if let title = pendingClaudeTitle {
+                pendingClaudeTitle = nil
+                try? request("rename_session", params: ["title": title, "source": "host"]) { _ in }
+            }
+        }
+        if type == "assistant" || type == "user", message["parent_tool_use_id"] == nil || message["parent_tool_use_id"] is NSNull,
+           let uuid = message["uuid"] as? String { recordEmitted(uuid) }
         if type == "system", subtype == "session_state_changed" {
             sessionStateSerial += 1
             if message["state"] as? String == "idle", busy { endTurnIfResultMissing(serial: turnSerial, state: sessionStateSerial) }
@@ -1526,6 +1600,7 @@ internal final class AgentRuntime: @unchecked Sendable {
             providerInitiatedTurn = true
             interruptRequested = false
             claude.beginTurn()
+            claude.providerTurnStarted()
             let reason = claude.lastFinishedBackground.map { "Background agent “\($0.description)” finished" }
                 ?? "Claude continued on its own"
             onEvent(.providerTurn(reason: reason))
@@ -2064,6 +2139,7 @@ internal final class AgentRuntime: @unchecked Sendable {
         busy = false
         let error = AgentFailureError(failure: failure)
         resolveDeferredSends(error)
+        stopOutputTails()
         process?.stop()
         finishApprovals()
         onEvent(.runtimeFailed(failure))
@@ -2663,5 +2739,207 @@ extension AgentRuntime {
     /// Has Codex read its MCP servers' config again, for threads loaded from now on.
     func reloadMcpServers() async throws {
         _ = try await codexCall("config/mcpServer/reload", params: [:])
+    }
+}
+
+// MARK: Claude Code sessions, live output, elicitations and dialogs
+
+extension AgentRuntime {
+    fileprivate static let claudeElicitationKey = "tab_claude_elicitation"
+
+    /// What a Claude launch adds beyond its arguments: the conversation's task list, where an
+    /// interrupted turn resumes, tool search on long-context models, live shell output, and
+    /// the permission modes its settings turn off.
+    fileprivate func prepareClaudeLaunch(_ environment: inout [String: String], arguments: inout [String], model: String?,
+                                         forking: Bool, userArguments: [String]) {
+        let configDirectory = ClaudeTaskList.configDirectory(environment: environment, directory: directory)
+        // Keyed to the conversation, so a `/clear` or a new session keeps the list.
+        if environment[ClaudeTaskList.environmentKey]?.trimmingCharacters(in: .whitespaces).isEmpty ?? true,
+           let conversation = launch.environment["TAB_AGENT_ID"], !conversation.isEmpty {
+            environment[ClaudeTaskList.environmentKey] = ClaudeTaskList.listID(conversation: conversation)
+        }
+        let listID = environment[ClaudeTaskList.environmentKey]?.trimmingCharacters(in: .whitespaces)
+        claude.taskListID = listID.flatMap { $0.isEmpty ? nil : $0 }
+        if let resumeSession, !forking {
+            if let listID, !listID.isEmpty {
+                ClaudeTaskList.adoptSessionList(configDirectory: configDirectory, listID: listID, session: resumeSession)
+            }
+            if let file = ClaudeSessionTranscript.file(configDirectory: configDirectory, directory: directory, session: resumeSession),
+               let lines = ClaudeSessionTranscript.tailLines(file) {
+                let plan = ClaudeSessionTranscript.resumePlan(ClaudeSessionTranscript.messages(lines), environment: environment)
+                if let point = plan.resumeAt { arguments += ["--resume-session-at", point] }
+                environment.merge(plan.environment) { current, _ in current }
+            } else if environment["MCP_CONNECTION_NONBLOCKING"] == nil {
+                environment["MCP_CONNECTION_NONBLOCKING"] = "0"
+            }
+        }
+        if let value = ClaudeCodeModelRoutes.toolSearchOverride(environment["ENABLE_TOOL_SEARCH"], model: model) {
+            environment["ENABLE_TOOL_SEARCH"] = value
+        }
+        if forking { pendingClaudeTitle = launch.title.flatMap { $0.isEmpty ? nil : String($0.prefix(256)) } }
+        claudeEnvironment = environment
+        claudeLockouts = ClaudeSettingsLayers.lockouts(configDirectory: configDirectory, directory: directory, arguments: userArguments)
+        emittedClaudeMessages.removeAll(); emittedClaudeOrder.removeAll()
+        attachmentBudget.reset()
+        claude.onForegroundShell = { [weak self] task, toolUseID in self?.startOutputTail(task: task, toolUseID: toolUseID) }
+        claude.onToolSettled = { [weak self] toolUseID in self?.outputTails.removeValue(forKey: toolUseID)?.stop() }
+        claude.onCompacted = { [weak self] in self?.attachmentBudget.reset() }
+        if let listID, !listID.isEmpty {
+            let list = ClaudeTaskList.read(directory: ClaudeTaskList.directory(configDirectory: configDirectory, listID: listID))
+            claude.restoreTaskList(list)
+        }
+    }
+
+    /// Whether the mode Claude's settings turn off is `mode`; nil when it is allowed.
+    fileprivate func claudeModeLockout(_ mode: String) -> String? {
+        if mode == "auto", claudeLockouts.autoModeDisabled { return "Auto" }
+        if mode == "bypassPermissions", claudeLockouts.bypassPermissionsDisabled { return "Bypass permissions" }
+        return nil
+    }
+
+    // MARK: Live shell output
+
+    fileprivate func startOutputTail(task: String, toolUseID: String) {
+        guard outputTails[toolUseID] == nil, outputTails.count < 16, let session = claude.sessionID ?? resumeSession else { return }
+        let root = ClaudeTaskOutputTail.outputRoot(environment: claudeEnvironment, directory: directory)
+        outputTails[toolUseID] = ClaudeTaskOutputTail(root: root, session: session, task: task, queue: queue) { [weak self] text in
+            self?.claude.appendLiveOutput(toolUseID: toolUseID, text: text)
+        }
+    }
+
+    fileprivate func stopOutputTails() {
+        let tails = outputTails
+        outputTails.removeAll()
+        for tail in tails.values { tail.stop() }
+    }
+
+    // MARK: Attachments
+
+    /// The cost of `attachments` in the Claude session, or why they can't be sent now.
+    fileprivate func reserveAttachments(_ attachments: [StagedAgentAttachment]) throws -> ClaudeAttachmentBudget.Cost {
+        let cost = ClaudeAttachmentBudget.cost(attachments.map(\.attachment))
+        if let refusal = attachmentBudget.refusal(cost) { throw AgentRuntimeError(refusal) }
+        return cost
+    }
+
+    // MARK: Sessions resumed elsewhere
+
+    fileprivate func recordEmitted(_ uuid: String) {
+        guard uuid.utf8.count <= 128, emittedClaudeMessages.insert(uuid).inserted else { return }
+        emittedClaudeOrder.append(uuid)
+        if emittedClaudeOrder.count > 512 { emittedClaudeMessages.remove(emittedClaudeOrder.removeFirst()) }
+    }
+
+    /// Whether the session's file gained messages this idle process never wrote.
+    fileprivate func claudeSessionDiverged() -> Bool {
+        guard !busy, !emittedClaudeMessages.isEmpty, let session = claude.sessionID ?? resumeSession,
+              let file = ClaudeSessionTranscript.file(configDirectory: ClaudeTaskList.configDirectory(environment: claudeEnvironment, directory: directory),
+                                                      directory: directory, session: session),
+              let lines = ClaudeSessionTranscript.tailLines(file) else { return false }
+        return ClaudeSessionTranscript.hasUnseenMessages(lines, emitted: emittedClaudeMessages) == true
+    }
+
+    // MARK: Foreground agents
+
+    /// Moves the turn's foreground agents to the background, as Ctrl+B does, then calls `next`;
+    /// after `backgroundAgentsDeadline`, or when Claude refuses, `next` runs anyway.
+    fileprivate func backgroundForegroundAgents(then next: @escaping () -> Void) {
+        let agents = claude.foregroundAgentTools
+        guard !agents.isEmpty else { return next() }
+        var remaining = agents.count
+        var done = false
+        let finish = {
+            guard !done else { return }
+            done = true
+            next()
+        }
+        queue.asyncAfter(deadline: .now() + backgroundAgentsDeadline) { finish() }
+        for toolUseID in agents {
+            do {
+                try request("background_tasks", params: ["tool_use_id": toolUseID]) { result in
+                    if case .failure(let error) = result { ServerLog.info("claude agent not backgrounded: \(error.localizedDescription.prefix(200))") }
+                    remaining -= 1
+                    if remaining == 0 { finish() }
+                }
+            } catch {
+                remaining -= 1
+                if remaining == 0 { finish() }
+            }
+        }
+    }
+
+    // MARK: Titles
+
+    /// Names Claude's session, as a rename made in Tab.
+    func renameClaudeSession(_ title: String) async throws {
+        try await perform {
+            guard self.provider == .claude, self.ready else { return }
+            let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            var params: [String: Any] = ["title": String(trimmed.prefix(256)), "source": "host"]
+            if let session = self.claude.sessionID { params["session_id"] = session }
+            try self.request("rename_session", params: params) { result in
+                if case .failure(let error) = result { ServerLog.info("claude session not renamed: \(error.localizedDescription.prefix(200))") }
+            }
+        }
+    }
+
+    // MARK: MCP elicitations and dialogs
+
+    /// An MCP server's request for input, shown as a form or a link like Codex's.
+    fileprivate func presentClaudeElicitation(id: String, request: [String: Any]) throws {
+        let params = Self.claudeElicitationParams(request)
+        let presentation: AgentProviderRequests.Presented
+        do { presentation = try AgentProviderRequests.codexElicitation(params, origin: claudeOrigin(id, request: request)) } catch {
+            try write(["type": "control_response", "response": ["subtype": "success", "request_id": id, "response": ["action": "cancel"]]])
+            onEvent(.item(AgentChatItem(kind: .notice, text: "An MCP server sent a prompt Tab can't show (\(error.localizedDescription)), so it was dismissed.")))
+            return
+        }
+        var wire = request
+        wire[Self.claudeElicitationKey] = true
+        wire["method"] = "mcpServer/elicitation/request"
+        presented[id] = presentation
+        if let form = presentation.form {
+            try presentQuestions(id: id, form: form, wire: wire, approval: presentation.request,
+                                 title: presentation.request.summary ?? "Questions for you")
+        } else {
+            approvals[id] = wire
+            let row = AgentChatItem(id: id, kind: .approval, text: presentation.request.summary ?? "Respond to an MCP server",
+                                    isComplete: false, workContext: .init(requestKind: "elicitation"), approval: presentation.request)
+            pendingRows[id] = row
+            onEvent(.item(row))
+            onEvent(.status(.waiting))
+        }
+    }
+
+    /// Claude's elicitation request in the shape `AgentProviderRequests` reads.
+    static func claudeElicitationParams(_ request: [String: Any]) -> [String: Any] {
+        var params: [String: Any] = [:]
+        let server = (request["display_name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? request["mcp_server_name"] as? String
+        if let server { params["serverName"] = server }
+        let message = [request["title"] as? String, request["message"] as? String].compactMap { $0?.isEmpty == false ? $0 : nil }
+        if !message.isEmpty { params["message"] = message.joined(separator: "\n\n") }
+        let mode = request["mode"] as? String ?? (request["url"] is String ? "url" : "form")
+        params["mode"] = mode
+        if let url = request["url"] { params["url"] = url }
+        params["requestedSchema"] = request["requested_schema"] ?? ["type": "object", "properties": [String: Any]()]
+        return params
+    }
+
+    /// A dialog Claude's tool asks the host to show. Tab declares only `resume_return`, which
+    /// offers to compact a long idle session before resuming it: Tab carries on without
+    /// compacting, keeping the conversation whole. Any other kind is left unanswered, as Claude
+    /// requires of a host that didn't declare it.
+    fileprivate func answerClaudeDialog(id: String, request: [String: Any]) throws {
+        guard let response = Self.claudeDialogResponse(request) else {
+            ServerLog.info("claude dialog left unanswered: \(String((request["dialog_kind"] as? String ?? "unknown").prefix(64)))")
+            return
+        }
+        try write(["type": "control_response", "response": ["subtype": "success", "request_id": id, "response": response]])
+    }
+
+    static func claudeDialogResponse(_ request: [String: Any]) -> [String: Any]? {
+        guard request["dialog_kind"] as? String == "resume_return" else { return nil }
+        return ["behavior": "completed", "result": "continue"]
     }
 }
