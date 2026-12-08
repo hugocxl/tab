@@ -51,6 +51,22 @@ final class ThemeTests: XCTestCase {
         XCTAssertEqual(catalog.selected(darkTheme: "Dracula", lightTheme: "Missing", dark: false)?.name, "Tab Light")
     }
 
+    func testLoadingOnlyTheChosenThemesResolvesLikeTheWholeCatalog() throws {
+        let directory = try TemporaryDirectory()
+        try directory.write("Dracula.conf", "background = #000000\nforeground = #ffffff\n")
+        let full = ThemeCatalog.load(customDirectory: directory.url)
+        let chosen = ThemeCatalog.load(customDirectory: directory.url, only: ["Dracula", "iTerm2 Solarized Light"])
+        XCTAssertEqual(Set(chosen.entries.map(\.name)), ["Dracula", "iTerm2 Solarized Light", "Tab", "Tab Light"])
+        for (dark, light) in [("Dracula", "iTerm2 Solarized Light"), ("Missing", "Missing")] {
+            for isDark in [true, false] {
+                XCTAssertEqual(
+                    chosen.resolve(darkTheme: dark, lightTheme: light, dark: isDark).1,
+                    full.resolve(darkTheme: dark, lightTheme: light, dark: isDark).1
+                )
+            }
+        }
+    }
+
     func testTheChromePaletteFollowsTheTheme() {
         let dark = ChromePalette(scheme: ColorScheme.parse("background = #111111\nforeground = #d5cec7\npalette = 4=#C370D3\npalette = 1=#EC4899\n"))
         XCTAssertFalse(dark.isLight)

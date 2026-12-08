@@ -143,6 +143,14 @@ public final class AppTheme: ObservableObject {
         setCatalog(catalog)
     }
 
+    /// Reads just the dark and light themes in use, on the main thread, so
+    /// the first window opens in them instead of switching once
+    /// `loadCatalog` finishes. Does nothing once the catalog has themes.
+    public func loadSelectedThemes(customDirectory: URL?) {
+        guard catalog.entries.isEmpty else { return }
+        setCatalog(ThemeCatalog.load(customDirectory: customDirectory, only: [darkTheme, lightTheme]))
+    }
+
     public func setCatalog(_ catalog: ThemeCatalog) {
         self.catalog = catalog
         apply()

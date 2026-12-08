@@ -37,6 +37,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         // Before anything reads the updater, which announces the update once the person is back.
         let quietRelaunch = QuietRelaunchMarker.take(dirs.root.appendingPathComponent("quiet-relaunch"))
         model.launchedQuietly = quietRelaunch != nil
+        // The model has applied the saved theme names: read those themes now,
+        // before the window exists, and the rest in the background.
+        theme.loadSelectedThemes(customDirectory: dirs.themes)
         Task { await theme.loadCatalog(customDirectory: dirs.themes) }
         Task.detached(priority: .utility) {
             do {

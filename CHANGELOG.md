@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.196.6 - 2026-12-08
+
+### Fixed
+
+- Tab opens in your theme instead of switching to it a moment after launch.
+
 ## 0.196.5 - 2026-12-08
 
 ### Changed

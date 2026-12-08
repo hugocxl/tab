@@ -419,6 +419,28 @@ public struct ThemeCatalog: Sendable {
         return ThemeCatalog(entries: entries, errors: errors)
     }
 
+    /// Reads only the themes named in `names` (and Tab's own, the fallback),
+    /// so the first window can draw in the chosen theme before the whole
+    /// catalog loads. Custom themes replace bundled ones of the same name.
+    public static func load(customDirectory: URL?, only names: [String]) -> ThemeCatalog {
+        var wanted = Set(names.map(themeName))
+        wanted.formUnion([defaultDark, defaultLight])
+        var schemes: [String: ColorScheme] = [:]
+        for name in wanted {
+            if let url = bundledDirectory?.appendingPathComponent(name),
+               let source = try? String(contentsOf: url, encoding: .utf8) {
+                schemes[name] = ColorScheme.parse(source)
+            }
+            guard let customDirectory else { continue }
+            for file in [name, name + ".conf", name + ".theme"] {
+                guard let source = try? String(contentsOf: customDirectory.appendingPathComponent(file), encoding: .utf8) else { continue }
+                let scheme = ColorScheme.parse(source)
+                if scheme.background != nil, scheme.foreground != nil { schemes[name] = scheme }
+            }
+        }
+        return ThemeCatalog(entries: schemes.map { ThemeEntry(name: $0.key, scheme: $0.value) })
+    }
+
     /// The folder of bundled themes.
     public static var bundledDirectory: URL? {
         Bundle.module.resourceURL?.appendingPathComponent("Themes", isDirectory: true)
