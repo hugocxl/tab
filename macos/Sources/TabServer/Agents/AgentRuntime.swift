@@ -39,6 +39,10 @@ internal enum AgentRuntimeEvent: Sendable {
     case turnFailed(AgentTurnFailure)
     /// The runtime failed and stopped: its process exited, or can't go on.
     case runtimeFailed(AgentTurnFailure)
+    /// The provider's session can't take another message, though the provider runs, as when
+    /// its saved history can no longer be sent to the model: the next message starts a new
+    /// provider session that reads the conversation so far. Comes after the turn's failure.
+    case providerSessionLost
     /// The user granted a standing approval the conversation keeps while the server runs.
     case approvalGrant(AgentApprovalGrant)
     /// The provider's own permission mode changed without the user choosing so, as when

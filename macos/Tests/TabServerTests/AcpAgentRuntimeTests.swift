@@ -407,32 +407,124 @@ extension AcpAgentRuntimeTests {
         XCTAssertTrue(recorder.transcript.values.contains { $0.kind == .assistant && $0.text == "Steered!" })
     }
 
-    func testAntigravityDetectsSilentUpstreamApiErrorFromSessionDatabase() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("agy-db-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let dbURL = dir.appendingPathComponent("agy-sess-1.db")
+    /// A step log for session `agy-1` under the fixture's Antigravity app data, which the
+    /// fake agent adds steps to with `sqlite3`, as `agy` does while it works.
+    private static func stepLog(_ fixture: AgentRuntimeFixture) throws -> URL {
+        let directory = fixture.directory.appendingPathComponent("agy/conversations", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = directory.appendingPathComponent("agy-1.db")
         var db: OpaquePointer?
-        XCTAssertEqual(sqlite3_open(dbURL.path, &db), SQLITE_OK)
+        XCTAssertEqual(sqlite3_open(url.path, &db), SQLITE_OK)
         defer { sqlite3_close(db) }
-        XCTAssertEqual(sqlite3_exec(db, "CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload BLOB)", nil, nil, nil), SQLITE_OK)
-        XCTAssertEqual(sqlite3_exec(db, "INSERT INTO steps VALUES (1, 15, X'6f6b')", nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(db, "CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER NOT NULL DEFAULT 0, status INTEGER NOT NULL DEFAULT 0, step_payload BLOB); INSERT INTO steps VALUES (1, 14, 3, X'00'), (2, 15, 3, X'6f6b')", nil, nil, nil), SQLITE_OK)
+        return url
+    }
 
-        let before = AntigravityTurnOutcome.lastStepIndex(sessionID: "agy-sess-1", in: dir)
-        XCTAssertEqual(before, 1)
+    private static func addStep(_ type: Int, status: Int = 3, payload: String = "ok") -> String {
+        var quoted = payload.replacingOccurrences(of: "'", with: "''")
+        for special in ["\\", "\"", "$", "`"] { quoted = quoted.replacingOccurrences(of: special, with: "\\" + special) }
+        return #"sqlite3 "$(dirname "$log")/agy/conversations/agy-1.db" "INSERT INTO steps (step_type, status, step_payload) VALUES (\#(type), \#(status), '\#(quoted)')""#
+    }
 
-        let payload = "RESOURCE_EXHAUSTED (code 429): Quota exceeded. Resets in 4m42s."
-        let escaped = payload.replacingOccurrences(of: "'", with: "''")
-        XCTAssertEqual(sqlite3_exec(db, "INSERT INTO steps VALUES (2, 17, '\(escaped)')", nil, nil, nil), SQLITE_OK)
+    /// agy answers `end_turn` for a turn its quota stopped; its session log says why.
+    func testAntigravityQuotaHiddenBehindEndTurnFailsTheTurnWithItsReset() async throws {
+        let recorder = AgentRuntimeRecorder()
+        let (runtime, fixture) = try runtime("""
+        take
+        \(Self.antigravityInitialize)
+        take
+        emit '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"agy-1"}}'
+        take
+        \(Self.addStep(17, payload: #"RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 1h11m54s. {"error":{"details":[{"reason":"QUOTA_EXHAUSTED","metadata":{"quotaResetDelay":"1h11m54.4s"}}]}}"#))
+        emit '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
+        hold
+        """, provider: .antigravity, recorder: recorder)
+        _ = try Self.stepLog(fixture)
+        let sent = Date()
+        try await runtime.send(text: "Go", model: nil, reasoningEffort: nil)
+        try await wait(for: recorder) { recorder.statuses.last == .idle }
+        let failure = try XCTUnwrap(recorder.turnFailures.last)
+        XCTAssertEqual(failure.kind, .usageLimit)
+        XCTAssertEqual(failure.message, "You have reached your Antigravity quota for this period.")
+        let limit = try XCTUnwrap(recorder.activities.compactMap { $0 }.last { $0.kind == .rateLimited })
+        let resets = try XCTUnwrap(limit.resumesAt)
+        XCTAssertEqual(resets.timeIntervalSince(sent), 4314.4, accuracy: 5, "the reset is the quota's own delay")
+        XCTAssertTrue(recorder.runtimeFailures.isEmpty, "the agent carries on for the next message")
+    }
 
-        let failure = try XCTUnwrap(AntigravityTurnOutcome.detectError(sessionID: "agy-sess-1", after: 1, in: dir))
-        XCTAssertTrue(failure.isRateLimit)
-        XCTAssertTrue(failure.message.contains("Quota exceeded"))
+    /// A refusal from agy is its quota, even with no session log to read.
+    func testAntigravityRefusalIsItsQuota() async throws {
+        let recorder = AgentRuntimeRecorder()
+        let (runtime, _) = try runtime("""
+        take
+        \(Self.antigravityInitialize)
+        take
+        emit '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"agy-1"}}'
+        take
+        emit '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"refusal"}}'
+        hold
+        """, provider: .antigravity, recorder: recorder)
+        try await runtime.send(text: "Go", model: nil, reasoningEffort: nil)
+        try await wait(for: recorder) { recorder.statuses.last == .idle }
+        XCTAssertEqual(recorder.turnFailures.last?.kind, .usageLimit)
+    }
 
-        let verify = AntigravityTurnOutcome.parseErrorPayload(#"{"error":{"code":403,"status":"PERMISSION_DENIED","details":[{"reason":"VALIDATION_REQUIRED","metadata":{"validation_url":"https://accounts.google.com/verify"}}]}}"#)
-        XCTAssertEqual(verify.verificationURL, "https://accounts.google.com/verify")
-        XCTAssertTrue(verify.message.contains("account verification"))
+    /// A saved conversation the model refuses can't go on: the next message opens a new
+    /// session in the same process, which the conversation hands the transcript to.
+    func testAntigravityBrokenSessionStartsAFreshOneInTheSameProcess() async throws {
+        let recorder = AgentRuntimeRecorder()
+        let (runtime, fixture) = try runtime("""
+        take
+        \(Self.antigravityInitialize)
+        take
+        emit '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"agy-1"}}'
+        take
+        \(Self.addStep(17, payload: "INVALID_ARGUMENT (code 400): messages.3.content.0.thinking.signature: Field required"))
+        emit '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
+        take
+        emit '{"jsonrpc":"2.0","id":4,"result":{"sessionId":"agy-2"}}'
+        take
+        emit '{"jsonrpc":"2.0","id":5,"result":{"stopReason":"end_turn"}}'
+        hold
+        """, provider: .antigravity, recorder: recorder)
+        _ = try Self.stepLog(fixture)
+        try await runtime.send(text: "Go", model: nil, reasoningEffort: nil)
+        try await wait(for: recorder) { recorder.statuses.last == .idle }
+        XCTAssertEqual(recorder.turnFailures.last?.code, "INVALID_THINKING_SIGNATURE")
+        XCTAssertTrue(recorder.snapshot.contains { if case .providerSessionLost = $0 { return true }; return false })
+        try await runtime.send(text: "Again", model: nil, reasoningEffort: nil)
+        try await wait(for: recorder) { recorder.statuses.filter { $0 == .idle }.count == 2 }
+        XCTAssertEqual(try fixture.messages().compactMap { $0["method"] as? String },
+                       ["initialize", "session/new", "session/prompt", "session/new", "session/prompt"])
+        XCTAssertEqual(try fixture.launches().count, 1, "the same process")
+        XCTAssertEqual(recorder.sessions, ["agy-1", "agy-2"])
+    }
+
+    /// A 404 after the model answered is a passing edge error: the turn carries on once.
+    func testAntigravityPassingNotFoundCarriesTheTurnOn() async throws {
+        let recorder = AgentRuntimeRecorder()
+        let (runtime, fixture) = try runtime("""
+        take
+        \(Self.antigravityInitialize)
+        take
+        emit '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"agy-1"}}'
+        take
+        \(Self.addStep(15))
+        \(Self.addStep(17, payload: "Error 404, Message: Requested entity was not found., Status: NOT_FOUND"))
+        emit '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
+        take
+        \(Self.addStep(15))
+        emit '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}'
+        hold
+        """, provider: .antigravity, recorder: recorder)
+        _ = try Self.stepLog(fixture)
+        try await runtime.send(text: "Go", model: nil, reasoningEffort: nil)
+        try await wait(for: recorder) { recorder.statuses.last == .idle }
+        XCTAssertTrue(recorder.turnFailures.isEmpty, "\(recorder.turnFailures)")
+        let prompts = try fixture.messages().filter { $0["method"] as? String == "session/prompt" }
+        XCTAssertEqual(prompts.count, 2)
+        let resent = (prompts[1]["params"] as? [String: Any])?["prompt"] as? [[String: Any]]
+        XCTAssertEqual(resent?.first?["text"] as? String, "continue")
     }
 }
 

@@ -198,8 +198,12 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
     private var promptAsksNothing = false
     /// Incremented on every `session/prompt` so a superseded prompt's reply doesn't close a steered turn.
     private var promptGeneration = 0
-    /// For Antigravity: highest SQLite step index before the current prompt, to detect silent API errors.
+    /// For Antigravity: the highest step index in its session log before the current prompt,
+    /// and before the turn's first prompt, kept across steers, to read how the turn really ended.
     private var antigravityStepBeforePrompt: Int?
+    private var antigravityTurnStart: Int?
+    /// The turn already carried on once past a passing error with a prompt of Tab's.
+    private var resumedPastError = false
     /// Antigravity's app data root, where its step logs and brain are, as its process was started.
     private var antigravityAppData = AntigravityAppData.root(arguments: [], environment: [:])
     /// Test seam: the app data root to read in place of the one `agy` would write to.
@@ -397,6 +401,10 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         if provider == .antigravity {
             antigravityStepBeforePrompt = AntigravityTurnOutcome.lastStepIndex(
                 sessionID: sessionID, in: antigravityConversationsDirectory)
+            if beginTurn || antigravityTurnStart == nil {
+                antigravityTurnStart = antigravityStepBeforePrompt
+                resumedPastError = false
+            }
         }
         promptGeneration += 1
         let generation = promptGeneration
@@ -489,6 +497,10 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
             onEvent(.turnUsage(AgentTurnUsage(inputTokens: agentTokenCount(usage?["inputTokens"]),
                                               outputTokens: agentTokenCount(usage?["outputTokens"]),
                                               model: options.model, stopReason: reason)))
+            if !cancelled, provider == .antigravity, reason == "end_turn" || reason == "refusal",
+               let outcome = antigravityOutcome(stopReason: reason, now: Date()) {
+                return failTurn(outcome)
+            }
             if !cancelled, updates.holdsTurn {
                 // The agent replies by itself when the work it left running finishes.
                 promptSettled = true
@@ -500,15 +512,8 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
             case "refusal": onEvent(.item(AgentChatItem(kind: .notice, text: "\(name) refused to continue this request.")))
             case "max_tokens": onEvent(.item(AgentChatItem(kind: .notice, text: "\(name) stopped at its output limit.")))
             case "max_turn_requests": onEvent(.item(AgentChatItem(kind: .notice, text: "\(name) stopped after its most model requests in one turn.")))
-            case "end_turn" where !cancelled && provider == .antigravity:
-                if let sessionID, let previous = antigravityStepBeforePrompt,
-                   let detected = AntigravityTurnOutcome.detectError(
-                       sessionID: sessionID, after: previous, in: antigravityConversationsDirectory) {
-                    onEvent(.item(AgentChatItem(kind: .notice, text: detected.message)))
-                }
             default: break
             }
-            antigravityStepBeforePrompt = nil
             completeTurn()
         case .failure(let error):
             if interruptRequested {
@@ -522,7 +527,6 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
                 let failure = AgentFailureClassifier.acp(acp, provider: name)
                 if retryPrompt(after: failure) { return }
                 updates.endTurn(interrupted: false, failed: true)
-                antigravityStepBeforePrompt = nil
                 // Recorded as the turn's failure, so the conversation shows the turn failed.
                 onEvent(.turnFailed(failure))
                 completeTurn()
@@ -534,6 +538,46 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
                 fail(error)
             }
         }
+    }
+
+    // MARK: Antigravity's own account of a turn
+
+    /// How the turn's latest prompt really ended, from Antigravity's session log; nil when it
+    /// went well. Without a log to read, a `refusal` still says the quota ran out.
+    private func antigravityOutcome(stopReason: String, now: Date?) -> AntigravityTurnFailure? {
+        let step = sessionID.flatMap { sessionID in
+            antigravityStepBeforePrompt.flatMap {
+                AntigravityTurnOutcome.lastStep(sessionID: sessionID, after: $0, turnStart: antigravityTurnStart,
+                                                in: antigravityConversationsDirectory)
+            }
+        }
+        return AntigravityTurnOutcome.failure(stopReason: stopReason, step: step, now: now)
+    }
+
+    /// Ends the turn as `outcome` says it failed, while the agent goes on: a usage limit with
+    /// its reset, so the conversation can resume then, and a broken session dropped, so the
+    /// next message opens a fresh one. A passing error after the model answered carries the
+    /// turn on instead, once, with Tab's prompt.
+    private func failTurn(_ outcome: AntigravityTurnFailure) {
+        if let resume = outcome.resumeWith, !resumedPastError {
+            resumedPastError = true
+            ServerLog.info("\(self.name) met a passing error after it answered; carrying the turn on")
+            do { try send(prompt: [["type": "text", "text": resume]], beginTurn: false) } catch { fail(error) }
+            return
+        }
+        updates.endTurn(interrupted: false, failed: true)
+        if outcome.isRateLimit {
+            onEvent(.activity(AgentChatActivity(kind: .rateLimited, resumesAt: outcome.resetsAt, message: "Usage limit reached")))
+        }
+        onEvent(.turnFailed(outcome.failure))
+        if outcome.disposition == .broken {
+            ServerLog.info("\(self.name) can no longer send its session to the model; the next message starts a new one")
+            sessionID = nil
+            resumeSession = nil
+            sentInstructions = false
+            onEvent(.providerSessionLost)
+        }
+        completeTurn()
     }
 
     // MARK: Retrying a prompt
@@ -716,6 +760,11 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
             let waiting = self.starting ?? []
             self.starting = nil
             for completion in waiting { completion(result) }
+        }
+        if initialized != nil, process?.isRunning == true {
+            // The agent runs and dropped its session, which it can't go on with: a new one
+            // opens in the same process, which keeps what it started.
+            return openSession(authenticated: false, completion: finish)
         }
         do {
             try startProcess()

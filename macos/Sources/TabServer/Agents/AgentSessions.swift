@@ -1885,6 +1885,18 @@ final class AgentSessions: @unchecked Sendable {
                     }
                 } catch { entry.inboxError = error.localizedDescription }
             }
+        case .providerSessionLost:
+            // As for a handoff: the new session reads the transcript, and neither the old
+            // session nor its fork points carry on, so earlier turns no longer rewind.
+            let title = providers(entry.snapshot.providerID, entry.snapshot.provider).title
+            entry.snapshot.providerSession = nil
+            entry.forkSource = nil
+            entry.forkPoint = nil
+            entry.lastProviderMessage = nil
+            entry.turnForkPoints.removeAll()
+            for index in (entry.snapshot.turns ?? []).indices { entry.snapshot.turns?[index].rewindable = false }
+            entry.handoffFrom = entry.handoffFrom ?? "an earlier \(title) session"
+            persist(entry)
         case .sessionTitle(let title):
             // Kept with the conversation, so it shows in its views and survives a restart,
             // even when it comes before the provider names its session.

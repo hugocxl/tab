@@ -1,12 +1,42 @@
 import Foundation
 import SQLite3
+import TabProtocol
 
-/// Detects upstream API failures that `agy acp` reports as a normal message followed by
-/// `stopReason: "end_turn"`, by reading the session's native SQLite trajectory log read-only.
+/// How a prompt `agy acp` answered as though it went well really ended, read from the
+/// session's own step log: Antigravity reports an upstream API failure as a chat message and
+/// `end_turn`, and its quota as `refusal`.
 internal struct AntigravityTurnFailure: Equatable, Sendable {
-    var message: String
-    var isRateLimit: Bool
+    /// What the next message can do with the session.
+    enum Disposition: Equatable, Sendable {
+        /// The session carries on, and the next message goes to it.
+        case reusable
+        /// The session's saved history can no longer be sent: the next message starts a fresh one.
+        case broken
+    }
+
+    var failure: AgentTurnFailure
+    /// When the usage limit that stopped it resets, when the error says.
+    var resetsAt: Date?
+    var disposition: Disposition = .reusable
+    /// A prompt that carries the turn on instead of failing it, for a passing error.
+    var resumeWith: String?
     var verificationURL: String?
+
+    var isRateLimit: Bool { failure.kind == .usageLimit }
+}
+
+/// The last step a prompt added to the session's step log.
+internal struct AntigravityStep: Equatable, Sendable {
+    var type: Int
+    var status: Int?
+    /// The head of its payload, where the harness puts an error's text.
+    var payload: String
+    /// Whether the model answered at any point since the turn began.
+    var reachedModel: Bool
+
+    /// The model's reply, which finished.
+    var isFinishedReply: Bool { type == AntigravityTurnOutcome.plannerResponseStepType && status == AntigravityTurnOutcome.doneStepStatus }
+    var isError: Bool { type == AntigravityTurnOutcome.errorStepType }
 }
 
 /// Where `agy` keeps a session's own files: `<home>/<gemini dir>/<app data dir>`, by default
@@ -54,7 +84,13 @@ internal enum AntigravityAppData {
 }
 
 internal enum AntigravityTurnOutcome {
-    private static let errorStepType = 17
+    /// CORTEX_STEP_TYPE_ERROR_MESSAGE in the native trajectory.
+    static let errorStepType = 17
+    /// CORTEX_STEP_TYPE_PLANNER_RESPONSE: the model answered.
+    static let plannerResponseStepType = 15
+    /// CORTEX_STEP_STATUS_DONE.
+    static let doneStepStatus = 3
+    /// The harness's error text leads the payload; a Go stack trace follows it.
     private static let maxPayloadBytes = 16_384
 
     static func databaseURL(sessionID: String, in directory: URL) -> URL? {
@@ -84,69 +120,171 @@ internal enum AntigravityTurnOutcome {
         }
     }
 
-    /// Inspects the last step added after `previousIndex`; returns a failure if it is an error step.
-    static func detectError(sessionID: String, after previousIndex: Int,
-                            in directory: URL) -> AntigravityTurnFailure? {
+    /// The last step added after `index`, and whether the model answered since `turnStart`,
+    /// the step the turn began after; nil when the prompt added none or the log can't be read.
+    static func lastStep(sessionID: String, after index: Int, turnStart: Int? = nil, in directory: URL) -> AntigravityStep? {
         guard let url = databaseURL(sessionID: sessionID, in: directory),
               FileManager.default.fileExists(atPath: url.path) else { return nil }
-        return withReadOnlyDatabase(at: url) { db -> AntigravityTurnFailure? in
+        return withReadOnlyDatabase(at: url) { db -> AntigravityStep? in
             guard hasStepsTable(db) else { return nil }
+            let status = hasColumn(db, table: "steps", column: "status") ? "status" : "NULL"
             var stmt: OpaquePointer?
-            let sql = "SELECT step_type, substr(step_payload, 1, ?) FROM steps WHERE idx > ? ORDER BY idx DESC LIMIT 1"
+            let sql = "SELECT step_type, \(status), substr(step_payload, 1, ?) FROM steps WHERE idx > ? ORDER BY idx DESC LIMIT 1"
             guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return nil }
             defer { sqlite3_finalize(stmt) }
             sqlite3_bind_int(stmt, 1, Int32(maxPayloadBytes))
-            sqlite3_bind_int64(stmt, 2, Int64(previousIndex))
+            sqlite3_bind_int64(stmt, 2, Int64(index))
             guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
-            let stepType = Int(sqlite3_column_int(stmt, 0))
-            guard stepType == errorStepType else { return nil }
+            let type = Int(sqlite3_column_int(stmt, 0))
+            let stepStatus = sqlite3_column_type(stmt, 1) == SQLITE_NULL ? nil : Int(sqlite3_column_int(stmt, 1))
             let text: String
-            if let bytes = sqlite3_column_blob(stmt, 1) {
-                let count = Int(sqlite3_column_bytes(stmt, 1))
+            if let bytes = sqlite3_column_blob(stmt, 2) {
+                let count = Int(sqlite3_column_bytes(stmt, 2))
                 text = String(decoding: UnsafeRawBufferPointer(start: bytes, count: count), as: UTF8.self)
-            } else if let cString = sqlite3_column_text(stmt, 1) {
-                text = String(cString: cString)
             } else {
                 text = ""
             }
-            return parseErrorPayload(text)
+            return AntigravityStep(type: type, status: stepStatus, payload: text,
+                                   reachedModel: hasPlannerResponse(db, after: min(turnStart ?? index, index)))
         }
     }
 
-    static func parseErrorPayload(_ text: String) -> AntigravityTurnFailure {
-        if text.contains("VALIDATION_REQUIRED") {
-            let url = firstMatch(#"validation_url["\s:=]+(https?://[^\s"\\\}]+)"#, in: text, group: 1)
-            let suffix = url.map { " (\($0))" } ?? ""
+    /// How the prompt really ended, for a prompt `agy` answered with `stopReason` and whose
+    /// last step is `step`; nil when it went well. `now` anchors a relative reset time; nil
+    /// when the error is too old for one, as after a long silence.
+    static func failure(stopReason: String, step: AntigravityStep?, now: Date?) -> AntigravityTurnFailure? {
+        let errorText = step?.isError == true ? step?.payload : nil
+        // The agent maps only the SDK's QUOTA_EXHAUSTED stop reason to `refusal`.
+        guard errorText != nil || stopReason == "refusal" else { return nil }
+        let text = errorText ?? ""
+        let detail = AgentFailureClassifier.diagnostic(readableError(text))
+        let api = apiError(text)
+        if stopReason == "refusal" || matches(#"\breason"?\s*:\s*"?QUOTA_EXHAUSTED\b"#, text) {
             return AntigravityTurnFailure(
-                message: "Antigravity requires account verification before continuing\(suffix).",
-                isRateLimit: false,
-                verificationURL: url
-            )
+                failure: AgentTurnFailure(kind: .usageLimit, message: "You have reached your Antigravity quota for this period.",
+                                          detail: detail, recovery: .waitForReset, code: api?.status ?? "QUOTA_EXHAUSTED"),
+                resetsAt: resetsAt(text, now: now))
         }
-        if let match = matchGroups(#"Error (\d{3}), Message: ((?:(?!, Status: |Error \d{3}, Message: ).)+), Status: ([A-Z_]+|\d{3}[^,\n]*)"#, in: text),
-           match.count >= 4 {
-            let code = match[1]
-            let detail = match[2].trimmingCharacters(in: .whitespacesAndNewlines)
-            let status = match[3].trimmingCharacters(in: .whitespacesAndNewlines)
-            let rateLimited = code == "429" || status == "RESOURCE_EXHAUSTED" || text.contains("QUOTA_EXHAUSTED")
-            return AntigravityTurnFailure(message: detail.isEmpty ? "Antigravity API error (\(code) \(status))." : detail,
-                                          isRateLimit: rateLimited, verificationURL: nil)
+        if matches(#"\bmessages\.\d+\.content\.\d+(?:\.thinking\.signature: Field required|: Invalid `signature` in `thinking` block)"#, text) {
+            return AntigravityTurnFailure(
+                failure: AgentTurnFailure(kind: .unknown, message: "Antigravity's saved conversation can no longer be sent to the model. "
+                                            + "The next message starts a fresh Antigravity session with this thread's context.",
+                                          detail: detail, recovery: .retry, code: "INVALID_THINKING_SIGNATURE"),
+                disposition: .broken)
         }
-        if let match = matchGroups(#"(?<![A-Z_])([A-Z_]+) \(code (\d{3})\): ([^\n\r]+)"#, in: text),
-           match.count >= 4 {
-            let status = match[1]
-            let code = match[2]
-            let detail = match[3].trimmingCharacters(in: .whitespacesAndNewlines)
-            let rateLimited = code == "429" || status == "RESOURCE_EXHAUSTED" || text.contains("QUOTA_EXHAUSTED")
-            return AntigravityTurnFailure(message: detail.isEmpty ? "Antigravity API error (\(code) \(status))." : detail,
-                                          isRateLimit: rateLimited, verificationURL: nil)
+        if let url = verificationURL(text) {
+            return AntigravityTurnFailure(
+                failure: AgentTurnFailure(kind: .authenticationRequired,
+                                          message: "Verify your Google account at \(url), then send your message again.",
+                                          detail: detail, recovery: .retry, code: "VALIDATION_REQUIRED"),
+                verificationURL: url)
         }
-        if text.contains("QUOTA_EXHAUSTED") || text.contains("RESOURCE_EXHAUSTED") {
-            return AntigravityTurnFailure(message: "Antigravity hit a rate or quota limit.",
-                                          isRateLimit: true, verificationURL: nil)
+        guard let api else {
+            return AntigravityTurnFailure(failure: AgentTurnFailure(kind: .unknown, message: "Antigravity stopped this turn because of an error.",
+                                                                    detail: detail, recovery: .retry))
         }
-        return AntigravityTurnFailure(message: "Antigravity stopped this turn because of an upstream error.",
-                                      isRateLimit: false, verificationURL: nil)
+        let rateLimited = api.code == 429 || api.status == "RESOURCE_EXHAUSTED"
+        // A 404 before the model answered is a model it doesn't know or offer; after, a passing edge error.
+        let passingNotFound = api.code == 404 && step?.reachedModel == true
+        let code = api.status ?? String(api.code)
+        let failure: AgentTurnFailure
+        if api.code == 404, !passingNotFound {
+            failure = AgentTurnFailure(kind: .unknown, message: "Antigravity can't use the chosen model. Choose another model, then send your message again.",
+                                       detail: detail, recovery: .chooseModel, code: code)
+        } else {
+            let kind: AgentTurnFailure.Kind = rateLimited ? .usageLimit : api.code >= 500 ? .overloaded
+                : AgentFailureClassifier.kind(of: api.message, status: api.code)
+            failure = AgentFailureClassifier.failure(kind, provider: "Antigravity", detail: AgentFailureClassifier.diagnostic(api.message) ?? detail, code: code)
+        }
+        return AntigravityTurnFailure(failure: failure, resetsAt: rateLimited ? resetsAt(text, now: now) : nil,
+                                      resumeWith: passingNotFound ? "continue" : nil)
+    }
+
+    /// The Go harness's rendering of a Google API error: `Error 503, Message: …, Status: …`,
+    /// or, from Antigravity 1.5 with a Google account, `STATUS (code 429): message`.
+    static func apiError(_ text: String) -> (code: Int, message: String, status: String?)? {
+        if let match = matchGroups(#"Error (\d{3}), Message: ((?:(?!, Status: |Error \d{3}, Message: ).)+), Status: ([A-Z_]+|\d{3}[^,\n]*)"#,
+                                   in: text, options: [.dotMatchesLineSeparators]), match.count >= 4, let code = Int(match[1]) {
+            return (code, match[2].trimmingCharacters(in: .whitespacesAndNewlines), match[3].trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        if let match = matchGroups(#"(?<![A-Z_])([A-Z_]+) \(code (\d{3})\): ([^\p{Cc}]+)"#, in: text), match.count >= 4, let code = Int(match[2]) {
+            return (code, match[3].trimmingCharacters(in: .whitespacesAndNewlines), match[1])
+        }
+        return nil
+    }
+
+    /// When a usage limit resets: the error's timestamp, else its delay after `now`.
+    static func resetsAt(_ text: String, now: Date?) -> Date? {
+        if let stamp = matchGroups(#"\bquotaResetTimeStamp"?\s*:\s*"?([^\s\]",}]+)"#, in: text)?[1] {
+            let iso = ISO8601DateFormatter()
+            iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            if let date = iso.date(from: stamp) { return date }
+            iso.formatOptions = [.withInternetDateTime]
+            if let date = iso.date(from: stamp) { return date }
+        }
+        let duration = #"((?:\d+(?:\.\d+)?(?:ns|us|µs|μs|ms|h|m|s))+)"#
+        let delay = matchGroups(#"\bquotaResetDelay"?\s*:\s*"?"# + duration + #"(?=[\s\]",}])"#, in: text)?[1]
+            ?? matchGroups(#"\bretryDelay"?\s*:\s*"?"# + duration + #"(?=[\s\]",}])"#, in: text)?[1]
+            ?? matchGroups(#"\bResets in "# + duration + #"(?!\w|\.\d)"#, in: text)?[1]
+        guard let now, let delay, let seconds = goDuration(delay), seconds > 0 else { return nil }
+        return now.addingTimeInterval(seconds)
+    }
+
+    /// A Go duration such as `1h11m54.4s`, in seconds.
+    static func goDuration(_ text: String) -> TimeInterval? {
+        guard let regex = try? NSRegularExpression(pattern: #"(\d+(?:\.\d+)?)(ns|us|µs|μs|ms|h|m|s)"#) else { return nil }
+        let units: [String: Double] = ["ns": 1e-9, "us": 1e-6, "µs": 1e-6, "μs": 1e-6, "ms": 1e-3, "s": 1, "m": 60, "h": 3600]
+        let ns = text as NSString
+        var total = 0.0
+        for match in regex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+            total += (Double(ns.substring(with: match.range(at: 1))) ?? 0) * (units[ns.substring(with: match.range(at: 2))] ?? 0)
+        }
+        return total > 0 ? total : nil
+    }
+
+    /// The link Google asks the account to be verified at, from a VALIDATION_REQUIRED error:
+    /// the HTTP JSON body newer builds attach, or the Go map older ones print.
+    static func verificationURL(_ text: String) -> String? {
+        guard text.contains("VALIDATION_REQUIRED") else { return nil }
+        var search = text.startIndex
+        while let start = text.range(of: #"\{\s*"error"\s*:"#, options: .regularExpression, range: search ..< text.endIndex) {
+            search = start.upperBound
+            guard let json = balancedObject(text, from: start.lowerBound),
+                  let object = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+                  let error = object["error"] as? [String: Any] else { continue }
+            for case let detail as [String: Any] in error["details"] as? [Any] ?? [] where detail["reason"] as? String == "VALIDATION_REQUIRED" {
+                if let url = (detail["metadata"] as? [String: Any])?["validation_url"] as? String, url.hasPrefix("https://") { return url }
+            }
+        }
+        return matchGroups(#"validation_url["\s:=]+(https://[^\s"\\}\]]+)"#, in: text)?[1]
+    }
+
+    /// The error's own words: the payload's printable runs, without the protobuf framing.
+    private static func readableError(_ text: String) -> String {
+        if let api = matchGroups(#"(?<![A-Z_])[A-Z_]+ \(code \d{3}\): [^\p{Cc}]+|Error \d{3}, Message: [^\n]+"#, in: text)?[0] { return api }
+        return text.unicodeScalars.split { $0.properties.generalCategory == .control && $0 != "\n" }
+            .map { String(String.UnicodeScalarView($0)) }.filter { $0.count >= 8 }.prefix(8).joined(separator: "\n")
+    }
+
+    /// The JSON object that starts at `start`, by its balanced braces outside strings.
+    private static func balancedObject(_ text: String, from start: String.Index) -> String? {
+        var depth = 0, inString = false, escaped = false
+        var index = start
+        while index < text.endIndex {
+            let character = text[index]
+            if inString {
+                if escaped { escaped = false } else if character == "\\" { escaped = true } else if character == "\"" { inString = false }
+            } else if character == "\"" {
+                inString = true
+            } else if character == "{" {
+                depth += 1
+            } else if character == "}" {
+                depth -= 1
+                if depth == 0 { return String(text[start ... index]) }
+            }
+            index = text.index(after: index)
+        }
+        return nil
     }
 
     // MARK: SQLite helpers
@@ -163,21 +301,30 @@ internal enum AntigravityTurnOutcome {
     }
 
     private static func hasStepsTable(_ db: OpaquePointer) -> Bool {
+        exists(db, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'steps'")
+    }
+
+    private static func hasColumn(_ db: OpaquePointer, table: String, column: String) -> Bool {
+        exists(db, "SELECT 1 FROM pragma_table_info('\(table)') WHERE name = '\(column)'")
+    }
+
+    private static func hasPlannerResponse(_ db: OpaquePointer, after index: Int) -> Bool {
+        exists(db, "SELECT 1 FROM steps WHERE idx > \(index) AND step_type = \(plannerResponseStepType) LIMIT 1")
+    }
+
+    private static func exists(_ db: OpaquePointer, _ sql: String) -> Bool {
         var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'steps'", -1, &stmt, nil) == SQLITE_OK else {
-            return false
-        }
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return false }
         defer { sqlite3_finalize(stmt) }
         return sqlite3_step(stmt) == SQLITE_ROW
     }
 
-    private static func firstMatch(_ pattern: String, in text: String, group: Int) -> String? {
-        guard let groups = matchGroups(pattern, in: text), groups.indices.contains(group) else { return nil }
-        return groups[group]
+    private static func matches(_ pattern: String, _ text: String) -> Bool {
+        text.range(of: pattern, options: .regularExpression) != nil
     }
 
-    private static func matchGroups(_ pattern: String, in text: String) -> [String]? {
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.dotMatchesLineSeparators]) else { return nil }
+    private static func matchGroups(_ pattern: String, in text: String, options: NSRegularExpression.Options = []) -> [String]? {
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: options) else { return nil }
         let ns = text as NSString
         guard let match = regex.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)) else { return nil }
         return (0 ..< match.numberOfRanges).map { index in

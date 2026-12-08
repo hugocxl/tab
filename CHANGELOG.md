@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.193.4 - 2026-12-08
+
+### Fixed
+
+- Antigravity's quota, service and model errors fail the turn with their reset time instead of passing as a reply.
+
 ## 0.193.3 - 2026-12-08
 
 ### Fixed
