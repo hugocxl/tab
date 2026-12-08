@@ -151,6 +151,10 @@ public final class Server: @unchecked Sendable {
             guard AgentCommandCache.caches(provider), let directory = try? catalog.project(project).directory else { return }
             commandCache.record(provider, directory: directory.rawValue, commands: commands)
         }
+        agents.cachedCommands = { provider, project in
+            guard AgentCommandCache.caches(provider), let directory = try? catalog.project(project).directory else { return nil }
+            return commandCache.commands(provider, directory: directory.rawValue)
+        }
         agents.launchEnvironment = ["TAB_SERVER_ID": catalog.serverId.description]
         let coordinatedProjects = CoordinatedProjectStore(root: dirs.root.appendingPathComponent("projects", isDirectory: true))
         self.coordinatedProjects = coordinatedProjects

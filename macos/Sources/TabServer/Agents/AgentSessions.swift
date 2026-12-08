@@ -359,6 +359,8 @@ final class AgentSessions: @unchecked Sendable {
     var composerCatalog: (@Sendable (AgentComposerContextRequest) async throws -> AgentComposerContextReply)?
     /// Hears the slash commands a provider reports in a conversation, with its provider and project.
     var onCommandDescriptors: ((AgentChatProvider, ProjectId, [AgentCommandDescriptor]) -> Void)?
+    /// The commands a provider last reported in a project, for a conversation that has none yet.
+    var cachedCommands: ((AgentChatProvider, ProjectId) -> [AgentCommandDescriptor]?)?
     var stopping = false
 
     init(root: URL, projectDirectory: @escaping @Sendable (ProjectId) throws -> String,
@@ -1150,9 +1152,14 @@ final class AgentSessions: @unchecked Sendable {
         default: submitted = nil
         }
         if let (text, provider, attachments) = submitted, let command = AgentSlashCommand(text: text), !command.isPath {
-            let names = provider == .codex ? ["compact", "review"] : (entry.snapshot.commands ?? []) + (entry.snapshot.commandDescriptors?.flatMap(\.names) ?? [])
+            var descriptors = entry.snapshot.commandDescriptors ?? []
+            // Before its first turn an ACP agent has reported nothing; take what it last reported here.
+            if descriptors.isEmpty, entry.snapshot.commands?.isEmpty != false {
+                descriptors = cachedCommands?(provider, entry.snapshot.project) ?? []
+            }
+            let names = provider == .codex ? ["compact", "review"] : (entry.snapshot.commands ?? []) + descriptors.flatMap(\.names)
             if let error = command.validationError(provider: provider, commands: names, hasAttachments: attachments,
-                descriptors: entry.snapshot.commandDescriptors ?? []) { throw AgentRuntimeError(error) }
+                descriptors: descriptors) { throw AgentRuntimeError(error) }
             guard !entry.submitting, entry.snapshot.status != .working, entry.snapshot.status != .waiting,
                   (entry.inbox.visible.isEmpty || (deliveryID != nil && entry.deliveryID == deliveryID)) else { throw AgentRuntimeError("Run commands after active and queued work finishes.") }
         }
