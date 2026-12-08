@@ -13,10 +13,27 @@ internal enum AntigravityMCPStartup {
     static let settledStatuses: Set<String> = ["MCP_SERVER_STATUS_READY", "MCP_SERVER_STATUS_ERROR",
                                                "MCP_SERVER_STATUS_DISABLED_BY_ADMIN"]
 
-    /// The MCP servers `mcp_config.json` turns on, `{mcpServers: {name: {disabled?}}}`; none
-    /// for a file that is missing, empty or unreadable, as agy writes it empty.
+    /// The MCP servers `config/mcp_config.json` turns on, and those of each enabled plugin's
+    /// `config/plugins/<plugin>/mcp_config.json`, which agy reports as `<plugin>_<server>`.
     static func serverNames(geminiDirectory: URL) -> [String] {
-        let url = geminiDirectory.appendingPathComponent("config/mcp_config.json")
+        let config = geminiDirectory.appendingPathComponent("config", isDirectory: true)
+        var names = enabledServers(config.appendingPathComponent("mcp_config.json"))
+        let plugins = config.appendingPathComponent("plugins", isDirectory: true)
+        guard let entries = try? FileManager.default.contentsOfDirectory(atPath: plugins.path), !entries.isEmpty else { return names }
+        var disabled = Set<String>()
+        if let data = try? Data(contentsOf: config.appendingPathComponent("config.json")), data.count <= 1024 * 1024,
+           let preferences = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["plugins"] as? [String: Any] {
+            disabled = Set(preferences.compactMap { name, value in (value as? [String: Any])?["enabled"] as? Bool == false ? name : nil })
+        }
+        for plugin in entries.sorted().prefix(256) where !disabled.contains(plugin) && !plugin.hasPrefix(".") {
+            names += enabledServers(plugins.appendingPathComponent(plugin).appendingPathComponent("mcp_config.json")).map { plugin + "_" + $0 }
+        }
+        return names
+    }
+
+    /// The servers an `mcp_config.json` turns on, `{mcpServers: {name: {disabled?}}}`; none for
+    /// a file that is missing, empty or unreadable, as agy writes it empty.
+    static func enabledServers(_ url: URL) -> [String] {
         guard let data = try? Data(contentsOf: url, options: .mappedIfSafe), data.count <= 1024 * 1024,
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let servers = object["mcpServers"] as? [String: Any] else { return [] }

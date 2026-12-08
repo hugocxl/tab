@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import SQLite3
 import TabProtocol
 
 // What Antigravity keeps under its app data root's `brain/<conversation>/.system_generated`,
@@ -170,6 +171,8 @@ internal struct AntigravityInboxMessage {
     /// The conversation a system notice, such as "has gone idle", is about.
     var aboutConversation: String?
 
+    init(sender: String) { self.sender = sender }
+
     init?(_ data: Data) {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let sender = object["sender"] as? String else { return nil }
@@ -321,6 +324,49 @@ internal final class AntigravityChildren {
         }
     }
 
+    /// Takes on the children of an earlier run of the session that still work: agy resumes
+    /// them after a restart, but this runtime never saw the calls that started them. Each is
+    /// adopted under its launch call's tool item. Returns whether any was.
+    @discardableResult
+    func adoptDetached(root: URL, session: String, now: Date = Date()) -> Bool {
+        guard AntigravityChildWork.validID(session), let ids = Self.recordIDs(root: root, session: session) else { return false }
+        var adopted = false
+        var reported: [String: Date]?
+        for id in ids.prefix(Self.maxChildren) where children[id] == nil {
+            guard let record = Self.record(root: root, session: session, child: id),
+                  record["state"] as? String != "SUBAGENT_STATE_KILLED",
+                  let messages = inbox(root: root, conversation: id),
+                  let launchMessage = Self.launchMessage(messages, session: session), launchMessage.toolName == "invoke_subagent",
+                  let callID = launchMessage.toolCallID, callID.utf8.count <= 1000 else { continue }
+            if reported == nil {
+                guard let rootInbox = inbox(root: root, conversation: session) else { return adopted }
+                var times: [String: Date] = [:]
+                for message in rootInbox {
+                    guard let child = message.sender == "system" ? message.aboutConversation : message.sender else { continue }
+                    times[child] = max(times[child] ?? .distantPast, message.timestamp ?? .distantFuture)
+                }
+                reported = times
+            }
+            // Only a child still at work: never reported, or told more since it last did.
+            if let last = reported?[id], !messages.contains(where: { $0.sender == session && ($0.timestamp ?? .distantPast) > last }) {
+                continue
+            }
+            if launches[callID] == nil, launches.count < Self.maxChildren {
+                var roles: [(role: String, prompt: String)] = []
+                if let json = launchMessage.toolArguments?.data(using: .utf8),
+                   let raw = try? JSONSerialization.jsonObject(with: json) as? [String: Any] {
+                    roles = Self.roles(raw) ?? []
+                }
+                launches[callID] = Launch(callID: callID, itemID: "acp-tool:" + callID, swarm: false, roles: roles, notedAt: now)
+            }
+            foreign.remove(id)
+            let before = children.count
+            link(id, root: root, session: session, now: now)
+            if children.count > before { adopted = true }
+        }
+        return adopted
+    }
+
     /// The user's prompt: finished children have been seen.
     func clearFinished() -> Bool {
         let finished = children.values.filter { $0.status != .running }.map(\.id)
@@ -381,13 +427,29 @@ internal final class AntigravityChildren {
         return (after != before, changedSteps)
     }
 
-    /// Links a child to the launch its inbox names, when this runtime noted it.
-    private func link(_ id: String, root: URL, session: String, now: Date) {
-        guard let messages = inbox(root: root, conversation: id) else { return }
-        guard let launchMessage = messages.first(where: { message in
+    /// The message in a child's inbox the root's launch call wrote, naming that call.
+    private static func launchMessage(_ messages: [AntigravityInboxMessage], session: String) -> AntigravityInboxMessage? {
+        messages.first { message in
             message.sender == session && (message.toolConversation == nil || message.toolConversation == session)
                 && (message.toolName == "invoke_subagent" || message.toolName == "swarm") && message.toolCallID != nil
-        }), let callID = launchMessage.toolCallID else { return }
+        }
+    }
+
+    /// Links a child to the launch its inbox names, when this runtime noted it; else to the
+    /// one the session's own step log records as starting it.
+    private func link(_ id: String, root: URL, session: String, now: Date) {
+        guard let messages = inbox(root: root, conversation: id) else { return }
+        var launchMessage = Self.launchMessage(messages, session: session)
+        if launchMessage == nil, let record = AntigravityInvokeRecords.find(child: id, root: root, session: session),
+           let callID = record.callID {
+            // No message links it: the session's `INVOKE_SUBAGENT` step names the call.
+            var message = AntigravityInboxMessage(sender: session)
+            message.toolCallID = callID
+            message.toolName = "invoke_subagent"
+            if launches[callID]?.roles.isEmpty == true, !record.roles.isEmpty { launches[callID]?.roles = record.roles }
+            launchMessage = message
+        }
+        guard let launchMessage, let callID = launchMessage.toolCallID else { return }
         guard var launch = launches[callID] else {
             foreign.insert(id)
             return
@@ -733,5 +795,189 @@ internal final class AntigravityChildren {
 
     private static func clip(_ text: String, _ limit: Int = 16_000) -> String {
         text.count <= limit ? text : String(text.prefix(limit)) + "…"
+    }
+}
+
+/// Antigravity never completes a subagent's `client_view_file` call, then fails every call
+/// still open with the next unrelated step's error. Reads Tab served are reported completed
+/// instead. From the provider source's AntigravityProtocol.ts.
+internal struct AntigravityReadRepair {
+    static let titles: Set<String> = ["Running client_view_file", "Run client_view_file?"]
+
+    private enum Outcome { case served, refused }
+    private var open: [(callID: String, path: String, outcome: Outcome?)] = []
+    /// The agent runs a client tool in the background, so its request can come before the call.
+    private var early: [(path: String, outcome: Outcome)] = []
+
+    /// The file a `client_view_file` call reads.
+    static func path(_ update: [String: Any]) -> String? {
+        guard let title = update["title"] as? String, titles.contains(title) else { return nil }
+        let target = ((update["locations"] as? [[String: Any]])?.first?["path"] as? String)
+            ?? (update["rawInput"] as? [String: Any])?["absolute_path"] as? String
+        return target.flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// An `fs/read_text_file` answers the oldest open read of its path. Returns the call a
+    /// served read completes.
+    mutating func attempted(path: String, served: Bool) -> String? {
+        let outcome: Outcome = served ? .served : .refused
+        if let index = open.firstIndex(where: { $0.path == path && $0.outcome == nil }) {
+            open[index].outcome = outcome
+            return served ? open[index].callID : nil
+        }
+        if early.count >= 64 { early.removeFirst() }
+        early.append((path, outcome))
+        return nil
+    }
+
+    /// A tool call update as it should read: a served read completes, and its later failure,
+    /// which is another step's error, is taken back.
+    mutating func repair(_ update: [String: Any]) -> [String: Any] {
+        guard let callID = update["toolCallId"] as? String else { return update }
+        if let path = Self.path(update), !open.contains(where: { $0.callID == callID }) {
+            var outcome: Outcome?
+            if let index = early.firstIndex(where: { $0.path == path }) { outcome = early.remove(at: index).outcome }
+            if open.count >= 256 { open.removeFirst() }
+            open.append((callID, path, outcome))
+        }
+        guard let index = open.firstIndex(where: { $0.callID == callID }) else { return update }
+        let read = open[index]
+        var repaired = update
+        switch update["status"] as? String {
+        case "pending", "in_progress":
+            if read.outcome == .served { repaired["status"] = "completed" }
+        case "completed":
+            open.remove(at: index)
+        case "failed":
+            open.remove(at: index)
+            if read.outcome == .served {
+                repaired["status"] = "completed"
+                repaired.removeValue(forKey: "rawOutput")
+            }
+        default:
+            break
+        }
+        return repaired
+    }
+}
+
+/// The `INVOKE_SUBAGENT` steps (type 127) of a session's step log, `conversations/<id>.db`,
+/// which say which call started which children when no inbox message links them. Payloads
+/// are the runtime's trajectory protobufs; only the length-delimited fields read are decoded.
+/// From the provider source's AntigravityChildWork.ts.
+internal enum AntigravityInvokeRecords {
+    static let stepType = 127
+    // Field numbers from exa.cortex_pb.
+    static let stepMetadata = 5
+    static let metadataToolCall = 4
+    static let stepInvokeSubagent = 143
+    static let invokeSpecs = 9
+    static let invokeResults = 10
+    static let maxStepBytes = 1024 * 1024
+    static let maxRows = 200
+    static let maxScanBytes = 8 * 1024 * 1024
+
+    struct Record: Equatable {
+        var callID: String?
+        var roles: [(role: String, prompt: String)]
+        var children: [String]
+        static func == (a: Record, b: Record) -> Bool {
+            a.callID == b.callID && a.children == b.children && a.roles.map(\.role) == b.roles.map(\.role)
+                && a.roles.map(\.prompt) == b.roles.map(\.prompt)
+        }
+    }
+
+    /// The length-delimited fields of a protobuf message, in order; nil for one that doesn't parse.
+    static func fields(_ bytes: [UInt8]) -> [(Int, ArraySlice<UInt8>)]? {
+        var fields: [(Int, ArraySlice<UInt8>)] = []
+        var offset = 0
+        func varint() -> UInt64? {
+            var value: UInt64 = 0
+            for shift in stride(from: 0, to: 64, by: 7) {
+                guard offset < bytes.count else { return nil }
+                let byte = bytes[offset]
+                offset += 1
+                value |= UInt64(byte & 0x7F) << UInt64(shift)
+                if byte < 0x80 { return value }
+            }
+            return nil
+        }
+        while offset < bytes.count {
+            guard let key = varint() else { return nil }
+            let number = Int(key >> 3)
+            switch key & 7 {
+            case 0: guard varint() != nil else { return nil }
+            case 1: offset += 8
+            case 5: offset += 4
+            case 2:
+                guard let length = varint(), length <= UInt64(bytes.count - offset) else { return nil }
+                fields.append((number, bytes[offset..<(offset + Int(length))]))
+                offset += Int(length)
+            default: return nil
+            }
+            guard offset <= bytes.count else { return nil }
+        }
+        return fields
+    }
+
+    private static func messages(_ bytes: ArraySlice<UInt8>?, _ field: Int) -> [ArraySlice<UInt8>]? {
+        guard let bytes else { return nil }
+        return fields(Array(bytes))?.filter { $0.0 == field }.map(\.1)
+    }
+
+    private static func message(_ bytes: ArraySlice<UInt8>?, _ field: Int) -> ArraySlice<UInt8>? {
+        messages(bytes, field)?.first
+    }
+
+    private static func text(_ bytes: ArraySlice<UInt8>?, _ field: Int) -> String? {
+        message(bytes, field).flatMap { String(bytes: $0, encoding: .utf8) }
+    }
+
+    /// An `INVOKE_SUBAGENT` step's call, the roles it asked for and the children it started.
+    static func decode(_ payload: [UInt8]) -> Record? {
+        let whole = payload[...]
+        guard let invoke = message(whole, stepInvokeSubagent), let results = messages(invoke, invokeResults),
+              let specs = messages(invoke, invokeSpecs) else { return nil }
+        let children = results.map { text($0, 1) ?? "" }
+        guard children.allSatisfy(AntigravityChildWork.validID) else { return nil }
+        let callID = text(message(message(whole, stepMetadata), metadataToolCall), 1)
+        return Record(callID: callID, roles: specs.map { (text($0, 2) ?? "", text($0, 3) ?? "") }, children: children)
+    }
+
+    /// The record that started `child`, when exactly one does.
+    static func find(child: String, root: URL, session: String) -> Record? {
+        guard AntigravityChildWork.validID(session), AntigravityChildWork.validID(child) else { return nil }
+        let url = AntigravityAppData.conversations(root).appendingPathComponent(session + ".db")
+        var info = stat()
+        guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else {
+            if let db { sqlite3_close(db) }
+            return nil
+        }
+        defer { sqlite3_close(db) }
+        sqlite3_busy_timeout(db, 100)
+        var statement: OpaquePointer?
+        let sql = "SELECT length(step_payload), CASE WHEN length(step_payload) <= ? THEN step_payload END FROM steps "
+            + "WHERE step_type = ? AND step_format = 0 ORDER BY idx"
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else { return nil }
+        defer { sqlite3_finalize(statement) }
+        sqlite3_bind_int(statement, 1, Int32(maxStepBytes))
+        sqlite3_bind_int(statement, 2, Int32(stepType))
+        var rows = 0, bytes = 0
+        var found: Record?
+        while sqlite3_step(statement) == SQLITE_ROW {
+            rows += 1
+            let size = Int(sqlite3_column_int64(statement, 0))
+            bytes += size
+            // Past a bound, what wasn't read could name the child too.
+            guard rows <= maxRows, size <= maxStepBytes, bytes <= maxScanBytes else { return nil }
+            guard let blob = sqlite3_column_blob(statement, 1) else { continue }
+            let payload = [UInt8](UnsafeRawBufferPointer(start: blob, count: Int(sqlite3_column_bytes(statement, 1))))
+            guard let record = decode(payload), record.children.contains(child) else { continue }
+            guard found == nil else { return nil }
+            found = record
+        }
+        return found
     }
 }

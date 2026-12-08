@@ -23,6 +23,9 @@ struct AcpSessionOptions: Equatable {
         var category: String?
         var current: String?
         var choices: [Choice]
+        /// `select`, or `boolean`, whose current value is `true` or `false` and has no choices.
+        var type = "select"
+        var name: String?
     }
 
     var configOptions: [Option] = []
@@ -57,7 +60,15 @@ struct AcpSessionOptions: Equatable {
     }
 
     private static func option(_ row: [String: Any]) -> Option? {
-        guard let id = row["id"] as? String, row["type"] as? String ?? "select" == "select" else { return nil }
+        // v2 names an option by `configId`.
+        guard let id = (row["id"] ?? row["configId"]) as? String, !id.isEmpty else { return nil }
+        let type = row["type"] as? String ?? "select"
+        if type == "boolean" {
+            let current = (row["currentValue"] as? Bool).map { $0 ? "true" : "false" }
+            return Option(id: id, category: row["category"] as? String, current: current, choices: [], type: type,
+                          name: row["name"] as? String)
+        }
+        guard type == "select" else { return nil }
         var choices: [Choice] = []
         for entry in row["options"] as? [[String: Any]] ?? [] {
             if let value = entry["value"] as? String {
@@ -70,12 +81,23 @@ struct AcpSessionOptions: Equatable {
                 }
             }
         }
-        return Option(id: id, category: row["category"] as? String, current: row["currentValue"] as? String, choices: choices)
+        return Option(id: id, category: row["category"] as? String, current: row["currentValue"] as? String, choices: choices,
+                      name: row["name"] as? String)
     }
 
+    /// The option of `category`, or with that ID. The reasoning level is `thought_level`, or
+    /// a select under `thinking`, as Mistral Vibe sends it.
     func option(_ category: String) -> Option? {
-        configOptions.first { $0.category == category } ?? configOptions.first { $0.id == category }
+        let selects = configOptions.filter { $0.type == "select" }
+        if category == "thought_level",
+           let thinking = selects.first(where: { $0.category == "thought_level" }) ?? selects.first(where: { $0.category == "thinking" }) {
+            return thinking
+        }
+        return selects.first { $0.category == category } ?? selects.first { $0.id == category }
     }
+
+    /// The agent's on-or-off options, such as a v2 agent's boolean config options.
+    var booleanOptions: [Option] { configOptions.filter { $0.type == "boolean" } }
 
     /// The models to offer, as the option or the model list has them.
     var modelChoices: [Choice] { option("model")?.choices ?? models }
@@ -86,10 +108,16 @@ struct AcpSessionOptions: Equatable {
     /// The reasoning option: the `thought_level` category, or Kiro's `effortLevel`.
     var effortOption: Option? { option("thought_level") ?? configOptions.first { $0.id == KiroAcp.effortConfigID } }
 
-    /// The agent's plan mode, when it has one.
+    /// The agent's plan mode, when it has one: `plan` or `architect`, also as the end of a
+    /// URL-shaped ID such as Copilot's `https://agentclientprotocol.com/protocol/session-modes#plan`.
     var planMode: String? {
-        modeChoices.first { $0.id.lowercased() == "plan" }?.id
+        modeChoices.first { Self.isPlanMode($0.id) }?.id
             ?? modeChoices.first { $0.id.lowercased().contains("plan") || $0.name.lowercased().contains("plan") }?.id
+    }
+
+    static func isPlanMode(_ id: String) -> Bool {
+        let name = id.split(whereSeparator: { $0 == "#" || $0 == "/" }).last.map { $0.lowercased() } ?? ""
+        return name == "plan" || name == "architect"
     }
 
     /// The mode that approves every tool itself, such as Gemini's `yolo`.
@@ -169,17 +197,17 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         }
     }
 
-    /// The protocol version Tab speaks.
-    static let protocolVersion = 1
+    /// The protocol versions Tab speaks: it offers 2 and takes 1 back; see `AcpWire`.
+    static let protocolVersions = 1...AcpWire.offeredVersion
 
     /// What Tab tells an agent it handles in `initialize`: form and link elicitations, live
-    /// notices, compaction entities and identified plans. It reads and writes no files and
-    /// runs no terminals for the agent, which works in its own folder.
+    /// notices, compaction entities and identified plans; reading files in the conversation's
+    /// folder, writing them unless `writes` is off, and running commands as its policy allows.
     /// Kiro also hears that Tab opts in to its hooks; see `KiroAcp.clientCapabilitiesMeta`.
-    static func clientCapabilities(provider: AgentChatProvider = .acp) -> [String: Any] {
+    static func clientCapabilities(provider: AgentChatProvider = .acp, writes: Bool = true) -> [String: Any] {
         var capabilities: [String: Any] = [
-            "fs": ["readTextFile": false, "writeTextFile": false],
-            "terminal": false,
+            "fs": ["readTextFile": true, "writeTextFile": writes],
+            "terminal": true,
             "elicitation": ["form": [String: Any](), "url": [String: Any]()],
             "session": ["notices": [String: Any](), "compaction": [String: Any]()],
             "plan": [String: Any](),
@@ -189,10 +217,14 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
     }
 
     /// What every `initialize` sends an agent, a conversation's and a model discovery's
-    /// alike: the protocol version, the client capabilities and who it is.
-    static func initializeParams(provider: AgentChatProvider = .acp) -> [String: Any] {
-        ["protocolVersion": protocolVersion, "clientCapabilities": clientCapabilities(provider: provider),
-         "clientInfo": ["name": "tab", "title": "Tab", "version": Release.version]]
+    /// alike: the protocol version, the client capabilities and who it is, in both
+    /// generations' fields at once, so one handshake reaches a v1 or a v2 agent.
+    static func initializeParams(provider: AgentChatProvider = .acp, writes: Bool = true) -> [String: Any] {
+        let info: [String: Any] = ["name": "tab", "title": "Tab", "version": Release.version]
+        return ["protocolVersion": AcpWire.offeredVersion,
+                "clientCapabilities": clientCapabilities(provider: provider, writes: writes),
+                "clientInfo": info, "info": info,
+                "capabilities": ["elicitation": ["form": [String: Any](), "url": [String: Any]()]]]
     }
 
     /// Whether an agent advertises a capability: an object, as the protocol sends, or `true`.
@@ -306,8 +338,45 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         var wireID: Any
         var row: AgentChatItem
         var presentation: AgentProviderRequests.Presented
+        /// The method that asked, which decides the shape of the answer.
+        var method = "elicitation/create"
+        /// For an Antigravity question sent as a permission request: its options by the value
+        /// each answer carries, answered as a selected option.
+        var permissionOptions: [String: String]?
+
+        /// The answer that dismisses it.
+        var cancelResult: [String: Any] {
+            permissionOptions != nil ? ["outcome": ["outcome": "cancelled"]]
+                : AcpWire.elicitationResult(method: method, ["action": "cancel"])
+        }
     }
     private var permissions: [String: Permission] = [:]
+    /// The protocol generation the agent answered `initialize` in.
+    private(set) var generation = AcpWire.Generation.v1
+    /// Mode, option and command updates that came before the session started, by the session
+    /// each names, applied once it has.
+    private var startupUpdates: [(session: String?, update: [String: Any])] = []
+    /// A `session/load` still out, while the agent replays its history.
+    private struct LoadGate {
+        var requestID: String
+        var lastActivity: TimeInterval?
+        var ready: () -> Void
+    }
+    private var loadGate: LoadGate?
+    /// How long a replay may go quiet before a load that hasn't answered counts as done.
+    var sessionLoadReplayIdle: TimeInterval = 2
+    /// The prompt a v2 agent took, which ends with its `state_update` to `idle`.
+    private var awaitingIdle: Int?
+    /// Commands the agent runs through Tab, and the files it reads and writes, for this process.
+    private var terminals: AcpClientTerminals?
+    /// Folders of the files attached to prompts, which the agent may read.
+    private var attachmentRoots: Set<String> = []
+    /// Command approvals that let the agent run commands through Tab: for the turn they were
+    /// given in, or the rest of the conversation.
+    private var executeApprovedTurn: String?
+    private var executeApprovedForSession = false
+    /// Antigravity's reads Tab served for its subagents, which it never closes itself.
+    private var readRepair = AntigravityReadRepair()
     /// Command grants Tab keeps in place of the agent's “always allow”.
     private var approvalGrants: [AgentApprovalGrant] = []
     private var elicitations: [String: Elicitation] = [:]
@@ -423,13 +492,23 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         var content: [[String: Any]] = []
         var paths: [StagedAgentAttachment] = []
         for staged in attachments {
-            let mime = staged.attachment.mimeType.lowercased()
+            if staged.url.isFileURL {
+                if attachmentRoots.count >= 64 { attachmentRoots.removeAll() }
+                attachmentRoots.insert(staged.url.deletingLastPathComponent().path)
+            }
+            let data = staged.attachment.data
+            // A picture is sent as what its bytes are, whatever its name says.
+            let mime = AcpAttachmentContent.imageType(data) ?? staged.attachment.mimeType.lowercased()
             if images, AgentAttachments.imageTypes.contains(mime) {
-                content.append(["type": "image", "mimeType": mime, "data": staged.attachment.data.base64EncodedString()])
-            } else if audio, AgentAttachments.audioTypes.contains(mime), staged.attachment.data.count <= AgentAttachments.maxAudioBytes {
-                content.append(["type": "audio", "mimeType": mime, "data": staged.attachment.data.base64EncodedString()])
+                content.append(["type": "image", "mimeType": mime, "data": data.base64EncodedString()])
+            } else if audio, AgentAttachments.audioTypes.contains(mime), data.count <= AgentAttachments.maxAudioBytes {
+                content.append(["type": "audio", "mimeType": mime, "data": data.base64EncodedString()])
+            } else if provider == .antigravity, mime == "application/pdf", staged.url.isFileURL {
+                // Antigravity reads a PDF it is linked to, which it can't take as text.
+                content.append(["type": "resource_link", "uri": staged.url.absoluteString, "name": staged.url.lastPathComponent,
+                                "mimeType": mime, "size": data.count])
             } else if embedded, mime.hasPrefix("text/") || mime == "application/json",
-                      let text = String(data: staged.attachment.data, encoding: .utf8) {
+                      let text = AcpAttachmentContent.text(data) {
                 content.append(["type": "resource", "resource": ["uri": staged.url.absoluteString, "mimeType": mime, "text": text]])
             } else {
                 // Files the agent can't take as content go as paths it reads itself.
@@ -465,8 +544,14 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         }
         promptGeneration += 1
         let generation = promptGeneration
+        // A v2 agent takes the prompt at once and says the turn ended with `state_update`.
+        let asynchronous = self.generation == .v2
+        if asynchronous { awaitingIdle = generation }
         let requestID = try request("session/prompt", params: ["sessionId": sessionID, "prompt": blocks], timeout: nil) { [weak self] result in
-            self?.finishTurn(result, generation: generation)
+            guard let self else { return }
+            if asynchronous, case .success = result { return }
+            if asynchronous, self.awaitingIdle == generation { self.awaitingIdle = nil }
+            self.finishTurn(result, generation: generation)
         }
         // A steer adds to a prompt already out: it isn't a word from the agent, so the
         // silence the turn had kept counting toward the stall limits.
@@ -523,6 +608,19 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         childrenSession = nil
         childPollGeneration += 1
         childPolling = false
+    }
+
+    /// Follows the children an earlier run of a resumed session started that still work.
+    private func adoptDetachedChildren(session id: String) {
+        guard provider == .antigravity else { return }
+        if childrenSession != id {
+            children = AntigravityChildren()
+            childrenSession = id
+        }
+        guard children.adoptDetached(root: antigravityAppData, session: id) else { return }
+        pollChildren()
+        onEvent(.subagents(children.subagents()))
+        startChildPolling()
     }
 
     /// Notes a tool call that may start children.
@@ -596,7 +694,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         queue.asyncAfter(deadline: .now() + wait) { [weak self] in
             guard let self, self.watchGeneration == watch, generation == self.promptGeneration,
                   self.busy, !self.promptSettled, !self.closed, !self.failed,
-                  self.pending[requestID] != nil else { return }
+                  self.pending[requestID] != nil || self.awaitingIdle == generation else { return }
             // A question for the user waits on the user, not the agent.
             if !self.permissions.isEmpty || !self.elicitations.isEmpty { self.lastHeard = Self.uptime }
             let silent = Self.uptime - self.lastHeard
@@ -650,6 +748,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         guard outcome != nil || step.isFinishedReply else { return false }
         ServerLog.info("\(self.name) went silent on a prompt its session log says \(outcome == nil ? "finished" : "failed")")
         pending.removeValue(forKey: requestID)
+        awaitingIdle = nil
         try? notify("session/cancel", params: ["sessionId": sessionID])
         // What trails the cancel is left over from this turn.
         cancelledAt = Date()
@@ -679,6 +778,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         ServerLog.error("\(self.name) said nothing for \(Int(limit)) s while a prompt waited on it; stopping it")
         if let sessionID { try? notify("session/cancel", params: ["sessionId": sessionID]) }
         pending.removeValue(forKey: requestID)
+        awaitingIdle = nil
         updates.endTurn(interrupted: false, failed: true)
         fail(AgentTurnFailure(kind: .processCrashed,
                               message: "\(name) stopped responding: nothing came from it for \(Self.duration(limit)), "
@@ -890,6 +990,8 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         }
         kiroCancelPending = false
         busy = false
+        awaitingIdle = nil
+        updates.interrupting = false
         promptSettled = false
         retryingPrompt = false
         holdGeneration += 1
@@ -954,6 +1056,8 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
             }
             guard self.busy, let sessionID = self.sessionID else { return }
             self.interruptRequested = true
+            // Tools the stop cuts short fail as they end; they were stopped, not failed.
+            self.updates.interrupting = true
             // The protocol answers pending permission requests with `cancelled` on cancel.
             self.cancelPermissions(reason: "The response was stopped")
             if self.provider == .kiro, !self.promptSettled, !self.kiroPromptStarted {
@@ -1022,15 +1126,18 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         }
         do {
             try startProcess()
-            try request("initialize", params: Self.initializeParams(provider: provider)) { result in
+            try request("initialize", params: Self.initializeParams(provider: provider, writes: accessMode != .ask)) { result in
                 do {
                     let response = try result.get() as? [String: Any] ?? [:]
                     // An agent answers with the version it speaks; one Tab doesn't can't go on.
-                    if let version = (response["protocolVersion"] as? NSNumber)?.intValue, version != Self.protocolVersion {
-                        throw AgentRuntimeError("\(self.name) speaks Agent Client Protocol version \(version), but Tab speaks version "
-                                                + "\(Self.protocolVersion). Install a version of \(self.name) that speaks it, or update Tab.")
+                    // Its generation is the answer's shape: Antigravity says 2 in v1's shape.
+                    if let version = (response["protocolVersion"] as? NSNumber)?.intValue, !Self.protocolVersions.contains(version) {
+                        throw AgentRuntimeError("\(self.name) speaks Agent Client Protocol version \(version), but Tab speaks versions "
+                                                + "1 and 2. Install a version of \(self.name) that speaks one of them, or update Tab.")
                     }
-                    self.initialized = response
+                    self.generation = AcpWire.generation(response)
+                    self.updates.nullClears = self.generation == .v2
+                    self.initialized = AcpWire.normalizeInitialize(response)
                     self.openSession(authenticated: false, completion: finish)
                 } catch { finish(.failure(error)) }
             }
@@ -1046,6 +1153,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         // The agent keeps the host's temporary folder: the shells it runs inherit it, and a
         // folder of Tab's, removed when the agent exits, would take their files with it.
         var arguments = AgentProviderLaunch.sessionArguments(config)
+        if launchOverride == nil { AgentProviderLaunch.prepareAntigravityProfile(config) }
         antigravityAppData = antigravityAppDataOverride ?? AntigravityAppData.root(arguments: arguments, environment: environment)
         mcpLogFile = nil
         checkedMCP = true
@@ -1061,6 +1169,15 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
             }
         }
         let logFile = antigravityLogFileOverride == nil ? mcpLogFile : nil
+        terminals?.disposeAll()
+        terminals = AcpClientTerminals(directory: directory, environment: environment,
+                                       shellCommands: AcpClientTerminals.sendsShellSource(config), callbackQueue: queue)
+        readRepair = AntigravityReadRepair()
+        startupUpdates.removeAll()
+        updates.clientTerminalOutput = { [weak self] id in
+            guard let self, let sessionID = self.sessionID else { return nil }
+            return self.terminals?.snapshot(session: sessionID, terminal: id)?.output
+        }
         let launch = try launchOverride ?? AgentProcess.Launch(
             executable: AgentProviderLaunch.executable(config, environment: environment),
             arguments: arguments, environment: environment)
@@ -1123,10 +1240,12 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
                 sentInstructions = true
             }
         }
-        do {
-            try request(method, params: params) { result in
+        // A load the agent answers only after its replay, or never, is ready once the replay
+        // goes quiet; its answer, when it comes, still brings the session's options.
+        var readyFromReplay = false
+        let handle: (Result<Any, Error>) -> Void = { result in
                 do {
-                    let response = try result.get() as? [String: Any] ?? [:]
+                    let response = AcpWire.normalizeSessionSetup(try result.get() as? [String: Any] ?? [:])
                     let id = response["sessionId"] as? String ?? self.resumeSession
                     guard let id, !id.isEmpty else { throw AgentRuntimeError("\(self.name) did not return a session ID.") }
                     self.sessionID = id
@@ -1136,15 +1255,11 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
                         self.resumeSession = id
                     }
                     self.resetKiroSession()
-                    self.options = AcpSessionOptions(response)
-                    self.initialModel = self.options.model
-                    self.initialEffort = self.options.effortOption?.current
-                    let specialModes = Set([self.options.planMode, self.options.fullAccessMode,
-                                            self.provider == .antigravity ? self.options.autoMode : nil].compactMap { $0 })
-                    self.initialMode = self.options.mode.flatMap { specialModes.contains($0) ? nil : $0 }
-                        ?? self.options.modeChoices.first { !specialModes.contains($0.id) }?.id
+                    self.adoptOptions(response)
                     self.onEvent(.providerSession(id))
                     if let model = self.options.model { self.onEvent(.resolvedModel(model)) }
+                    self.replayStartupUpdates(session: id)
+                    if method != "session/new" { self.adoptDetachedChildren(session: id) }
                     completion(.success(()))
                 } catch {
                     if !authenticated, let method = self.headlessAuthMethod(error) {
@@ -1160,8 +1275,85 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
                     }
                     completion(.failure(self.explain(error)))
                 }
+        }
+        do {
+            let requestID = try request(method, params: params) { result in
+                if readyFromReplay {
+                    // The late answer to a load that replay already made ready.
+                    if case .success(let value) = result, let response = value as? [String: Any], self.sessionID != nil {
+                        let before = self.options.model
+                        self.adoptOptions(AcpWire.normalizeSessionSetup(response), keepInitial: true)
+                        if let model = self.options.model, model != before { self.onEvent(.resolvedModel(model)) }
+                    }
+                    return
+                }
+                if self.loadGate != nil, method == "session/load" { self.loadGate = nil }
+                handle(result)
+            }
+            if method == "session/load" {
+                loadGate = LoadGate(requestID: requestID, lastActivity: nil) { [weak self] in
+                    guard let self else { return }
+                    readyFromReplay = true
+                    self.loadGate = nil
+                    ServerLog.info("\(self.name) replayed its session and went quiet before answering; it counts as loaded")
+                    handle(.success(["sessionId": self.resumeSession as Any, "_meta": ["tab": ["sessionLoadReady": "replay_idle"]]]))
+                }
             }
         } catch { completion(.failure(error)) }
+    }
+
+    /// Reads a session's options, and, unless `keepInitial`, the selection it starts with.
+    private func adoptOptions(_ response: [String: Any], keepInitial: Bool = false) {
+        if keepInitial { options.update(response) } else { options = AcpSessionOptions(response) }
+        guard !keepInitial || initialModel == nil && initialMode == nil else { return }
+        initialModel = options.model
+        initialEffort = options.effortOption?.current
+        let specialModes = Set([options.planMode, options.fullAccessMode,
+                                provider == .antigravity ? options.autoMode : nil].compactMap { $0 })
+        initialMode = options.mode.flatMap { specialModes.contains($0) ? nil : $0 }
+            ?? options.modeChoices.first { !specialModes.contains($0.id) }?.id
+    }
+
+    /// The replay of a session being loaded said something: a quiet spell after it, with the
+    /// load still unanswered, makes the session ready.
+    private func noteReplayActivity() {
+        guard var gate = loadGate else { return }
+        gate.lastActivity = Self.uptime
+        loadGate = gate
+        let requestID = gate.requestID
+        queue.asyncAfter(deadline: .now() + sessionLoadReplayIdle) { [weak self] in
+            guard let self, let gate = self.loadGate, gate.requestID == requestID, self.pending[requestID] != nil,
+                  let last = gate.lastActivity, Self.uptime - last >= self.sessionLoadReplayIdle - 0.01 else { return }
+            gate.ready()
+        }
+    }
+
+    /// Updates of the session's mode, options and commands that came before it started.
+    private static let startupKinds: Set<String> = ["current_mode_update", "config_option_update", "available_commands_update"]
+
+    private func replayStartupUpdates(session id: String) {
+        let buffered = startupUpdates
+        startupUpdates.removeAll()
+        for (session, update) in buffered where session == nil || session == id { applySessionState(update) }
+    }
+
+    /// A mode, option or command update.
+    private func applySessionState(_ update: [String: Any]) {
+        switch update["sessionUpdate"] as? String {
+        case "available_commands_update":
+            updates.receive(update)
+        case "current_mode_update":
+            options.currentMode = update["currentModeId"] as? String ?? options.currentMode
+            agentChangedMode()
+        case "config_option_update":
+            let before = options.model
+            options.update(["configOptions": update["configOptions"] ?? []])
+            if let model = options.model, model != before { onEvent(.resolvedModel(model)) }
+            if provider == .kiro { kiroOptionsChanged() }
+            agentChangedMode()
+        default:
+            break
+        }
     }
 
     /// Whether the agent takes Tab's instructions as an addition to its system prompt, as
@@ -1251,8 +1443,12 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         }
         promptAsksNothing = !planMode && mode != nil
             && (mode == options.fullAccessMode || mode == options.autoMode)
-        if let mode, mode != options.mode {
-            if let option = options.option("mode") {
+        if let wanted = mode, wanted != options.mode {
+            // agy refuses Gemini's `yolo` and `auto_edit` as modes; Tab's own approvals stand in.
+            let mode = provider == .antigravity && ["yolo", "auto_edit"].contains(wanted) ? "default" : wanted
+            if mode == options.mode {
+                // Already there.
+            } else if let option = options.option("mode") {
                 steps.append { done in try self.setOption(option.id, value: mode, done) }
             } else if !options.modes.isEmpty, let sessionID {
                 steps.append { done in
@@ -1285,7 +1481,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
             switch result {
             case .success(let response):
                 if let response = response as? [String: Any], response["configOptions"] != nil {
-                    self.options.update(response)
+                    self.options.update(AcpWire.normalizeSessionSetup(response))
                 } else if let index = self.options.configOptions.firstIndex(where: { $0.id == id }) {
                     self.options.configOptions[index].current = value
                 }
@@ -1335,7 +1531,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         }
     }
 
-    private static func securityWarning(_ option: [String: Any]) -> String? {
+    static func securityWarning(_ option: [String: Any]) -> String? {
         guard let meta = option["_meta"] as? [String: Any],
               let warning = meta["agy.security.warning"] as? [String: Any] else { return nil }
         let message = (warning["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1354,7 +1550,8 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
 
     private func presentPermission(wireID: Any, params: [String: Any]) throws {
         let key = "acp-permission:" + agentRuntimeID(wireID)
-        let tool = params["toolCall"] as? [String: Any] ?? [:]
+        // A request may name only its call: what the call's updates said fills in the rest.
+        let tool = updates.backfill(params["toolCall"] as? [String: Any] ?? [:])
         let title = (tool["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Tool approval"
         let toolKind = tool["kind"] as? String
         var requested: [AgentApprovalRequest.Field] = [.init(label: "Tool", value: title)]
@@ -1386,8 +1583,11 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
                 // The agent would keep it and stop asking, where choosing Ask couldn't end it:
                 // Tab keeps a grant instead, when it can name one, and answers the agent once.
                 guard let held else { continue }
+                // Antigravity says what allowing it always risks; the card says it too.
+                let warning = Self.securityWarning(option).map { " \(name) warns: \($0)" } ?? ""
                 decisions.append(.init(id: id, kind: .allowForSession, title: "Allow in this conversation",
-                                       consequence: "Runs it, and allows \(held.summary) without asking for the rest of this conversation."))
+                                       consequence: "Runs it, and allows \(held.summary) without asking for the rest of this conversation."
+                                        + warning))
             case "reject_once":
                 decisions.append(.init(id: id, kind: .decline, title: label ?? "Decline", consequence: "\(name) skips this tool and carries on."))
             case "reject_always":
@@ -1436,6 +1636,8 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
     /// covers its command, or the access mode allows its kind. Never a protected path's edit.
     private func allowsByGrantOrAccess(_ permission: Permission) -> Bool {
         guard !permission.protectedEdit else { return false }
+        // After a tool call Tab couldn't read, it can't know what a request covers.
+        guard !updates.undecodableToolCall else { return false }
         if let command = permission.command,
            approvalGrants.contains(where: { $0.covers(tool: AgentRuntime.codexCommandTool, subject: command) }) {
             return true
@@ -1536,7 +1738,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
             // A tool call's elicitation names its tool row.
             presentation.request.toolItemID = toolItemID(params["toolCallId"])
         } catch {
-            try write(["jsonrpc": "2.0", "id": wireID, "result": ["action": "cancel"]])
+            try write(["jsonrpc": "2.0", "id": wireID, "result": AcpWire.elicitationResult(method: method, ["action": "cancel"])])
             onEvent(.item(AgentChatItem(kind: .notice, text: "\(name) sent a prompt Tab can't show (\(error.localizedDescription)), so it was dismissed.")))
             return
         }
@@ -1552,7 +1754,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
                                 workContext: .init(providerTurnID: updates.turnID, requestKind: "elicitation"),
                                 approval: presentation.request)
         }
-        elicitations[key] = Elicitation(wireID: wireID, row: row, presentation: presentation)
+        elicitations[key] = Elicitation(wireID: wireID, row: row, presentation: presentation, method: method)
         onEvent(.item(row))
         onEvent(.status(.waiting))
         touchHoldIfHeld()
@@ -1574,7 +1776,17 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
             result["content"] = try AgentProviderRequests.elicitationContent(submitted, fields: elicitation.presentation.fields)
         }
         elicitations.removeValue(forKey: id)
-        try write(["jsonrpc": "2.0", "id": elicitation.wireID, "result": result])
+        if let options = elicitation.permissionOptions {
+            // An Antigravity question answers its permission request with the chosen option.
+            let chosen = (result["content"] as? [String: Any])?["answer"] as? String
+            if choice.kind == .submit, let chosen, options[chosen] != nil {
+                try write(["jsonrpc": "2.0", "id": elicitation.wireID, "result": ["outcome": ["outcome": "selected", "optionId": chosen]]])
+            } else {
+                try write(["jsonrpc": "2.0", "id": elicitation.wireID, "result": elicitation.cancelResult])
+            }
+        } else {
+            try write(["jsonrpc": "2.0", "id": elicitation.wireID, "result": AcpWire.elicitationResult(method: elicitation.method, result)])
+        }
         lastHeard = Self.uptime
         answered()
         var row = elicitation.row
@@ -1616,6 +1828,12 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         }
         permissions.removeValue(forKey: id)
         try write(["jsonrpc": "2.0", "id": permission.wireID, "result": ["outcome": ["outcome": "selected", "optionId": sent]]])
+        if permission.toolKind == "execute", choice.kind.allows {
+            // A command the person or Tab allowed may run in Tab's terminals: this turn, or
+            // the rest of the conversation for a standing allow.
+            if choice.kind == .allowForSession || choice.kind == .allowAlways { executeApprovedForSession = true }
+            executeApprovedTurn = updates.turnID
+        }
         lastHeard = Self.uptime
         answered()
         let text = automatic ? "Automatically approved" : AgentProviderRequests.outcomeText(choice.kind, title: choice.title)
@@ -1646,7 +1864,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         }
         for id in elicitations.keys.sorted() {
             guard let elicitation = elicitations.removeValue(forKey: id) else { continue }
-            try? write(["jsonrpc": "2.0", "id": elicitation.wireID, "result": ["action": "cancel"]])
+            try? write(["jsonrpc": "2.0", "id": elicitation.wireID, "result": elicitation.cancelResult])
             var row = elicitation.row
             row.text = "No longer pending"
             row.isComplete = true
@@ -1691,6 +1909,131 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         onEvent(.item(row))
     }
 
+    // MARK: Antigravity's questions
+
+    /// Antigravity's older builds ask a question as a permission request whose call is named
+    /// `interaction_…`: its options are the answers, not approvals.
+    static func isAntigravityQuestion(_ params: [String: Any]) -> Bool {
+        ((params["toolCall"] as? [String: Any])?["toolCallId"] as? String)?.hasPrefix("interaction_") == true
+    }
+
+    /// Shows such a question as one with a choice of its options; the answer selects one.
+    private func presentQuestion(wireID: Any, params: [String: Any]) throws {
+        let tool = params["toolCall"] as? [String: Any] ?? [:]
+        var choices: [[String: Any]] = []
+        var options: [String: String] = [:]
+        for option in params["options"] as? [[String: Any]] ?? [] {
+            guard let id = option["optionId"] as? String, !id.trimmingCharacters(in: .whitespaces).isEmpty, options[id] == nil,
+                  choices.count < 64 else { continue }
+            let label = (option["name"] as? String).flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 } ?? id
+            options[id] = label
+            choices.append(["const": id, "title": String(label.prefix(256))])
+        }
+        guard !choices.isEmpty else {
+            try write(["jsonrpc": "2.0", "id": wireID, "result": ["outcome": ["outcome": "cancelled"]]])
+            return
+        }
+        let question = (tool["title"] as? String).flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+            ?? "Choose an option."
+        let form: [String: Any] = ["mode": "form", "message": String(question.prefix(2000)),
+                                   "requestedSchema": ["type": "object", "required": ["answer"],
+                                                       "properties": ["answer": ["type": "string", "title": String(question.prefix(2000)),
+                                                                                 "oneOf": choices]]]]
+        try presentElicitation(wireID: wireID, method: "session/request_permission", params: form)
+        elicitations["acp-elicitation:" + agentRuntimeID(wireID)]?.permissionOptions = options
+    }
+
+    // MARK: Files and commands the agent asks Tab for
+
+    /// The folders the agent may read and write in: the conversation's, and its attachments'.
+    private var fileRoots: [String] { [directory] + attachmentRoots.sorted() }
+
+    private func serveFile(wireID: Any, method: String, params: [String: Any]) throws {
+        let path = params["path"] as? String ?? ""
+        do {
+            if method == "fs/read_text_file" {
+                let line = (params["line"] as? NSNumber)?.intValue, limit = (params["limit"] as? NSNumber)?.intValue
+                let content: String
+                do {
+                    content = try AcpClientFiles.read(path: path, line: line, limit: limit, cwd: directory, roots: fileRoots)
+                } catch {
+                    if provider == .antigravity { _ = readRepair.attempted(path: path, served: false) }
+                    throw error
+                }
+                try write(["jsonrpc": "2.0", "id": wireID, "result": ["content": content]])
+                if provider == .antigravity, let callID = readRepair.attempted(path: path, served: true) {
+                    // The read a subagent asked for was served: its call is done, whatever agy says next.
+                    receiveRepaired(callID)
+                }
+            } else {
+                guard accessMode != .ask else {
+                    throw AcpClientFiles.Failure.invalid("\(name) can't write files while the conversation asks before each change.")
+                }
+                let real = try AcpClientFiles.resolve(path, cwd: directory, roots: fileRoots)
+                guard !AgentPermissionRequests.editsProtectedPath(real, in: directory, protecting: .standard) else {
+                    throw AcpClientFiles.Failure.invalid("'\(path)' is a protected file only you can change.")
+                }
+                guard let content = params["content"] as? String else { throw AcpClientFiles.Failure.invalid("The write has no content.") }
+                try AcpClientFiles.write(path: path, content: content, cwd: directory, roots: fileRoots)
+                try write(["jsonrpc": "2.0", "id": wireID, "result": [String: Any]()])
+            }
+        } catch let failure as AcpClientFiles.Failure {
+            try write(["jsonrpc": "2.0", "id": wireID, "error": failure.rpc])
+        }
+    }
+
+    /// Marks a client read Tab served as completed in the transcript.
+    private func receiveRepaired(_ callID: String) {
+        guard sessionID != nil else { return }
+        updates.receive(["sessionUpdate": "tool_call_update", "toolCallId": callID, "status": "completed"])
+    }
+
+    /// Whether the agent may start a command in Tab's terminals: in full access, or once the
+    /// person or a grant allowed a command this turn or for the conversation.
+    var allowsClientCommands: Bool {
+        accessMode == .fullAccess || executeApprovedForSession || (busy && executeApprovedTurn == updates.turnID)
+    }
+
+    private func serveTerminal(wireID: Any, method: String, params: [String: Any]) throws {
+        guard let terminals else { throw AgentRuntimeError("\(name) has no terminals.") }
+        let session = params["sessionId"] as? String ?? sessionID ?? ""
+        let id = params["terminalId"] as? String ?? ""
+        do {
+            switch method {
+            case "terminal/create":
+                guard allowsClientCommands else {
+                    throw AcpClientFiles.Failure.internalError("Tab runs commands for \(name) only once one was allowed in this conversation.")
+                }
+                let env = (params["env"] as? [[String: Any]] ?? []).compactMap { entry -> (String, String)? in
+                    guard let name = entry["name"] as? String, let value = entry["value"] as? String else { return nil }
+                    return (name, value)
+                }
+                let created = try terminals.create(session: session, command: params["command"] as? String ?? "",
+                                                   args: (params["args"] as? [Any] ?? []).compactMap { $0 as? String },
+                                                   env: env, cwd: params["cwd"] as? String,
+                                                   outputByteLimit: (params["outputByteLimit"] as? NSNumber)?.intValue)
+                try write(["jsonrpc": "2.0", "id": wireID, "result": ["terminalId": created]])
+            case "terminal/output":
+                let snapshot = try terminals.output(session: session, terminal: id)
+                var result: [String: Any] = ["output": snapshot.output, "truncated": snapshot.truncated]
+                if let status = snapshot.exitStatus { result["exitStatus"] = status.json }
+                try write(["jsonrpc": "2.0", "id": wireID, "result": result])
+            case "terminal/wait_for_exit":
+                try terminals.waitForExit(session: session, terminal: id) { [weak self] status in
+                    try? self?.write(["jsonrpc": "2.0", "id": wireID, "result": status.json])
+                }
+            case "terminal/kill":
+                try terminals.kill(session: session, terminal: id)
+                try write(["jsonrpc": "2.0", "id": wireID, "result": [String: Any]()])
+            default:
+                try terminals.release(session: session, terminal: id)
+                try write(["jsonrpc": "2.0", "id": wireID, "result": [String: Any]()])
+            }
+        } catch let failure as AcpClientFiles.Failure {
+            try write(["jsonrpc": "2.0", "id": wireID, "error": failure.rpc])
+        }
+    }
+
     // MARK: Protocol
 
     private func receive(_ data: Data) {
@@ -1723,9 +2066,18 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
             do {
                 switch method {
                 case "session/request_permission":
-                    try presentPermission(wireID: wireID, params: params)
-                case "elicitation/create", "session/elicitation":
+                    let params = AcpWire.normalizePermission(params, requestID: agentRuntimeID(wireID))
+                    if provider == .antigravity, Self.isAntigravityQuestion(params) {
+                        try presentQuestion(wireID: wireID, params: params)
+                    } else {
+                        try presentPermission(wireID: wireID, params: params)
+                    }
+                case _ where AcpWire.elicitationMethods.contains(method):
                     try presentElicitation(wireID: wireID, method: method, params: params)
+                case "fs/read_text_file", "fs/write_text_file":
+                    try serveFile(wireID: wireID, method: method, params: params)
+                case "terminal/create", "terminal/output", "terminal/wait_for_exit", "terminal/kill", "terminal/release":
+                    try serveTerminal(wireID: wireID, method: method, params: params)
                 default:
                     try write(["jsonrpc": "2.0", "id": wireID, "error": ["code": -32601, "message": "Tab does not support \(method)."]])
                 }
@@ -1746,10 +2098,25 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         default:
             return
         }
-        guard var update = params["update"] as? [String: Any] else { return }
+        guard let raw = params["update"] as? [String: Any] else { return }
         if let id = params["sessionId"] as? String, let sessionID, id != sessionID { return }
+        var update = AcpWire.normalizeUpdate(raw, generation: generation)
         let kind = update["sessionUpdate"] as? String ?? ""
         if provider == .kiro { noteKiro(update) }
+        if kind == "state_update" {
+            // A v2 agent's prompt ends when its session goes idle.
+            if update["state"] as? String == "idle", let generation = awaitingIdle {
+                awaitingIdle = nil
+                if let error = update["error"] as? [String: Any] {
+                    finishTurn(.failure(AcpError(error)), generation: generation)
+                } else {
+                    var response: [String: Any] = ["stopReason": update["stopReason"] as? String ?? "end_turn"]
+                    if let usage = update["usage"] { response["usage"] = usage }
+                    finishTurn(.success(response), generation: generation)
+                }
+            }
+            return
+        }
         if kind == "session_info_update" {
             // Omitted leaves the title alone; null clears it.
             guard update.keys.contains("title") else { return }
@@ -1757,26 +2124,35 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
             onEvent(.sessionTitle(title.flatMap { $0.isEmpty ? nil : String($0.prefix(256)) }))
             return
         }
-        // A session being loaded replays its history, which the transcript already holds.
-        guard sessionID != nil else { return }
+        guard sessionID != nil else {
+            // The session's mode, options and commands, sent before it started, are kept for it.
+            if Self.startupKinds.contains(kind) {
+                if startupUpdates.count >= 64 { startupUpdates.removeFirst() }
+                startupUpdates.append((params["sessionId"] as? String, update))
+            }
+            // A session being loaded replays its history, which the transcript already holds.
+            noteReplayActivity()
+            return
+        }
+        if kind.hasPrefix("tool_call"), !AcpSessionUpdates.decodes(update) {
+            // A tool call Tab can't read could be anything: nothing more is allowed by itself.
+            updates.undecodableToolCall = true
+            ServerLog.error("\(self.name) sent a tool call update Tab can't read")
+        }
         if provider == .kiro {
             guard let kept = routeKiro(update) else { return }
             update = kept
+        }
+        if provider == .antigravity, kind == "tool_call" || kind == "tool_call_update" {
+            update = readRepair.repair(update)
         }
         switch kind {
         case "available_commands_update", "usage_update":
             updates.receive(update)
             // The end of a reply on a held turn starts its short quiet spell.
             if kind == "usage_update", busy, promptSettled { touchHold() }
-        case "current_mode_update":
-            options.currentMode = update["currentModeId"] as? String ?? options.currentMode
-            agentChangedMode()
-        case "config_option_update":
-            let before = options.model
-            options.update(["configOptions": update["configOptions"] ?? []])
-            if let model = options.model, model != before { onEvent(.resolvedModel(model)) }
-            if provider == .kiro { kiroOptionsChanged() }
-            agentChangedMode()
+        case "current_mode_update", "config_option_update":
+            applySessionState(update)
         default:
             if !busy {
                 if Self.startsWork.contains(kind) {
@@ -1789,7 +2165,9 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
                     return
                 }
             }
-            if busy, ["agent_message_chunk", "tool_call", "tool_call_update"].contains(kind) { promptProgressed = true }
+            if busy, ["agent_message_chunk", "agent_message", "tool_call", "tool_call_update", "tool_call_content_chunk"].contains(kind) {
+                promptProgressed = true
+            }
             updates.receive(update)
             if kind == "tool_call" || kind == "tool_call_update" { noteChildLaunch(update) }
             if provider == .kiro, kind == "tool_call" || kind == "tool_call_update", let callID = update["toolCallId"] as? String,
@@ -1802,10 +2180,11 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
 
     /// Updates that mean the agent works, so one arriving between turns begins a turn of its own.
     private static let startsWork: Set<String> = ["agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update",
-                                                  "plan", "plan_update"]
+                                                  "plan", "plan_update", "agent_message", "agent_thought", "tool_call_content_chunk"]
     /// Updates that show between turns without beginning one: live notices, which may come at
     /// any time, compactions and plan removals.
-    private static let showsBetweenTurns: Set<String> = ["notice", "compaction_update", "compaction_summary_chunk", "plan_removed"]
+    private static let showsBetweenTurns: Set<String> = ["notice", "compaction_update", "compaction_summary_chunk", "plan_removed",
+                                                         "terminal_update", "terminal_output_chunk"]
 
     /// The agent left plan mode by itself, as when the user approves its plan.
     private func agentChangedMode() {
@@ -1843,7 +2222,8 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
                          completion: @escaping (Result<Any, Error>) -> Void) throws -> String {
         sequence += 1
         let id = String(sequence)
-        try write(["jsonrpc": "2.0", "id": sequence, "method": method, "params": params])
+        let wire = AcpWire.request(method, params: params, generation: generation)
+        try write(["jsonrpc": "2.0", "id": sequence, "method": wire.method, "params": wire.params])
         pending[id] = completion
         guard let wait = timeout.map({ $0 == 0 ? requestTimeout : $0 }) else { return id }
         queue.asyncAfter(deadline: .now() + wait) { [weak self] in
@@ -1870,6 +2250,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         guard !closed else { return false }
         closed = true
         cancelPermissions(reason: "The agent stopped")
+        terminals?.disposeAll()
         let sessions = (initialized?["agentCapabilities"] as? [String: Any])?["sessionCapabilities"] as? [String: Any]
         var closing = false
         if let sessionID, Self.advertises(sessions?["close"]), let process, process.isRunning {
@@ -1906,6 +2287,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         cancelPermissions(reason: "The agent stopped")
         failed = true
         busy = false
+        terminals?.disposeAll()
         process?.stop()
         onEvent(.runtimeFailed(failure))
         onEvent(.status(.failed))
@@ -2278,5 +2660,26 @@ enum AcpAuthentication {
     static func asksForBrowser(_ line: Data) -> Bool {
         let text = String(decoding: line.prefix(4096), as: UTF8.self)
         return text.contains("https://accounts.google.com/") || text.hasPrefix("Open the following link to authenticate")
+    }
+}
+
+/// How an attachment's bytes go to an ACP agent.
+enum AcpAttachmentContent {
+    /// The picture type the bytes are, by their first bytes; nil for anything else.
+    static func imageType(_ data: Data) -> String? {
+        let bytes = [UInt8](data.prefix(12))
+        if bytes.starts(with: [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) { return "image/png" }
+        if bytes.starts(with: [0xFF, 0xD8, 0xFF]) { return "image/jpeg" }
+        if bytes.starts(with: Array("GIF87a".utf8)) || bytes.starts(with: Array("GIF89a".utf8)) { return "image/gif" }
+        if bytes.count >= 12, bytes.starts(with: Array("RIFF".utf8)), Array(bytes[8..<12]) == Array("WEBP".utf8) { return "image/webp" }
+        return nil
+    }
+
+    /// A text file's text: UTF-8, with or without its byte order mark, or UTF-16 with one.
+    static func text(_ data: Data) -> String? {
+        if data.starts(with: [0xFF, 0xFE]) { return String(data: data.dropFirst(2), encoding: .utf16LittleEndian) }
+        if data.starts(with: [0xFE, 0xFF]) { return String(data: data.dropFirst(2), encoding: .utf16BigEndian) }
+        if data.starts(with: [0xEF, 0xBB, 0xBF]) { return String(data: data.dropFirst(3), encoding: .utf8) }
+        return String(data: data, encoding: .utf8)
     }
 }

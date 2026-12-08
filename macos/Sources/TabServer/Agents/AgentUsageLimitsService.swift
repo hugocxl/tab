@@ -481,10 +481,14 @@ final class AgentUsageLimitsProbe: @unchecked Sendable {
             // An API key has no account quota.
             if AcpAuthentication.antigravityMethod(environment: environment) != AcpAuthentication.antigravityGoogle { return nil }
             let started = Date()
-            if let home = AntigravityAppData.usageHome(userHome: userHome) {
+            // An account of its own keeps its sign-in in its own folder.
+            let profile = AgentProviderLaunch.antigravityProfile(config)
+            if let home = AntigravityAppData.usageHome(userHome: userHome, tokenRoot: profile.map(AntigravityAppData.profileRoot)) {
                 environment = AntigravityAppData.usageEnvironment(environment, home: home)
                 directory = home.path
                 cleanup = { _ in AgentProviderLaunch.removeScratch(home, after: 2) }
+            } else if profile != nil {
+                return AgentUsageLimits(provider: provider, failure: "Sign in with Google to see Antigravity limits.")
             } else if !AntigravityAppData.movesAppData(config.arguments) {
                 // A keychain sign-in can't be copied, so the command runs at home and its
                 // conversation, and only that one, is removed once it has exited.

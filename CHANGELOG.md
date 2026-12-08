@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.197.0 - 2026-12-08
+
+### Added
+
+- Agents speaking ACP version 2 work in Tab, with client file and command support and Antigravity improvements.
+
 ## 0.196.6 - 2026-12-08
 
 ### Fixed

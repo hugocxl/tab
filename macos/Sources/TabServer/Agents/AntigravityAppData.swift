@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Where Antigravity CLI keeps its sign-in and conversations, and how Tab removes only what its
@@ -58,6 +59,60 @@ enum AntigravityAppData {
             : base.appendingPathComponent(expanded, isDirectory: true)
     }
 
+    // MARK: Accounts of their own
+
+    /// The app data root of an account's own Gemini folder.
+    static func profileRoot(_ profile: URL) -> URL {
+        profile.appendingPathComponent(defaultAppDataDirectory, isDirectory: true)
+    }
+
+    /// What an account's own folder links from the shared `~/.gemini`: its skill folders,
+    /// then its rule and config files.
+    static let sharedFolders = ["config/skills", "antigravity-cli/skills"]
+    static let sharedFiles = ["AGENTS.md", "GEMINI.md", "config/skills.json", "config/mcp_config.json"]
+
+    /// Links each shared entry of `userGemini` into `profile`. A link that points elsewhere, or
+    /// the empty placeholder agy writes when it starts without one, is replaced; a real file
+    /// or a folder with something in it is the account's own and stays. A link whose target
+    /// is gone is removed. Returns the links made.
+    @discardableResult
+    static func linkSharedConfig(profile: URL, userGemini: URL) -> [URL] {
+        let manager = FileManager.default
+        var made: [URL] = []
+        for relative in sharedFolders + sharedFiles {
+            let link = profile.appendingPathComponent(relative)
+            let target = userGemini.appendingPathComponent(relative)
+            var info = stat()
+            let exists = lstat(link.path, &info) == 0
+            let isLink = exists && info.st_mode & S_IFMT == S_IFLNK
+            guard manager.fileExists(atPath: target.path) else {
+                if isLink { try? manager.removeItem(at: link) }
+                continue
+            }
+            if isLink {
+                if (try? manager.destinationOfSymbolicLink(atPath: link.path)) == target.path { continue }
+                try? manager.removeItem(at: link)
+            } else if exists {
+                let kind = info.st_mode & S_IFMT
+                if kind == S_IFREG, info.st_size == 0 {
+                    try? manager.removeItem(at: link)
+                } else if kind == S_IFDIR, (try? manager.contentsOfDirectory(atPath: link.path))?.isEmpty == true {
+                    try? manager.removeItem(at: link)
+                } else {
+                    continue
+                }
+            }
+            do {
+                try manager.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try manager.createSymbolicLink(atPath: link.path, withDestinationPath: target.path)
+                made.append(link)
+            } catch {
+                ServerLog.error("Couldn't link Antigravity's shared \(relative) into an account's folder: \(error.localizedDescription)")
+            }
+        }
+        return made
+    }
+
     // MARK: Background runs
 
     /// The file a Google sign-in is kept in when `agy` stores it in a file rather than the keychain.
@@ -72,9 +127,9 @@ enum AntigravityAppData {
     /// `userHome`, so the conversation the command records lands there and goes with it. Nil
     /// when the sign-in isn't a file, such as one kept in the keychain. `agy usage` reads its
     /// sign-in beneath `$HOME`, so the home folder itself is what changes.
-    static func usageHome(userHome: URL, temporary: URL = FileManager.default.temporaryDirectory) -> URL? {
+    static func usageHome(userHome: URL, tokenRoot: URL? = nil, temporary: URL = FileManager.default.temporaryDirectory) -> URL? {
         let manager = FileManager.default
-        let token = root(home: userHome).appendingPathComponent(tokenName)
+        let token = (tokenRoot ?? root(home: userHome)).appendingPathComponent(tokenName)
         guard (try? manager.attributesOfItem(atPath: token.path))?[.type] as? FileAttributeType == .typeRegular else { return nil }
         let home = temporary.appendingPathComponent(AgentProviderLaunch.scratchPrefix + "usage-" + UUID().uuidString.prefix(8).lowercased(),
                                                     isDirectory: true)

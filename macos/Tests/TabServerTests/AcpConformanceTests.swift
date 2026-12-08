@@ -390,14 +390,14 @@ final class AcpConformanceTests: XCTestCase {
         let recorder = AgentRuntimeRecorder()
         let (runtime, _) = try runtime("""
         take
-        emit '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":2,"agentCapabilities":{}}}'
+        emit '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":3,"agentCapabilities":{}}}'
         hold
         """, recorder: recorder)
         do {
             try await runtime.send(text: "Hello", model: nil, reasoningEffort: nil)
             XCTFail("Tab can't speak another protocol version")
         } catch {
-            XCTAssertTrue(error.localizedDescription.contains("version 2"), error.localizedDescription)
+            XCTAssertTrue(error.localizedDescription.contains("version 3"), error.localizedDescription)
         }
         XCTAssertEqual(recorder.statuses.last, .failed)
     }

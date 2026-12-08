@@ -395,7 +395,8 @@ extension AcpAgentRuntimeTests {
         let modeCall = try XCTUnwrap(sent.first { $0["method"] as? String == "session/set_config_option" })
         XCTAssertEqual((modeCall["params"] as? [String: Any])?["value"] as? String, "auto")
         let elicReply = try XCTUnwrap(sent.first { $0["id"] as? String == "elic-1" })
-        let elicResult = try XCTUnwrap(elicReply["result"] as? [String: Any])
+        // `session/elicitation` takes its answer nested, `{action: {action, content}}`.
+        let elicResult = try XCTUnwrap((elicReply["result"] as? [String: Any])?["action"] as? [String: Any])
         XCTAssertEqual(elicResult["action"] as? String, "accept")
         XCTAssertEqual((elicResult["content"] as? [String: String])?["env"], "staging")
     }

@@ -505,6 +505,8 @@ private final class AcpModelDiscovery: @unchecked Sendable {
     private var process: AgentProcess?
     private var continuation: CheckedContinuation<AgentModelCatalogReply, Never>?
     private var capabilities: [String: Any] = [:]
+    /// The protocol generation the agent answered `initialize` in.
+    private var generation = AcpWire.Generation.v1
     private var directory = ""
     private var bytes = 0
     private var models: [AgentModelDescriptor] = []
@@ -568,7 +570,8 @@ private final class AcpModelDiscovery: @unchecked Sendable {
            let method = AcpAuthentication.method(methods, provider: provider, environment: environment) {
             // Signed in as the runtime would be, then asked again.
             authenticated = true
-            try? write(3, "authenticate", ["methodId": method])
+            let login = AcpWire.request("authenticate", params: ["methodId": method], generation: generation)
+            try? write(3, login.method, login.params)
             return
         }
         guard let id = message["id"] as? Int, let result = message["result"] as? [String: Any] else {
@@ -578,13 +581,15 @@ private final class AcpModelDiscovery: @unchecked Sendable {
         do {
             switch id {
             case 1:
+                generation = AcpWire.generation(result)
+                let result = AcpWire.normalizeInitialize(result)
                 capabilities = result["agentCapabilities"] as? [String: Any] ?? [:]
                 methods = result["authMethods"] as? [[String: Any]] ?? []
                 try write(2, "session/new", ["cwd": directory, "mcpServers": [Any]()])
             case 3:
                 try write(2, "session/new", ["cwd": directory, "mcpServers": [Any]()])
             case 2:
-                models = AcpSessionOptions(result).descriptors()
+                models = AcpSessionOptions(AcpWire.normalizeSessionSetup(result)).descriptors()
                 let session = (capabilities["sessionCapabilities"] as? [String: Any]) ?? [:]
                 sessionID = result["sessionId"] as? String
                 if let sessionID, session["delete"] != nil || session["close"] != nil {

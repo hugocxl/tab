@@ -731,6 +731,9 @@ enum AgentProviderLaunch {
         case .antigravity:
             // A sign-in kept in a file rather than the keychain lands here. Only the file: every
             // `agy` run, the check included, relinks its log in the folder.
+            if let profile = antigravityProfile(provider) {
+                return [AntigravityAppData.profileRoot(profile).appendingPathComponent(AntigravityAppData.tokenName).path]
+            }
             guard !AntigravityAppData.movesAppData(provider.arguments) else { return [] }
             return [AntigravityAppData.root(home: URL(fileURLWithPath: home)).appendingPathComponent(AntigravityAppData.tokenName).path]
         case .kiro, .acp:
@@ -768,6 +771,18 @@ enum AgentProviderLaunch {
             // agy's docs give "true"; with "1" the interactive CLI keeps updating itself.
             environment["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
             environment["PYTHONUNBUFFERED"] = "1"
+            if let profile = antigravityProfile(provider) {
+                // An account of its own: its sign-in stays in a file in its own folder. The 1.5
+                // CLI keeps a Google sign-in in one keychain entry for every folder unless it
+                // believes it runs over SSH.
+                environment["GEMINI_HOME"] = profile.path
+                environment["AGY_ACP_FORCE_FILE_STORAGE"] = "1"
+                let own = Dictionary(provider.environment.map { ($0.name, $0.value) }, uniquingKeysWith: { _, last in last })
+                if AcpAuthentication.antigravityMethod(environment: environment.merging(own) { _, mine in mine })
+                    == AcpAuthentication.antigravityGoogle, environment["SSH_CONNECTION"]?.isEmpty != false {
+                    environment["SSH_CONNECTION"] = "127.0.0.1 0 127.0.0.1 0"
+                }
+            }
         }
         for variable in provider.environment where !variable.name.isEmpty {
             environment[variable.name] = variable.value
@@ -825,8 +840,32 @@ enum AgentProviderLaunch {
         }
     }
 
-    /// The arguments that start a conversation: the kind's own, then the provider's.
+    /// The arguments that start a conversation: the kind's own, an Antigravity account's
+    /// folders, then the provider's.
     static func sessionArguments(_ provider: AgentProviderConfig) -> [String] {
-        provider.kind.spec.sessionArguments + provider.arguments
+        var arguments = provider.kind.spec.sessionArguments
+        if let profile = antigravityProfile(provider) {
+            arguments += ["--gemini-dir", profile.path, "--app-data-dir", AntigravityAppData.defaultAppDataDirectory]
+        }
+        return arguments + provider.arguments
+    }
+
+    /// The Gemini folder of an Antigravity provider that keeps an account of its own, which
+    /// its home names; nil for one that shares `~/.gemini`, or whose arguments place it.
+    static func antigravityProfile(_ provider: AgentProviderConfig) -> URL? {
+        guard provider.kind == .antigravity, !AntigravityAppData.movesAppData(provider.arguments),
+              let home = provider.home.map(expand), !home.isEmpty, home.hasPrefix("/") else { return nil }
+        let url = URL(fileURLWithPath: home, isDirectory: true)
+        // The shared folder itself is no account of its own.
+        guard url.standardizedFileURL.path != URL(fileURLWithPath: expand("~/.gemini")).standardizedFileURL.path else { return nil }
+        return url
+    }
+
+    /// Links what every Antigravity account shares from `~/.gemini` into an account's own
+    /// folder: skills, rules and MCP servers. Its sign-in and hooks stay its own.
+    static func prepareAntigravityProfile(_ provider: AgentProviderConfig, userGemini: URL? = nil) {
+        guard let profile = antigravityProfile(provider) else { return }
+        AntigravityAppData.linkSharedConfig(profile: profile,
+                                            userGemini: userGemini ?? URL(fileURLWithPath: expand("~/.gemini"), isDirectory: true))
     }
 }

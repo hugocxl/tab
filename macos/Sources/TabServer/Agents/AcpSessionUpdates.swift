@@ -37,6 +37,28 @@ internal final class AcpSessionUpdates {
 
     init(onEvent: @escaping @Sendable (AgentRuntimeEvent) -> Void) { self.onEvent = onEvent }
 
+    /// v2's patch rule: a tool call field sent as `null` clears it. v1's `null` leaves it.
+    var nullClears = false
+    /// The user stopped the turn: a tool that fails as it ends was stopped, not failed.
+    var interrupting = false
+    /// A tool call update of this turn couldn't be read, so nothing is allowed by itself.
+    var undecodableToolCall = false
+    /// The output of a terminal Tab runs for the agent, which a tool call may embed by ID.
+    var clientTerminalOutput: ((String) -> String?)?
+    /// What each tool call's updates said, by item ID, for a permission request that names
+    /// only its call.
+    private var toolStates: [String: [String: Any]] = [:]
+    /// Each tool call's content, as `tool_call_content_chunk` adds to it.
+    private var toolContent: [String: [[String: Any]]] = [:]
+    /// Terminals the agent runs itself and reports with `terminal_update`, by ID.
+    private var agentTerminals: [String: (output: String, carry: Data, exit: Int?)] = [:]
+    /// The tool call items that embed each terminal.
+    private var terminalTools: [String: Set<String>] = [:]
+    /// The preview of each Antigravity edit, worked out once, while the file held the old text.
+    private var editPreviews: [String: AntigravityEditLocation.Preview] = [:]
+    /// How a pending edit's file is read; tests replace it.
+    var readPreEditFile: (String) -> String? = AntigravityEditLocation.readPreEditFile
+
     /// Whether a tool that outlives its prompt still runs, so the turn stays open after it.
     var holdsTurn: Bool { !outliving.isEmpty }
 
@@ -81,6 +103,8 @@ internal final class AcpSessionUpdates {
     func replyResumed() { replyOpen = true }
 
     func beginTurn() {
+        interrupting = false
+        undecodableToolCall = false
         replyOpen = false
         breakAtReplyEnd = false
         turnNumber += 1
@@ -95,8 +119,23 @@ internal final class AcpSessionUpdates {
     @discardableResult
     func receive(_ update: [String: Any]) -> String? {
         guard let kind = update["sessionUpdate"] as? String else { return nil }
-        if ["agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update"].contains(kind) { replyOpen = true }
+        if ["agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "agent_message", "agent_thought",
+            "tool_call_content_chunk"].contains(kind) { replyOpen = true }
         switch kind {
+        case "agent_message", "agent_thought":
+            // v2 sends a whole message, which replaces what its chunks said so far.
+            wholeMessage(update, thought: kind == "agent_thought")
+        case "tool_call_content_chunk":
+            guard let callID = update["toolCallId"] as? String, !callID.isEmpty,
+                  let block = update["content"] as? [String: Any] else { return kind }
+            let id = itemID(forToolCall: callID)
+            var content = toolContent[id] ?? (toolStates[id]?["content"] as? [[String: Any]] ?? [])
+            if content.count < 256 { content.append(block) }
+            if toolContent.count >= 512 { toolContent.removeAll() }
+            toolContent[id] = content
+            toolCall(["sessionUpdate": "tool_call_update", "toolCallId": callID, "content": content])
+        case "terminal_update", "terminal_output_chunk":
+            terminal(update)
         case "agent_message_chunk":
             guard let text = Self.text(update["content"]), !text.isEmpty else { return kind }
             openThought = nil
@@ -251,8 +290,23 @@ internal final class AcpSessionUpdates {
         // Its turn already settled it; a late update would bring it back as new work.
         if update["sessionUpdate"] as? String == "tool_call_update", endedToolCalls.contains(id) { return }
         let previous = items[id] ?? carried[id]
-        let kind = (update["kind"] as? String) ?? previous?.tool?.name.flatMap { Self.kinds[$0] }
-        var title = (update["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? previous?.text ?? kind ?? "Tool"
+        var update = update
+        remember(state: update, id: id)
+        if update["content"] as? [[String: Any]] != nil { toolContent[id] = nil }
+        if let swarm = Self.swarmPresentation(update, state: toolStates[id]) {
+            update["title"] = swarm.title
+            update["kind"] = swarm.kind
+        }
+        // Antigravity sends its edit's text only as input: placed at its lines while the
+        // file still holds the old text, once.
+        if editPreviews[id] == nil, let raw = (update["rawInput"] ?? toolStates[id]?["rawInput"]) as? [String: Any],
+           let preview = antigravityEditPreview(raw: raw, update: update, state: toolStates[id], firstSeen: previous == nil) {
+            if editPreviews.count >= 256 { editPreviews.removeAll() }
+            editPreviews[id] = preview
+        }
+        let clears = { (key: String) in self.nullClears && update[key] is NSNull }
+        let kind = (update["kind"] as? String) ?? (clears("kind") ? nil : previous?.tool?.name.flatMap { Self.kinds[$0] })
+        var title = (update["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (clears("title") ? nil : previous?.text) ?? kind ?? "Tool"
         var activity = previous?.tool ?? AgentToolActivity(name: kind ?? "other", status: .running, startedAt: Date())
         if let kind {
             activity.name = kind
@@ -261,6 +315,9 @@ internal final class AcpSessionUpdates {
         } else if activity.category == nil {
             activity.category = AgentToolActivity.category(for: title)
         }
+        if clears("rawInput") { activity.input = nil }
+        if clears("content") { activity.output = nil }
+        if clears("locations") { activity.filePaths = nil }
         if let raw = update["rawInput"] as? [String: Any], !raw.isEmpty {
             let cleaned = Self.stripToolSummary(raw)
             if activity.presentation == .command {
@@ -302,14 +359,23 @@ internal final class AcpSessionUpdates {
         if !paths.isEmpty { activity.filePaths = Array(paths.prefix(64)) }
         if let content = update["content"] as? [[String: Any]] {
             let texts = content.compactMap { block -> String? in
-                guard block["type"] as? String == "content" else { return nil }
-                return Self.text(block["content"])
+                switch block["type"] as? String {
+                case "content": return Self.text(block["content"])
+                case "terminal":
+                    // A terminal the call embeds shows its output, Tab's or the agent's own.
+                    guard let terminal = block["terminalId"] as? String, !terminal.isEmpty else { return nil }
+                    if terminalTools[terminal] == nil, terminalTools.count >= 256 { terminalTools.removeAll() }
+                    terminalTools[terminal, default: []].insert(callID)
+                    return clientTerminalOutput?(terminal) ?? agentTerminals[terminal]?.output ?? "[terminal \(terminal)]"
+                default: return nil
+                }
             }
             if !texts.isEmpty { activity.output = Self.boundOutput(texts.joined(separator: "\n")) }
         }
         // An ACP diff wins; Antigravity's input previews the edit only until one arrives.
         let diffs = Self.diffChanges(update)
-        let changes = !diffs.isEmpty ? diffs : activity.fileChanges?.isEmpty ?? true ? Self.previewChanges(update) : []
+        let preview = editPreviews[id]
+        let changes = !diffs.isEmpty ? diffs : activity.fileChanges?.isEmpty ?? true ? previewChanges(update, preview: preview) : []
         if !changes.isEmpty {
             activity.fileChanges = Array(changes.prefix(64))
             activity.filePaths = changes.map(\.path)
@@ -321,7 +387,9 @@ internal final class AcpSessionUpdates {
         if let raw = update["rawOutput"] as? [String: Any] {
             let metadata = raw["metadata"] as? [String: Any]
             if let exit = (raw["exitCode"] ?? raw["exit_code"] ?? metadata?["exit"]) as? Int { activity.exitCode = exit }
-            if activity.output == nil, let output = (raw["output"] ?? raw["stdout"] ?? raw["error"]) as? String, !output.isEmpty {
+            // agy reports a command's output as `combinedOutput`, stdout and stderr together.
+            if activity.output == nil, let output = (raw["combinedOutput"] ?? raw["combined_output"] ?? raw["output"]
+                                                         ?? raw["stdout"] ?? raw["error"]) as? String, !output.isEmpty {
                 activity.output = Self.boundOutput(output)
             }
         } else if activity.output == nil, let output = update["rawOutput"] as? String, !output.isEmpty {
@@ -338,7 +406,8 @@ internal final class AcpSessionUpdates {
             activity.status = (activity.exitCode ?? 0) == 0 ? .completed : .failed
             activity.completedAt = Date()
         case "failed":
-            activity.status = .failed
+            // A tool the user's stop cut short was stopped, not failed.
+            activity.status = interrupting ? .interrupted : .failed
             activity.completedAt = Date()
         case "pending", "in_progress":
             activity.status = .running
@@ -351,7 +420,7 @@ internal final class AcpSessionUpdates {
             activity.fileChangeDetails = nil
             activity.presentation = .dynamicTool
         }
-        let done = activity.status == .completed || activity.status == .failed
+        let done = activity.status == .completed || activity.status == .failed || activity.status == .interrupted
         let raw = (update["rawInput"] as? [String: Any]) ?? previous.flatMap { $0.tool?.input?.data(using: .utf8) }
             .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
         if !done, mcpTool == nil, Self.outlivesPrompt(kind: kind, title: title, rawInput: raw) { outliving.insert(id) } else { outliving.remove(id) }
@@ -359,7 +428,8 @@ internal final class AcpSessionUpdates {
         var item = AgentChatItem(id: id, kind: .tool, text: title, isComplete: done, tool: activity,
                                  createdAt: previous?.createdAt ?? Date(), updatedAt: Date(),
                                  workContext: .init(providerTurnID: turnID,
-                                                    sourceStatus: done ? (activity.status == .failed ? "failed" : "completed") : "running"))
+                                                    sourceStatus: done ? (activity.status == .failed ? "failed"
+                                                        : activity.status == .interrupted ? "interrupted" : "completed") : "running"))
         item.detail = activity.presentation == .fileChange ? nil : activity.output
         remember(item)
     }
@@ -584,26 +654,81 @@ internal final class AcpSessionUpdates {
 
     /// The edits a tool call's `diff` content blocks make.
     static func diffChanges(_ toolCall: [String: Any]) -> [AgentToolActivity.FileChange] {
-        (toolCall["content"] as? [[String: Any]] ?? []).compactMap { block in
-            guard block["type"] as? String == "diff", let path = block["path"] as? String, !path.isEmpty else { return nil }
+        (toolCall["content"] as? [[String: Any]] ?? []).flatMap { block -> [AgentToolActivity.FileChange] in
+            guard block["type"] as? String == "diff" else { return [] }
+            let patch = (block["patch"] as? [String: Any])?["text"] as? String
+            if let changes = block["changes"] as? [[String: Any]] {
+                // v2 lists each file a diff touches, with one patch for them all when it has one.
+                return changes.prefix(64).compactMap { change in
+                    guard let path = change["path"] as? String, !path.isEmpty else { return nil }
+                    let kind: String = switch change["operation"] as? String {
+                    case "add": "add"
+                    case "delete": "delete"
+                    case "move": "move"
+                    case "copy": "copy"
+                    default: "update"
+                    }
+                    return .init(path: path, diff: changes.count == 1 ? patch : patch.flatMap { section(of: $0, path: path) }, kind: kind)
+                }
+            }
+            guard let path = block["path"] as? String, !path.isEmpty else { return [] }
             let old = block["oldText"] as? String
             let new = block["newText"] as? String ?? ""
-            return .init(path: path, diff: diff(old: old, new: new), kind: old == nil ? "add" : "update")
+            return [.init(path: path, diff: patch ?? diff(old: old, new: new), kind: old == nil ? "add" : "update")]
         }
     }
 
+    /// The part of a multi-file git patch that is `path`'s.
+    static func section(of patch: String, path: String) -> String? {
+        var sections: [[Substring]] = []
+        for line in patch.split(separator: "\n", omittingEmptySubsequences: false) {
+            if line.hasPrefix("diff --git ") || sections.isEmpty { sections.append([]) }
+            sections[sections.count - 1].append(line)
+        }
+        // A header names the file as `a/<path>` or `b/<path>`, relative or not.
+        func names(_ line: Substring) -> Bool {
+            guard line.hasPrefix("+++ ") || line.hasPrefix("--- ") else { return false }
+            var named = String(line.dropFirst(4))
+            if named.hasPrefix("a/") || named.hasPrefix("b/") { named.removeFirst(2) }
+            guard !named.isEmpty, named != "/dev/null" else { return false }
+            return path == named || path.hasSuffix("/" + named) || named.hasSuffix(path)
+        }
+        return sections.first { $0.contains(where: names) }.map { $0.joined(separator: "\n") }
+    }
+
     /// The edit Antigravity's tool input describes, before an ACP `diff` arrives.
-    static func previewChanges(_ toolCall: [String: Any]) -> [AgentToolActivity.FileChange] {
+    private func previewChanges(_ toolCall: [String: Any], preview: AntigravityEditLocation.Preview?) -> [AgentToolActivity.FileChange] {
         guard let raw = toolCall["rawInput"] as? [String: Any] else { return [] }
         let paths = (toolCall["locations"] as? [[String: Any]] ?? []).compactMap { $0["path"] as? String }
-        return antigravityEditChange(raw: raw, locations: paths).map { [$0] } ?? []
+        return Self.antigravityEditChange(raw: raw, locations: paths, preview: preview).map { [$0] } ?? []
+    }
+
+    /// The preview of an Antigravity edit, read from its file while the call is pending.
+    private func antigravityEditPreview(raw: [String: Any], update: [String: Any], state: [String: Any]?,
+                                        firstSeen: Bool) -> AntigravityEditLocation.Preview? {
+        let locations = (update["locations"] ?? state?["locations"]) as? [[String: Any]] ?? []
+        guard let path = Self.editPath(raw: raw, locations: locations.compactMap { $0["path"] as? String }),
+              let chunks = AntigravityEditLocation.chunks(raw, announcedLine: (locations.first?["line"] as? NSNumber)?.intValue) else { return nil }
+        let pending = (update["status"] as? String ?? (firstSeen ? "pending" : nil)) == "pending"
+        return AntigravityEditLocation.preview(chunks, file: pending ? readPreEditFile(path) : nil)
     }
 
     /// The edits a permission request's tool call would make, bounded for an approval card:
-    /// its diffs, else the edit its input previews.
-    static func approvalFileChanges(_ toolCall: [String: Any]) -> [AgentToolActivity.FileChange]? {
+    /// its diffs, else the edit its input previews, placed in the file it hasn't changed yet.
+    static func approvalFileChanges(_ toolCall: [String: Any],
+                                    readFile: (String) -> String? = AntigravityEditLocation.readPreEditFile) -> [AgentToolActivity.FileChange]? {
         let diffs = diffChanges(toolCall)
-        let changes = (diffs.isEmpty ? previewChanges(toolCall) : diffs).prefix(AgentApprovalRequest.maxFileChanges).map { change in
+        var previewed: [AgentToolActivity.FileChange] = []
+        if diffs.isEmpty, let raw = toolCall["rawInput"] as? [String: Any] {
+            let locations = toolCall["locations"] as? [[String: Any]] ?? []
+            let paths = locations.compactMap { $0["path"] as? String }
+            let preview = editPath(raw: raw, locations: paths).flatMap { path in
+                AntigravityEditLocation.chunks(raw, announcedLine: (locations.first?["line"] as? NSNumber)?.intValue)
+                    .flatMap { AntigravityEditLocation.preview($0, file: readFile(path)) }
+            }
+            previewed = antigravityEditChange(raw: raw, locations: paths, preview: preview).map { [$0] } ?? []
+        }
+        let changes = (diffs.isEmpty ? previewed : diffs).prefix(AgentApprovalRequest.maxFileChanges).map { change in
             var change = change
             if let diff = change.diff, diff.utf8.count > 64 * 1024 {
                 change.diff = String(decoding: diff.utf8.prefix(64 * 1024), as: UTF8.self) + "\n" + AgentToolActivity.diffTruncationMarker
@@ -625,49 +750,219 @@ internal final class AcpSessionUpdates {
         return "[Earlier output truncated]\n\n" + String(text.suffix(toolTextLimit))
     }
 
-    /// Strips Antigravity's `toolSummary` noise from raw tool input dictionaries.
-    private static func stripToolSummary(_ raw: [String: Any]) -> [String: Any] {
-        guard raw["toolSummary"] != nil else { return raw }
-        var copy = raw
-        copy.removeValue(forKey: "toolSummary")
+    /// Strips Antigravity's `toolSummary` noise from raw tool input, and from the arguments
+    /// of an MCP call it proxies, `{name, arguments}` or `{ServerName, ToolName, Arguments}`.
+    static func stripToolSummary(_ raw: [String: Any]) -> [String: Any] {
+        func strip(_ object: [String: Any]) -> [String: Any] {
+            var copy = object
+            copy.removeValue(forKey: "toolSummary")
+            if copy["name"] is String, let arguments = copy["arguments"] as? [String: Any], arguments["toolSummary"] != nil {
+                copy["arguments"] = arguments.filter { $0.key != "toolSummary" }
+            }
+            return copy
+        }
+        var copy = strip(raw)
+        if let arguments = copy["Arguments"] as? [String: Any] { copy["Arguments"] = strip(arguments) }
         return copy
     }
 
-    /// Synthesizes a live unified diff from Antigravity's `replace_file_content` /
-    /// `multi_replace_file_content` `rawInput` (PascalCase or snake_case) before an ACP `diff`
-    /// block arrives.
-    static func antigravityEditChange(raw: [String: Any], locations: [String]) -> AgentToolActivity.FileChange? {
-        let path = ((raw["TargetFile"] ?? raw["target_file"] ?? raw["path"] ?? raw["file_path"] ?? raw["filePath"]) as? String)
+    /// The file an Antigravity edit's input names, else its first location.
+    static func editPath(raw: [String: Any], locations: [String]) -> String? {
+        ((raw["TargetFile"] ?? raw["target_file"] ?? raw["path"] ?? raw["file_path"] ?? raw["filePath"]) as? String)
             .flatMap { $0.isEmpty ? nil : $0 } ?? locations.first
-        guard let path else { return nil }
-        let rawChunks: [[String: Any]]
-        if let list = (raw["ReplacementChunks"] ?? raw["replacement_chunks"]) as? [[String: Any]], !list.isEmpty {
-            rawChunks = list
-        } else if (raw["TargetContent"] ?? raw["target_content"]) != nil,
-                  (raw["ReplacementContent"] ?? raw["replacement_content"]) != nil {
-            rawChunks = [raw]
-        } else {
+    }
+
+    /// The change Antigravity's `replace_file_content` or `multi_replace_file_content` input
+    /// describes, in either casing, before an ACP `diff` arrives: its hunks where `preview`
+    /// placed them, labeled snippets where it couldn't, and no diff when it was omitted, rather
+    /// than hunks at a made-up line. Nil when the input isn't such an edit.
+    static func antigravityEditChange(raw: [String: Any], locations: [String],
+                                      preview: AntigravityEditLocation.Preview? = nil) -> AgentToolActivity.FileChange? {
+        guard let path = editPath(raw: raw, locations: locations),
+              let chunks = AntigravityEditLocation.chunks(raw) else { return nil }
+        switch preview ?? AntigravityEditLocation.preview(chunks, file: nil) {
+        case .placed(let text), .snippet(let text):
+            var lines = text.components(separatedBy: "\n")
+            if lines.count > 4000 { lines = Array(lines.prefix(4000)) + [AgentToolActivity.diffTruncationMarker] }
+            return AgentToolActivity.FileChange(path: path, diff: lines.joined(separator: "\n"), kind: "update")
+        case .omitted:
+            return AgentToolActivity.FileChange(path: path, diff: nil, kind: "update")
+        case nil:
             return nil
         }
-        var lines: [String] = []
-        for chunk in rawChunks {
-            guard let target = (chunk["TargetContent"] ?? chunk["target_content"]) as? String,
-                  let replacement = (chunk["ReplacementContent"] ?? chunk["replacement_content"]) as? String else { continue }
-            let start = ((chunk["StartLine"] ?? chunk["start_line"]) as? Int).flatMap { $0 > 0 ? $0 : nil }
-            let oldLines = target.isEmpty ? [] : target.components(separatedBy: "\n")
-            let newLines = replacement.isEmpty ? [] : replacement.components(separatedBy: "\n")
-            if let start {
-                lines.append("@@ -\(start),\(oldLines.count) +\(start),\(newLines.count) @@")
-            } else {
-                lines.append("@@ -1,\(oldLines.count) +1,\(newLines.count) @@")
-            }
-            lines += oldLines.map { "-" + $0 }
-            lines += newLines.map { "+" + $0 }
-            if lines.count > 4000 { break }
+    }
+
+    // MARK: v2 and tracked state
+
+    /// Whether a `tool_call*` update has the shape the protocol gives it.
+    static func decodes(_ update: [String: Any]) -> Bool {
+        guard let callID = update["toolCallId"] as? String, !callID.isEmpty else { return false }
+        func optional<T>(_ key: String, _ type: T.Type) -> Bool { update[key] == nil || update[key] is NSNull || update[key] is T }
+        guard optional("title", String.self), optional("kind", String.self), optional("status", String.self),
+              optional("content", [[String: Any]].self), optional("locations", [[String: Any]].self) else { return false }
+        if update["sessionUpdate"] as? String == "tool_call_content_chunk", !(update["content"] is [String: Any]) { return false }
+        return (update["locations"] as? [[String: Any]] ?? []).allSatisfy { $0["path"] is String }
+    }
+
+    /// Keeps what a tool call's update says, by its item.
+    private func remember(state update: [String: Any], id: String) {
+        var state = toolStates[id] ?? [:]
+        for key in ["title", "kind", "rawInput", "locations", "content", "status", "_meta"] {
+            guard let value = update[key] else { continue }
+            if value is NSNull { if nullClears { state.removeValue(forKey: key) } } else { state[key] = value }
         }
-        guard !lines.isEmpty else { return nil }
-        let limited = lines.count > 4000 ? Array(lines.prefix(4000)) + [AgentToolActivity.diffTruncationMarker] : lines
-        return AgentToolActivity.FileChange(path: path, diff: limited.joined(separator: "\n"), kind: "update")
+        if toolStates[id] == nil, toolStates.count >= 512 { toolStates.removeAll() }
+        toolStates[id] = state
+    }
+
+    /// A permission request's tool call with the title, kind, input and locations it left
+    /// out filled in from what the call's own updates said.
+    func backfill(_ toolCall: [String: Any]) -> [String: Any] {
+        guard let callID = toolCall["toolCallId"] as? String, let state = toolStates[itemID(forToolCall: callID)] else { return toolCall }
+        var filled = toolCall
+        for key in ["title", "kind", "rawInput", "locations"] where filled[key] == nil || filled[key] is NSNull {
+            if let value = state[key] { filled[key] = value }
+        }
+        if filled["content"] == nil, let content = state["content"] { filled["content"] = content }
+        return filled
+    }
+
+    /// A v2 whole message, `agent_message` or `agent_thought`, which brings the full text.
+    private func wholeMessage(_ update: [String: Any], thought: Bool) {
+        guard let message = update["messageId"] as? String, !message.isEmpty else { return }
+        let text = Self.text(update["content"]) ?? ""
+        if thought {
+            openMessage = nil
+            let id = "acp-thought:\(turnID):\(message)"
+            openThought = id
+            var item = items[id] ?? AgentChatItem(id: id, kind: .tool, text: "Thinking", detail: "", isComplete: false,
+                workContext: .init(providerTurnID: turnID, itemType: "reasoning", sourceStatus: "running"))
+            item.detail = text
+            remember(item)
+            return
+        }
+        openThought = nil
+        let id = "acp-msg:\(turnID):\(message)"
+        openMessage = id
+        guard var item = items[id] else {
+            remember(AgentChatItem(id: id, kind: .assistant, text: "", isComplete: false, workContext: .init(providerTurnID: turnID)))
+            items[id]?.text = text
+            if !text.isEmpty { onEvent(.textDelta(id: id, text: text)) }
+            return
+        }
+        if text.hasPrefix(item.text) {
+            let rest = String(text.dropFirst(item.text.count))
+            items[id]?.text = text
+            if !rest.isEmpty { onEvent(.textDelta(id: id, text: rest)) }
+        } else {
+            item.text = text
+            items[id] = item
+            onEvent(.item(item))
+        }
+    }
+
+    /// A terminal the agent runs itself: `terminal_update` replaces what is known of it, and
+    /// `terminal_output_chunk` adds base64 output, held over a character split between chunks.
+    private func terminal(_ update: [String: Any]) {
+        guard let id = update["terminalId"] as? String, !id.isEmpty else { return }
+        if agentTerminals[id] == nil, agentTerminals.count >= 64 { agentTerminals.removeAll() }
+        var state = agentTerminals[id] ?? ("", Data(), nil)
+        if update["sessionUpdate"] as? String == "terminal_output_chunk" {
+            guard let data = update["data"] as? String else { return }
+            state.output += AcpWire.decodeTerminalChunk(data, carry: &state.carry)
+        } else {
+            if let output = update["output"] as? [String: Any], let data = output["data"] as? String {
+                var carry = Data()
+                state.output = AcpWire.decodeTerminalChunk(data, carry: &carry)
+                state.carry = carry
+            } else if update["output"] is NSNull {
+                state.output = ""
+                state.carry = Data()
+            }
+            if let exit = update["exitStatus"] as? [String: Any] {
+                state.exit = (exit["exitCode"] as? NSNumber)?.intValue ?? -1
+            }
+        }
+        if state.output.utf8.count > 4 * 1024 * 1024 { state.output = String(state.output.suffix(2 * 1024 * 1024)) }
+        agentTerminals[id] = state
+        // Each tool call that embeds the terminal shows its output as it grows.
+        for callID in terminalTools[id] ?? [] {
+            let item = itemID(forToolCall: callID)
+            guard items[item] != nil || carried[item] != nil, let content = toolStates[item]?["content"] else { continue }
+            toolCall(["sessionUpdate": "tool_call_update", "toolCallId": callID, "content": content])
+        }
+    }
+
+    // MARK: Antigravity's swarm
+
+    /// The legacy titles of Antigravity's swarm tools.
+    static let swarmTitles: [String: String] = [
+        "Running swarm": "swarm", "Run swarm?": "swarm", "Run swarm": "swarm",
+        "Running post_message": "post_message", "Run post_message?": "post_message", "Run post_message": "post_message",
+        "Running read_board": "read_board", "Run read_board?": "read_board", "Run read_board": "read_board",
+        "Running swarm_wait": "swarm_wait", "Run swarm_wait?": "swarm_wait", "Run swarm_wait": "swarm_wait",
+    ]
+
+    /// What a swarm tool call does, as a title and kind, from its action and input; nil for
+    /// other calls and for MCP tools that share a name. From the provider source's AntigravityProtocol.ts.
+    static func swarmPresentation(_ update: [String: Any], state: [String: Any]?) -> (title: String, kind: String)? {
+        let meta = (update["_meta"] ?? state?["_meta"]) as? [String: Any]
+        guard meta?["is_mcp_tool_call"] as? Bool != true,
+              let title = ((update["title"] ?? state?["title"]) as? String)?.trimmingCharacters(in: .whitespaces),
+              let tool = swarmTitles[title] else { return nil }
+        let kind = (update["kind"] ?? state?["kind"]) as? String
+        switch tool {
+        case "swarm", "post_message": if let kind, kind != "other" { return nil }
+        case "read_board": if let kind, kind != "other", kind != "read" { return nil }
+        default: if let kind, kind != "other", kind != "think" { return nil }
+        }
+        let input = (update["rawInput"] ?? state?["rawInput"]) as? [String: Any]
+        let swarmMeta = (meta?["antigravity"] as? [String: Any])?["swarm"] as? [String: Any]
+        let action = ((swarmMeta?["action"] as? String) ?? (input?["action"] as? String))?.trimmingCharacters(in: .whitespaces).lowercased()
+        func clean(_ key: String, _ mark: String) -> String {
+            let value = (input?[key] as? String)?.trimmingCharacters(in: .whitespaces) ?? ""
+            return value.hasPrefix(mark) ? String(value.dropFirst()) : value
+        }
+        func text(_ key: String) -> String { (input?[key] as? String)?.trimmingCharacters(in: .whitespaces) ?? "" }
+        switch tool {
+        case "swarm":
+            let name = clean("name", "@")
+            switch action {
+            case "add":
+                let tasks = (input?["tasks"] as? [Any])?.count ?? 0
+                let count = max(tasks, (input?["n"] as? NSNumber)?.intValue ?? 0)
+                if count > 1 { return (name.isEmpty ? "Add \(count) swarm workers" : "Add \(count) swarm workers (@\(name)-1..\(count))", "other") }
+                return (name.isEmpty ? "Add swarm worker" : "Add swarm worker @\(name)", "other")
+            case "kill": return (name.isEmpty ? "Stop swarm worker" : "Stop swarm worker @\(name)", "other")
+            case "status": return ("Check swarm status", "other")
+            case "models": return ("List swarm models", "other")
+            case "model":
+                let model = text("model")
+                if !name.isEmpty, !model.isEmpty { return ("Switch @\(name) model to \(model)", "other") }
+                if !name.isEmpty { return ("Switch swarm model for @\(name)", "other") }
+                return (model.isEmpty ? "Switch swarm model" : "Switch swarm model to \(model)", "other")
+            case "title":
+                let value = text("title")
+                return (value.isEmpty ? "Set swarm title" : "Set swarm title \"\(value.prefix(200))\"", "other")
+            case "channel":
+                let operation = text("op"), channel = clean("channel", "#")
+                if !operation.isEmpty, !channel.isEmpty { return ("Swarm channel \(operation) #\(channel)", "other") }
+                return (operation.isEmpty ? "Manage swarm channels" : "Swarm channel \(operation)", "other")
+            case "join":
+                let swarm = text("swarm")
+                return (swarm.isEmpty ? "Join swarm" : "Join swarm \(swarm)", "other")
+            default: return ("Run swarm", "other")
+            }
+        case "post_message":
+            let channel = clean("channel", "#")
+            return (channel.isEmpty || channel == "main" ? "Post to swarm board" : "Post to #\(channel)", "other")
+        case "read_board":
+            if input?["status"] as? Bool == true { return ("Read swarm status", "other") }
+            let channel = clean("channel", "#")
+            return (channel.isEmpty || channel == "main" || channel == "*" ? "Read swarm board" : "Read #\(channel)", "other")
+        default:
+            return ("Wait for swarm board", "think")
+        }
     }
 }
 

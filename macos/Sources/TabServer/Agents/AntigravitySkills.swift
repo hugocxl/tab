@@ -23,6 +23,8 @@ enum AntigravitySkills {
 
     static let maxEntries = 10_000
     static let maxInheritDepth = 10
+    /// The most bytes of skill files one scan reads, all files together.
+    static let maxScanBytes = 8_000_000
 
     /// The skills agy loads in `cwd`, with `home` the user's home folder (agy reads `~/.gemini`).
     static func discover(cwd: URL, home: URL, byteLimit: Int) -> Result {
@@ -89,13 +91,15 @@ enum AntigravitySkills {
         return AgentComposerContextService.frontmatter("---\n" + block + "\n---")
     }
 
-    private struct Scan {
+    struct Scan {
         enum Mode { case directory, agentRoot, child, manifest }
         let byteLimit: Int
         var found: [Skill] = []
         var names = Set<String>()
         var entries = 0
         var truncated = false
+        /// Bytes of skill files read so far, against `maxScanBytes`.
+        var scanned = 0
 
         init(byteLimit: Int) { self.byteLimit = byteLimit }
 
@@ -134,33 +138,50 @@ enum AntigravitySkills {
         mutating func add(_ path: String, plugin: String?) {
             let file = (path as NSString).lastPathComponent
             // agy matches the name in any case but needs the `.md` extension in lowercase.
-            guard file.lowercased() == "skill.md", file.hasSuffix(".md"),
-                  let data = Self.read(path, limit: byteLimit),
-                  let metadata = AntigravitySkills.frontmatter(String(decoding: data.prefix(byteLimit), as: UTF8.self)) else { return }
+            guard file.lowercased() == "skill.md", file.hasSuffix(".md") else { return }
+            let budget = AntigravitySkills.maxScanBytes - scanned
+            guard budget > 0 else { truncated = true; return }
+            // A file too large to include is read only through its frontmatter.
+            guard let (data, complete) = Self.read(path, limit: byteLimit, budget: budget) else { return }
+            scanned += data.count
+            guard let metadata = AntigravitySkills.frontmatter(String(decoding: data.prefix(byteLimit), as: UTF8.self)) else { return }
             let name = metadata["name"] ?? String(file.dropLast(3))
             guard !name.isEmpty, name == name.trimmingCharacters(in: .whitespacesAndNewlines), names.insert(name).inserted else { return }
-            let whole = data.count <= byteLimit ? String(data: data, encoding: .utf8) : nil
+            let whole = complete && data.count <= byteLimit ? String(data: data, encoding: .utf8) : nil
             if whole == nil { truncated = true }
             found.append(Skill(name: plugin.map { "\($0):\(name)" } ?? name,
                                description: metadata["description"] ?? "", path: path, text: whole))
         }
 
-        /// Reads up to `limit + 1` bytes of a regular file, following symlinks.
-        static func read(_ path: String, limit: Int) -> Data? {
+        /// Reads a regular file, following symlinks: up to `limit + 1` bytes when it fits in
+        /// `limit`, else only through its frontmatter's closing `---`, and never past `budget`.
+        /// `complete` says the whole file was read.
+        static func read(_ path: String, limit: Int, budget: Int) -> (data: Data, complete: Bool)? {
             let fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
             guard fd >= 0 else { return nil }
             defer { close(fd) }
             var info = stat()
             guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { return nil }
+            let frontmatterOnly = Int(info.st_size) > limit
+            let cap = min(limit + 1, budget)
             var data = Data()
             var buffer = [UInt8](repeating: 0, count: 4096)
-            while data.count <= limit {
-                let count = Darwin.read(fd, &buffer, min(buffer.count, limit + 1 - data.count))
-                if count == 0 { break }
+            while data.count < cap {
+                let count = Darwin.read(fd, &buffer, min(buffer.count, cap - data.count))
+                if count == 0 { return (data, true) }
                 if count < 0 { if errno == EINTR { continue }; return nil }
                 data.append(contentsOf: buffer.prefix(count))
+                if frontmatterOnly, frontmatterEnd(data) != nil { return (data, false) }
             }
-            return data
+            return (data, false)
+        }
+
+        /// Where the second `---` of a frontmatter ends, as `frontmatter(_:)` finds them.
+        static func frontmatterEnd(_ data: Data) -> Int? {
+            let marker = Data("---".utf8)
+            guard let first = data.range(of: marker),
+                  let second = data.range(of: marker, in: first.upperBound..<data.endIndex) else { return nil }
+            return second.upperBound
         }
 
         /// A `skills.json`. Paths are relative to `base`; agy does not expand `~`.

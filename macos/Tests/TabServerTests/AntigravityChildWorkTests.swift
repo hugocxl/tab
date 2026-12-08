@@ -101,6 +101,23 @@ final class AntigravityChildWorkTests: XCTestCase {
                                      "status": "completed", "rawInput": input], itemID: "acp-tool:" + call))
     }
 
+    /// After a restart the runtime never saw the launch calls: children still at work are
+    /// adopted from their records, under their launch call's tool item; finished ones aren't.
+    func testChildrenStillAtWorkAreAdoptedAfterARestart() throws {
+        try Self.spawn("child-1", of: "root-1", call: "call_1", root: root)
+        try Self.spawn("child-2", of: "root-1", call: "call_2", root: root, role: "Tester",
+                       arguments: ["Role": "Tester", "Prompt": "Test it"])
+        try Self.message(from: "system", to: "root-1", root: root, time: "2026-12-08T10:05:00Z", about: "child-2")
+        let children = AntigravityChildren()
+        XCTAssertTrue(children.adoptDetached(root: root, session: "root-1"))
+        let adopted = children.subagents()
+        XCTAssertEqual(adopted.map(\.id), ["child-1"], "child-2 reported and wasn't told more since")
+        XCTAssertEqual(adopted.first?.toolUseID, "acp-tool:call_1")
+        XCTAssertEqual(adopted.first?.description, "Reviewer")
+        XCTAssertTrue(children.needsPolling())
+        XCTAssertFalse(children.adoptDetached(root: root, session: "root-1"), "adopted once")
+    }
+
     func testAChildWorksUntilItReportsAndAgainOnceTheRootWritesToIt() throws {
         let children = AntigravityChildren()
         launch(children)
