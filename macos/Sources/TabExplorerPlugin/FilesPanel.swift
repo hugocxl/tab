@@ -536,10 +536,10 @@ public final class FilesPanelController: NSViewController, NSTableViewDataSource
         let missing = error == NativeErrors.folderNotFound && rows.isEmpty
         let empty = error == nil && rows.isEmpty && tree.isLoaded("")
         if missing {
-            emptyView.setPlaceholder(NativeErrors.folderNotFound, detail: "The project's folder was moved or deleted.",
+            emptyView.setPlaceholder(NativeErrors.folderNotFound, detail: "This folder was moved or deleted.",
                                      icon: .folder)
         } else if empty {
-            emptyView.setPlaceholder("Empty folder", detail: "Files you add to this project appear here.",
+            emptyView.setPlaceholder("Empty folder", detail: "Files you add to this folder appear here.",
                                      icon: .folderOpen)
         }
         emptyView.isHidden = !(missing || empty)

@@ -144,7 +144,7 @@ public enum NativeErrors {
 
     public static let notRepository = "Not a Git repository"
     public static let folderNotFound = "Folder not found"
-    public static let notRepositoryHint = "Open a folder containing a Git repository to view changes."
+    public static let notRepositoryHint = "This folder isn’t inside a Git repository. Run git init there to start tracking it."
     public static let unexpectedReply = "Unexpected reply"
 }
 

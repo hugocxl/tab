@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.192.1 - 2026-12-08
+
+### Fixed
+
+- The right sidebar explains why a panel is empty, such as Source Control in Home or outside a Git repository.
+
 ## 0.190.1 - 2026-12-08
 
 ### Fixed

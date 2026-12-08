@@ -40,6 +40,9 @@ public final class GitGraphPlugin: TabPlugin {
                     controller.drawsCard = false
                     return (controller, host)
                 },
+                placeholder: .init(title: "No repository in Home",
+                                   detail: "Open a project in a Git repository to see its commit history here.",
+                                   icon: .gitGraph),
                 onShow: { $0.didShow() },
                 onFocus: { $0.focus() }
             )

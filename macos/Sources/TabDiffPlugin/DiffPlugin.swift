@@ -63,6 +63,9 @@ public final class DiffPlugin: TabPlugin {
                     controller.drawsCard = false
                     return (controller, host)
                 },
+                placeholder: .init(title: "No repository in Home",
+                                   detail: "Open a project in a Git repository to see its changes and commit them here.",
+                                   icon: .gitBranch),
                 onShow: { $0.didShow() },
                 onFocus: { $0.focusMessage() }
             )

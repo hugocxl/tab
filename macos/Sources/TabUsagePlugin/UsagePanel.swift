@@ -263,7 +263,8 @@ final class UsagePanelController: NSViewController {
             if project == nil {
                 showPlaceholder("No project open", detail: "Open a project to see AI usage.", icon: .chartLine)
             } else {
-                showMessage("")
+                // Shown until the first reading starts.
+                showMessage("Loading…")
             }
         }
         spinner.isHidden = !busy

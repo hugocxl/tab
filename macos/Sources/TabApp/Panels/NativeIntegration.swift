@@ -20,22 +20,41 @@ public final class ServerAPITransport: NativeTransport {
 @MainActor
 public final class ProjectPanelContent<Controller: NSViewController>: RightPanelContent {
     /// Makes a project's controller and the host it reports to, which the
-    /// panel keeps alive; `nil` shows nothing for that project.
+    /// panel keeps alive; `nil` shows `placeholder` for that project.
     public typealias Factory = @MainActor (Project) -> (controller: Controller, host: AnyObject)?
+
+    /// The empty-state card shown for a project the panel has nothing for,
+    /// such as Source Control in Home.
+    public struct Placeholder {
+        public let title: String
+        public let detail: String
+        public let icon: AppIcon
+
+        public init(title: String, detail: String, icon: AppIcon) {
+            self.title = title
+            self.detail = detail
+            self.icon = icon
+        }
+    }
 
     public let panelId: String
     public let view: NSView = FlippedView()
     private let make: Factory
+    private let placeholder: Placeholder?
+    /// Made the first time a project has no controller.
+    private var placeholderView: NativeMessageView?
     private var entries: [ProjectId: (controller: Controller, host: AnyObject)] = [:]
     public private(set) var current: Controller?
     private let onShow: @MainActor (Controller) -> Void
     private let onFocus: @MainActor (Controller) -> Void
 
     public init(panelId: String, make: @escaping Factory,
+                placeholder: Placeholder? = nil,
                 onShow: @escaping @MainActor (Controller) -> Void = { _ in },
                 onFocus: @escaping @MainActor (Controller) -> Void = { $0.view.window?.makeFirstResponder($0.view) }) {
         self.panelId = panelId
         self.make = make
+        self.placeholder = placeholder
         self.onShow = onShow
         self.onFocus = onFocus
     }
@@ -49,14 +68,31 @@ public final class ProjectPanelContent<Controller: NSViewController>: RightPanel
     public func projectDidChange(_ project: Project?) {
         current?.view.removeFromSuperview()
         current = nil
-        guard let project else { return }
-        let entry = entries[project.id] ?? make(project)
-        guard let entry else { return }
+        guard let project, let entry = entries[project.id] ?? make(project) else {
+            showPlaceholder(project != nil)
+            return
+        }
+        showPlaceholder(false)
         entries[project.id] = entry
         current = entry.controller
         view.addSubview(entry.controller.view)
         entry.controller.view.pinEdges(to: view)
         onShow(entry.controller)
+    }
+
+    private func showPlaceholder(_ shown: Bool) {
+        guard shown, let placeholder else {
+            placeholderView?.isHidden = true
+            return
+        }
+        let message = placeholderView ?? NativeMessageView()
+        if placeholderView == nil {
+            placeholderView = message
+            view.addSubview(message)
+            message.pinEdges(to: view)
+        }
+        message.setPlaceholder(placeholder.title, detail: placeholder.detail, icon: placeholder.icon)
+        message.isHidden = false
     }
 
     /// Forgets projects that no longer exist.
