@@ -532,6 +532,10 @@ final class AgentProviderStore: @unchecked Sendable {
                let name = AgentLaunchEnvironment.withheldCredentials(AgentLoginEnvironment.shared.inherited()).first {
                 health.message = (health.message ?? "") + " \(name) from your shell isn't used, so it can't bill the API in place of a subscription; add it under Variables to use it."
             }
+            if provider.kind == .antigravity,
+               let name = AgentLaunchEnvironment.withheldAntigravityCredentials(base).first(where: { environment[$0] == nil }) {
+                health.message = (health.message ?? "") + " \(name) from your shell isn't used, so it can't bill Google in place of your Google sign-in; add it under Variables to use it."
+            }
         }
         health.status = health.derivedStatus
         return health
@@ -747,7 +751,9 @@ enum AgentProviderLaunch {
 
     /// `base` with the provider's home folder, auto-compact window and variables set.
     static func environment(_ provider: AgentProviderConfig, base: [String: String]) -> [String: String] {
-        var environment = base
+        // An inherited Google key would sign Antigravity in to billed API access instead of the
+        // Google account; the provider's own variables below still set one.
+        var environment = provider.kind == .antigravity ? AgentLaunchEnvironment.withoutAntigravityCredentials(base) : base
         if let variable = provider.homeVariable, let home = effectiveHome(provider) {
             environment[variable] = home
         }

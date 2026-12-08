@@ -418,6 +418,28 @@ final class AgentProviderStoreTests: XCTestCase {
         XCTAssertEqual(AgentProviderLaunch.sessionArguments(.builtIn(.antigravity)), ["acp"])
     }
 
+    /// A Google key or Cloud project from the user's shell would sign Antigravity in to billed
+    /// access instead of the Google account; only the provider's own variables set one.
+    func testAntigravityWithholdsInheritedGoogleCredentials() {
+        let shell = ["PATH": "/usr/bin", "GEMINI_API_KEY": "shell-key", "GOOGLE_API_KEY": "g", "GOOGLE_CLOUD_PROJECT": "p",
+                     "GOOGLE_APPLICATION_CREDENTIALS": "/adc.json", "AGY_ACP_ENABLE_OAUTH": "1", "GOOGLE_GENAI_USE_VERTEXAI": "true"]
+        let antigravity = AgentProviderLaunch.environment(.builtIn(.antigravity), base: shell)
+        XCTAssertEqual(antigravity["PATH"], "/usr/bin")
+        for name in AgentLaunchEnvironment.antigravityCredentials { XCTAssertNil(antigravity[name], name) }
+        XCTAssertEqual(AcpAuthentication.antigravityMethod(environment: antigravity), "oauth-personal")
+
+        let gemini = AgentProviderLaunch.environment(.builtIn(.gemini), base: shell)
+        XCTAssertEqual(gemini["GEMINI_API_KEY"], "shell-key", "Gemini CLI signs in with these, so it keeps them")
+
+        let keyed = AgentProviderConfig(id: "agy-key", kind: .antigravity,
+                                        environment: [AgentProviderVariable(name: "GEMINI_API_KEY", value: "provider-key")])
+        let withKey = AgentProviderLaunch.environment(keyed, base: shell)
+        XCTAssertEqual(withKey["GEMINI_API_KEY"], "provider-key")
+        XCTAssertNil(withKey["GOOGLE_API_KEY"])
+        XCTAssertEqual(AcpAuthentication.antigravityMethod(environment: withKey), "gemini-api-key")
+        XCTAssertEqual(AgentLaunchEnvironment.withheldAntigravityCredentials(shell).first, "AGY_ACP_ENABLE_OAUTH")
+    }
+
     func testAntigravityModelFamiliesKeepTheirOwnReasoningLevels() throws {
         // As agy acp 1.5.15 opens a session: model families and the current one's levels as
         // options, and every family's variants as models.

@@ -51,6 +51,25 @@ enum AgentLaunchEnvironment {
         return billingCredentials.filter { inherited[$0]?.isEmpty == false && kept[$0] == nil }.sorted()
     }
 
+    /// Google keys and Cloud projects that switch Antigravity CLI from the Google sign-in to
+    /// billed API or Cloud access. Gemini CLI, which signs in with them, keeps them.
+    static let antigravityCredentials: Set<String> = [
+        "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT",
+        "GOOGLE_CLOUD_LOCATION", "GOOGLE_CLOUD_QUOTA_PROJECT", "GOOGLE_GENAI_USE_VERTEXAI", "GCLOUD_PROJECT",
+        "CLOUDSDK_CORE_PROJECT", "AGY_ACP_CCPA_PROJECT", "AGY_ACP_ENABLE_OAUTH",
+    ]
+
+    /// `inherited` without `antigravityCredentials`, for Antigravity CLI before its provider's
+    /// own variables are applied on top.
+    static func withoutAntigravityCredentials(_ inherited: [String: String]) -> [String: String] {
+        inherited.filter { !antigravityCredentials.contains($0.key) }
+    }
+
+    /// The Antigravity credentials `inherited` sets, by name, in order.
+    static func withheldAntigravityCredentials(_ inherited: [String: String]) -> [String] {
+        antigravityCredentials.filter { inherited[$0]?.isEmpty == false }.sorted()
+    }
+
     /// What to tell someone whose Claude Code couldn't sign in when their shell set a key this
     /// held back, as for a person who uses Claude Code with an API key from their profile
     /// rather than a subscription; nil when `failure` isn't about signing in or nothing was held back.

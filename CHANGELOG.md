@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.194.2 - 2026-12-08
+
+### Fixed
+
+- A Google API key or Cloud project from your shell no longer replaces your Google sign-in in Antigravity.
+
 ## 0.194.1 - 2026-12-08
 
 ### Fixed
