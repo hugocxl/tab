@@ -28,4 +28,16 @@ final class AcpSessionUpdatesTests: XCTestCase {
         XCTAssertNotEqual(item.tool?.presentation, .fileChange)
         XCTAssertEqual(item.detail, "target content not found in file")
     }
+
+    func testUpdateStepsFillsThePlanWithoutAToolRow() throws {
+        let (updates, recorder) = updates()
+        try receive(updates, #"{"sessionUpdate":"tool_call","toolCallId":"s1","title":"Run update_steps","kind":"other","status":"in_progress","rawInput":{"steps":[{"title":"Read the code","status":"done"},{"title":"Fix the bug","status":"in_progress"},{"title":"Test"}]}}"#)
+        try receive(updates, #"{"sessionUpdate":"tool_call_update","toolCallId":"s1","status":"completed"}"#)
+        XCTAssertNil(recorder.transcript["acp-tool:s1"], "the checklist call has no tool row")
+        let plan = try XCTUnwrap(recorder.transcript.values.first { $0.workContext?.itemType == "todo_list" })
+        XCTAssertTrue(plan.id.hasPrefix("turn-plan:"))
+        let steps = try XCTUnwrap((try JSONSerialization.jsonObject(with: Data((plan.detail ?? "").utf8)) as? [String: Any])?["steps"] as? [[String: String]])
+        XCTAssertEqual(steps.map { $0["status"] }, ["completed", "running", "pending"])
+        XCTAssertEqual(steps.map { $0["text"] }, ["Read the code", "Fix the bug", "Test"])
+    }
 }

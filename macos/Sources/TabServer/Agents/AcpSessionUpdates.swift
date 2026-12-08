@@ -116,6 +116,7 @@ internal final class AcpSessionUpdates {
             item.detail = (item.detail ?? "") + text
             remember(item)
         case "tool_call", "tool_call_update":
+            if stepList(update) { break }
             openMessage = nil
             openThought = nil
             toolCall(update)
@@ -325,6 +326,32 @@ internal final class AcpSessionUpdates {
                                                     sourceStatus: done ? (activity.status == .failed ? "failed" : "completed") : "running"))
         item.detail = activity.presentation == .fileChange ? nil : activity.output
         remember(item)
+    }
+
+    /// Calls of Antigravity's `update_steps`, by `toolCallId`, while they run.
+    private var stepLists: Set<String> = []
+
+    /// Antigravity reports its checklist only as `update_steps` tool calls, never as ACP
+    /// `plan` updates: a call carrying steps shows as the turn's plan, as a `plan` update
+    /// would, and its tool row and updates naming it by ID only are left out. Says whether
+    /// `update` was such a call.
+    private func stepList(_ update: [String: Any]) -> Bool {
+        guard let callID = update["toolCallId"] as? String, !callID.isEmpty else { return false }
+        let kind = update["kind"] as? String
+        if update["title"] as? String == "Run update_steps", kind == nil || kind == "other" {
+            if stepLists.count >= 256 { stepLists.removeAll() }
+            stepLists.insert(callID)
+        }
+        guard stepLists.contains(callID) else { return false }
+        if let status = update["status"] as? String, status == "completed" || status == "failed" { stepLists.remove(callID) }
+        guard let steps = (update["rawInput"] as? [String: Any])?["steps"] as? [[String: Any]] else { return true }
+        let entries = steps.compactMap { step -> [String: Any]? in
+            guard let title = step["title"] as? String else { return nil }
+            let status = step["status"] as? String
+            return ["content": title, "status": status == "done" ? "completed" : status ?? "pending"]
+        }
+        if !entries.isEmpty { remember(plan(id: "turn-plan:" + turnID, entries: entries)) }
+        return true
     }
 
     /// A checklist: the legacy `plan` update's entries, or an `items` plan's.

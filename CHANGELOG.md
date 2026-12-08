@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.193.8 - 2026-12-08
+
+### Fixed
+
+- Antigravity's step checklist fills the plan instead of showing as raw tool rows.
+
 ## 0.193.7 - 2026-12-08
 
 ### Fixed
