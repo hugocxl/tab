@@ -185,6 +185,9 @@ public final class UpdaterController {
     private var dismissed = Dismissed()
     /// When the downloaded release became ready.
     private var readySince: Date?
+    /// A ready release the person asked about, by checking or downloading
+    /// it, so the chip says it is ready even when it installs by itself.
+    private var announcedReady: String?
     /// The version a quiet relaunch installed, announced once Tab comes forward.
     private var pendingUpdatedNotice: String?
     /// The sample chip on show in debug builds, which never update.
@@ -435,7 +438,8 @@ public final class UpdaterController {
         case .restartingServer(let restart): quietRestart = restart.quiet
         default: break
         }
-        let quiet = UpdateChip.Quiet(ready: readyInstallsItself, server: serverRestartsItself,
+        let readyQuiet = readyInstallsItself && (prepared?.version).map { $0 != announcedReady } ?? true
+        let quiet = UpdateChip.Quiet(ready: readyQuiet, server: serverRestartsItself,
                                      serverRestart: quietRestart, install: quietInstall)
         // Only a release that really installs by itself is said to.
         let installsWhileAway = (relaunchWhenIdle || settings.automaticInstall) && installServerReady
@@ -816,12 +820,28 @@ public final class UpdaterController {
             if case .checkFailed = notice { notice = nil }
             let next = Self.newerRelease(latest, than: prepared?.version)
             if next?.version != available?.version {
+                // A new release doesn't wait out the last one's retries.
                 failures.downloads = 0
                 failures.reportedDownload = nil
+                downloadRetryTimer?.invalidate()
+                downloadRetryTimer = nil
             }
             available = next
-            if manual, available == nil, prepared == nil { notice = .upToDate(version: appVersion) }
-            if available != nil { maybeStartAutomaticDownload() }
+            if available != nil {
+                maybeStartAutomaticDownload()
+                // The person asked: the download they started shows, rather
+                // than the chip going away while it runs out of view.
+                if manual, case .downloading(var download) = phase {
+                    download.background = false
+                    phase = .downloading(download)
+                }
+            } else if manual {
+                if let prepared {
+                    announcedReady = prepared.version
+                } else {
+                    notice = .upToDate(version: appVersion)
+                }
+            }
         }
         host?.updaterDidChange()
         reconcile()
@@ -943,17 +963,14 @@ public final class UpdaterController {
         switch result {
         case .failure(let error):
             Log.updates.error("update download failed: \(String(describing: error), privacy: .public)")
-            if download.background {
-                backgroundDownloadFailed(download.version, error)
-            } else {
-                notice = .downloadFailed(version: download.version, reason: UpdateChip.reason(error))
-            }
+            downloadFailed(download.version, error, shown: !download.background)
         case .success(let update):
             if let previous = prepared, previous.staging != update.staging {
                 Task.detached(priority: .utility) { previous.discard() }
             }
             prepared = update
             readySince = Date()
+            if !download.background { announcedReady = update.version }
             failures.downloads = 0
             failures.reportedDownload = nil
             if available?.version == update.version { available = nil }
@@ -965,15 +982,22 @@ public final class UpdaterController {
         reconcile()
     }
 
-    /// A background download that failed tries again later, waiting longer
+    /// A download that failed tries again later by itself, waiting longer
     /// each time. A release that can't succeed as published isn't tried
-    /// again by itself; either way the person hears once it persists.
-    private func backgroundDownloadFailed(_ version: String, _ error: Error) {
+    /// again by itself. A download on show is said at once; one out of view
+    /// once its failure persists.
+    private func downloadFailed(_ version: String, _ error: Error, shown: Bool) {
         failures.downloads += 1
         let reason = UpdateChip.reason(error)
         if Self.isPermanent(error) {
             failures.brokenRelease = version
             notice = .downloadFailed(version: version, reason: reason)
+            return
+        }
+        if shown {
+            failures.reportedDownload = version
+            notice = .downloadFailed(version: version, reason: reason)
+            scheduleDownloadRetry()
             return
         }
         let needsPerson: Bool

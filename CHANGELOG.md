@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.190.1 - 2026-12-08
+
+### Fixed
+
+- Checking for updates always says what it found instead of the update notice disappearing.
+
 ## 0.188.0 - 2026-12-08
 
 ### Added

@@ -175,7 +175,7 @@ public struct UpdateChip: Equatable, Sendable {
             return UpdateChip(tone: .warning, icon: .icon(.circleAlert),
                               message: "Restart the server? This ends \(endingWork(sessions)).",
                               button: Button(title: "Restart", action: .endTerminalsAndRestartServer), dismissal: .notice)
-        case .confirmServerRestartStopping(let work)?:
+        case .confirmServerRestartStopping(let work)? where outdatedServer != nil:
             return UpdateChip(tone: .warning, icon: .icon(.circleAlert),
                               message: "Restart the server? \(consequence(of: work))",
                               button: Button(title: "Restart", action: .restartServerStoppingWork), dismissal: .notice)

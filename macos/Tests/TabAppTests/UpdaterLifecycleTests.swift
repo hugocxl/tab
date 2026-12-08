@@ -538,15 +538,78 @@ final class UpdaterLifecycleTests: XCTestCase {
 
     func testPassingFailuresRetryQuietlyButAFullDiskIsSaidAtOnce() async throws {
         let (offline, offlineAttempts) = try failingDownloads(URLError(.timedOut))
-        offline.checkForUpdates()
+        offline.cameForward()
         try await settle(offline, attempts: offlineAttempts, count: 1)
         XCTAssertEqual(offlineAttempts.values, ["download"])
         XCTAssertFalse(offline.chip?.message.contains("Couldn’t download") == true, "one timeout retries without a word")
 
         let (full, fullAttempts) = try failingDownloads(UpdateError.notEnoughSpace(needed: 1_000_000))
-        full.checkForUpdates()
+        full.cameForward()
         try await settle(full, attempts: fullAttempts, count: 1)
         XCTAssertTrue(full.chip?.message.contains("free disk space") == true, full.chip?.message ?? "no chip")
+    }
+
+    func testADownloadFailingWhileShownIsSaidAtOnceAndNotRetriedRightAway() async throws {
+        let (controller, attempts) = try failingDownloads(URLError(.timedOut))
+        controller.checkForUpdates()
+        try await settle(controller, attempts: attempts, count: 1)
+        XCTAssertTrue(controller.chip?.message.contains("Couldn’t download") == true, controller.chip?.message ?? "no chip")
+        controller.networkStateDidChange(UpdateNetworkState(isOnline: true, hold: .hotspot))
+        controller.networkStateDidChange(.unconstrained)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(attempts.values, ["download"], "it waits before trying again by itself")
+    }
+
+    // MARK: Checking when asked
+
+    private func releaseOut(settings: UpdateSettings, includePrepared: Bool = false,
+                            latest: String? = "100.0.0") throws -> UpdaterController {
+        let manifest = latest.map {
+            UpdateManifest(version: $0, url: URL(string: "https://example.com/update.zip")!,
+                           sha256: "", protocolVersions: [ProtocolVersion(1)])
+        }
+        let operations = UpdaterOperations(
+            latest: { _ in manifest },
+            downloadAndPrepare: { _, manifest, installation, _, _ in
+                try? await Task.sleep(for: .milliseconds(50))
+                return PreparedUpdate(manifest: manifest, installation: installation,
+                                      staging: installation.directory.appendingPathComponent(".tab-update-asked"))
+            },
+            validate: { _ in },
+            install: { _ in }
+        )
+        let (controller, host, _, _) = try fixture(operations: operations, settings: settings, includePrepared: includePrepared)
+        addTeardownBlock { @MainActor in controller.stop(); _ = host }
+        return controller
+    }
+
+    func testACheckThePersonAskedForShowsTheDownloadItStartsAndTheReadyRelease() async throws {
+        let controller = try releaseOut(settings: UpdateSettings())
+        controller.checkForUpdates()
+        XCTAssertEqual(controller.chip?.message, "Checking for updates…")
+        for _ in 0..<100 where controller.status == .checking { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertTrue(controller.chip?.message.contains("Downloading") == true, controller.chip?.message ?? "the chip went away")
+        for _ in 0..<100 where controller.prepared == nil { try await Task.sleep(for: .milliseconds(10)) }
+        let ready = try XCTUnwrap(controller.chip, "a release the person asked about is said to be ready")
+        XCTAssertTrue(ready.message.contains("100.0.0 is ready"), ready.message)
+        XCTAssertTrue(ready.message.contains("while you’re away"), ready.message)
+    }
+
+    func testABackgroundCheckStillDownloadsOutOfView() async throws {
+        let controller = try releaseOut(settings: UpdateSettings())
+        controller.cameForward()
+        for _ in 0..<100 where controller.prepared == nil { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertNotNil(controller.prepared)
+        XCTAssertNil(controller.chip, "it installs while the person is away")
+    }
+
+    func testACheckWithAReadyReleaseThatInstallsItselfSaysItIsReady() async throws {
+        let controller = try releaseOut(settings: UpdateSettings(), includePrepared: true, latest: nil)
+        XCTAssertNil(controller.chip)
+        controller.checkForUpdates()
+        for _ in 0..<100 where controller.status == .checking { try await Task.sleep(for: .milliseconds(5)) }
+        let chip = try XCTUnwrap(controller.chip, "the check answers instead of going away")
+        XCTAssertTrue(chip.message.contains("99.0.0 is ready"), chip.message)
     }
 
     func testADownloadCancelledWhileVerifyingDiscardsWhatItStaged() async throws {
