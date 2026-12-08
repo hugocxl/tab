@@ -244,6 +244,8 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
     private var planMode = false
     private var accessMode: AgentAccessMode = .standard
     private var noticedModel = false
+    /// Whether an `authenticate` request is waiting, so an exit then is a failed sign-in.
+    private var signingIn = false
     private lazy var updates = AcpSessionUpdates(onEvent: onEvent)
 
     private struct Permission {
@@ -1006,7 +1008,9 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
             self?.queue.async { [weak self] in
                 guard let self, !self.closed, !self.failed, self.processGeneration == generation else { return }
                 let detail = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
-                self.fail(AgentRuntime.exitFailure(provider: self.name, code: code, stderr: String(detail.suffix(4000))))
+                var failure = AgentRuntime.exitFailure(provider: self.name, code: code, stderr: String(detail.suffix(4000)))
+                if self.signingIn, self.provider == .antigravity { failure.message = AcpAuthentication.antigravityExit(code) }
+                self.fail(failure)
             }
         })
     }
@@ -1100,11 +1104,19 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
 
     private func authenticate(_ method: String, completion: @escaping (Result<Void, Error>) -> Void) {
         do {
+            signingIn = true
             try request("authenticate", params: ["methodId": method], timeout: 30) { result in
-                // Any failure here is a sign-in the agent couldn't make by itself.
-                completion(result.map { _ in () }.mapError { self.explain(AcpError(code: -32000, message: $0.localizedDescription)) })
+                self.signingIn = false
+                completion(result.map { _ in () }.mapError { error in
+                    if self.provider == .antigravity, let failure = AcpAuthentication.antigravityFailure(error) { return failure }
+                    // Any other failure here is a sign-in the agent couldn't make by itself.
+                    return self.explain(AcpError(code: -32000, message: error.localizedDescription))
+                })
             }
-        } catch { completion(.failure(error)) }
+        } catch {
+            signingIn = false
+            completion(.failure(error))
+        }
     }
 
     /// An auth failure says how to sign in; others say what the agent said.
@@ -1882,6 +1894,25 @@ enum AcpAuthentication {
         }
         if provider == .antigravity, ids.contains("oauth-personal") { return "oauth-personal" }
         return nil
+    }
+
+    /// What a failed Antigravity `authenticate` means when it isn't simply signed out, as the
+    /// provider source's AntigravityAuth.ts reads it; nil leaves it signed out, as for -32603
+    /// "No browser is available here" from a CLI with no sign-in.
+    static func antigravityFailure(_ error: Error) -> Error? {
+        if let exited = error as? AgentFailureError, exited.failure.kind == .processCrashed { return exited }
+        let message = (error as? AcpError)?.message ?? error.localizedDescription
+        if message.contains("SUBSCRIPTION_REQUIRED") {
+            return AgentFailureError(failure: AgentTurnFailure(
+                kind: .authenticationRequired, message: "Google requires an eligible Antigravity subscription for this account.",
+                detail: "See the plans at https://antigravity.google/docs/plans.", code: "SUBSCRIPTION_REQUIRED"))
+        }
+        return nil
+    }
+
+    /// An Antigravity that exited while signing in.
+    static func antigravityExit(_ code: Int32) -> String {
+        "Antigravity exited unexpectedly with code \(code)."
     }
 
     /// Antigravity's Google sign-in, which reuses the account `agy` keeps.

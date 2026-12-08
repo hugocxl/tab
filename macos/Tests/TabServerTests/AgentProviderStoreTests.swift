@@ -487,6 +487,19 @@ final class AgentProviderStoreTests: XCTestCase {
         XCTAssertEqual(AgentProviderLaunch.sessionArguments(.builtIn(.antigravity)), ["acp"])
     }
 
+    /// Only a sign-in Antigravity couldn't make reads as signed out; an ineligible account or
+    /// a crash says what happened.
+    func testAntigravitySignInFailuresSayWhatHappened() {
+        let subscription = AcpAuthentication.antigravityFailure(AcpError(code: -32603, message: "Internal error: SUBSCRIPTION_REQUIRED"))
+        XCTAssertEqual((subscription as? AgentFailureError)?.failure.message, "Google requires an eligible Antigravity subscription for this account.")
+        XCTAssertEqual((subscription as? AgentFailureError)?.failure.detail, "See the plans at https://antigravity.google/docs/plans.")
+        XCTAssertNil(AcpAuthentication.antigravityFailure(AcpError(code: -32603, message: "No browser is available here to sign in")),
+                     "no browser means signed out")
+        let crash = AgentFailureError(failure: AgentTurnFailure(kind: .processCrashed, message: AcpAuthentication.antigravityExit(3)))
+        XCTAssertEqual((AcpAuthentication.antigravityFailure(crash) as? AgentFailureError)?.failure.message,
+                       "Antigravity exited unexpectedly with code 3.")
+    }
+
     /// A Google key or Cloud project from the user's shell would sign Antigravity in to billed
     /// access instead of the Google account; only the provider's own variables set one.
     func testAntigravityWithholdsInheritedGoogleCredentials() {

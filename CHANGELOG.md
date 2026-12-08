@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.194.6 - 2026-12-08
+
+### Fixed
+
+- An Antigravity sign-in that fails for a missing subscription or a crash says so instead of reading as signed out.
+
 ## 0.194.5 - 2026-12-08
 
 ### Fixed
