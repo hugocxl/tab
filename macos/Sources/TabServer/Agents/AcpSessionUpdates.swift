@@ -289,9 +289,11 @@ internal final class AcpSessionUpdates {
         if let raw = update["rawOutput"] as? [String: Any] {
             let metadata = raw["metadata"] as? [String: Any]
             if let exit = (raw["exitCode"] ?? raw["exit_code"] ?? metadata?["exit"]) as? Int { activity.exitCode = exit }
-            if activity.output == nil, let output = (raw["output"] ?? raw["stdout"]) as? String, !output.isEmpty {
+            if activity.output == nil, let output = (raw["output"] ?? raw["stdout"] ?? raw["error"]) as? String, !output.isEmpty {
                 activity.output = Self.boundOutput(output)
             }
+        } else if activity.output == nil, let output = update["rawOutput"] as? String, !output.isEmpty {
+            activity.output = Self.boundOutput(output)
         }
         let status = (update["status"] as? String) ?? (previous == nil ? "pending" : nil)
         switch status {
@@ -305,6 +307,12 @@ internal final class AcpSessionUpdates {
             activity.status = .running
         default:
             break
+        }
+        if activity.status == .failed, activity.presentation == .fileChange {
+            // A failed edit changed nothing: the diff its input previewed would hide the error.
+            activity.fileChanges = nil
+            activity.fileChangeDetails = nil
+            activity.presentation = .dynamicTool
         }
         let done = activity.status == .completed || activity.status == .failed
         let raw = (update["rawInput"] as? [String: Any]) ?? previous.flatMap { $0.tool?.input?.data(using: .utf8) }

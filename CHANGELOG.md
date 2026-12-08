@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.193.7 - 2026-12-08
+
+### Fixed
+
+- A failed Antigravity edit shows the tool's error instead of a diff it never made.
+
 ## 0.193.6 - 2026-12-08
 
 ### Fixed
