@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.193.16 - 2026-12-08
+
+### Fixed
+
+- An Antigravity conversation's first message waits briefly for the MCP servers agy starts, so their tools are there.
+
 ## 0.193.15 - 2026-12-08
 
 ### Changed

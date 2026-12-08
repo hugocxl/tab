@@ -25,6 +25,7 @@ final class AcpAgentRuntimeTests: XCTestCase {
                                       launch: launch, requestTimeout: 5, onEvent: { recorder.receive($0) })
         // Antigravity's own files are read from the fixture, never the real `~/.gemini`.
         runtime.antigravityAppDataOverride = fixture.directory.appendingPathComponent("agy", isDirectory: true)
+        runtime.antigravityGeminiDirectoryOverride = fixture.directory.appendingPathComponent("gemini", isDirectory: true)
         return (runtime, fixture)
     }
 
@@ -533,6 +534,50 @@ extension AcpAgentRuntimeTests {
             XCTAssertEqual(recorder.transcript.values.first { $0.kind == .assistant }?.isComplete, true)
             fixture.remove()
         }
+    }
+
+    /// The first prompt waits for the MCP servers agy starts in the background to settle.
+    func testAntigravityFirstPromptWaitsForItsMCPServers() async throws {
+        let recorder = AgentRuntimeRecorder()
+        let (runtime, fixture) = try runtime("""
+        take
+        \(Self.antigravityInitialize)
+        take
+        emit '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"agy-1"}}'
+        take
+        emit '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
+        take
+        emit '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}'
+        hold
+        """, provider: .antigravity, recorder: recorder)
+        let gemini = fixture.directory.appendingPathComponent("gemini", isDirectory: true)
+        try FileManager.default.createDirectory(at: gemini.appendingPathComponent("config"), withIntermediateDirectories: true)
+        try #"{"mcpServers":{"github":{},"linear":{"url":"https://example.com"},"off":{"disabled":true}}}"#
+            .write(to: gemini.appendingPathComponent("config/mcp_config.json"), atomically: true, encoding: .utf8)
+        let log = fixture.directory.appendingPathComponent("agy.log")
+        try """
+        I1208 21:23:33.831673      37 server.go:1449] Language server listening on random port at 54404 for HTTPS (gRPC)
+        I1208 21:23:33.831922      37 server.go:1457] Language server listening on random port at 54405 for HTTP
+
+        """.write(to: log, atomically: true, encoding: .utf8)
+        runtime.antigravityGeminiDirectoryOverride = gemini
+        runtime.antigravityLogFileOverride = log
+        let asked = ScriptCounter()
+        let ports = ScriptFlag<[Int]>([])
+        runtime.mcpStates = { port, done in
+            ports.value.append(port)
+            let ready = asked.next() >= 3
+            let states = ready ? #"{"states":[{"spec":{"serverName":"github"},"status":"MCP_SERVER_STATUS_READY"},{"spec":{"serverName":"linear"},"status":"MCP_SERVER_STATUS_ERROR"}]}"#
+                : #"{"states":[{"spec":{"serverName":"github"},"status":"MCP_SERVER_STATUS_READY"},{"spec":{"serverName":"linear"},"status":"MCP_SERVER_STATUS_STARTING"}]}"#
+            done(Data(states.utf8))
+        }
+        try await runtime.send(text: "Use the tools", model: nil, reasoningEffort: nil)
+        XCTAssertEqual(asked.count, 3, "it asked until every server it turns on settled")
+        XCTAssertEqual(Set(ports.value), [54405], "the plain HTTP listener")
+        try await wait(for: recorder) { recorder.statuses.last == .idle }
+        try await runtime.send(text: "Again", model: nil, reasoningEffort: nil)
+        try await wait(for: recorder) { recorder.statuses.filter { $0 == .idle }.count == 2 }
+        XCTAssertEqual(asked.count, 3, "once per process")
     }
 
     /// A 404 after the model answered is a passing edge error: the turn carries on once.

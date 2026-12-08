@@ -49,11 +49,20 @@ internal enum AntigravityAppData {
 
     /// The app data root `agy` started with `arguments` and `environment` writes to.
     static func root(arguments: [String], environment: [String: String]) -> URL {
+        let appData = value(of: ["--app-data-dir", "--app_data_dir"], in: arguments) ?? defaultAppDataDirectory
+        return resolve(appData, against: geminiDirectory(arguments: arguments, environment: environment))
+    }
+
+    /// `agy`'s Gemini folder, `~/.gemini` by default, which holds its `config/`.
+    static func geminiDirectory(arguments: [String], environment: [String: String]) -> URL {
         let home = environment["HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory()
         let gemini = value(of: ["--gemini-dir", "--gemini_dir"], in: arguments) ?? defaultGeminiDirectory
-        let appData = value(of: ["--app-data-dir", "--app_data_dir"], in: arguments) ?? defaultAppDataDirectory
-        let geminiURL = resolve(gemini, against: URL(fileURLWithPath: home, isDirectory: true))
-        return resolve(appData, against: geminiURL)
+        return resolve(gemini, against: URL(fileURLWithPath: home, isDirectory: true))
+    }
+
+    /// Whether `arguments` already name the log file `agy acp` writes.
+    static func namesLogFile(_ arguments: [String]) -> Bool {
+        value(of: ["--log-file", "--cli_log_file"], in: arguments) != nil
     }
 
     static func conversations(_ root: URL) -> URL { root.appendingPathComponent("conversations", isDirectory: true) }

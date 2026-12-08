@@ -337,14 +337,16 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
                     do {
                         try result.get()
                         self.select(model: model, effort: reasoningEffort) { result in
-                            guard let continuation = take() else { return }
-                            do {
-                                try result.get()
-                                try self.prompt(text: text, attachments: attachments)
-                                continuation.resume()
-                            } catch {
-                                self.fail(error.localizedDescription)
-                                continuation.resume(throwing: error)
+                            self.waitForMCPServers(attempt: attempt) {
+                                guard let continuation = take() else { return }
+                                do {
+                                    try result.get()
+                                    try self.prompt(text: text, attachments: attachments)
+                                    continuation.resume()
+                                } catch {
+                                    self.fail(error.localizedDescription)
+                                    continuation.resume(throwing: error)
+                                }
                             }
                         }
                     } catch {
@@ -414,6 +416,49 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         // silence the turn had kept counting toward the stall limits.
         if !steering { lastHeard = Self.uptime }
         watch(prompt: requestID, generation: generation)
+    }
+
+    // MARK: MCP servers starting
+
+    /// The MCP servers Antigravity's config turns on, which the process's first prompt waits for.
+    private var mcpServers: [String] = []
+    /// The log `agy` was told to write, which names its language server's port; removed when it exits.
+    private var mcpLogFile: URL?
+    private var checkedMCP = true
+    /// Test seams: Antigravity's Gemini folder, its log, and how the server states are asked for.
+    var antigravityGeminiDirectoryOverride: URL?
+    var antigravityLogFileOverride: URL?
+    var mcpStates: @Sendable (Int, @escaping @Sendable (Data?) -> Void) -> Void = { port, done in
+        AntigravityMCPStartup.session.dataTask(with: AntigravityMCPStartup.statesRequest(port: port)) { data, response, _ in
+            done((response as? HTTPURLResponse)?.statusCode == 200 ? data : nil)
+        }.resume()
+    }
+
+    /// Waits, before the process's first prompt, until the MCP servers Antigravity starts
+    /// in the background have settled, for at most `AntigravityMCPStartup.limit`; at once
+    /// when there are none, when it can't tell, or when the send is stopped.
+    private func waitForMCPServers(attempt: Int, _ completion: @escaping () -> Void) {
+        guard !checkedMCP, let log = mcpLogFile else { return completion() }
+        checkedMCP = true
+        guard let data = try? FileHandle(forReadingFrom: log).read(upToCount: 1024 * 1024),
+              let port = AntigravityMCPStartup.port(log: String(decoding: data, as: UTF8.self)) else { return completion() }
+        pollMCPServers(port: port, until: Self.uptime + AntigravityMCPStartup.limit, attempt: attempt, completion)
+    }
+
+    private func pollMCPServers(port: Int, until deadline: TimeInterval, attempt: Int, _ completion: @escaping () -> Void) {
+        let names = mcpServers
+        mcpStates(port) { [weak self] body in
+            self?.queue.async {
+                guard let self else { return }
+                let waiting = body.flatMap { AntigravityMCPStartup.settled(names, states: $0) } == false
+                guard waiting, attempt == self.sendAttempt, self.opening != nil, !self.closed, !self.failed,
+                      Self.uptime + AntigravityMCPStartup.interval < deadline else { return completion() }
+                self.queue.asyncAfter(deadline: .now() + AntigravityMCPStartup.interval) {
+                    guard attempt == self.sendAttempt, self.opening != nil, !self.closed, !self.failed else { return completion() }
+                    self.pollMCPServers(port: port, until: deadline, attempt: attempt, completion)
+                }
+            }
+        }
     }
 
     // MARK: Stalls
@@ -858,8 +903,22 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         if let path = launch.path { environment["PATH"] = [path, environment["PATH"]].compactMap { $0 }.joined(separator: ":") }
         // The agent keeps the host's temporary folder: the shells it runs inherit it, and a
         // folder of Tab's, removed when the agent exits, would take their files with it.
-        let arguments = AgentProviderLaunch.sessionArguments(config)
+        var arguments = AgentProviderLaunch.sessionArguments(config)
         antigravityAppData = antigravityAppDataOverride ?? AntigravityAppData.root(arguments: arguments, environment: environment)
+        mcpLogFile = nil
+        checkedMCP = true
+        if provider == .antigravity {
+            let gemini = antigravityGeminiDirectoryOverride ?? AntigravityAppData.geminiDirectory(arguments: arguments, environment: environment)
+            mcpServers = AntigravityMCPStartup.serverNames(geminiDirectory: gemini)
+            if !mcpServers.isEmpty, let log = antigravityLogFileOverride ?? (AntigravityAppData.namesLogFile(arguments) ? nil
+                : FileManager.default.temporaryDirectory.appendingPathComponent("tab-agy-\(UUID().uuidString.prefix(8).lowercased()).log")) {
+                // The log names the language server's port, which says when MCP servers are up.
+                if antigravityLogFileOverride == nil { arguments += ["--log-file", log.path] }
+                mcpLogFile = log
+                checkedMCP = false
+            }
+        }
+        let logFile = antigravityLogFileOverride == nil ? mcpLogFile : nil
         let launch = try launchOverride ?? AgentProcess.Launch(
             executable: AgentProviderLaunch.executable(config, environment: environment),
             arguments: arguments, environment: environment)
@@ -871,6 +930,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
                 self.receive(line)
             }
         }, onExit: { [weak self] code, stderr in
+            if let logFile { try? FileManager.default.removeItem(at: logFile) }
             self?.queue.async { [weak self] in
                 guard let self, !self.closed, !self.failed, self.processGeneration == generation else { return }
                 let detail = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
