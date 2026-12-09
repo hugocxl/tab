@@ -38,48 +38,6 @@ final class SnapshotPluginTests: XCTestCase {
         XCTAssertEqual(SnapshotConfig.current(in: Settings()), SnapshotConfig())
     }
 
-    func testSettingsSavedUnderTheQuickShotIdStillLoadAsSnapshot() throws {
-        let dirs = try ModelFixtures.profile()
-        addTeardownBlock { try? FileManager.default.removeItem(at: dirs.root) }
-
-        // settings.json written before the plugin was renamed from QuickShot.
-        try Data(#"""
-        {"plugins":{"installed":["explorer","quickshot"],"config":{"quickshot":
-          {"trigger":"shortcut","shortcut":"ctrl-alt-cmd-s","destination":"temporary","playsSound":false}}}}
-        """#.utf8).write(to: dirs.settings)
-        let settings = try Settings.load(dirs.settings)
-        XCTAssertEqual(settings.plugins.installed, [.explorer, .snapshot])
-        XCTAssertNil(settings.plugins.config["quickshot"])
-        let config = SnapshotConfig.current(in: settings)
-        XCTAssertEqual(config.trigger, .shortcut)
-        XCTAssertEqual(config.shortcut, try KeyChord("ctrl-alt-cmd-s"))
-        XCTAssertEqual(config.destination, .temporary)
-        XCTAssertFalse(config.playsSound)
-
-        // Saving writes only the new id.
-        try settings.savePlugins(to: dirs.settings)
-        XCTAssertFalse(try String(contentsOf: dirs.settings, encoding: .utf8).contains("quickshot"))
-        XCTAssertEqual(try Settings.load(dirs.settings).plugins.installed, [.explorer, .snapshot])
-
-        // Both ids present: one entry, and the config saved under the new id wins.
-        let both = try Settings.decode(Data(#"""
-        {"plugins":{"installed":["quickshot","snapshot"],
-          "config":{"quickshot":{"destination":"temporary"},"snapshot":{"destination":"desktop"}}}}
-        """#.utf8))
-        XCTAssertEqual(both.plugins.installed, [.snapshot])
-        XCTAssertEqual(SnapshotConfig.current(in: both).destination, .desktop)
-
-        // An installed quickshot.bundle is removed so the plugin reinstalls as snapshot.bundle.
-        let legacy = dirs.pluginBundle(PluginId("quickshot"))
-        try FileManager.default.createDirectory(at: legacy, withIntermediateDirectories: true)
-        let installer = PluginInstaller(dirs: dirs, localSearchDirectories: [])
-        XCTAssertFalse(installer.isBundlePresent(.snapshot))
-        XCTAssertTrue(installer.removeLegacyBundles(.snapshot))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: legacy.path))
-        XCTAssertFalse(installer.removeLegacyBundles(.snapshot))
-        XCTAssertFalse(installer.removeLegacyBundles(.explorer))
-    }
-
     func testOtherPluginsConfigSurvivesSavingSnapshotConfig() throws {
         var plugins = PluginSettings()
         plugins.config["other"] = .object(["keep": .array([.int(1), .string("x"), .bool(true), .null])])

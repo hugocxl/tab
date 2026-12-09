@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.203.0 - 2026-12-09
+
+### Removed
+
+- Tab no longer carries over plugin settings and installs from the QuickShot name.
+
 ## 0.202.0 - 2026-12-09
 
 ### Changed

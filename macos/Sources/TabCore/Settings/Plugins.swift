@@ -20,8 +20,7 @@ public struct PluginId: RawRepresentable, Hashable, Codable, Sendable, CustomStr
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
-        let raw = try container.decode(String.self)
-        rawValue = Self.renamed[raw]?.rawValue ?? raw
+        rawValue = try container.decode(String.self)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -39,17 +38,6 @@ public struct PluginId: RawRepresentable, Hashable, Codable, Sendable, CustomStr
     public static let gitGraph = PluginId("git-graph")
     /// The Snapshot screenshot-to-clipboard plugin.
     public static let snapshot = PluginId("snapshot")
-
-    /// Retired ids still found in saved settings and installed bundles, mapped to
-    /// the plugin that replaced them. Only add entries; never remove one.
-    public static let renamed: [String: PluginId] = [
-        "quickshot": .snapshot,
-    ]
-
-    /// Ids this plugin was saved under before it was renamed.
-    public var legacyIds: [String] {
-        Self.renamed.filter { $0.value == self }.map(\.key).sorted()
-    }
 }
 
 /// Catalog metadata for a plugin available to install in Tab.
@@ -214,12 +202,7 @@ public struct PluginSettings: Codable, Equatable, Sendable {
         let raw = try container.value(.installed, [PluginId]())
         var seen: Set<PluginId> = []
         installed = raw.filter { seen.insert($0).inserted }
-        var config = try container.value(.config, [String: PluginConfigValue]())
-        for (legacy, id) in PluginId.renamed {
-            guard let value = config.removeValue(forKey: legacy) else { continue }
-            if config[id.rawValue] == nil { config[id.rawValue] = value }
-        }
-        self.config = config
+        config = try container.value(.config, [String: PluginConfigValue]())
     }
 
     public func isInstalled(_ id: PluginId) -> Bool {
