@@ -137,8 +137,6 @@ extension ServerModel {
         let variables = [
             "TAB_REPOSITORY_PATH=\(repository.rawValue)", "TAB_WORKTREE_ID=\(worktree.id.description)",
             "TAB_WORKTREE_PATH=\(worktree.directory.rawValue)", "TAB_WORKTREE_NAME=\(worktree.name)",
-            // The name commands written before folders were called repositories use.
-            "TAB_PROJECT_PATH=\(repository.rawValue)",
             "TAB_WORKTREE_BRANCH=\(branch)",
         ]
         let script = hooks.map { "\"${SHELL:-/bin/sh}\" -c " + shellQuoted($0.command) }.joined(separator: " && ")

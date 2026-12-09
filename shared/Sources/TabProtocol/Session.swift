@@ -12,11 +12,6 @@ public struct SessionInfo: Hashable, Codable, Sendable {
         self.id = id
         self.directory = directory
     }
-
-    /// The wire keeps the names this field was first sent with.
-    private enum CodingKeys: String, CodingKey {
-        case repository = "project", id, directory
-    }
 }
 
 public enum SessionStatus: OpenEnum {

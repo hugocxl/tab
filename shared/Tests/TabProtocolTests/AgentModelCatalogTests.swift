@@ -40,7 +40,7 @@ final class AgentModelCatalogTests: XCTestCase {
 
     func testLegacyRequestDefaultsToNonForcedRefresh() throws {
         let repository = RepositoryId()
-        let data = try JSONSerialization.data(withJSONObject: ["project": repository.description, "provider": "claude"])
+        let data = try JSONSerialization.data(withJSONObject: ["repository": repository.description, "provider": "claude"])
         let request = try WireJSON.decode(AgentModelCatalogRequest.self, from: data)
         XCTAssertEqual(request.repository, repository)
         XCTAssertFalse(request.forceRefresh)

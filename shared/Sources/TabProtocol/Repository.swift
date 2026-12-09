@@ -14,15 +14,9 @@ public enum RepositoryKind: OpenEnum {
     public var rawValue: String {
         switch self {
         case .worktree: "worktree"
-        case .project: "coordinated"
+        case .project: "project"
         case .unknown(let value): value
         }
-    }
-
-    /// Reads a kind. Versions 0.200 to 0.204 wrote a project's as `project`.
-    public init(from decoder: Decoder) throws {
-        let value = try decoder.singleValueContainer().decode(String.self)
-        self = value == "project" ? .project : RepositoryKind(rawValue: value)
     }
 }
 
@@ -72,10 +66,10 @@ public enum RepositoryMutation: Hashable, Codable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try TaggedDecoding(decoder)
         switch c.type {
-        case "create": self = .create(try c("project"))
-        case "rename": self = .rename(repository: try c("project"), name: try c("name"))
-        case "delete": self = .delete(try c("project"))
-        case "pruneWorktree": self = .pruneWorktree(try c("project"))
+        case "create": self = .create(try c("repository"))
+        case "rename": self = .rename(repository: try c("repository"), name: try c("name"))
+        case "delete": self = .delete(try c("repository"))
+        case "pruneWorktree": self = .pruneWorktree(try c("repository"))
         default: throw unknownCase(c.type, decoder)
         }
     }
@@ -84,17 +78,17 @@ public enum RepositoryMutation: Hashable, Codable, Sendable {
         switch self {
         case .create(let repository):
             var c = try TaggedEncoding(encoder, "create")
-            try c(repository, "project")
+            try c(repository, "repository")
         case .rename(let repository, let name):
             var c = try TaggedEncoding(encoder, "rename")
-            try c(repository, "project")
+            try c(repository, "repository")
             try c(name, "name")
         case .delete(let repository):
             var c = try TaggedEncoding(encoder, "delete")
-            try c(repository, "project")
+            try c(repository, "repository")
         case .pruneWorktree(let repository):
             var c = try TaggedEncoding(encoder, "pruneWorktree")
-            try c(repository, "project")
+            try c(repository, "repository")
         }
     }
 }
@@ -126,11 +120,6 @@ public struct CatalogPage: Hashable, Codable, Sendable {
         self.revision = revision
         self.repositories = repositories
         self.next = next
-    }
-
-    /// The wire keeps the names this field was first sent with.
-    private enum CodingKeys: String, CodingKey {
-        case server, home, revision, repositories = "projects", next
     }
 }
 

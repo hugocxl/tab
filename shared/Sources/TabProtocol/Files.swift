@@ -17,11 +17,6 @@ public struct FilesRequest: Hashable, Codable, Sendable {
         self.root = root
         self.action = action
     }
-
-    /// The wire keeps the names this field was first sent with.
-    private enum CodingKeys: String, CodingKey {
-        case repository = "project", root, action
-    }
 }
 
 /// What a `FilesRequest` asks of a repository's files.

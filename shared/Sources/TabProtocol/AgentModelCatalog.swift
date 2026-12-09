@@ -26,7 +26,7 @@ public struct AgentModelCatalogRequest: Hashable, Codable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case provider, forceRefresh, providerID, includeHidden, repository = "project"
+        case provider, forceRefresh, providerID, includeHidden, repository
     }
 
     /// Reads a request, with the parts older clients leave out defaulting to false or nil.

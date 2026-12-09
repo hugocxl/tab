@@ -372,11 +372,8 @@ public struct AgentChatSnapshot: Codable, Hashable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case commandDescriptors, resetID, session, provider, providerID, providerSession, model, commands, resolvedModel, contextUsage, subagents, reasoningEffort, accessMode, planMode, queuedPrompts, queuePaused, turns, status, revision, items, omittedItems, activity, parent, autoResume, statusNote, attention, providerTitle, nativePermissionMode, repository = "project"
+        case commandDescriptors, resetID, session, provider, providerID, providerSession, model, commands, resolvedModel, contextUsage, subagents, reasoningEffort, accessMode, planMode, queuedPrompts, queuePaused, turns, status, revision, items, omittedItems, activity, parent, autoResume, statusNote, attention, providerTitle, nativePermissionMode, repository
     }
-
-    /// What versions 0.200 to 0.204 saved conversations with, still read.
-    private enum RenamedKeys: String, CodingKey { case repository }
 
     /// Optional fields that are missing, and newer optional ones that fail to decode, stay nil, so snapshots from older and newer builds load.
     public init(from decoder: Decoder) throws {
@@ -385,8 +382,7 @@ public struct AgentChatSnapshot: Codable, Hashable, Sendable {
         queuePaused = try c.decodeIfPresent(Bool.self, forKey: .queuePaused)
         planMode = try c.decodeIfPresent(Bool.self, forKey: .planMode)
         session = try c.decode(SessionId.self, forKey: .session)
-        repository = try c.decodeIfPresent(RepositoryId.self, forKey: .repository)
-            ?? decoder.container(keyedBy: RenamedKeys.self).decode(RepositoryId.self, forKey: .repository)
+        repository = try c.decode(RepositoryId.self, forKey: .repository)
         provider = try c.decode(AgentChatProvider.self, forKey: .provider)
         providerID = try c.decodeIfPresent(String.self, forKey: .providerID)
         providerSession = try c.decodeIfPresent(String.self, forKey: .providerSession)
@@ -417,10 +413,6 @@ public struct AgentChatSnapshot: Codable, Hashable, Sendable {
 /// What a client asks of a conversation: creating, reading, sending, answering approvals
 /// and the rest. Each names its session, and a backend answers with the snapshot after it.
 public enum AgentChatRequest: Codable, Hashable, Sendable {
-    // The wire keeps the name `repository` was first sent with.
-    private enum CreateCodingKeys: String, CodingKey { case session, repository = "project", provider, options }
-    private enum ForkCodingKeys: String, CodingKey { case session, from, repository = "project" }
-
     /// Idempotent: a pane chooses and persists its session ID before connecting.
     /// Provider and `options` seed new conversations only; reconnect returns the server's
     /// selected provider. A server without `Feature.agentLineage` ignores `options`.

@@ -411,8 +411,6 @@ extension AppModel {
         let variables = [
             "TAB_REPOSITORY_PATH=\(repository)", "TAB_BRANCH=\(branch)", "TAB_BRANCH_PATH=\(worktree.directory.rawValue)",
             "TAB_WORKTREE_ID=\(worktree.id.description)", "TAB_WORKTREE_NAME=\(worktree.name)",
-            // The name commands written before folders were called repositories use.
-            "TAB_PROJECT_PATH=\(repository)",
         ]
         let script = commands.map { "\"${SHELL:-/bin/sh}\" -c " + Executable.commandLine([$0.command]) }.joined(separator: " && ")
         let decode = #"eval "$(printf %s "$1" | base64 -D)""#

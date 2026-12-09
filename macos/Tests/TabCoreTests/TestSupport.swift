@@ -84,7 +84,7 @@ extension AppState {
     /// repository with its tabs, titles and zoom.
     func legacyJSON() throws -> [String: Any] {
         var object = try jsonObject(self)
-        var repositories = try XCTUnwrap(object["projects"] as? [[String: Any]])
+        var repositories = try XCTUnwrap(object["repositories"] as? [[String: Any]])
         for index in repositories.indices {
             let id = try XCTUnwrap((repositories[index]["id"] as? String).flatMap(RepositoryId.init(string:)))
             let tabs = self.repository(id)?.tabs ?? []
@@ -97,7 +97,7 @@ extension AppState {
             }
             repositories[index]["tabs"] = encoded
         }
-        object["projects"] = repositories
+        object["repositories"] = repositories
         object["servers"] = [String: Any]()
         object["paneTitles"] = nil
         var window = try XCTUnwrap(object["window"] as? [String: Any])

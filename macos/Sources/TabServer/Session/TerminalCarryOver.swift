@@ -18,11 +18,6 @@ struct TerminalCarryOver: Codable, Equatable {
         /// The program the restart stopped, when one ran.
         var stopped: String?
 
-        // Saved under the name from before folders were called repositories.
-        private enum CodingKeys: String, CodingKey {
-            case session, repository = "project", directory, size, environment, stopped
-        }
-
         init(session: SessionId, repository: RepositoryId, directory: ServerPath, size: Size,
              environment: [String: String] = [:], stopped: String? = nil) {
             self.session = session

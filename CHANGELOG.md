@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.205.0 - 2026-12-09
+
+### Removed
+
+- Tab no longer reads settings and data saved before version 0.200.
+
 ## 0.204.1 - 2026-12-09
 
 ### Fixed

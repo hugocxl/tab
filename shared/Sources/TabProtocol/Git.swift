@@ -9,11 +9,6 @@ public struct GitRequest: Hashable, Codable, Sendable {
         self.repository = repository
         self.action = action
     }
-
-    /// The wire keeps the names this field was first sent with.
-    private enum CodingKeys: String, CodingKey {
-        case repository = "project", action
-    }
 }
 
 public enum GitAction: Hashable, Codable, Sendable {
@@ -311,12 +306,12 @@ public enum WorktreeAction: Hashable, Codable, Sendable {
         let c = try TaggedDecoding(decoder)
         switch c.type {
         case "create":
-            self = .create(repository: try c("project"), directory: try c("directory"), branch: try c("branch"),
+            self = .create(repository: try c("repository"), directory: try c("directory"), branch: try c("branch"),
                            base: try c("base"))
-        case "register": self = .register(repository: try c("project"), directory: try c("directory"))
+        case "register": self = .register(repository: try c("repository"), directory: try c("directory"))
         case "remove": self = .remove(expected: try c("expected"))
         case "checkoutPullRequest":
-            self = .checkoutPullRequest(repository: try c("project"), directory: try c("directory"),
+            self = .checkoutPullRequest(repository: try c("repository"), directory: try c("directory"),
                                         number: try c("number"))
         default: throw unknownCase(c.type, decoder)
         }
@@ -326,20 +321,20 @@ public enum WorktreeAction: Hashable, Codable, Sendable {
         switch self {
         case .create(let repository, let directory, let branch, let base):
             var c = try TaggedEncoding(encoder, "create")
-            try c(repository, "project")
+            try c(repository, "repository")
             try c(directory, "directory")
             try c(branch, "branch")
             try c(base, "base")
         case .register(let repository, let directory):
             var c = try TaggedEncoding(encoder, "register")
-            try c(repository, "project")
+            try c(repository, "repository")
             try c(directory, "directory")
         case .remove(let expected):
             var c = try TaggedEncoding(encoder, "remove")
             try c(expected, "expected")
         case .checkoutPullRequest(let repository, let directory, let number):
             var c = try TaggedEncoding(encoder, "checkoutPullRequest")
-            try c(repository, "project")
+            try c(repository, "repository")
             try c(directory, "directory")
             try c(number, "number")
         }
@@ -381,11 +376,6 @@ public struct WorktreeHook: Hashable, Codable, Sendable {
         self.name = name
         self.repository = repository
     }
-
-    /// The wire keeps the names this field was first sent with.
-    private enum CodingKeys: String, CodingKey {
-        case command, name, repository = "project"
-    }
 }
 
 // MARK: - Branch settings
@@ -406,11 +396,6 @@ public struct BranchCommand: Hashable, Codable, Sendable {
 
     /// What progress and failures call it.
     public var label: String { name ?? command }
-
-    /// The wire keeps the names this field was first sent with.
-    private enum CodingKeys: String, CodingKey {
-        case command, name, repository = "project"
-    }
 }
 
 /// What runs when a kind of branch opens in Tab and when it closes, in run order.
@@ -1149,7 +1134,7 @@ public enum GitReply: Hashable, Codable, Sendable {
         case "changes": self = .changes(try c("files"))
         case "worktrees": self = .worktrees(try c("worktrees"))
         case "removal": self = .removal(try c("removal"))
-        case "project": self = .repository(try c("project"))
+        case "repository": self = .repository(try c("repository"))
         case "done": self = .done
         case "status": self = .status(try c("status"))
         case "repoInfo": self = .repoInfo(try c("info"))
@@ -1165,7 +1150,7 @@ public enum GitReply: Hashable, Codable, Sendable {
         case "changesPreview": self = .changesPreview(try c("preview"))
         case "baseSwitch": self = .baseSwitch(try c("result"))
         case "worktreeHooks": self = .worktreeHooks(try c("hooks"))
-        case "worktreeSetupFailed": self = .worktreeSetupFailed(repository: try c("project"), message: try c("message"))
+        case "worktreeSetupFailed": self = .worktreeSetupFailed(repository: try c("repository"), message: try c("message"))
         case "branchSettings": self = .branchSettings(try c("settings"))
         case "commandsFailed": self = .commandsFailed(message: try c("message"))
         default: throw unknownCase(c.type, decoder)
@@ -1190,8 +1175,8 @@ public enum GitReply: Hashable, Codable, Sendable {
             var c = try TaggedEncoding(encoder, "removal")
             try c(removal, "removal")
         case .repository(let repository):
-            var c = try TaggedEncoding(encoder, "project")
-            try c(repository, "project")
+            var c = try TaggedEncoding(encoder, "repository")
+            try c(repository, "repository")
         case .done: try TaggedEncoding(encoder, "done")
         case .draft(let draft):
             var c = try TaggedEncoding(encoder, "draft")
@@ -1240,7 +1225,7 @@ public enum GitReply: Hashable, Codable, Sendable {
             try c(hooks, "hooks")
         case .worktreeSetupFailed(let repository, let message):
             var c = try TaggedEncoding(encoder, "worktreeSetupFailed")
-            try c(repository, "project")
+            try c(repository, "repository")
             try c(message, "message")
         case .branchSettings(let settings):
             var c = try TaggedEncoding(encoder, "branchSettings")

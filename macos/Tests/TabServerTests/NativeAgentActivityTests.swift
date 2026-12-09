@@ -130,9 +130,9 @@ final class NativeAgentActivityTests: XCTestCase {
         XCTAssertNil(activity.snapshot().agents.first?.attention)
 
         // An older server's record, without the field, still reads; a newer reason round-trips.
-        let old = Data(#"{"session":"\#(chat.session)","project":"\#(chat.repository)","provider":"claude","state":"idle"}"#.utf8)
+        let old = Data(#"{"session":"\#(chat.session)","repository":"\#(chat.repository)","provider":"claude","state":"idle"}"#.utf8)
         XCTAssertNil(try JSONDecoder().decode(AgentActivity.self, from: old).attention)
-        let newer = Data(#"{"session":"\#(chat.session)","project":"\#(chat.repository)","provider":"claude","state":"idle","attention":"later"}"#.utf8)
+        let newer = Data(#"{"session":"\#(chat.session)","repository":"\#(chat.repository)","provider":"claude","state":"idle","attention":"later"}"#.utf8)
         XCTAssertEqual(try JSONDecoder().decode(AgentActivity.self, from: newer).attention?.rawValue, "later")
     }
 

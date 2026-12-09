@@ -137,11 +137,6 @@ public struct AgentActivity: Hashable, Codable, Sendable {
         self.note = note
         self.attention = attention
     }
-
-    /// The wire keeps the names this field was first sent with.
-    private enum CodingKeys: String, CodingKey {
-        case session, repository = "project", provider, title, state, workingSince, condition, subtasks, parent, note, attention
-    }
 }
 
 /// An agent or shell an agent started that still runs, as the sidebar lists it.
@@ -246,11 +241,6 @@ public struct AgentEvent: Hashable, Codable, Sendable {
         self.read = read
         self.title = title
         self.body = body
-    }
-
-    /// The wire keeps the names this field was first sent with.
-    private enum CodingKeys: String, CodingKey {
-        case id, session, repository = "project", provider, timestamp, kind, read, title, body
     }
 }
 

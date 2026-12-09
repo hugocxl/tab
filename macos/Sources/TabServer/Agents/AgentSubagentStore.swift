@@ -32,12 +32,6 @@ final class AgentSubagentStore: @unchecked Sendable {
         /// Steps that rolled out after the archive was full.
         var omittedSteps: Int
         var savedAt: Date?
-
-        // Saved under the name from before folders were called repositories.
-        private enum CodingKeys: String, CodingKey {
-            case parent, repository = "project", toolUseID, agentID, description, status, revision, items
-            case archivedSteps, omittedSteps, savedAt
-        }
     }
 
     static let folder = "subagents"

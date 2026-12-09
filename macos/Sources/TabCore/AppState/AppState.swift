@@ -25,10 +25,7 @@ public struct AppState: Codable, Equatable, Sendable {
     public internal(set) var window: WindowState
 
     enum CodingKeys: String, CodingKey {
-        // Saved under the names from before folders were called repositories; `renamed…` is
-        // what versions 0.200 to 0.204 wrote, still read.
-        case agentComposerDefaults, agentComposerDrafts, servers, paneTitles, version, workspaces, window
-        case repositories = "projects", renamedRepositories = "repositories"
+        case agentComposerDefaults, agentComposerDrafts, servers, paneTitles, version, workspaces, window, repositories
     }
 
     /// A fresh state: just this computer's Home.
@@ -61,15 +58,11 @@ public struct AppState: Codable, Equatable, Sendable {
     }
 
     /// Only repairs focus on a removed management pane; unknown references remain errors.
-    private static func repositoriesKey(in container: KeyedDecodingContainer<CodingKeys>) -> CodingKeys {
-        container.contains(.repositories) ? .repositories : .renamedRepositories
-    }
-
     private static func isRetiredPane(_ id: PaneId, in container: KeyedDecodingContainer<CodingKeys>) throws -> Bool {
         enum ContentKeys: String, CodingKey { case type }
         enum TabKeys: String, CodingKey { case panes }
         enum PaneKeys: String, CodingKey { case id, content }
-        var repositories = try container.nestedUnkeyedContainer(forKey: repositoriesKey(in: container))
+        var repositories = try container.nestedUnkeyedContainer(forKey: .repositories)
         while !repositories.isAtEnd {
             let repository = try repositories.nestedContainer(keyedBy: Repository.CodingKeys.self)
             guard repository.contains(.tabs) else { continue }
@@ -104,7 +97,7 @@ public struct AppState: Codable, Equatable, Sendable {
             servers: try container.value(.servers, [:]),
             paneTitles: try container.value(.paneTitles, [:]),
             version: version,
-            repositories: try container.decode([Repository].self, forKey: Self.repositoriesKey(in: container)),
+            repositories: try container.decode([Repository].self, forKey: .repositories),
             workspaces: try container.value(.workspaces, []),
             window: try container.decode(WindowState.self, forKey: .window)
         )

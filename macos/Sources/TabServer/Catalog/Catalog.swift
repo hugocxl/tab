@@ -24,7 +24,7 @@ final class Catalog: @unchecked Sendable {
         var state: CatalogState
         if let url, let data = try? Data(contentsOf: url) {
             do {
-                state = try JSONDecoder().decode(CatalogState.self, from: RenamedKeys.restore(data))
+                state = try JSONDecoder().decode(CatalogState.self, from: data)
             } catch {
                 throw ServiceError(.persistenceFailed, "\(url.path) is damaged: \(error.localizedDescription)")
             }

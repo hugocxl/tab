@@ -16,11 +16,6 @@ public struct ServerWork: Hashable, Codable, Sendable {
             self.repository = repository
             self.name = name
         }
-
-        /// The wire keeps the names this field was first sent with.
-        private enum CodingKeys: String, CodingKey {
-            case session, repository = "project", name
-        }
     }
 
     /// Terminals running a program, oldest first.

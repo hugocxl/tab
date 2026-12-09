@@ -75,53 +75,6 @@ enum SettingsJSON {
     }
 }
 
-/// The names `settings.json` used before the folders Tab works in were called
-/// repositories. A file that still has them loads as if it used today's, and
-/// is written back with today's.
-enum SettingsLegacyNames {
-    private static let keymap: [String: String] = {
-        var names = [
-            "previous_project": "previous_repository", "next_project": "next_repository",
-            "add_project": "add_repository", "new_tab_in_project": "new_tab_in_repository",
-            "new_agent_in_project": "new_agent_in_repository",
-        ]
-        for index in 1...9 { names["select_project\(index)"] = "select_repository\(index)" }
-        return names
-    }()
-
-    static func modernize(_ root: inout [String: Any]) {
-        rename(&root, "projects", "repositories")
-        section(&root, "appearance") { appearance in
-            rename(&appearance, "projectRecent", "repositoryRecent")
-            rename(&appearance, "sidebarProjectOrder", "sidebarRepositoryOrder")
-            if appearance["sidebarLayout"] as? String == "projects" { appearance["sidebarLayout"] = "repositories" }
-        }
-        section(&root, "openers") { rename(&$0, "projectTarget", "repositoryTarget") }
-        section(&root, "keymap") { bindings in
-            for (old, new) in keymap { rename(&bindings, old, new) }
-        }
-    }
-
-    /// `data` with today's names, or `data` itself when it is not a JSON object.
-    static func modernize(_ data: Data) -> Data {
-        guard var root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return data }
-        modernize(&root)
-        return (try? JSONSerialization.data(withJSONObject: root)) ?? data
-    }
-
-    /// Moves `old` to `new`; a value already under `new` wins.
-    private static func rename(_ object: inout [String: Any], _ old: String, _ new: String) {
-        guard let value = object.removeValue(forKey: old) else { return }
-        if object[new] == nil { object[new] = value }
-    }
-
-    private static func section(_ root: inout [String: Any], _ name: String, _ edit: (inout [String: Any]) -> Void) {
-        guard var section = root[name] as? [String: Any] else { return }
-        edit(&section)
-        root[name] = section
-    }
-}
-
 /// A settings file as a JSON object, edited section by section so values
 /// written by hand or by another window since loading are kept.
 struct SettingsDocument {
@@ -141,10 +94,9 @@ struct SettingsDocument {
         if data.allSatisfy({ $0 == 0x20 || $0 == 0x0A || $0 == 0x0D || $0 == 0x09 }) {
             return SettingsDocument(root: [:])
         }
-        guard var root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw SettingsError(url.path, "is not a valid JSON object")
         }
-        SettingsLegacyNames.modernize(&root)
         return SettingsDocument(root: root)
     }
 
