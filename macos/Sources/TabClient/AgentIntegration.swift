@@ -26,6 +26,7 @@ public enum CodingAgent: String, CaseIterable, Hashable, Codable, Sendable {
         case .claude: self = .claude
         case .codex: self = .codex
         case .openCode: self = .opencode
+        case .pi: self = .pi
         case .antigravity, .gemini, .grok, .kiro, .acp: return nil
         }
     }

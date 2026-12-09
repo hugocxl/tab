@@ -106,6 +106,12 @@ actor AgentComposerContextService {
                 roots.append((URL(fileURLWithPath: configured), "skills", false))
             } else { roots.append((home, ".config/opencode/skills", false)) }
             roots.append((home, ".agents/skills", false))
+        case .pi:
+            // Pi reads `.pi/skills` and `.agents/skills` up the tree, and its agent folder's own.
+            roots = ancestors.flatMap { [($0, ".pi/skills", false), ($0, ".agents/skills", false)] }
+            let agent = environment["PI_CODING_AGENT_DIR"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
+                ?? home.appendingPathComponent(".pi/agent", isDirectory: true)
+            roots += [(agent, "skills", false), (agent, "prompts", true), (home, ".agents/skills", false)]
         case .grok, .kiro, .acp:
             roots = ancestors.map { ($0, ".agents/skills", false) } + [(home, ".agents/skills", false)]
         }

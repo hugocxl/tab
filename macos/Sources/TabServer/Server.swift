@@ -149,6 +149,8 @@ public final class Server: @unchecked Sendable {
             }
         }
         agents.providers = { id, kind in agentProviders.provider(id, kind: kind) }
+        agents.launchRefusal = { id, kind in agentProviders.launchRefusal(id ?? kind.rawValue) }
+        agentProviders.refreshManifest = { Task.detached { await AgentModelManifest.shared.refresh() } }
         agents.onUsageLimits = { id, limits in
             let providerID = agentProviders.provider(id, kind: limits.provider).id
             Task { await usageLimits.observe(limits, providerID: providerID) }

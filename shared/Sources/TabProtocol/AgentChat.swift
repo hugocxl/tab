@@ -16,6 +16,8 @@ public enum AgentChatProvider: String, Codable, Hashable, Sendable, CaseIterable
     case kiro
     /// Any other agent that speaks the Agent Client Protocol, set up by hand.
     case acp
+    /// Earendil's Pi coding agent, `pi --mode rpc`. Builds that predate it leave it out.
+    case pi
 
     /// The kinds every server knows, including those that predate the others.
     public static let original: [AgentChatProvider] = [.claude, .codex]

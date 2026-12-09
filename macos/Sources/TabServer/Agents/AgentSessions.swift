@@ -98,10 +98,12 @@ extension AgentSessions {
         if provider == .openCode {
             return OpenCodeRuntime(provider: provider, directory: directory, resumeSession: resume, onEvent: onEvent)
         }
-        if provider.spec.wire == .acp {
-            return AcpAgentRuntime(provider: provider, directory: directory, resumeSession: resume, onEvent: onEvent)
+        switch provider.spec.wire {
+        case .acp: return AcpAgentRuntime(provider: provider, directory: directory, resumeSession: resume, onEvent: onEvent)
+        case .piRpc: return PiAgentRuntime(provider: provider, directory: directory, resumeSession: resume, onEvent: onEvent)
+        case .claudeStream, .codexAppServer:
+            return AgentRuntime(provider: provider, directory: directory, resumeSession: resume, onEvent: onEvent)
         }
-        return AgentRuntime(provider: provider, directory: directory, resumeSession: resume, onEvent: onEvent)
     }
 
     /// Whether `provider` forks a conversation at an earlier turn: Claude and Codex, and
@@ -381,6 +383,9 @@ final class AgentSessions: @unchecked Sendable {
     var titles: AgentTitles?
     /// The provider settings a conversation of a kind runs with, given the ID it chose.
     var providers: @Sendable (String?, AgentChatProvider) -> AgentProviderConfig = { _, kind in .builtIn(kind) }
+    /// Why a conversation of a provider can't start, such as a CLI release known not to work
+    /// with Tab; nil when it can. Takes the provider's ID (nil for the built-in one) and kind.
+    var launchRefusal: @Sendable (String?, AgentChatProvider) -> String? = { _, _ in nil }
     /// The folder holding this Tab's `tab`, put first on agents' `PATH`.
     var cliDirectory: String?
     /// The project an agent works in, as its instructions describe it to that conversation.
@@ -1536,6 +1541,9 @@ final class AgentSessions: @unchecked Sendable {
             guard case .send = request else {
                 continuation.resume(returning: entry.snapshot)
                 return
+            }
+            if let refusal = launchRefusal(entry.snapshot.providerID, entry.snapshot.provider) {
+                throw ServiceError(.badRequest, refusal)
             }
             let generation = entry.generation
             entry.runtime = factory(entry.snapshot.provider, entry.directory, entry.snapshot.providerSession) {

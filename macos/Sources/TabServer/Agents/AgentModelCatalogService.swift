@@ -123,6 +123,8 @@ actor AgentModelCatalogService {
                     arguments = ["app-server"] + AgentProviderLaunch.homeArguments(config)
                 case .acp: arguments = AgentProviderLaunch.sessionArguments(config)
                 case .claudeStream: arguments = ClaudeProbe.arguments(isolated: true)
+                case .piRpc: arguments = PiRpc.sessionArguments(provider: config.arguments, session: nil, extensionPath: nil,
+                                                                ephemeral: true)
                 }
                 var environment = provider == .claude ? ClaudeProbe.environment(launchEnvironment) : launchEnvironment
                 if provider == .codex, environment[AgentRuntime.codexOriginatorVariable] == nil {
@@ -146,6 +148,12 @@ actor AgentModelCatalogService {
                     // fx saves every `fx acp` session and can't delete one, so its own commands list its models.
                     return await FxAcp.discoverModels(executable: launch.executable.path, prefix: override?.arguments ?? [],
                                                       directory: directory.path, environment: environment, timeout: timeout)
+                }
+                if provider.spec.wire == .piRpc {
+                    // One short-lived Pi lists its models, thinking levels and commands.
+                    let inventory = await PiDiscovery.discover(launch: launch, directory: directory.path, timeout: max(timeout, Self.acpTimeout))
+                    let models = Array((inventory?.models ?? []).prefix(AgentModelCatalogReply.maxModels))
+                    return .init(models: AgentModelManifest.shared.decorate(models, kind: provider), source: models.isEmpty ? nil : "live")
                 }
                 if provider.spec.wire == .acp {
                     // Node CLIs such as Gemini load their settings before they answer.

@@ -339,6 +339,17 @@ internal final class AgentProcess: @unchecked Sendable {
             throw AgentRuntimeError("Agent input exceeds the maximum frame size. Remove attachments or use smaller files.")
         }
         data.append(10)
+        try write(line: data)
+    }
+
+    /// Writes `text` and a line end as they are, such as a code a sign-in asks for.
+    func write(text: String) throws {
+        var data = Data(text.utf8)
+        data.append(10)
+        try write(line: data)
+    }
+
+    private func write(line data: Data) throws {
         lock.lock()
         defer { lock.unlock() }
         guard !stopped, stdinFD >= 0 else { throw AgentRuntimeError("Agent process is closed.") }
@@ -381,18 +392,29 @@ internal final class AgentProcess: @unchecked Sendable {
         }
     }
 
-    func stop() {
-        let shouldSignal = lock.withLock { () -> Bool in
-            guard !stopped else { return false }
+    func stop() { stop(keepingInput: false) }
+
+    /// Stops the process group. With `keepingInput`, its input stays open until it has exited:
+    /// a CLI such as Pi quits at end of input without running its own cleanup, which the
+    /// signal that follows would then interrupt.
+    func stop(keepingInput: Bool) {
+        let (shouldSignal, input) = lock.withLock { () -> (Bool, Int32) in
+            guard !stopped else { return (false, -1) }
             stopped = true
-            if stdinFD >= 0 {
-                Darwin.close(stdinFD)
-                stdinFD = -1
-            }
-            return true
+            let input = stdinFD
+            stdinFD = -1
+            if !keepingInput, input >= 0 { Darwin.close(input) }
+            return (true, keepingInput ? input : -1)
         }
         // One that already exited had its group ended then.
         if shouldSignal { exitState.end(byItself: false) }
+        if input >= 0 {
+            let exitState = exitState
+            DispatchQueue.global(qos: .utility).async {
+                exitState.wait(timeout: AgentProcess.stopGrace + 1)
+                Darwin.close(input)
+            }
+        }
     }
 
     /// Stops the process group and waits up to `timeout` for the provider and everything it

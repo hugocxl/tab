@@ -9,6 +9,8 @@ public enum AgentProviderWire: Sendable {
     /// The Agent Client Protocol: JSON-RPC 2.0 over stdio, `initialize`, `session/new`,
     /// `session/prompt` and `session/update`.
     case acp
+    /// Pi's RPC mode: LF-delimited JSON commands on stdin, responses and events on stdout.
+    case piRpc
 }
 
 /// What Tab knows about a kind of provider: how to start it, where it keeps its
@@ -145,6 +147,16 @@ extension AgentChatProvider {
                               installCommand: "curl -fsSL https://cli.kiro.dev/install | bash",
                               signInCommand: "kiro-cli login", minimumVersion: "2.27.0", apiKeyVariables: ["KIRO_API_KEY"],
                               documentationURL: "https://kiro.dev/docs/cli")
+        case .pi:
+            // Pi quits without cleaning up on end of input, so Tab keeps its input open and signals it.
+            AgentProviderSpec(name: "Pi", vendor: "Earendil", wire: .piRpc, executable: "pi",
+                              sessionArguments: ["--mode", "rpc"], homeVariable: "PI_CODING_AGENT_DIR",
+                              defaultHome: "~/.pi/agent", argumentsExample: "e.g. --provider openrouter",
+                              npmPackage: "@earendil-works/pi-coding-agent", selfUpdateArguments: ["update", "--self"],
+                              installCommand: "npm install -g @earendil-works/pi-coding-agent",
+                              signInCommand: "pi", minimumVersion: "0.84.3",
+                              apiKeyVariables: ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY", "GEMINI_API_KEY"],
+                              documentationURL: "https://pi.dev", enabledByDefault: false)
         case .acp:
             AgentProviderSpec(name: "ACP Agent", wire: .acp, executable: nil,
                               argumentsExample: "e.g. --acp", documentationURL: "https://agentclientprotocol.com")
@@ -168,6 +180,7 @@ extension AgentChatProvider {
         case .openCode: .openCode
         case .grok: .grok
         case .kiro: .kiro
+        case .pi: .pi
         case .acp: .unknown("acp")
         }
     }

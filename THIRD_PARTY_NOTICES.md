@@ -65,6 +65,10 @@ Tab includes rules and rendering adapted from T3 Code:
   variant catalog, permission/question replies and usage-limit fallback
   (`OpenCodeClient.swift`, `OpenCodeServerManager.swift`, `OpenCodeRuntime.swift`,
   `OpenCodeUsageLimits.swift`).
+- Pi's JSON-RPC stdio wire and injected extension, the compatibility manifest tiers,
+  structured drafting schemas, incremental local usage scanning, in-app auth flows and
+  replay-gate testing (`PiAgentRuntime.swift`, `PiExtensionSource.swift`,
+  `AgentModelManifest.swift`, `AgentUsageScanner.swift`, `AgentAuthFlow.swift`).
 
 Source: https://github.com/pingdotgg/t3code
 Reference revision: `e5909e53c32a9d5b51caf6352d1f17fd73e86db7` (Antigravity ports:

@@ -537,6 +537,7 @@ extension SettingsModel {
         case .codexAppServer: "Added after codex app-server when a conversation starts."
         case .acp where kind == .acp: "The arguments that start the agent's Agent Client Protocol server, such as --acp."
         case .acp: "Added after \(([kind.spec.executable ?? ""] + kind.spec.sessionArguments).joined(separator: " ")) when a conversation starts."
+        case .piRpc: "Added after pi --mode rpc when a conversation starts, such as --provider or --approve."
         }
     }
 
@@ -544,6 +545,7 @@ extension SettingsModel {
         switch provider.kind {
         case .acp: "Tab can't tell whether this agent is signed in. A conversation says so when it isn't."
         case .openCode: "OpenCode has no saved model provider credentials, so only its free models may work. Run `opencode auth login` to add one."
+        case .pi: "Tab couldn't tell whether Pi has credentials for its model provider. Run `pi` in a terminal and use /login, or add an API key under Variables."
         default: "Tab couldn't tell whether \(provider.title) is signed in."
         }
     }

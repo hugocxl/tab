@@ -605,8 +605,9 @@ final class AgentUsageLimitsProbe: @unchecked Sendable {
             .acpExtension("_x.ai/billing") { result in
                 AgentUsageLimitsService.grokLimits(result, checkedAt: Date())
             }
-        // Gemini CLI and Kiro report their quota only as text in an interactive session.
-        case .gemini, .kiro, .acp: nil
+        // Gemini CLI and Kiro report their quota only as text in an interactive session; Pi
+        // bills each model provider's own account and keeps no plan limits of its own.
+        case .gemini, .kiro, .acp, .pi: nil
         }
     }
 

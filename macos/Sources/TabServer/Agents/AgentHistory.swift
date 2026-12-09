@@ -84,7 +84,7 @@ struct AgentHistory: Sendable {
         let entries: [AgentHistoryEntry] = switch kind {
         case .claude: claudeEntries(&cwds, excluding: excluding)
         case .codex: codexEntries(&cwds, excluding: excluding)
-        case .antigravity, .gemini, .openCode, .grok, .kiro, .acp: []
+        case .antigravity, .gemini, .openCode, .grok, .kiro, .acp, .pi: []
         }
         return entries.map { entry in
             var entry = entry
@@ -155,7 +155,7 @@ struct AgentHistory: Sendable {
                 throw ServiceError(.badRequest, "Codex has no saved conversation \(session) in this folder")
             }
             return try Self.codexTranscript(Self.lines(of: file))
-        case .antigravity, .gemini, .openCode, .grok, .kiro, .acp:
+        case .antigravity, .gemini, .openCode, .grok, .kiro, .acp, .pi:
             throw ServiceError(.badRequest, "\(provider.name) conversations started outside Tab can't be opened here")
         }
     }
@@ -187,7 +187,7 @@ struct AgentHistory: Sendable {
                 if let threadName = record["thread_name"] as? String, !threadName.isEmpty { name = threadName }
             }
             return name.map(Self.title)
-        case .antigravity, .gemini, .openCode, .grok, .kiro, .acp:
+        case .antigravity, .gemini, .openCode, .grok, .kiro, .acp, .pi:
             return nil
         }
     }

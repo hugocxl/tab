@@ -20,6 +20,9 @@ final class AgentProviderStore: @unchecked Sendable {
     private var maintenanceChain: Task<Void, Never>?
     /// Runs after the providers change, so cached model lists are dropped.
     var onChange: (@Sendable () -> Void)?
+    /// Refreshes the compatibility manifest from the web, at most hourly; the server sets it,
+    /// so tests never reach the network.
+    var refreshManifest: (@Sendable () -> Void)?
     /// Called when the providers, or what their checks found, change, so the server tells its clients.
     var onStateChange: (@Sendable (UInt64) -> Void)?
     private var stateRevision: UInt64 = 0
@@ -415,7 +418,34 @@ final class AgentProviderStore: @unchecked Sendable {
             health.message = [health.message, "\(provider.title) \(health.version ?? "") is older than \(minimum), the oldest version Tab works with. \(fix)."]
                 .compactMap { $0 }.joined(separator: " ")
         }
+        refreshManifest?()
+        Self.applyManifest(&health, provider: provider, manifest: .shared)
         health.status = health.derivedStatus
+    }
+
+    /// What the compatibility manifest says about the installed CLI and its latest release: a
+    /// known-broken or unsupported install counts as unsupported, and Tab offers no one-click
+    /// update to a known-broken release.
+    static func applyManifest(_ health: inout AgentProviderHealth, provider: AgentProviderConfig, manifest: AgentModelManifest) {
+        guard health.installed, var advisory = health.versionAdvisory else { return }
+        let assessment = manifest.assess(provider.kind, name: provider.title, installed: health.version, latest: advisory.latestVersion)
+        if assessment.installed == .broken || assessment.installed == .unsupported { advisory.status = .unsupported }
+        if assessment.updateRefusal != nil { advisory.canUpdate = false }
+        health.versionAdvisory = advisory
+        guard let note = assessment.note, health.message?.contains(note) != true else { return }
+        // The minimum-version sentence already says what an unsupported install means.
+        if assessment.installed == .unsupported, assessment.updateRefusal == nil, health.message != nil { return }
+        health.message = [health.message, note].compactMap { $0 }.joined(separator: " ")
+    }
+
+    /// Why a conversation of `id` can't start: its CLI is a release known not to work with Tab.
+    func launchRefusal(_ id: String) -> String? {
+        let (version, kind, title): (String?, AgentChatProvider?, String?) = lock.withLock {
+            let provider = current.provider(id)
+            return (health[id]?.version, provider?.kind, provider?.title)
+        }
+        guard let kind, let version else { return nil }
+        return AgentModelManifest.shared.assess(kind, name: title, installed: version, latest: nil).launchRefusal
     }
 
     static func advisory(version: String?, latest: String?, minimum: String?, installedBy: String?, updateCommand: String?,
@@ -462,6 +492,10 @@ final class AgentProviderStore: @unchecked Sendable {
                 }
                 throw ServiceError(.badRequest, "Tab can't tell how \(provider.title) was installed, so it can't update it."
                     + (spec.installCommand.map { " Reinstall it with `\($0)`." } ?? ""))
+            }
+            let latest = lock.withLock { health[id]?.versionAdvisory?.latestVersion }
+            if let refusal = AgentModelManifest.shared.assess(provider.kind, name: provider.title, installed: nil, latest: latest).updateRefusal {
+                throw ServiceError(.badRequest, refusal)
             }
             command = update
             lockKey = installation.lockKey
@@ -685,6 +719,16 @@ final class AgentProviderStore: @unchecked Sendable {
                 let status = run(["whoami", "--format", "json"])
                 (health.auth, health.account, health.email) = kiroAuth(status?.stdout ?? Data(), succeeded: status?.succeeded == true)
             }
+        case .pi:
+            if let key = provider.kind.spec.apiKeyVariables.first(where: { environment[$0]?.isEmpty == false }) {
+                (health.auth, health.account) = (.signedIn, key)
+            } else {
+                let home = environment["PI_CODING_AGENT_DIR"].flatMap { $0.isEmpty ? nil : expand($0) } ?? expand("~/.pi/agent")
+                let chosen = Self.argumentValue("--provider", in: provider.arguments) ?? PiRpc.defaultProvider(home: home) ?? "anthropic"
+                let status = run(["auth", "check", "--provider", chosen, "--json", "--no-refresh"])
+                health.auth = PiRpc.auth(status?.stdout ?? Data(), succeeded: status?.succeeded == true)
+                if health.auth == .signedIn { health.account = chosen }
+            }
         case .acp:
             break
         }
@@ -706,6 +750,17 @@ final class AgentProviderStore: @unchecked Sendable {
 
     /// The first version number in `text`, such as `2.1.311` in "2.1.311 (Claude Code)".
     static func version(in text: String) -> String? { AgentProviderVersion.find(in: text) }
+
+    /// The value of `flag` in `arguments`, given as `--flag value` or `--flag=value`.
+    static func argumentValue(_ flag: String, in arguments: [String]) -> String? {
+        for (index, argument) in arguments.enumerated() {
+            if argument == flag, index + 1 < arguments.count { return arguments[index + 1] }
+            if argument.hasPrefix(flag + "=") { return String(argument.dropFirst(flag.count + 1)) }
+        }
+        return nil
+    }
+
+    private static func expand(_ path: String) -> String { AgentProviderLaunch.expand(path) }
 
     /// What to run to sign in, with the provider's config folder when it has its own.
     static func signInMessage(_ provider: AgentProviderConfig) -> String {
@@ -896,6 +951,9 @@ enum AgentProviderLaunch {
             }
             guard !AntigravityAppData.movesAppData(provider.arguments) else { return [] }
             return [AntigravityAppData.root(home: URL(fileURLWithPath: home)).appendingPathComponent(AntigravityAppData.tokenName).path]
+        case .pi:
+            let folder = effectiveHome(provider) ?? expand("~/.pi/agent")
+            return [folder, folder + "/auth.json"]
         case .kiro, .acp:
             return []
         }
@@ -944,9 +1002,17 @@ enum AgentProviderLaunch {
                 }
             }
         }
-        for variable in provider.environment where !variable.name.isEmpty {
-            environment[variable.name] = variable.value
+        var own: [String: String] = [:]
+        for variable in provider.environment where !variable.name.isEmpty { own[variable.name] = variable.value }
+        // `keychain:<key>` values come from the keychain, read once for all of them; one that
+        // can't be read is left out rather than sent as the literal reference.
+        if own.values.contains(where: { AgentSecrets.reference($0) != nil }) {
+            own = AgentSecrets.resolve(own, store: AgentSecrets.current).environment
+            for variable in provider.environment where !variable.name.isEmpty && own[variable.name] == nil {
+                environment[variable.name] = nil
+            }
         }
+        environment.merge(own) { _, mine in mine }
         return environment
     }
 
