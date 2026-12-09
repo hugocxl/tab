@@ -506,7 +506,7 @@ enum AgentResponsePart: Equatable {
     static func partition(_ blocks: [AgentMarkdown.Block], compact: Bool = false, parseRawHTML: Bool = true,
                           pullRequestHosts: Set<String> = [], templates: Bool = false, media: Bool = false,
                           splitsLongProse: Bool = false, isStreaming: Bool = false, nestedParses: AgentNestedParseCache? = nil) -> [Self] {
-        let indents = AgentListLayout.indents(blocks, font: AgentFont.system(compact ? 12 : 14, weight: .light))
+        let indents = AgentListLayout.indents(blocks, font: AgentFont.system(compact ? 12 : 14, weight: .regular))
         var proseIndents: [Int: CGFloat] = [:]
         var result: [Self] = []
         var prose: [AgentMarkdown.Block] = []

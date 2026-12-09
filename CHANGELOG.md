@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.200.1 - 2026-12-09
+
+### Changed
+
+- Agent conversations use a regular font weight instead of light, so text is easier to read.
+
 ## 0.200.0 - 2026-12-09
 
 ### Changed
