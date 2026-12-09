@@ -20,7 +20,7 @@ let package = Package(
     ],
     dependencies: [
         .package(path: "../shared"),
-        .package(url: "https://github.com/hugocxl/icons.git", from: "1.0.0"),
+        .package(url: "https://github.com/hugocxl/icons.git", .upToNextMinor(from: "1.0.4")),
     ],
     targets: [
         // Ghostty's VT library, built by scripts/build-ghostty.sh.

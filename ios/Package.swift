@@ -17,7 +17,7 @@ let package = Package(
     dependencies: [
         // The protocol and client shared with the Mac app.
         .package(path: "../shared"),
-        .package(url: "https://github.com/hugocxl/icons.git", from: "1.0.0"),
+        .package(url: "https://github.com/hugocxl/icons.git", .upToNextMinor(from: "1.0.4")),
     ],
     targets: [
         // Connections, pairing, tabs, terminals and agent chats, without UIKit.
