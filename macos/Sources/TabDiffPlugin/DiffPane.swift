@@ -5,8 +5,8 @@ import TabProtocol
 
 /// A pane showing one file's working tree or staged diff: hunk headers,
 /// added and removed lines tinted, line numbers, unified or split, with
-/// horizontal scrolling. One controller per project, path and side; look an
-/// open one up with `existing(project:path:staged:)` to reuse its pane.
+/// horizontal scrolling. One controller per repository, path and side; look an
+/// open one up with `existing(repository:path:staged:)` to reuse its pane.
 @MainActor
 public final class DiffPaneController: NSViewController {
     /// Diffs longer than this many lines are cut short by the server.
@@ -38,18 +38,18 @@ public final class DiffPaneController: NSViewController {
         self.path = path
         self.staged = staged
         super.init(nibName: nil, bundle: nil)
-        Self.open.setObject(self, forKey: Self.key(project: host.nativeProject.id, path: path, staged: staged))
+        Self.open.setObject(self, forKey: Self.key(repository: host.nativeRepository.id, path: path, staged: staged))
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    private static func key(project: ProjectId, path: String, staged: Bool) -> NSString {
-        "\(project.uuid.uuidString)\u{0}\(staged)\u{0}\(path)" as NSString
+    private static func key(repository: RepositoryId, path: String, staged: Bool) -> NSString {
+        "\(repository.uuid.uuidString)\u{0}\(staged)\u{0}\(path)" as NSString
     }
 
     /// The open diff pane for this file and side, to reuse instead of opening another.
-    public static func existing(project: ProjectId, path: String, staged: Bool) -> DiffPaneController? {
-        open.object(forKey: key(project: project, path: path, staged: staged))
+    public static func existing(repository: RepositoryId, path: String, staged: Bool) -> DiffPaneController? {
+        open.object(forKey: key(repository: repository, path: path, staged: staged))
     }
 
     public override func loadView() {
@@ -169,7 +169,7 @@ public final class DiffPaneController: NSViewController {
             }
             return
         }
-        let request = GitRequest(project: host.nativeProject.id, action: .diff(GitDiffRequest(
+        let request = GitRequest(repository: host.nativeRepository.id, action: .diff(GitDiffRequest(
             path: ServerPath(path), staged: staged, lineLimit: Self.lineLimit, context: 1_000_000
         )))
         let language = SyntaxLanguage.detect(fileName: path)

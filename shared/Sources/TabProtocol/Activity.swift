@@ -98,7 +98,7 @@ public struct AgentCondition: RawRepresentable, Codable, Hashable, Sendable {
 /// An agent running in a session now.
 public struct AgentActivity: Hashable, Codable, Sendable {
     public var session: SessionId
-    public var project: ProjectId
+    public var repository: RepositoryId
     public var provider: AgentProvider
     public var title: String?
     public var state: AgentState
@@ -122,11 +122,11 @@ public struct AgentActivity: Hashable, Codable, Sendable {
     /// `AgentChatSnapshot.attention`. Older servers and terminal agents leave it out.
     public var attention: AgentAttention.Reason?
 
-    public init(session: SessionId, project: ProjectId, provider: AgentProvider, state: AgentState, title: String? = nil,
+    public init(session: SessionId, repository: RepositoryId, provider: AgentProvider, state: AgentState, title: String? = nil,
                 workingSince: UInt64? = nil, condition: AgentCondition? = nil, subtasks: [AgentSubtask]? = nil,
                 parent: SessionId? = nil, note: String? = nil, attention: AgentAttention.Reason? = nil) {
         self.session = session
-        self.project = project
+        self.repository = repository
         self.provider = provider
         self.state = state
         self.title = title
@@ -220,7 +220,7 @@ public enum EventKind: OpenEnum {
 public struct AgentEvent: Hashable, Codable, Sendable {
     public var id: UInt64
     public var session: SessionId
-    public var project: ProjectId
+    public var repository: RepositoryId
     public var provider: AgentProvider
     /// Unix milliseconds.
     public var timestamp: UInt64
@@ -230,11 +230,11 @@ public struct AgentEvent: Hashable, Codable, Sendable {
     public var title: String?
     public var body: String?
 
-    public init(id: UInt64, session: SessionId, project: ProjectId, provider: AgentProvider, timestamp: UInt64,
+    public init(id: UInt64, session: SessionId, repository: RepositoryId, provider: AgentProvider, timestamp: UInt64,
                 kind: EventKind, read: Bool = false, title: String? = nil, body: String? = nil) {
         self.id = id
         self.session = session
-        self.project = project
+        self.repository = repository
         self.provider = provider
         self.timestamp = timestamp
         self.kind = kind

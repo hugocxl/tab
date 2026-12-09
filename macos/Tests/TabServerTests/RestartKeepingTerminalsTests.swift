@@ -13,15 +13,15 @@ final class RestartKeepingTerminalsTests: XCTestCase {
         return snapshot
     }
 
-    private func panes(_ client: CoreTestClient) throws -> [Pane] { try tabs(client).projects.flatMap(\.tabs).flatMap(\.panes) }
+    private func panes(_ client: CoreTestClient) throws -> [Pane] { try tabs(client).repositories.flatMap(\.tabs).flatMap(\.panes) }
 
     /// A tab with one terminal pane, its terminal started in `server.root`.
     private func terminal(_ client: CoreTestClient, _ server: CoreTestServer) throws -> (Pane, SessionInfo) {
         let home = try client.home()
         let pane = Pane(content: .terminal(session: nil))
         guard case .tabsMutated = try client.request(.mutateTabs(TabIntent(operation: OperationId(),
-            mutation: .createTab(project: home, tab: Tab(pane: pane), after: nil)))) else { throw CoreTestError.unexpected("tab") }
-        let request = CreateSession(project: home, operation: pane.id.creationToken, directory: ServerPath(server.root.path),
+            mutation: .createTab(repository: home, tab: Tab(pane: pane), after: nil)))) else { throw CoreTestError.unexpected("tab") }
+        let request = CreateSession(repository: home, operation: pane.id.creationToken, directory: ServerPath(server.root.path),
                                     size: Size(cols: 80, rows: 24), pane: pane.id)
         guard case .sessionCreated(let info) = try client.request(.createSession(request)) else {
             throw CoreTestError.unexpected("session")

@@ -3,7 +3,7 @@ import TabCore
 
 /// The root page's sections, in display order.
 enum PaletteCategory: Int, CaseIterable {
-    case terminal, panes, files, git, worktrees, projects, view, window, remote, settings
+    case terminal, panes, files, git, worktrees, repositories, view, window, remote, settings
 
     var title: String {
         switch self {
@@ -12,7 +12,7 @@ enum PaletteCategory: Int, CaseIterable {
         case .files: return "Files"
         case .git: return "Git"
         case .worktrees: return "Worktrees"
-        case .projects: return "Projects"
+        case .repositories: return "Repositories"
         case .view: return "View"
         case .window: return "Window"
         case .remote: return "Remote"
@@ -27,7 +27,7 @@ enum PaletteCategory: Int, CaseIterable {
         case .files: return .icon(.file, .blue)
         case .git: return .icon(.gitBranch, .orange)
         case .worktrees: return .icon(.gitBranch, .purple)
-        case .projects: return .icon(.folder, .blue)
+        case .repositories: return .icon(.folder, .blue)
         case .view: return .icon(.panelLeft, .indigo)
         case .window: return .icon(.appWindow, .gray)
         case .remote: return .icon(.network, .pink)
@@ -39,7 +39,7 @@ enum PaletteCategory: Int, CaseIterable {
 /// What a row is, as its kind label and tile show.
 enum PaletteKind: String {
     case command = "Command", file = "File", branch = "Branch", change = "Change", worktree = "Worktree"
-    case project = "Project", workspace = "Workspace", terminal = "Terminal", theme = "Theme", server = "Server"
+    case repository = "Repository", workspace = "Workspace", terminal = "Terminal", theme = "Theme", server = "Server"
     case folder = "Folder"
 
     var tile: PaletteTile {
@@ -49,7 +49,7 @@ enum PaletteKind: String {
         case .branch: return .icon(.gitBranch, .orange)
         case .change: return .icon(.pencil, .orange)
         case .worktree: return .icon(.gitBranch, .purple)
-        case .project, .folder: return .icon(.folder, .blue)
+        case .repository, .folder: return .icon(.folder, .blue)
         case .workspace: return .icon(.rows, .indigo)
         case .terminal: return .icon(.terminal, .green)
         case .theme: return PaletteTile(.swatches([]), .none)

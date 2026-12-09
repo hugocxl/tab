@@ -11,14 +11,14 @@ final class AgentNativePermissionModeTests: XCTestCase {
     /// A backend that keeps the conversation's native mode and refuses Auto, as one with a
     /// host permission policy does.
     private final class Backend: @unchecked Sendable {
-        let session = SessionId(), project = ProjectId()
+        let session = SessionId(), repository = RepositoryId()
         private let lock = NSLock()
         private var _snapshot: AgentChatSnapshot
         private var _asked: [AgentConversationRequest] = []
         var policyIsOn = true
 
         init(provider: AgentChatProvider) {
-            _snapshot = AgentChatSnapshot(session: session, project: project, provider: provider, status: .idle, revision: 1)
+            _snapshot = AgentChatSnapshot(session: session, repository: repository, provider: provider, status: .idle, revision: 1)
         }
         var snapshot: AgentChatSnapshot { lock.withLock { _snapshot } }
         var asked: [AgentConversationRequest] { lock.withLock { _asked } }
@@ -26,7 +26,7 @@ final class AgentNativePermissionModeTests: XCTestCase {
         /// A pane on this backend; `supported` says whether its server takes native modes.
         @MainActor
         func controller(supported: Bool = true) -> AgentPaneController {
-            let pane = AgentPaneController(session: session, project: project, provider: snapshot.provider) { [self] _ in snapshot }
+            let pane = AgentPaneController(session: session, repository: repository, provider: snapshot.provider) { [self] _ in snapshot }
             pane.serverSupports = { supported && $0 == .agentNativePermissionModes }
             pane.conversationRequest = { [self] request in
                 lock.withLock { _asked.append(request) }

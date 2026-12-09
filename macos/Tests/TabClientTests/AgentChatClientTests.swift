@@ -20,7 +20,7 @@ final class AgentChatClientTests: XCTestCase {
 
     func testSetAccessCarriesExplicitModeAndReturnsAuthoritativeSnapshot() async throws {
         let session = SessionId()
-        let snapshot = AgentChatSnapshot(session: session, project: ProjectId(), provider: .claude,
+        let snapshot = AgentChatSnapshot(session: session, repository: RepositoryId(), provider: .claude,
                                          accessMode: .standard, status: .waiting)
         let server = try FakeServer { id, body, server in
             if case .agentChat(.setAccess(let received, let mode)) = body {
@@ -39,7 +39,7 @@ final class AgentChatClientTests: XCTestCase {
         let session = SessionId()
         let request = AgentChatRequest.send(session: session, text: "Selected", model: "gpt-6.1-sol",
                                              reasoningEffort: .xhigh, provider: .codex)
-        let snapshot = AgentChatSnapshot(session: session, project: ProjectId(), provider: .codex,
+        let snapshot = AgentChatSnapshot(session: session, repository: RepositoryId(), provider: .codex,
                                          model: "gpt-6.1-sol", reasoningEffort: .xhigh, status: .working)
         let server = try FakeServer { id, body, server in
             if case .agentChat(let received) = body {
@@ -55,7 +55,7 @@ final class AgentChatClientTests: XCTestCase {
 
     func testTypedReadAndChangedEvent() async throws {
         let session = SessionId()
-        let snapshot = AgentChatSnapshot(session: session, project: ProjectId(), provider: .claude, revision: 7)
+        let snapshot = AgentChatSnapshot(session: session, repository: RepositoryId(), provider: .claude, revision: 7)
         let server = try FakeServer { id, body, server in
             if case .agentChat(.read(let requested)) = body, requested == session {
                 server.reply(id, .agentChat(snapshot))

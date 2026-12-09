@@ -71,11 +71,11 @@ public enum JSONValue: Hashable, Sendable, Codable, CustomStringConvertible {
 /// closes the connection.
 ///
 ///     {"type":"open","path":"/Users/me/code/app"}
-///     {"type":"show","pane":{"kind":"agent","session":"…","project":"…","beside":"…"}}
+///     {"type":"show","pane":{"kind":"agent","session":"…","repository":"…","beside":"…"}}
 ///     {"type":"pane","control":{"action":"close","pane":"right","caller":"…"}}
 ///     {"verb":"browser.click","args":{"tabId":"…","selector":"#go"}}
 public enum AppRequest: Hashable, Sendable, Codable {
-    /// Opens a folder as a project, selecting it if it is one already.
+    /// Opens a folder as a repository, selecting it if it is one already.
     case open(path: String)
     /// A browser automation command; see `BrowserCommand` for the names and
     /// their arguments.
@@ -149,20 +149,20 @@ public enum AppRequest: Hashable, Sendable, Codable {
 /// A pane without a session for the app to open: a simulator, an editor or a
 /// diff. An editor or diff already showing its file is focused. Otherwise, as
 /// a pane, it opens on the `edge` of the pane `anchor` names, else of the pane
-/// showing `beside`, else in `project`; as a tab, it opens as a new tab of the
-/// Home `project`.
+/// showing `beside`, else in `repository`; as a tab, it opens as a new tab of the
+/// Home `repository`.
 public struct AppNewPane: Hashable, Sendable, Codable {
     public enum Content: Hashable, Sendable, Codable {
         /// A simulator or emulator; one not chosen shows the simulator picker.
         case simulator(SimulatorPane)
-        /// A file, absolute or relative to the project, at a 1-based `line`.
+        /// A file, absolute or relative to the repository, at a 1-based `line`.
         case editor(path: String, line: Int?)
         /// A file's working tree changes, or its staged ones.
         case diff(path: String, staged: Bool)
     }
 
     public var content: Content
-    public var project: ProjectId
+    public var repository: RepositoryId
     public var beside: SessionId?
     public var placement: AppPane.Placement
     /// Which side of its neighbor the pane opens on; right when missing.
@@ -170,10 +170,10 @@ public struct AppNewPane: Hashable, Sendable, Codable {
     /// The pane to open beside instead of `beside`'s, as `tab pane` names one.
     public var anchor: String?
 
-    public init(content: Content, project: ProjectId, beside: SessionId? = nil,
+    public init(content: Content, repository: RepositoryId, beside: SessionId? = nil,
                 placement: AppPane.Placement = .pane, edge: Direction? = nil, anchor: String? = nil) {
         self.content = content
-        self.project = project
+        self.repository = repository
         self.beside = beside
         self.placement = placement
         self.edge = edge
@@ -184,8 +184,8 @@ public struct AppNewPane: Hashable, Sendable, Codable {
 /// A terminal or agent conversation for the app to show. A pane already
 /// showing it is focused. Otherwise, as a pane, it opens on the `edge` of the
 /// pane `anchor` names, else of the pane showing `beside`, such as the agent
-/// or terminal that asked, else in `project`; as a tab, it opens as a new tab
-/// of the Home `project`.
+/// or terminal that asked, else in `repository`; as a tab, it opens as a new tab
+/// of the Home `repository`.
 public struct AppPane: Hashable, Sendable, Codable {
     public enum Kind: String, Hashable, Sendable, Codable {
         case terminal, agent
@@ -198,7 +198,7 @@ public struct AppPane: Hashable, Sendable, Codable {
 
     public var kind: Kind
     public var session: SessionId
-    public var project: ProjectId
+    public var repository: RepositoryId
     /// An agent's provider; Claude Code when missing.
     public var provider: AgentChatProvider?
     public var beside: SessionId?
@@ -208,12 +208,12 @@ public struct AppPane: Hashable, Sendable, Codable {
     /// The pane to open beside instead of `beside`'s, as `tab pane` names one.
     public var anchor: String?
 
-    public init(kind: Kind, session: SessionId, project: ProjectId, provider: AgentChatProvider? = nil,
+    public init(kind: Kind, session: SessionId, repository: RepositoryId, provider: AgentChatProvider? = nil,
                 beside: SessionId? = nil, placement: Placement = .pane, edge: Direction? = nil,
                 anchor: String? = nil) {
         self.kind = kind
         self.session = session
-        self.project = project
+        self.repository = repository
         self.provider = provider
         self.beside = beside
         self.placement = placement
@@ -221,13 +221,15 @@ public struct AppPane: Hashable, Sendable, Codable {
         self.anchor = anchor
     }
 
-    private enum Keys: String, CodingKey { case kind, session, project, provider, beside, placement, edge, anchor }
+    private enum Keys: String, CodingKey {
+        case kind, session, provider, beside, placement, edge, anchor, repository
+    }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: Keys.self)
         kind = try container.decode(Kind.self, forKey: .kind)
         session = try container.decode(SessionId.self, forKey: .session)
-        project = try container.decode(ProjectId.self, forKey: .project)
+        repository = try container.decode(RepositoryId.self, forKey: .repository)
         provider = try container.decodeIfPresent(AgentChatProvider.self, forKey: .provider)
         beside = try container.decodeIfPresent(SessionId.self, forKey: .beside)
         placement = try container.decodeIfPresent(Placement.self, forKey: .placement) ?? .pane
@@ -504,12 +506,12 @@ public final class AppSocketServer: @unchecked Sendable {
 /// `"settle": true`, what changed once the page settled).
 /// Waits take an optional `"timeoutMs"` (capped at 60000).
 public enum BrowserCommand: String, Hashable, Sendable, CaseIterable {
-    /// `url?`, `profile?`, `project?`, `beside?` (a terminal or agent's session),
+    /// `url?`, `profile?`, `repository?`, `beside?` (a terminal or agent's session),
     /// `tab` (a new tab in Home), `edge?` (left, right, up, down), `anchor?` (a
     /// pane as `tab pane` names one) → the new browser's ID (string). With
     /// `reuse: true`, the caller's browser loads `url` instead when it has one.
     case open
-    /// `project?`, `worktree?` → `[{"id","title","url","profile","active","current"}]`;
+    /// `repository?`, `worktree?` → `[{"id","title","url","profile","active","current"}]`;
     /// `current` marks the caller's browser.
     case list
     /// `url` → `true`.

@@ -20,7 +20,7 @@ final class MobilePushTests: XCTestCase {
     private let phone = PushRegistration(token: Data(repeating: 4, count: 32), topic: "com.hugocxl.tab", sandbox: true)
 
     private func event(_ id: UInt64, read: Bool = false, kind: EventKind = .attention) -> AgentEvent {
-        AgentEvent(id: id, session: SessionId(), project: ProjectId(), provider: .claude, timestamp: 0, kind: kind, read: read)
+        AgentEvent(id: id, session: SessionId(), repository: RepositoryId(), provider: .claude, timestamp: 0, kind: kind, read: read)
     }
 
     private func push(_ recorder: Recorder, unread: @escaping @Sendable (UInt64) -> Bool,

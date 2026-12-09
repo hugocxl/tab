@@ -4,10 +4,10 @@ import TabCore
 /// What a sidebar row stands for, so a rebuild finds the view it showed
 /// before.
 enum SidebarRowKey: Hashable {
-    /// The root Projects heading above the coordinated projects.
+    /// The root Projects heading above the projects.
     case projectsHeader
     case host(ServerId)
-    case project(ProjectId)
+    case repository(RepositoryId)
     case card(SidebarListing.Target)
     case creating(UUID)
     case divider(above: SidebarListing.Target, below: SidebarListing.Target)

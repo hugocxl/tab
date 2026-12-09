@@ -21,10 +21,10 @@ public final class PluginManager {
     private var footerItemsByPlugin: [PluginId: [PluginSidebarFooterItem]] = [:]
     private var panesByPlugin: [PluginId: Set<PaneKind>] = [:]
     private var settingsViewByPlugin: [PluginId: @MainActor (SettingsStore) -> AnyView] = [:]
-    private var filesHandlers: [PluginId: [@MainActor (ProjectId, FileChanges) -> Void]] = [:]
-    private var gitHandlers: [PluginId: [@MainActor (ProjectId) -> Void]] = [:]
+    private var filesHandlers: [PluginId: [@MainActor (RepositoryId, FileChanges) -> Void]] = [:]
+    private var gitHandlers: [PluginId: [@MainActor (RepositoryId) -> Void]] = [:]
     private var reconnectHandlers: [PluginId: [@MainActor (ServerId) -> Void]] = [:]
-    private var filesRootHandlers: [PluginId: [@MainActor (Project) -> Void]] = [:]
+    private var filesRootHandlers: [PluginId: [@MainActor (Repository) -> Void]] = [:]
     private var settingsHandlers: [PluginId: [@MainActor (Settings) -> Void]] = [:]
     private var agentProvidersHandlers: [PluginId: [@MainActor (ServerId) -> Void]] = [:]
 
@@ -326,11 +326,11 @@ public final class PluginManager {
         model.panes.register(kind, factory: factory)
     }
 
-    func addFilesChangedHandler(_ handler: @escaping @MainActor (ProjectId, FileChanges) -> Void, for pluginId: PluginId) {
+    func addFilesChangedHandler(_ handler: @escaping @MainActor (RepositoryId, FileChanges) -> Void, for pluginId: PluginId) {
         filesHandlers[pluginId, default: []].append(handler)
     }
 
-    func addGitChangedHandler(_ handler: @escaping @MainActor (ProjectId) -> Void, for pluginId: PluginId) {
+    func addGitChangedHandler(_ handler: @escaping @MainActor (RepositoryId) -> Void, for pluginId: PluginId) {
         gitHandlers[pluginId, default: []].append(handler)
     }
 
@@ -342,7 +342,7 @@ public final class PluginManager {
         agentProvidersHandlers[pluginId, default: []].append(handler)
     }
 
-    func addUpdateFilesRootHandler(_ handler: @escaping @MainActor (Project) -> Void, for pluginId: PluginId) {
+    func addUpdateFilesRootHandler(_ handler: @escaping @MainActor (Repository) -> Void, for pluginId: PluginId) {
         filesRootHandlers[pluginId, default: []].append(handler)
     }
 
@@ -356,15 +356,15 @@ public final class PluginManager {
 
     // MARK: Event Dispatch
 
-    func dispatchFilesChanged(_ project: ProjectId, _ changes: FileChanges) {
+    func dispatchFilesChanged(_ repository: RepositoryId, _ changes: FileChanges) {
         for handlers in filesHandlers.values {
-            for handler in handlers { handler(project, changes) }
+            for handler in handlers { handler(repository, changes) }
         }
     }
 
-    func dispatchGitChanged(_ project: ProjectId) {
+    func dispatchGitChanged(_ repository: RepositoryId) {
         for handlers in gitHandlers.values {
-            for handler in handlers { handler(project) }
+            for handler in handlers { handler(repository) }
         }
     }
 
@@ -380,9 +380,9 @@ public final class PluginManager {
         }
     }
 
-    func dispatchUpdateFilesRoot(_ project: Project) {
+    func dispatchUpdateFilesRoot(_ repository: Repository) {
         for handlers in filesRootHandlers.values {
-            for handler in handlers { handler(project) }
+            for handler in handlers { handler(repository) }
         }
     }
 

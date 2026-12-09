@@ -5,7 +5,7 @@ import TabProtocol
 final class NativeAgentActivityTests: XCTestCase {
     func testNativeChatSharesCLIActivityAndUnreadLifecycle() {
         let activity = Activity()
-        var chat = AgentChatSnapshot(session: SessionId(), project: ProjectId(), provider: .codex,
+        var chat = AgentChatSnapshot(session: SessionId(), repository: RepositoryId(), provider: .codex,
                                      status: .working, items: [.init(kind: .user, text: "Fix the sidebar")])
         activity.updateChat(chat)
         XCTAssertEqual(activity.snapshot().agents.first?.provider, .codex)
@@ -116,7 +116,7 @@ final class NativeAgentActivityTests: XCTestCase {
     /// says of it, that it failed and nobody has looked, reaches the sidebar and the CLI.
     func testAFailedTurnThatEndsIdleIsAFailureUntilSeen() throws {
         let activity = Activity()
-        var chat = AgentChatSnapshot(session: SessionId(), project: ProjectId(), provider: .claude,
+        var chat = AgentChatSnapshot(session: SessionId(), repository: RepositoryId(), provider: .claude,
                                      status: .working, items: [.init(kind: .user, text: "Run it")])
         activity.updateChat(chat)
         chat.status = .idle
@@ -130,9 +130,9 @@ final class NativeAgentActivityTests: XCTestCase {
         XCTAssertNil(activity.snapshot().agents.first?.attention)
 
         // An older server's record, without the field, still reads; a newer reason round-trips.
-        let old = Data(#"{"session":"\#(chat.session)","project":"\#(chat.project)","provider":"claude","state":"idle"}"#.utf8)
+        let old = Data(#"{"session":"\#(chat.session)","repository":"\#(chat.repository)","provider":"claude","state":"idle"}"#.utf8)
         XCTAssertNil(try JSONDecoder().decode(AgentActivity.self, from: old).attention)
-        let newer = Data(#"{"session":"\#(chat.session)","project":"\#(chat.project)","provider":"claude","state":"idle","attention":"later"}"#.utf8)
+        let newer = Data(#"{"session":"\#(chat.session)","repository":"\#(chat.repository)","provider":"claude","state":"idle","attention":"later"}"#.utf8)
         XCTAssertEqual(try JSONDecoder().decode(AgentActivity.self, from: newer).attention?.rawValue, "later")
     }
 
@@ -166,7 +166,7 @@ final class NativeAgentActivityTests: XCTestCase {
     }
 
     func testConditionAndFailedEventsDecodeOnOlderAndNewerBuilds() throws {
-        let agent = AgentActivity(session: SessionId(), project: ProjectId(), provider: .claude, state: .idle,
+        let agent = AgentActivity(session: SessionId(), repository: RepositoryId(), provider: .claude, state: .idle,
                                   condition: AgentCondition(rawValue: "sleeping"))
         let decoded = try JSONDecoder().decode(AgentActivity.self, from: JSONEncoder().encode(agent))
         XCTAssertEqual(decoded.condition?.rawValue, "sleeping", "a newer build's condition survives")
@@ -174,7 +174,7 @@ final class NativeAgentActivityTests: XCTestCase {
         object.removeValue(forKey: "condition")
         let older = try JSONDecoder().decode(AgentActivity.self, from: JSONSerialization.data(withJSONObject: object))
         XCTAssertNil(older.condition)
-        let event = AgentEvent(id: 1, session: SessionId(), project: ProjectId(), provider: .claude, timestamp: 0, kind: .failed)
+        let event = AgentEvent(id: 1, session: SessionId(), repository: RepositoryId(), provider: .claude, timestamp: 0, kind: .failed)
         XCTAssertEqual(try JSONDecoder().decode(AgentEvent.self, from: JSONEncoder().encode(event)).kind, .failed)
     }
 
@@ -228,7 +228,7 @@ final class NativeAgentActivityTests: XCTestCase {
     }
 
     func testActivityFromAnOlderServerDecodesWithoutSubtasks() throws {
-        let current = AgentActivity(session: SessionId(), project: ProjectId(), provider: .claude, state: .working,
+        let current = AgentActivity(session: SessionId(), repository: RepositoryId(), provider: .claude, state: .working,
                                     subtasks: [AgentSubtask(id: "x", title: "Build")])
         var object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(current)) as? [String: Any])
         object["subtasks"] = nil
@@ -239,7 +239,7 @@ final class NativeAgentActivityTests: XCTestCase {
     }
 
     private func claudeChat(status: AgentChatStatus) -> AgentChatSnapshot {
-        AgentChatSnapshot(session: SessionId(), project: ProjectId(), provider: .claude, status: status,
+        AgentChatSnapshot(session: SessionId(), repository: RepositoryId(), provider: .claude, status: status,
                           items: [.init(kind: .user, text: "Audit the app")])
     }
 

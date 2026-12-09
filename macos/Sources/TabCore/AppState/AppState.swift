@@ -1,12 +1,12 @@
 import Foundation
 
-/// The app's projects, workspaces and window state, saved as `state.json`.
+/// The app's repositories, workspaces and window state, saved as `state.json`.
 /// Every change keeps it valid: Home first, layouts matching their panes,
 /// focus inside the selected tab.
 ///
-/// Each server keeps its projects' tabs. `Project.tabs` shows them: the
+/// Each server keeps its repositories' tabs. `Repository.tabs` shows them: the
 /// server's last word with this app's changes still on their way on top,
-/// and this app's own titles and zoom. Every non-Home project has zero or
+/// and this app's own titles and zoom. Every non-Home repository has zero or
 /// one tab holding its split layout; Home keeps one tab per card.
 public struct AppState: Codable, Equatable, Sendable {
     /// The state format this build writes.
@@ -20,12 +20,12 @@ public struct AppState: Codable, Equatable, Sendable {
     /// Servers whose tabs can't change now: they are offline.
     var readOnlyServers: Set<ServerId> = []
     public private(set) var version: Int
-    public internal(set) var projects: [Project]
+    public internal(set) var repositories: [Repository]
     public internal(set) var workspaces: [Workspace]
     public internal(set) var window: WindowState
 
     enum CodingKeys: String, CodingKey {
-        case agentComposerDefaults, agentComposerDrafts, servers, paneTitles, version, projects, workspaces, window
+        case agentComposerDefaults, agentComposerDrafts, servers, paneTitles, version, workspaces, window, repositories
     }
 
     /// A fresh state: just this computer's Home.
@@ -35,9 +35,9 @@ public struct AppState: Codable, Equatable, Sendable {
             servers: [:],
             paneTitles: [:],
             version: currentVersion,
-            projects: [home],
+            repositories: [home],
             workspaces: [],
-            window: WindowState(currentProject: home.id)
+            window: WindowState(currentRepository: home.id)
         )
     }
 
@@ -45,14 +45,14 @@ public struct AppState: Codable, Equatable, Sendable {
         servers: [ServerId: ServerState],
         paneTitles: [PaneId: String],
         version: Int,
-        projects: [Project],
+        repositories: [Repository],
         workspaces: [Workspace],
         window: WindowState
     ) {
         self.servers = servers
         self.paneTitles = paneTitles
         self.version = version
-        self.projects = projects
+        self.repositories = repositories
         self.workspaces = workspaces
         self.window = window
     }
@@ -62,11 +62,11 @@ public struct AppState: Codable, Equatable, Sendable {
         enum ContentKeys: String, CodingKey { case type }
         enum TabKeys: String, CodingKey { case panes }
         enum PaneKeys: String, CodingKey { case id, content }
-        var projects = try container.nestedUnkeyedContainer(forKey: .projects)
-        while !projects.isAtEnd {
-            let project = try projects.nestedContainer(keyedBy: Project.CodingKeys.self)
-            guard project.contains(.tabs) else { continue }
-            var tabs = try project.nestedUnkeyedContainer(forKey: .tabs)
+        var repositories = try container.nestedUnkeyedContainer(forKey: .repositories)
+        while !repositories.isAtEnd {
+            let repository = try repositories.nestedContainer(keyedBy: Repository.CodingKeys.self)
+            guard repository.contains(.tabs) else { continue }
+            var tabs = try repository.nestedUnkeyedContainer(forKey: .tabs)
             while !tabs.isAtEnd {
                 let tab = try tabs.nestedContainer(keyedBy: TabKeys.self)
                 var panes = try tab.nestedUnkeyedContainer(forKey: .panes)
@@ -82,7 +82,7 @@ public struct AppState: Codable, Equatable, Sendable {
     }
 
     /// Loads saved state, repairing what can be repaired (Home, selection,
-    /// focus, single-tab projects) and refusing what cannot.
+    /// focus, single-tab repositories) and refusing what cannot.
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let version = try container.decode(Int.self, forKey: .version)
@@ -97,7 +97,7 @@ public struct AppState: Codable, Equatable, Sendable {
             servers: try container.value(.servers, [:]),
             paneTitles: try container.value(.paneTitles, [:]),
             version: version,
-            projects: try container.decode([Project].self, forKey: .projects),
+            repositories: try container.decode([Repository].self, forKey: .repositories),
             workspaces: try container.value(.workspaces, []),
             window: try container.decode(WindowState.self, forKey: .window)
         )
@@ -122,7 +122,7 @@ public struct AppState: Codable, Equatable, Sendable {
         try container.encode(servers, forKey: .servers)
         if !paneTitles.isEmpty { try container.encode(paneTitles, forKey: .paneTitles) }
         try container.encode(version, forKey: .version)
-        try container.encode(projects, forKey: .projects)
+        try container.encode(repositories, forKey: .repositories)
         if !workspaces.isEmpty { try container.encode(workspaces, forKey: .workspaces) }
         try container.encode(window, forKey: .window)
     }
@@ -130,12 +130,12 @@ public struct AppState: Codable, Equatable, Sendable {
     /// Moves tabs `state.json` kept before servers kept them aside, to give
     /// to their servers, with this app's titles and zoom.
     private mutating func keepLegacyTabs() {
-        for index in projects.indices where !projects[index].tabs.isEmpty {
-            let project = projects[index]
-            var state = servers[project.serverId] ?? ServerState()
-            state.legacyTabs.append(ProjectTabs(project: project.id, tabs: project.tabs))
-            servers[project.serverId] = state
-            for tab in project.tabs {
+        for index in repositories.indices where !repositories[index].tabs.isEmpty {
+            let repository = repositories[index]
+            var state = servers[repository.serverId] ?? ServerState()
+            state.legacyTabs.append(RepositoryTabs(repository: repository.id, tabs: repository.tabs))
+            servers[repository.serverId] = state
+            for tab in repository.tabs {
                 if let zoomed = tab.zoomed { window.zoomed[tab.id] = zoomed }
                 for pane in tab.panes where pane.title != pane.content.defaultTitle { paneTitles[pane.id] = pane.title }
             }
@@ -143,32 +143,32 @@ public struct AppState: Codable, Equatable, Sendable {
     }
 
     private mutating func repairLoaded() throws {
-        let previousProject = window.currentProject
-        let previousTab = window.selectedTab[previousProject]
+        let previousRepository = window.currentRepository
+        let previousTab = window.selectedTab[previousRepository]
         try ensureHome()
         retainWorkspaceMembers()
-        for server in Set(projects.map(\.serverId)) { materializeTabs(server, repair: false) }
-        let panes = Set(projects.flatMap(\.tabs).flatMap(\.panes).map(\.id))
-        if window.currentProject != previousProject { window.activePane = nil }
+        for server in Set(repositories.map(\.serverId)) { materializeTabs(server, repair: false) }
+        let panes = Set(repositories.flatMap(\.tabs).flatMap(\.panes).map(\.id))
+        if window.currentRepository != previousRepository { window.activePane = nil }
         if let active = window.activePane, !panes.contains(active) { window.activePane = nil }
         if let active = window.activePane {
             // Tabs kept from before may have merged into one: focus stays.
-            if let tab = currentProject.tabs.first(where: { $0.layout.contains(active) }) {
-                window.selectedTab[window.currentProject] = tab.id
+            if let tab = currentRepository.tabs.first(where: { $0.layout.contains(active) }) {
+                window.selectedTab[window.currentRepository] = tab.id
             } else {
                 window.activePane = nil
             }
         }
-        window.selectedTab = window.selectedTab.filter { projectId, tab in
-            project(projectId)?.tabs.contains { $0.id == tab } ?? false
+        window.selectedTab = window.selectedTab.filter { repositoryId, tab in
+            repository(repositoryId)?.tabs.contains { $0.id == tab } ?? false
         }
-        for project in projects {
-            if let tab = project.tabs.first, window.selectedTab[project.id] == nil {
-                window.selectedTab[project.id] = tab.id
+        for repository in repositories {
+            if let tab = repository.tabs.first, window.selectedTab[repository.id] == nil {
+                window.selectedTab[repository.id] = tab.id
             }
         }
-        if window.selectedTab[window.currentProject] != previousTab, let active = window.activePane,
-           !currentProject.tabs.contains(where: { $0.id == window.selectedTab[window.currentProject] && $0.layout.contains(active) })
+        if window.selectedTab[window.currentRepository] != previousTab, let active = window.activePane,
+           !currentRepository.tabs.contains(where: { $0.id == window.selectedTab[window.currentRepository] && $0.layout.contains(active) })
         {
             window.activePane = nil
         }
@@ -179,12 +179,12 @@ public struct AppState: Codable, Equatable, Sendable {
 
     // MARK: Reading
 
-    public func project(_ id: ProjectId) -> Project? { projects.first { $0.id == id } }
+    public func repository(_ id: RepositoryId) -> Repository? { repositories.first { $0.id == id } }
 
     /// This computer's Home, always first.
-    public var home: Project { projects[0] }
+    public var home: Repository { repositories[0] }
 
-    public var currentProject: Project { project(window.currentProject) ?? home }
+    public var currentRepository: Repository { repository(window.currentRepository) ?? home }
 
     /// The pane `tab` shows as its own: the active pane, or the one last
     /// focused in it.
@@ -193,126 +193,126 @@ public struct AppState: Codable, Equatable, Sendable {
     }
 
     public func neighbor(of pane: PaneId, _ direction: Direction) -> PaneId? {
-        projects.lazy.flatMap(\.tabs).first { $0.layout.contains(pane) }?.layout.neighbor(of: pane, direction)
+        repositories.lazy.flatMap(\.tabs).first { $0.layout.contains(pane) }?.layout.neighbor(of: pane, direction)
     }
 
-    /// The project whose tab holds `pane`.
-    public func paneProject(_ pane: PaneId) -> ProjectId? {
-        projects.first { $0.tabs.contains { $0.pane(pane) != nil } }?.id
+    /// The repository whose tab holds `pane`.
+    public func paneRepository(_ pane: PaneId) -> RepositoryId? {
+        repositories.first { $0.tabs.contains { $0.pane(pane) != nil } }?.id
     }
 
     /// The pane showing the terminal or agent conversation `session`.
     public func paneShowing(_ session: SessionId) -> PaneId? {
-        projects.lazy.flatMap(\.tabs).flatMap(\.panes).first { $0.content.activitySession == session }?.id
+        repositories.lazy.flatMap(\.tabs).flatMap(\.panes).first { $0.content.activitySession == session }?.id
     }
 
     public func pane(_ id: PaneId) -> Pane? {
 
-        for project in projects {
-            for tab in project.tabs {
+        for repository in repositories {
+            for tab in repository.tabs {
                 if let pane = tab.pane(id) { return pane }
             }
         }
         return nil
     }
 
-    // MARK: Projects
+    // MARK: Repositories
 
-    public mutating func refreshProjectStatuses() {
-        for index in projects.indices { projects[index].refreshStatus() }
+    public mutating func refreshRepositoryStatuses() {
+        for index in repositories.indices { repositories[index].refreshStatus() }
     }
 
-    /// Another computer's server says whether the project's folder is there.
-    /// This computer's projects are checked on disk instead.
-    public mutating func setRemoteProjectStatus(_ project: ProjectId, _ status: ProjectStatus) throws {
-        let index = try projectIndex(project)
-        guard !projects[index].serverId.isLocal else {
-            throw AppError.invalidState("this computer's projects are checked on disk")
+    /// Another computer's server says whether the repository's folder is there.
+    /// This computer's repositories are checked on disk instead.
+    public mutating func setRemoteRepositoryStatus(_ repository: RepositoryId, _ status: RepositoryStatus) throws {
+        let index = try repositoryIndex(repository)
+        guard !repositories[index].serverId.isLocal else {
+            throw AppError.invalidState("this computer's repositories are checked on disk")
         }
-        projects[index].status = status
+        repositories[index].status = status
     }
 
-    /// An offline server's projects are available: nothing says otherwise.
+    /// An offline server's repositories are available: nothing says otherwise.
     public mutating func forgetRemoteStatuses(_ server: ServerId) {
         guard !server.isLocal else { return }
-        for index in projects.indices where projects[index].serverId == server {
-            projects[index].status = .available
+        for index in repositories.indices where repositories[index].serverId == server {
+            repositories[index].status = .available
         }
     }
 
-    public mutating func selectProject(_ id: ProjectId) throws {
-        try projects[projectIndex(id)].requireAvailable()
-        window.currentProject = id
+    public mutating func selectRepository(_ id: RepositoryId) throws {
+        try repositories[repositoryIndex(id)].requireAvailable()
+        window.currentRepository = id
         focusSelectedTab()
     }
 
-    /// Adds the folder as a project of `server` and selects it. A remote
-    /// server checks the folder itself when it creates the project.
+    /// Adds the folder as a repository of `server` and selects it. A remote
+    /// server checks the folder itself when it creates the repository.
     @discardableResult
-    public mutating func addProject(server: ServerId, directory: String) throws -> ProjectId {
+    public mutating func addRepository(server: ServerId, directory: String) throws -> RepositoryId {
         var isDirectory: ObjCBool = false
         let exists = FileManager.default.fileExists(atPath: directory, isDirectory: &isDirectory) && isDirectory.boolValue
         if server.isLocal && !(directory.hasPrefix("/") && exists) {
-            throw AppError.invalidState("project path must be an existing absolute directory")
+            throw AppError.invalidState("repository path must be an existing absolute directory")
         }
-        guard directory.hasPrefix("/") else { throw AppError.invalidState("project path must be absolute") }
+        guard directory.hasPrefix("/") else { throw AppError.invalidState("repository path must be absolute") }
         guard serverHome(server) != nil else {
-            throw AppError.invalidState("connect to the server before adding projects to it")
+            throw AppError.invalidState("connect to the server before adding repositories to it")
         }
-        let descriptor = ProjectDescriptor.new(directory: ServerPath(directory))
-        let project = Project(server: server, descriptor: descriptor)
-        try queueProject(server, .create(descriptor))
-        projects.append(project)
-        joinActiveWorkspace(project.id)
-        window.currentProject = project.id
+        let descriptor = RepositoryDescriptor.new(directory: ServerPath(directory))
+        let repository = Repository(server: server, descriptor: descriptor)
+        try queueRepository(server, .create(descriptor))
+        repositories.append(repository)
+        joinActiveWorkspace(repository.id)
+        window.currentRepository = repository.id
         window.activePane = nil
-        return project.id
+        return repository.id
     }
 
-    public mutating func renameProject(_ id: ProjectId, to name: String) throws {
-        try projects[projectIndex(id)].requireAvailable()
+    public mutating func renameRepository(_ id: RepositoryId, to name: String) throws {
+        try repositories[repositoryIndex(id)].requireAvailable()
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { throw AppError.invalidState("project name cannot be empty") }
-        guard let server = projectServer(id) else { throw AppError.unknownProject(id) }
-        try queueProject(server, .rename(project: id, name: name))
-        projects[try projectIndex(id)].name = name
+        guard !name.isEmpty else { throw AppError.invalidState("repository name cannot be empty") }
+        guard let server = repositoryServer(id) else { throw AppError.unknownRepository(id) }
+        try queueRepository(server, .rename(repository: id, name: name))
+        repositories[try repositoryIndex(id)].name = name
     }
 
-    /// Moves a project in the sidebar order. Each server's Home stays first
-    /// among its projects.
-    public mutating func moveProject(_ id: ProjectId, to destination: Int) throws {
-        let from = try projectIndex(id)
-        try projects[from].requireAvailable()
-        let server = projects[from].serverId
-        let serverHome = projects.firstIndex { $0.home && $0.serverId == server }
-        guard !projects[from].home, destination < projects.count, let serverHome, destination > serverHome else {
-            throw AppError.invalidState("Home stays first; project destination must be in range")
+    /// Moves a repository in the sidebar order. Each server's Home stays first
+    /// among its repositories.
+    public mutating func moveRepository(_ id: RepositoryId, to destination: Int) throws {
+        let from = try repositoryIndex(id)
+        try repositories[from].requireAvailable()
+        let server = repositories[from].serverId
+        let serverHome = repositories.firstIndex { $0.home && $0.serverId == server }
+        guard !repositories[from].home, destination < repositories.count, let serverHome, destination > serverHome else {
+            throw AppError.invalidState("Home stays first; repository destination must be in range")
         }
-        let project = projects.remove(at: from)
-        projects.insert(project, at: destination)
+        let repository = repositories.remove(at: from)
+        repositories.insert(repository, at: destination)
     }
 
-    /// Removes a project with its tabs, returning the sessions its terminals
+    /// Removes a repository with its tabs, returning the sessions its terminals
     /// showed for the caller to end.
     @discardableResult
-    public mutating func removeProject(_ id: ProjectId) throws -> [SessionId] {
-        try removeProject(id, mutation: .delete(id))
+    public mutating func removeRepository(_ id: RepositoryId) throws -> [SessionId] {
+        try removeRepository(id, mutation: .delete(id))
     }
 
-    mutating func removeProject(_ id: ProjectId, mutation: ProjectMutation) throws -> [SessionId] {
-        let index = try projectIndex(id)
-        guard !projects[index].home else { throw AppError.invalidState("Home cannot be removed") }
-        try queueProject(projects[index].serverId, mutation)
-        let project = projects.remove(at: index)
+    mutating func removeRepository(_ id: RepositoryId, mutation: RepositoryMutation) throws -> [SessionId] {
+        let index = try repositoryIndex(id)
+        guard !repositories[index].home else { throw AppError.invalidState("Home cannot be removed") }
+        try queueRepository(repositories[index].serverId, mutation)
+        let repository = repositories.remove(at: index)
         retainWorkspaceMembers()
         window.selectedTab[id] = nil
-        window.focusHistory.removeAll { pane in project.tabs.contains { $0.layout.contains(pane) } }
-        if window.currentProject == id {
-            window.currentProject = home.id
+        window.focusHistory.removeAll { pane in repository.tabs.contains { $0.layout.contains(pane) } }
+        if window.currentRepository == id {
+            window.currentRepository = home.id
             focusSelectedTab()
         }
         var sessions: [SessionId] = []
-        for pane in project.tabs.flatMap(\.panes) {
+        for pane in repository.tabs.flatMap(\.panes) {
             paneTitles[pane.id] = nil
             if let session = pane.content.session, !sessions.contains(session) { sessions.append(session) }
         }
@@ -321,59 +321,59 @@ public struct AppState: Codable, Equatable, Sendable {
 
     // MARK: Tabs
 
-    /// Opens a terminal: in a project, a new pane in its layout; in Home, a
+    /// Opens a terminal: in a repository, a new pane in its layout; in Home, a
     /// new standalone tab. Returns the new pane.
     @discardableResult
-    public mutating func openTerminal(_ project: ProjectId, launch: TerminalLaunch? = nil) throws -> PaneId {
+    public mutating func openTerminal(_ repository: RepositoryId, launch: TerminalLaunch? = nil) throws -> PaneId {
         let pane = Pane.terminal(launch: launch)
-        try openPane(project, pane)
+        try openPane(repository, pane)
         return pane.id
     }
 
-    /// Opens `pane` in `project` and focuses it: a new tab in Home, else a
-    /// pane in the project's tab.
-    public mutating func openPane(_ project: ProjectId, _ pane: Pane) throws {
-        try projects[projectIndex(project)].requireAvailable()
+    /// Opens `pane` in `repository` and focuses it: a new tab in Home, else a
+    /// pane in the repository's tab.
+    public mutating func openPane(_ repository: RepositoryId, _ pane: Pane) throws {
+        try repositories[repositoryIndex(repository)].requireAvailable()
         let tab: TabId
-        if isSingleTab(project) {
-            tab = try openPaneInContainer(project, pane: pane, focusLeaf: window.activePane).0
+        if isSingleTab(repository) {
+            tab = try openPaneInContainer(repository, pane: pane, focusLeaf: window.activePane).0
         } else {
-            tab = try addTab(project, Tab(pane: pane))
+            tab = try addTab(repository, Tab(pane: pane))
         }
-        window.selectedTab[project] = tab
-        window.currentProject = project
+        window.selectedTab[repository] = tab
+        window.currentRepository = repository
         try focusPane(pane.id)
     }
 
     /// Closes a tab with its panes. Focus moves to a neighboring tab, or for
     /// a Home terminal to the most recently focused surviving pane.
-    public mutating func closeTab(_ project: ProjectId, _ tab: TabId) throws {
-        guard self.project(project)?.tabs.contains(where: { $0.id == tab }) == true else {
-            throw AppError.unknownTab(project: project, tab: tab)
+    public mutating func closeTab(_ repository: RepositoryId, _ tab: TabId) throws {
+        guard self.repository(repository)?.tabs.contains(where: { $0.id == tab }) == true else {
+            throw AppError.unknownTab(repository: repository, tab: tab)
         }
-        try perform(projects[projectIndex(project)].serverId, .closeTab(tab, keepSessions: false))
+        try perform(repositories[repositoryIndex(repository)].serverId, .closeTab(tab, keepSessions: false))
     }
 
-    public mutating func selectTab(_ project: ProjectId, _ tab: TabId) throws {
-        let p = try projectIndex(project)
-        try projects[p].requireAvailable()
-        guard projects[p].tabs.contains(where: { $0.id == tab }) else {
-            throw AppError.unknownTab(project: project, tab: tab)
+    public mutating func selectTab(_ repository: RepositoryId, _ tab: TabId) throws {
+        let p = try repositoryIndex(repository)
+        try repositories[p].requireAvailable()
+        guard repositories[p].tabs.contains(where: { $0.id == tab }) else {
+            throw AppError.unknownTab(repository: repository, tab: tab)
         }
-        window.selectedTab[project] = tab
-        window.currentProject = project
+        window.selectedTab[repository] = tab
+        window.currentRepository = repository
         focusSelectedTab()
     }
 
-    /// Opens a pane in the project's layout, right of `focusLeaf` or its
-    /// last pane, creating the layout when the project has none. Does not
+    /// Opens a pane in the repository's layout, right of `focusLeaf` or its
+    /// last pane, creating the layout when the repository has none. Does not
     /// change focus.
     @discardableResult
-    public mutating func openPaneInContainer(_ project: ProjectId, pane: Pane, focusLeaf: PaneId?) throws -> (TabId, PaneId) {
-        let p = try projectIndex(project)
-        try projects[p].requireAvailable()
-        guard let tab = projects[p].tabs.first else {
-            return (try addTab(project, Tab(pane: pane)), pane.id)
+    public mutating func openPaneInContainer(_ repository: RepositoryId, pane: Pane, focusLeaf: PaneId?) throws -> (TabId, PaneId) {
+        let p = try repositoryIndex(repository)
+        try repositories[p].requireAvailable()
+        guard let tab = repositories[p].tabs.first else {
+            return (try addTab(repository, Tab(pane: pane)), pane.id)
         }
         guard let leaf = focusLeaf.flatMap({ tab.layout.contains($0) ? $0 : nil }) ?? tab.layout.leaves.last else {
             throw AppError.invalidState("container has no panes")
@@ -382,32 +382,32 @@ public struct AppState: Codable, Equatable, Sendable {
         return (tab.id, pane.id)
     }
 
-    /// Opens `pane` as a new tab of `project`, which must be Home: other
-    /// projects hold a single tab. Selects and focuses it.
+    /// Opens `pane` as a new tab of `repository`, which must be Home: other
+    /// repositories hold a single tab. Selects and focuses it.
     @discardableResult
-    public mutating func openTab(_ project: ProjectId, _ pane: Pane) throws -> TabId {
-        try projects[projectIndex(project)].requireAvailable()
-        guard !isSingleTab(project) else { throw AppError.invalidState("only Home holds several tabs") }
-        let tab = try addTab(project, Tab(pane: pane))
-        try selectProject(project)
-        try selectTab(project, tab)
+    public mutating func openTab(_ repository: RepositoryId, _ pane: Pane) throws -> TabId {
+        try repositories[repositoryIndex(repository)].requireAvailable()
+        guard !isSingleTab(repository) else { throw AppError.invalidState("only Home holds several tabs") }
+        let tab = try addTab(repository, Tab(pane: pane))
+        try selectRepository(repository)
+        try selectTab(repository, tab)
         try focusPane(pane.id)
-        revealCurrentProject()
+        revealCurrentRepository()
         return tab
     }
 
-    func isSingleTab(_ project: ProjectId) -> Bool {
-        self.project(project).map { !$0.home } ?? false
+    func isSingleTab(_ repository: RepositoryId) -> Bool {
+        self.repository(repository).map { !$0.home } ?? false
     }
 
-    /// Adds `tab` to `project`, returning the tab that holds its panes: a
-    /// project other than Home that has a tab already merges it in.
+    /// Adds `tab` to `repository`, returning the tab that holds its panes: a
+    /// repository other than Home that has a tab already merges it in.
     @discardableResult
-    mutating func addTab(_ project: ProjectId, _ tab: Tab) throws -> TabId {
-        let p = try projectIndex(project)
-        try perform(projects[p].serverId, .createTab(project: project, tab: tab, after: nil))
+    mutating func addTab(_ repository: RepositoryId, _ tab: Tab) throws -> TabId {
+        let p = try repositoryIndex(repository)
+        try perform(repositories[p].serverId, .createTab(repository: repository, tab: tab, after: nil))
         guard let leaf = tab.layout.leaves.first else { return tab.id }
-        return projects[p].tabs.first { $0.layout.contains(leaf) }?.id ?? tab.id
+        return repositories[p].tabs.first { $0.layout.contains(leaf) }?.id ?? tab.id
     }
 
     // MARK: Panes
@@ -423,7 +423,7 @@ public struct AppState: Codable, Equatable, Sendable {
         try removePane(pane, keepSession: true)
     }
 
-    /// Removes a pane, even in a project whose folder is missing. Its
+    /// Removes a pane, even in a repository whose folder is missing. Its
     /// neighbor takes focus, and the row it leaves is equalized. Its server
     /// ends its terminal unless `keepSession` or another pane shows it.
     mutating func removePane(_ pane: PaneId, keepSession: Bool) throws {
@@ -452,16 +452,16 @@ public struct AppState: Codable, Equatable, Sendable {
     /// The server ends the old terminal.
     public mutating func restartTerminal(_ pane: PaneId, launch: TerminalLaunch? = nil) throws -> PaneId {
         let (p, t) = try availablePaneTab(pane)
-        guard let old = projects[p].tabs[t].pane(pane) else { throw AppError.unknownPane(pane) }
+        guard let old = repositories[p].tabs[t].pane(pane) else { throw AppError.unknownPane(pane) }
         guard old.content.isTerminal else { throw AppError.notTerminal(pane) }
         let new = Pane.terminal(title: old.title, launch: launch)
         let saved = (window, paneTitles)
         paneTitles[new.id] = paneTitles[pane]
         window.focusHistory = window.focusHistory.map { $0 == pane ? new.id : $0 }
         if window.activePane == pane { window.activePane = new.id }
-        if projects[p].tabs[t].zoomed == pane { window.zoomed[projects[p].tabs[t].id] = new.id }
+        if repositories[p].tabs[t].zoomed == pane { window.zoomed[repositories[p].tabs[t].id] = new.id }
         do {
-            try perform(projects[p].serverId, .replacePane(pane, with: new))
+            try perform(repositories[p].serverId, .replacePane(pane, with: new))
         } catch {
             (window, paneTitles) = saved
             throw error
@@ -473,10 +473,10 @@ public struct AppState: Codable, Equatable, Sendable {
     public mutating func movePane(_ pane: PaneId, onto target: PaneId, edge: Direction?) throws {
         if let edge { return try dockPane(pane, beside: target, edge: edge, level: 0) }
         let (p, t) = try availablePaneTab(pane)
-        guard projects[p].tabs[t].layout.moved(pane, onto: target, edge: nil) != nil else {
+        guard repositories[p].tabs[t].layout.moved(pane, onto: target, edge: nil) != nil else {
             throw AppError.invalidState("invalid pane drop")
         }
-        try perform(projects[p].serverId, .swapPanes(pane, target))
+        try perform(repositories[p].serverId, .swapPanes(pane, target))
         try focusPane(pane)
     }
 
@@ -484,19 +484,19 @@ public struct AppState: Codable, Equatable, Sendable {
     /// `level` picks.
     public mutating func dockPane(_ pane: PaneId, beside anchor: PaneId, edge: Direction, level: Int) throws {
         let (p, t) = try availablePaneTab(pane)
-        guard projects[p].tabs[t].layout.docked(pane, beside: anchor, edge: edge, level: level) != nil else {
+        guard repositories[p].tabs[t].layout.docked(pane, beside: anchor, edge: edge, level: level) != nil else {
             throw AppError.invalidState("invalid pane dock")
         }
-        try perform(projects[p].serverId, .dockPane(pane, anchor: anchor, edge: edge, level: level))
+        try perform(repositories[p].serverId, .dockPane(pane, anchor: anchor, edge: edge, level: level))
         try focusPane(pane)
     }
 
-    /// Focuses `pane`, selecting its project and tab. A zoomed tab zooms it.
+    /// Focuses `pane`, selecting its repository and tab. A zoomed tab zooms it.
     public mutating func focusPane(_ pane: PaneId) throws {
         let (p, t) = try availablePaneTab(pane)
-        if projects[p].tabs[t].zoomed != nil { setZoom(projects[p].tabs[t].id, pane) }
-        window.currentProject = projects[p].id
-        window.selectedTab[projects[p].id] = projects[p].tabs[t].id
+        if repositories[p].tabs[t].zoomed != nil { setZoom(repositories[p].tabs[t].id, pane) }
+        window.currentRepository = repositories[p].id
+        window.selectedTab[repositories[p].id] = repositories[p].tabs[t].id
         window.activate(pane)
     }
 
@@ -505,41 +505,41 @@ public struct AppState: Codable, Equatable, Sendable {
     public mutating func toggleZoom(_ pane: PaneId) throws {
         try focusPane(pane)
         let (p, t) = try availablePaneTab(pane)
-        setZoom(projects[p].tabs[t].id, projects[p].tabs[t].zoomed == pane ? nil : pane)
+        setZoom(repositories[p].tabs[t].id, repositories[p].tabs[t].zoomed == pane ? nil : pane)
     }
 
     mutating func setZoom(_ tab: TabId, _ pane: PaneId?) {
         window.zoomed[tab] = pane
-        for p in projects.indices {
-            guard let t = projects[p].tabs.firstIndex(where: { $0.id == tab }) else { continue }
-            projects[p].tabs[t].zoomed = pane
+        for p in repositories.indices {
+            guard let t = repositories[p].tabs.firstIndex(where: { $0.id == tab }) else { continue }
+            repositories[p].tabs[t].zoomed = pane
         }
     }
 
     /// Applies an edge preset atomically and reveals the resulting layout.
     public mutating func positionPane(_ pane: PaneId, edge: Direction, share: Double) throws {
         let (p, t) = try availablePaneTab(pane)
-        let tab = projects[p].tabs[t]
+        let tab = repositories[p].tabs[t]
         guard tab.layout.positioned(pane, edge: edge, share: share) != nil else {
             throw AppError.invalidState("pane positioning requires another pane and a valid share")
         }
-        try perform(projects[p].serverId, .positionPane(pane, edge: edge, share: share))
+        try perform(repositories[p].serverId, .positionPane(pane, edge: edge, share: share))
         setZoom(tab.id, nil)
         try focusPane(pane)
     }
 
     public mutating func setRatio(_ tab: TabId, path: [Branch], ratio: Double) throws {
         let (p, t) = try availableTab(tab)
-        guard ratio.isFinite, let split = projects[p].tabs[t].layout.anchor(at: path) else {
+        guard ratio.isFinite, let split = repositories[p].tabs[t].layout.anchor(at: path) else {
             throw AppError.invalidState("unknown split path")
         }
-        try perform(projects[p].serverId, .setRatio(tab, split: split, ratio: ratio))
+        try perform(repositories[p].serverId, .setRatio(tab, split: split, ratio: ratio))
     }
 
     /// Gives every row and column of `pane`'s layout equal shares.
     public mutating func equalizeSplits(_ pane: PaneId) throws {
         let (p, t) = try availablePaneTab(pane)
-        try perform(projects[p].serverId, .equalize(projects[p].tabs[t].id))
+        try perform(repositories[p].serverId, .equalize(repositories[p].tabs[t].id))
     }
 
     /// Records the title a pane shows here.
@@ -556,37 +556,37 @@ public struct AppState: Codable, Equatable, Sendable {
     }
 
     /// Opens `path` in an editor pane beside the focused pane, or focuses the
-    /// project's existing editor for it.
+    /// repository's existing editor for it.
     @discardableResult
-    public mutating func openEditorPane(_ project: ProjectId, path: String) throws -> PaneId {
-        try openNativePane(project, .editor(path: PaneContent.relativePath(path)))
+    public mutating func openEditorPane(_ repository: RepositoryId, path: String) throws -> PaneId {
+        try openNativePane(repository, .editor(path: PaneContent.relativePath(path)))
     }
 
-    /// Opens `path`'s diff beside the focused pane, or focuses the project's
+    /// Opens `path`'s diff beside the focused pane, or focuses the repository's
     /// existing diff of the same path and side.
     @discardableResult
-    public mutating func openDiffPane(_ project: ProjectId, path: String, staged: Bool) throws -> PaneId {
-        try openNativePane(project, .diff(path: PaneContent.relativePath(path), staged: staged))
+    public mutating func openDiffPane(_ repository: RepositoryId, path: String, staged: Bool) throws -> PaneId {
+        try openNativePane(repository, .diff(path: PaneContent.relativePath(path), staged: staged))
     }
 
-    private mutating func openNativePane(_ project: ProjectId, _ content: PaneContent) throws -> PaneId {
-        guard let target = self.project(project) else { throw AppError.unknownProject(project) }
+    private mutating func openNativePane(_ repository: RepositoryId, _ content: PaneContent) throws -> PaneId {
+        guard let target = self.repository(repository) else { throw AppError.unknownRepository(repository) }
         if let existing = target.tabs.flatMap(\.panes).first(where: { $0.content == content }) {
-            try selectProject(project)
+            try selectRepository(repository)
             try focusPane(existing.id)
             return existing.id
         }
         let pane = Pane(content: content)
-        if isSingleTab(project) {
-            let (tab, id) = try openPaneInContainer(project, pane: pane, focusLeaf: window.activePane)
-            try selectProject(project)
-            try selectTab(project, tab)
+        if isSingleTab(repository) {
+            let (tab, id) = try openPaneInContainer(repository, pane: pane, focusLeaf: window.activePane)
+            try selectRepository(repository)
+            try selectTab(repository, tab)
             try focusPane(id)
             return id
         }
-        let tab = try addTab(project, Tab(pane: pane))
-        try selectProject(project)
-        try selectTab(project, tab)
+        let tab = try addTab(repository, Tab(pane: pane))
+        try selectRepository(repository)
+        try selectTab(repository, tab)
         return pane.id
     }
 
@@ -595,8 +595,8 @@ public struct AppState: Codable, Equatable, Sendable {
     /// Focuses the selected tab's own pane: the active one when it is there,
     /// else the zoomed one, else the last focused, else the first.
     mutating func focusSelectedTab() {
-        let selected = window.selectedTab[window.currentProject]
-        let tab = currentProject.tabs.first { $0.id == selected }
+        let selected = window.selectedTab[window.currentRepository]
+        let tab = currentRepository.tabs.first { $0.id == selected }
         let pane = tab.flatMap { tab in
             window.activePane.flatMap { tab.layout.contains($0) ? $0 : nil }
                 ?? tab.zoomed
@@ -608,40 +608,40 @@ public struct AppState: Codable, Equatable, Sendable {
 
     // MARK: Lookup
 
-    func projectIndex(_ id: ProjectId) throws -> Int {
-        guard let index = projects.firstIndex(where: { $0.id == id }) else { throw AppError.unknownProject(id) }
+    func repositoryIndex(_ id: RepositoryId) throws -> Int {
+        guard let index = repositories.firstIndex(where: { $0.id == id }) else { throw AppError.unknownRepository(id) }
         return index
     }
 
-    /// The project and tab whose layout holds `pane`.
+    /// The repository and tab whose layout holds `pane`.
     func paneTab(_ pane: PaneId) -> (Int, Int)? {
-        for (p, project) in projects.enumerated() {
-            if let t = project.tabs.firstIndex(where: { $0.layout.contains(pane) }) { return (p, t) }
+        for (p, repository) in repositories.enumerated() {
+            if let t = repository.tabs.firstIndex(where: { $0.layout.contains(pane) }) { return (p, t) }
         }
         return nil
     }
 
-    /// `paneTab` in a project whose folder is there.
+    /// `paneTab` in a repository whose folder is there.
     func availablePaneTab(_ pane: PaneId) throws -> (Int, Int) {
         guard let (p, t) = paneTab(pane) else { throw AppError.unknownPane(pane) }
-        try projects[p].requireAvailable()
+        try repositories[p].requireAvailable()
         return (p, t)
     }
 
     func availableTab(_ tab: TabId) throws -> (Int, Int) {
-        for (p, project) in projects.enumerated() {
-            guard let t = project.tabs.firstIndex(where: { $0.id == tab }) else { continue }
-            try project.requireAvailable()
+        for (p, repository) in repositories.enumerated() {
+            guard let t = repository.tabs.firstIndex(where: { $0.id == tab }) else { continue }
+            try repository.requireAvailable()
             return (p, t)
         }
         throw AppError.invalidState("unknown tab")
     }
 
     mutating func updatePane(_ pane: PaneId, _ change: (inout Pane) -> Void) throws {
-        for p in projects.indices {
-            for t in projects[p].tabs.indices {
-                if let i = projects[p].tabs[t].panes.firstIndex(where: { $0.id == pane }) {
-                    change(&projects[p].tabs[t].panes[i])
+        for p in repositories.indices {
+            for t in repositories[p].tabs.indices {
+                if let i = repositories[p].tabs[t].panes.firstIndex(where: { $0.id == pane }) {
+                    change(&repositories[p].tabs[t].panes[i])
                     return
                 }
             }
@@ -652,28 +652,28 @@ public struct AppState: Codable, Equatable, Sendable {
     // MARK: Validation
 
     func validate() throws {
-        guard let first = projects.first, first.home, first.serverId.isLocal else {
-            throw AppError.invalidState("exactly one Home project must be first")
+        guard let first = repositories.first, first.home, first.serverId.isLocal else {
+            throw AppError.invalidState("exactly one Home repository must be first")
         }
-        var projectIds = Set<ProjectId>()
+        var repositoryIds = Set<RepositoryId>()
         var serversSeen = Set<ServerId>()
-        for project in projects {
-            guard projectIds.insert(project.id).inserted else {
-                throw AppError.invalidState("duplicate project ID \(project.id)")
+        for repository in repositories {
+            guard repositoryIds.insert(repository.id).inserted else {
+                throw AppError.invalidState("duplicate repository ID \(repository.id)")
             }
-            if serversSeen.insert(project.serverId).inserted != project.home {
-                throw AppError.invalidState("exactly one Home project must be first")
+            if serversSeen.insert(repository.serverId).inserted != repository.home {
+                throw AppError.invalidState("exactly one Home repository must be first")
             }
-            try project.descriptor.check()
-            if let parentId = project.parentId {
-                guard let parent = self.project(parentId), !parent.home, parent.kind == nil, parent.parentId == nil else {
-                    throw AppError.invalidState("invalid project parent")
+            try repository.descriptor.check()
+            if let parentId = repository.parentId {
+                guard let parent = self.repository(parentId), !parent.home, parent.kind == nil, parent.parentId == nil else {
+                    throw AppError.invalidState("invalid repository parent")
                 }
             }
         }
         var tabs = Set<TabId>()
         var panes = Set<PaneId>()
-        for tab in projects.flatMap(\.tabs) {
+        for tab in repositories.flatMap(\.tabs) {
             guard tabs.insert(tab.id).inserted else { throw AppError.invalidState("duplicate tab ID \(tab.id)") }
             try tab.validate()
             for pane in tab.panes where !panes.insert(pane.id).inserted {
@@ -681,8 +681,8 @@ public struct AppState: Codable, Equatable, Sendable {
             }
         }
         if let active = window.activePane {
-            let selected = window.selectedTab[window.currentProject]
-            guard currentProject.tabs.contains(where: { $0.id == selected && $0.layout.contains(active) }) else {
+            let selected = window.selectedTab[window.currentRepository]
+            guard currentRepository.tabs.contains(where: { $0.id == selected && $0.layout.contains(active) }) else {
                 throw AppError.invalidState("window active pane must belong to the selected tab")
             }
         }
@@ -692,32 +692,32 @@ public struct AppState: Codable, Equatable, Sendable {
     // MARK: Home
 
     /// The local Home goes first, in the home folder; each remote server's
-    /// Home goes first among its projects.
+    /// Home goes first among its repositories.
     mutating func ensureHome() throws {
         let directory = try Self.homeDirectory()
-        if let index = projects.firstIndex(where: { $0.home && $0.serverId.isLocal }) {
-            var home = projects.remove(at: index)
+        if let index = repositories.firstIndex(where: { $0.home && $0.serverId.isLocal }) {
+            var home = repositories.remove(at: index)
             home.home = true
             home.directory = ServerPath(directory)
-            projects.insert(home, at: 0)
+            repositories.insert(home, at: 0)
         } else {
-            projects.insert(Self.newHome(directory: directory), at: 0)
+            repositories.insert(Self.newHome(directory: directory), at: 0)
         }
-        for id in projects.filter({ $0.home && !$0.serverId.isLocal }).map(\.id) {
-            if let index = projects.firstIndex(where: { $0.id == id }) { placeHome(index) }
+        for id in repositories.filter({ $0.home && !$0.serverId.isLocal }).map(\.id) {
+            if let index = repositories.firstIndex(where: { $0.id == id }) { placeHome(index) }
         }
-        refreshProjectStatuses()
-        if project(window.currentProject) == nil { window.currentProject = home.id }
+        refreshRepositoryStatuses()
+        if repository(window.currentRepository) == nil { window.currentRepository = home.id }
     }
 
-    /// Moves the Home at `index` in front of its server's other projects, and
+    /// Moves the Home at `index` in front of its server's other repositories, and
     /// the local Home in front of all.
     mutating func placeHome(_ index: Int) {
-        let server = projects[index].serverId
-        let first = server.isLocal ? 0 : projects.firstIndex { $0.serverId == server } ?? index
+        let server = repositories[index].serverId
+        let first = server.isLocal ? 0 : repositories.firstIndex { $0.serverId == server } ?? index
         guard first < index else { return }
-        let home = projects.remove(at: index)
-        projects.insert(home, at: first)
+        let home = repositories.remove(at: index)
+        repositories.insert(home, at: first)
     }
 
     static func homeDirectory() throws -> String {
@@ -726,7 +726,7 @@ public struct AppState: Codable, Equatable, Sendable {
         return home
     }
 
-    static func newHome(directory: String) -> Project {
-        Project(server: .local, descriptor: .home(directory: ServerPath(directory)))
+    static func newHome(directory: String) -> Repository {
+        Repository(server: .local, descriptor: .home(directory: ServerPath(directory)))
     }
 }

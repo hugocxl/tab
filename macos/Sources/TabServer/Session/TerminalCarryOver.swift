@@ -9,7 +9,7 @@ import TabProtocol
 struct TerminalCarryOver: Codable, Equatable {
     struct Terminal: Codable, Equatable {
         var session: SessionId
-        var project: ProjectId
+        var repository: RepositoryId
         /// The folder the terminal was in when the server stopped.
         var directory: ServerPath
         var size: Size
@@ -18,10 +18,10 @@ struct TerminalCarryOver: Codable, Equatable {
         /// The program the restart stopped, when one ran.
         var stopped: String?
 
-        init(session: SessionId, project: ProjectId, directory: ServerPath, size: Size,
+        init(session: SessionId, repository: RepositoryId, directory: ServerPath, size: Size,
              environment: [String: String] = [:], stopped: String? = nil) {
             self.session = session
-            self.project = project
+            self.repository = repository
             self.directory = directory
             self.size = size
             self.environment = environment

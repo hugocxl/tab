@@ -119,10 +119,10 @@ private actor AgentSubmissionGate {
 final class AgentSessionsTests: XCTestCase {
     func testPlanSelectionPersistsAndRejectsMidTurnChanges() async throws {
         let root = try root()
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in FakeAgentRuntime(callback) })
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in FakeAgentRuntime(callback) })
         defer { sessions.shutdown() }
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .codex))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .codex))
         let selected = try await sessions.handle(.setPlan(session: id, enabled: true))
         let decoded = try WireJSON.decode(AgentChatSnapshot.self, from: WireJSON.encode(selected))
         XCTAssertEqual(decoded.planMode, true)
@@ -138,14 +138,14 @@ final class AgentSessionsTests: XCTestCase {
 
     func testActiveFollowupIsPersistedWithoutReplacingTurnOrRestartingRuntime() async throws {
         let root = try root()
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in
             let runtime = FakeAgentRuntime(callback)
             runtime.onSteer = {}
             return runtime
         })
         defer { sessions.shutdown() }
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .codex))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .codex))
         let first = try await sessions.handle(.send(session: id, text: "Start", model: nil))
         let next = try await sessions.handle(.send(session: id, text: "Focus on tests", model: nil))
         XCTAssertEqual(next.status, .working)
@@ -157,7 +157,7 @@ final class AgentSessionsTests: XCTestCase {
 
     func testFollowupArrivingAsTheTurnEndsStartsANewTurn() async throws {
         let root = try root(), box = AgentRuntimeBox()
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in
             let runtime = FakeAgentRuntime(callback)
             runtime.onSteer = {
                 callback(.status(.idle))
@@ -168,7 +168,7 @@ final class AgentSessionsTests: XCTestCase {
         })
         defer { sessions.shutdown() }
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .claude))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .claude))
         let first = try await sessions.handle(.send(session: id, text: "Start", model: nil))
         XCTAssertEqual(first.status, .working)
         let next = try await sessions.handle(.send(session: id, text: "Late follow-up", model: nil))
@@ -180,7 +180,7 @@ final class AgentSessionsTests: XCTestCase {
 
     func testContextTelemetryPersistsAndModelChangesClearItWithoutChangingDefaultSelection() async throws {
         let root = try root(), box = AgentRuntimeBox()
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in
             let runtime = FakeAgentRuntime(callback)
             runtime.onSend = {
                 callback(.resolvedModel("provider-default"))
@@ -191,14 +191,14 @@ final class AgentSessionsTests: XCTestCase {
             return runtime
         })
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .codex))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .codex))
         let submitted = try await sessions.handle(.send(session: id, text: "hello", model: nil))
         XCTAssertEqual(submitted.contextUsage, .init(usedTokens: 42_000, contextWindow: 200_000))
         XCTAssertEqual(submitted.resolvedModel, "provider-default")
         XCTAssertNil(submitted.model, "Resolved telemetry must not change provider-default selection semantics")
         sessions.shutdown()
 
-        let restored = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in
+        let restored = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in
             let runtime = FakeAgentRuntime(callback)
             // Deliberately do not emit new telemetry, to expose stale values.
             runtime.onSend = { callback(.status(.idle)) }
@@ -218,7 +218,7 @@ final class AgentSessionsTests: XCTestCase {
 
     func testProviderChangeClearsUnestablishedTelemetryAndFencesLateEvents() async throws {
         let root = try root(), box = AgentRuntimeBox()
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { provider, _, _, callback in
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { provider, _, _, callback in
             let runtime = FakeAgentRuntime(callback)
             runtime.providerSession = nil
             runtime.onSend = {
@@ -233,7 +233,7 @@ final class AgentSessionsTests: XCTestCase {
         })
         defer { sessions.shutdown() }
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .claude))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .claude))
         let failed = try await sessions.handle(.send(session: id, text: "hello", model: nil))
         XCTAssertEqual(failed.contextUsage?.usedTokens, 123)
         let old = try XCTUnwrap(box.runtime)
@@ -252,7 +252,7 @@ final class AgentSessionsTests: XCTestCase {
         try repo.commit("initial")
         let directory = repo.path
         let sends = AgentEventCount()
-        let sessions = try AgentSessions(root: storage, projectDirectory: { _ in directory }, factory: { _, _, _, callback in
+        let sessions = try AgentSessions(root: storage, repositoryDirectory: { _ in directory }, factory: { _, _, _, callback in
             let runtime = FakeAgentRuntime(callback)
             runtime.onSend = {
                 sends.increment()
@@ -263,7 +263,7 @@ final class AgentSessionsTests: XCTestCase {
             return runtime
         })
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .codex))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .codex))
         _ = try await sessions.handle(.send(session: id, text: "first", model: nil))
         _ = try await sessions.handle(.send(session: id, text: "follow up immediately", model: nil))
         var snapshot = try await sessions.handle(.read(session: id))
@@ -300,7 +300,7 @@ final class AgentSessionsTests: XCTestCase {
             XCTAssertEqual(record.files, checkpoint.files)
         }
         sessions.shutdown()
-        let restored = try AgentSessions(root: storage, projectDirectory: { _ in directory })
+        let restored = try AgentSessions(root: storage, repositoryDirectory: { _ in directory })
         defer { restored.shutdown() }
         let saved = try await restored.handle(.read(session: id))
         XCTAssertEqual(saved.turns, turns)
@@ -327,7 +327,7 @@ final class AgentSessionsTests: XCTestCase {
                 try JSONEncoder().encode(record).write(to: folder.appendingPathComponent(userID + ".json"))
             }
             let started = Date(timeIntervalSince1970: 100)
-            let snapshot = AgentChatSnapshot(session: id, project: ProjectId(), provider: .codex,
+            let snapshot = AgentChatSnapshot(session: id, repository: RepositoryId(), provider: .codex,
                 turns: [.init(userItemID: userID, startedAt: started,
                     completedAt: finalRecordExists ? started.addingTimeInterval(2) : nil,
                     status: finalRecordExists ? .idle : .working)],
@@ -337,7 +337,7 @@ final class AgentSessionsTests: XCTestCase {
             let saved = try JSONSerialization.data(withJSONObject: ["snapshot": snapshotJSON, "directory": repo.path])
             try saved.write(to: storage.appendingPathComponent(id.description + ".json"))
             let directory = repo.path
-            let sessions = try AgentSessions(root: storage, projectDirectory: { _ in directory })
+            let sessions = try AgentSessions(root: storage, repositoryDirectory: { _ in directory })
             var recovered = try await sessions.handle(.read(session: id))
             for _ in 0..<100 where recovered.turns?.first?.checkpoint == nil {
                 try await Task.sleep(for: .milliseconds(20))
@@ -367,12 +367,12 @@ final class AgentSessionsTests: XCTestCase {
             .write(to: folder.appendingPathComponent(oldTurn + ".json"))
         try JSONEncoder().encode(AgentCheckpointPending(turnID: oldTurn, before: before))
             .write(to: folder.appendingPathComponent("pending-" + oldTurn + ".json"))
-        let snapshot = AgentChatSnapshot(session: id, project: ProjectId(), provider: .codex)
+        let snapshot = AgentChatSnapshot(session: id, repository: RepositoryId(), provider: .codex)
         let snapshotJSON = try JSONSerialization.jsonObject(with: JSONEncoder().encode(snapshot))
         try JSONSerialization.data(withJSONObject: ["snapshot": snapshotJSON, "directory": repo.path])
             .write(to: storage.appendingPathComponent(id.description + ".json"))
         let directory = repo.path
-        let sessions = try AgentSessions(root: storage, projectDirectory: { _ in directory })
+        let sessions = try AgentSessions(root: storage, repositoryDirectory: { _ in directory })
         sessions.shutdown()
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), [])
         XCTAssertThrowsError(try repo.run("rev-parse", "--verify", before.reference))
@@ -393,10 +393,10 @@ final class AgentSessionsTests: XCTestCase {
             box.install(runtime)
             return runtime
         }
-        var sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: factory)
+        var sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: factory)
         sessions.launchEnvironment = ["TAB_SERVER_ID": "server"]
-        let source = SessionId(), fork = SessionId(), project = ProjectId()
-        _ = try await sessions.handle(.create(session: source, project: project, provider: .claude))
+        let source = SessionId(), fork = SessionId(), repository = RepositoryId()
+        _ = try await sessions.handle(.create(session: source, repository: repository, provider: .claude))
         _ = try await sessions.handle(.setAccess(session: source, mode: .fullAccess))
         _ = try await sessions.handle(.send(session: source, text: "Start", model: "claude-opus-5-5"))
         let original = try await sessions.handle(.read(session: source))
@@ -404,7 +404,7 @@ final class AgentSessionsTests: XCTestCase {
 
         let copied = try await sessions.handle(.fork(session: fork, from: source))
         XCTAssertEqual(copied.session, fork)
-        XCTAssertEqual(copied.project, project)
+        XCTAssertEqual(copied.repository, repository)
         XCTAssertEqual(copied.items.map(\.text), original.items.map(\.text))
         XCTAssertEqual(copied.accessMode, .fullAccess)
         XCTAssertEqual(copied.model, "claude-opus-5-5")
@@ -418,7 +418,7 @@ final class AgentSessionsTests: XCTestCase {
 
         // The fork survives a server restart before its first message.
         sessions.shutdown()
-        sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: factory)
+        sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: factory)
         defer { sessions.shutdown() }
         let continued = try await sessions.handle(.send(session: fork, text: "Next", model: "claude-opus-5-5"))
         XCTAssertEqual(box.runtime?.launches.first?.forkSource, "source-conversation")
@@ -433,7 +433,7 @@ final class AgentSessionsTests: XCTestCase {
         XCTAssertEqual(unchanged.items.filter { $0.kind == .user }.map(\.text), ["Start", "More"])
 
         sessions.shutdown()
-        sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: factory)
+        sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: factory)
         _ = try await sessions.handle(.send(session: fork, text: "Later", model: "claude-opus-5-5"))
         XCTAssertNil(box.runtime?.launches.first?.forkSource, "A fork with its own conversation resumes it")
         XCTAssertNil(box.runtime?.launches.first?.forkPoint)
@@ -459,22 +459,22 @@ final class AgentSessionsTests: XCTestCase {
             box.install(runtime)
             return runtime
         }
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: factory)
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: factory)
         defer { sessions.shutdown() }
-        let source = SessionId(), project = ProjectId()
-        _ = try await sessions.handle(.create(session: source, project: project, provider: .claude))
+        let source = SessionId(), repository = RepositoryId()
+        _ = try await sessions.handle(.create(session: source, repository: repository, provider: .claude))
         _ = try await sessions.handle(.send(session: source, text: "First", model: nil))
         _ = try await sessions.handle(.send(session: source, text: "Second", model: nil))
         _ = try await sessions.handle(.send(session: source, text: "Third", model: nil))
         let original = try await sessions.handle(.read(session: source))
         let second = try XCTUnwrap(original.items.first { $0.text == "Second" })
         let fork = SessionId()
-        guard case .forked(let copied) = try await sessions.conversation(.fork(session: fork, from: source, project: nil, at: second.id)) else {
+        guard case .forked(let copied) = try await sessions.conversation(.fork(session: fork, from: source, repository: nil, at: second.id)) else {
             return XCTFail("Unexpected reply")
         }
         XCTAssertEqual(copied.items.map(\.text), ["First", "Answer 1"], "The fork holds what came before that message")
         XCTAssertEqual(copied.status, .idle)
-        guard case .forked(let again) = try await sessions.conversation(.fork(session: fork, from: source, project: nil, at: second.id)) else {
+        guard case .forked(let again) = try await sessions.conversation(.fork(session: fork, from: source, repository: nil, at: second.id)) else {
             return XCTFail("Unexpected reply")
         }
         XCTAssertEqual(again, copied, "Idempotent")
@@ -484,19 +484,19 @@ final class AgentSessionsTests: XCTestCase {
 
         let first = try XCTUnwrap(original.items.first { $0.text == "First" })
         let fresh = SessionId()
-        guard case .forked(let empty) = try await sessions.conversation(.fork(session: fresh, from: source, project: nil, at: first.id)) else {
+        guard case .forked(let empty) = try await sessions.conversation(.fork(session: fresh, from: source, repository: nil, at: first.id)) else {
             return XCTFail("Unexpected reply")
         }
         XCTAssertTrue(empty.items.isEmpty)
         XCTAssertNil(empty.providerSession, "Forking at the first message is a new conversation")
 
         let codex = SessionId()
-        _ = try await sessions.handle(.create(session: codex, project: project, provider: .codex))
+        _ = try await sessions.handle(.create(session: codex, repository: repository, provider: .codex))
         _ = try await sessions.handle(.send(session: codex, text: "Hi", model: nil))
         let codexSnapshot = try await sessions.handle(.read(session: codex))
         let hi = try XCTUnwrap(codexSnapshot.items.first { $0.kind == .user })
         // Codex forks mid-thread too: at its first message, as a new conversation.
-        guard case .forked(let codexFork) = try await sessions.conversation(.fork(session: SessionId(), from: codex, project: nil, at: hi.id)) else {
+        guard case .forked(let codexFork) = try await sessions.conversation(.fork(session: SessionId(), from: codex, repository: nil, at: hi.id)) else {
             return XCTFail("Unexpected reply")
         }
         XCTAssertTrue(codexFork.items.isEmpty)
@@ -514,8 +514,8 @@ final class AgentSessionsTests: XCTestCase {
             box.install(runtime)
             return runtime
         }
-        var sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: factory)
-        let pane = SessionId(), other = SessionId(), project = ProjectId()
+        var sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: factory)
+        let pane = SessionId(), other = SessionId(), repository = RepositoryId()
         let saved = AgentHistoryTranscript(items: [
             AgentChatItem(id: "u1", kind: .user, text: "Fix the login bug", isComplete: false),
             AgentChatItem(id: "a1", kind: .assistant, text: "Fixed it."),
@@ -525,10 +525,10 @@ final class AgentSessionsTests: XCTestCase {
             directories.append(directory)
             return saved
         }
-        let request = AgentHistoryImport(session: pane, project: project, provider: .codex, providerSession: "thread-1")
+        let request = AgentHistoryImport(session: pane, repository: repository, provider: .codex, providerSession: "thread-1")
 
         // An unused pane takes the conversation over, whatever provider it started with.
-        _ = try await sessions.handle(.create(session: pane, project: project, provider: .claude))
+        _ = try await sessions.handle(.create(session: pane, repository: repository, provider: .claude))
         _ = try await sessions.handle(.setAccess(session: pane, mode: .ask))
         let imported = try await sessions.importHistory(request, transcript: transcript)
         XCTAssertEqual(imported.session, pane)
@@ -545,20 +545,20 @@ final class AgentSessionsTests: XCTestCase {
 
         // Importing it again shows the conversation that already continues it.
         let again = try await sessions.importHistory(
-            AgentHistoryImport(session: other, project: project, provider: .codex, providerSession: "thread-1"),
+            AgentHistoryImport(session: other, repository: repository, provider: .codex, providerSession: "thread-1"),
             transcript: transcript)
         XCTAssertEqual(again.session, pane)
         // A conversation in use can't be replaced.
         do {
             _ = try await sessions.importHistory(
-                AgentHistoryImport(session: pane, project: project, provider: .claude, providerSession: "other"),
+                AgentHistoryImport(session: pane, repository: repository, provider: .claude, providerSession: "other"),
                 transcript: transcript)
             XCTFail("An established conversation was replaced")
         } catch {}
 
         // It survives a restart, and the next message resumes the provider's conversation.
         sessions.shutdown()
-        sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: factory)
+        sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: factory)
         defer { sessions.shutdown() }
         let continued = try await sessions.handle(.send(session: pane, text: "Thanks", model: nil))
         XCTAssertEqual(resumed.values, ["thread-1"])
@@ -567,11 +567,11 @@ final class AgentSessionsTests: XCTestCase {
         XCTAssertEqual(continued.items.filter { $0.kind == .user }.map(\.text), ["Fix the login bug", "Thanks"])
     }
 
-    func testForkIntoAnotherProjectWorksInItsFolder() async throws {
+    func testForkIntoAnotherRepositoryWorksInItsFolder() async throws {
         let root = try root(), box = AgentRuntimeBox(), directories = AgentDirectories()
         let worktree = root.appendingPathComponent("worktree", isDirectory: true)
         try FileManager.default.createDirectory(at: worktree, withIntermediateDirectories: true)
-        let source = SessionId(), fork = SessionId(), project = ProjectId(), branch = ProjectId()
+        let source = SessionId(), fork = SessionId(), repository = RepositoryId(), branch = RepositoryId()
         let factory: AgentSessions.Factory = { _, directory, resume, callback in
             directories.append(directory)
             let runtime = FakeAgentRuntime(callback)
@@ -580,20 +580,20 @@ final class AgentSessionsTests: XCTestCase {
             box.install(runtime)
             return runtime
         }
-        let sessions = try AgentSessions(root: root, projectDirectory: { $0 == branch ? worktree.path : root.path },
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { $0 == branch ? worktree.path : root.path },
                                          factory: factory)
         defer { sessions.shutdown() }
-        _ = try await sessions.handle(.create(session: source, project: project, provider: .claude))
+        _ = try await sessions.handle(.create(session: source, repository: repository, provider: .claude))
         _ = try await sessions.handle(.send(session: source, text: "Plan both fixes", model: nil))
 
-        let copied = try await sessions.handle(.fork(session: fork, from: source, project: branch))
-        XCTAssertEqual(copied.project, branch)
+        let copied = try await sessions.handle(.fork(session: fork, from: source, repository: branch))
+        XCTAssertEqual(copied.repository, branch)
         XCTAssertEqual(copied.items.filter { $0.kind == .user }.map(\.text), ["Plan both fixes"])
-        let again = try await sessions.handle(.fork(session: fork, from: source, project: branch))
+        let again = try await sessions.handle(.fork(session: fork, from: source, repository: branch))
         XCTAssertEqual(again, copied)
         do {
             _ = try await sessions.handle(.fork(session: fork, from: source))
-            XCTFail("A fork's ID can't be reused for a fork in another project")
+            XCTFail("A fork's ID can't be reused for a fork in another repository")
         } catch {}
 
         _ = try await sessions.handle(.send(session: fork, text: "Try the first", model: nil))
@@ -612,13 +612,13 @@ final class AgentSessionsTests: XCTestCase {
     func testIdempotentCreateSubmissionSnapshotAndResumeAfterRestart() async throws {
         let root = try root()
         let box = AgentRuntimeBox()
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in
             let runtime = FakeAgentRuntime(callback)
             box.install(runtime)
             return runtime
         })
-        let id = SessionId(), project = ProjectId()
-        let create = AgentChatRequest.create(session: id, project: project, provider: .claude)
+        let id = SessionId(), repository = RepositoryId()
+        let create = AgentChatRequest.create(session: id, repository: repository, provider: .claude)
         let initial = try await sessions.handle(create)
         XCTAssertNil(box.runtime, "Create must not launch a provider")
         let duplicate = try await sessions.handle(create)
@@ -633,7 +633,7 @@ final class AgentSessionsTests: XCTestCase {
         } catch {}
         sessions.shutdown()
         let resumed = AgentRuntimeBox()
-        let restored = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, resume, callback in
+        let restored = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, resume, callback in
             XCTAssertEqual(resume, "provider-resume-id")
             let runtime = FakeAgentRuntime(callback)
             resumed.install(runtime)
@@ -654,7 +654,7 @@ final class AgentSessionsTests: XCTestCase {
 
     func testSynchronousCompletionIsNotOverwrittenBySendAndLateCallbacksCannotReopenClosedSession() async throws {
         let root = try root(), box = AgentRuntimeBox()
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in
             let runtime = FakeAgentRuntime(callback)
             runtime.onSend = { callback(.status(.idle)) }
             box.install(runtime)
@@ -662,7 +662,7 @@ final class AgentSessionsTests: XCTestCase {
         })
         defer { sessions.shutdown() }
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .codex))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .codex))
         let submitted = try await sessions.handle(.send(session: id, text: "hello", model: nil))
         XCTAssertEqual(submitted.status, .idle)
         XCTAssertTrue(sessions.hasSessions, "An idle provider process must still keep the server busy")
@@ -679,7 +679,7 @@ final class AgentSessionsTests: XCTestCase {
         let notified = expectation(description: "coalesced revision")
         notified.assertForOverFulfill = false
         let events = AgentEventCount()
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, changed: { _, _ in
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, changed: { _, _ in
             events.increment()
             notified.fulfill()
         }, factory: { _, _, _, callback in
@@ -692,7 +692,7 @@ final class AgentSessionsTests: XCTestCase {
         })
         defer { sessions.shutdown() }
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .claude))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .claude))
         let snapshot = try await sessions.handle(.send(session: id, text: "hello", model: nil))
         try snapshot.validate()
         XCTAssertLessThanOrEqual(snapshot.items.last?.text.utf8.count ?? 0, 64 * 1024)
@@ -710,14 +710,14 @@ final class AgentSessionsTests: XCTestCase {
         }
         let root = try root(), session = SessionId()
         let user = AgentChatItem(kind: .user, text: "request before crash")
-        let snapshot = AgentChatSnapshot(session: session, project: ProjectId(), provider: .claude,
+        let snapshot = AgentChatSnapshot(session: session, repository: RepositoryId(), provider: .claude,
                                          providerSession: "resume",
                                          turns: [.init(userItemID: user.id, startedAt: Date(timeIntervalSinceNow: -10))],
                                          status: .working, revision: 9,
                                          items: [user, AgentChatItem(kind: .assistant, text: "partial", isComplete: false)])
         try JSONEncoder().encode(Checkpoint(snapshot: snapshot, directory: root.path))
             .write(to: root.appendingPathComponent(session.description + ".json"))
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in
             XCTFail("Recovery must never launch a provider")
             return FakeAgentRuntime(callback)
         })
@@ -732,10 +732,10 @@ final class AgentSessionsTests: XCTestCase {
         XCTAssertNotNil(read.turns?.last?.completedAt)
     }
 
-    func testCloseWinsAgainstInFlightSubmissionAndProjectRemovalClosesAgents() async throws {
+    func testCloseWinsAgainstInFlightSubmissionAndRepositoryRemovalClosesAgents() async throws {
         let root = try root()
         let started = expectation(description: "submission started")
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in
             let runtime = FakeAgentRuntime(callback)
             runtime.onSend = {
                 started.fulfill()
@@ -745,11 +745,11 @@ final class AgentSessionsTests: XCTestCase {
             return runtime
         })
         defer { sessions.shutdown() }
-        let session = SessionId(), project = ProjectId()
-        _ = try await sessions.handle(.create(session: session, project: project, provider: .codex))
+        let session = SessionId(), repository = RepositoryId()
+        _ = try await sessions.handle(.create(session: session, repository: repository, provider: .codex))
         let sending = Task { try await sessions.handle(.send(session: session, text: "hello", model: nil)) }
         await fulfillment(of: [started], timeout: 2)
-        sessions.close(project: project)
+        sessions.close(repository: repository)
         let closed = try await sessions.handle(.read(session: session))
         XCTAssertEqual(closed.status, .closed)
         let submitted = try await sending.value
@@ -759,7 +759,7 @@ final class AgentSessionsTests: XCTestCase {
 
     func testPendingApprovalsSurviveTrimmingAndEscapedSnapshotFitsFrame() async throws {
         let root = try root()
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in
             let runtime = FakeAgentRuntime(callback)
             runtime.onSend = {
                 callback(.item(AgentChatItem(id: "permission", kind: .approval,
@@ -775,7 +775,7 @@ final class AgentSessionsTests: XCTestCase {
         })
         defer { sessions.shutdown() }
         let session = SessionId()
-        _ = try await sessions.handle(.create(session: session, project: ProjectId(), provider: .claude))
+        _ = try await sessions.handle(.create(session: session, repository: RepositoryId(), provider: .claude))
         let waiting = try await sessions.handle(.send(session: session, text: "hello", model: nil))
         XCTAssertTrue(waiting.items.contains { $0.id == "permission" && !$0.isComplete })
         let permission = try XCTUnwrap(waiting.items.first { $0.id == "permission" })
@@ -791,7 +791,7 @@ final class AgentSessionsTests: XCTestCase {
 
     func testServerSubmissionDeadlineStopsGenerationBeforeClientBudget() async throws {
         let root = try root(), box = AgentRuntimeBox()
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, submissionTimeout: 0.02,
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, submissionTimeout: 0.02,
                                          factory: { _, _, _, callback in
             let runtime = FakeAgentRuntime(callback)
             runtime.onSend = {
@@ -803,7 +803,7 @@ final class AgentSessionsTests: XCTestCase {
         })
         defer { sessions.shutdown() }
         let session = SessionId()
-        _ = try await sessions.handle(.create(session: session, project: ProjectId(), provider: .claude))
+        _ = try await sessions.handle(.create(session: session, repository: RepositoryId(), provider: .claude))
         let failed = try await sessions.handle(.send(session: session, text: "hello", model: nil))
         XCTAssertEqual(failed.status, .failed)
         XCTAssertTrue(failed.items.contains { $0.text.contains("timed out") })
@@ -815,14 +815,14 @@ final class AgentSessionsTests: XCTestCase {
 
     func testFailureRetryUsesNewRuntimeAndIgnoresOldGeneration() async throws {
         let root = try root(), box = AgentRuntimeBox()
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in
             let runtime = FakeAgentRuntime(callback)
             box.install(runtime)
             return runtime
         })
         defer { sessions.shutdown() }
         let session = SessionId()
-        _ = try await sessions.handle(.create(session: session, project: ProjectId(), provider: .claude))
+        _ = try await sessions.handle(.create(session: session, repository: RepositoryId(), provider: .claude))
         _ = try await sessions.handle(.send(session: session, text: "first", model: "invalid-model"))
         let old = try XCTUnwrap(box.runtime)
         old.callback(.failure("disconnected"))
@@ -843,7 +843,7 @@ final class AgentSessionsTests: XCTestCase {
 
     func testApprovingOneOfSeveralPermissionsKeepsRemainingApprovalWaiting() async throws {
         let root = try root()
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in
             let runtime = FakeAgentRuntime(callback)
             runtime.onSend = {
                 for id in ["first", "second"] {
@@ -859,7 +859,7 @@ final class AgentSessionsTests: XCTestCase {
         })
         defer { sessions.shutdown() }
         let session = SessionId()
-        _ = try await sessions.handle(.create(session: session, project: ProjectId(), provider: .codex))
+        _ = try await sessions.handle(.create(session: session, repository: RepositoryId(), provider: .codex))
         _ = try await sessions.handle(.send(session: session, text: "hello", model: nil))
         let waiting = try await sessions.handle(.approve(session: session, request: "first", allow: true))
         XCTAssertEqual(waiting.status, .waiting)
@@ -870,7 +870,7 @@ final class AgentSessionsTests: XCTestCase {
 
     func testInterruptAcknowledgmentWaitsForAuthoritativeCompletionAndKeepsRuntimeReusable() async throws {
         let root = try root(), box = AgentRuntimeBox()
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in
             let runtime = FakeAgentRuntime(callback)
             runtime.onInterrupt = {} // Acknowledged, but the provider has not finished the turn.
             box.install(runtime)
@@ -878,7 +878,7 @@ final class AgentSessionsTests: XCTestCase {
         })
         defer { sessions.shutdown() }
         let session = SessionId()
-        _ = try await sessions.handle(.create(session: session, project: ProjectId(), provider: .codex))
+        _ = try await sessions.handle(.create(session: session, repository: RepositoryId(), provider: .codex))
         _ = try await sessions.handle(.send(session: session, text: "hello", model: nil))
         let runtime = try XCTUnwrap(box.runtime)
         let acknowledged = try await sessions.handle(.interrupt(session: session))
@@ -897,7 +897,7 @@ final class AgentSessionsTests: XCTestCase {
 
     func testUnresponsiveInterruptIsStoppedOnlyAfterBoundedCompletionTimeout() async throws {
         let root = try root(), box = AgentRuntimeBox()
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, interruptTimeout: 0.02,
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, interruptTimeout: 0.02,
                                          factory: { _, _, _, callback in
             let runtime = FakeAgentRuntime(callback)
             runtime.onInterrupt = {}
@@ -906,7 +906,7 @@ final class AgentSessionsTests: XCTestCase {
         })
         defer { sessions.shutdown() }
         let session = SessionId()
-        _ = try await sessions.handle(.create(session: session, project: ProjectId(), provider: .claude))
+        _ = try await sessions.handle(.create(session: session, repository: RepositoryId(), provider: .claude))
         _ = try await sessions.handle(.send(session: session, text: "hello", model: nil))
         let acknowledged = try await sessions.handle(.interrupt(session: session))
         XCTAssertEqual(acknowledged.status, .working)
@@ -924,7 +924,7 @@ final class AgentSessionsTests: XCTestCase {
     /// A stopped or failed turn used to leave its unfinished tools `running` forever.
     func testToolsStillRunningWhenATurnEndsEarlyBecomeInterrupted() async throws {
         let root = try root(), box = AgentRuntimeBox()
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, interruptTimeout: 0.02,
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, interruptTimeout: 0.02,
                                          factory: { _, _, _, callback in
             let runtime = FakeAgentRuntime(callback)
             runtime.onInterrupt = {}
@@ -933,7 +933,7 @@ final class AgentSessionsTests: XCTestCase {
         })
         defer { sessions.shutdown() }
         let session = SessionId()
-        _ = try await sessions.handle(.create(session: session, project: ProjectId(), provider: .claude))
+        _ = try await sessions.handle(.create(session: session, repository: RepositoryId(), provider: .claude))
         _ = try await sessions.handle(.send(session: session, text: "build", model: nil))
         let running = AgentChatItem(id: "bash", kind: .tool, text: "Bash", isComplete: false,
                                     tool: AgentToolActivity(name: "Bash", category: .command, status: .running))
@@ -961,7 +961,7 @@ final class AgentSessionsTests: XCTestCase {
     /// A stop the provider refused used to leave the turn working forever.
     func testAFailedInterruptEndsTheTurnByStoppingTheProvider() async throws {
         let root = try root(), box = AgentRuntimeBox()
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in
             let runtime = FakeAgentRuntime(callback)
             runtime.onInterrupt = { throw AgentRuntimeError("broken pipe") }
             box.install(runtime)
@@ -969,7 +969,7 @@ final class AgentSessionsTests: XCTestCase {
         })
         defer { sessions.shutdown() }
         let session = SessionId()
-        _ = try await sessions.handle(.create(session: session, project: ProjectId(), provider: .claude))
+        _ = try await sessions.handle(.create(session: session, repository: RepositoryId(), provider: .claude))
         _ = try await sessions.handle(.send(session: session, text: "hello", model: nil))
         let stopped = try await sessions.handle(.interrupt(session: session))
         XCTAssertEqual(stopped.status, .idle)
@@ -986,7 +986,7 @@ final class AgentSessionsTests: XCTestCase {
         let settled = expectation(description: "pending send settled without waiting for runtime")
         let stopped = expectation(description: "startup runtime stopped")
         let lateCallbacks = expectation(description: "old runtime callbacks delivered")
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in
             let first = box.runtime == nil
             let runtime = FakeAgentRuntime(callback)
             if first {
@@ -1006,7 +1006,7 @@ final class AgentSessionsTests: XCTestCase {
         })
         defer { sessions.shutdown() }
         let session = SessionId()
-        _ = try await sessions.handle(.create(session: session, project: ProjectId(), provider: .codex))
+        _ = try await sessions.handle(.create(session: session, repository: RepositoryId(), provider: .codex))
         let sending = Task {
             let snapshot = try await sessions.handle(.send(session: session, text: "hello", model: nil))
             settled.fulfill()
@@ -1044,7 +1044,7 @@ final class AgentSessionsTests: XCTestCase {
             }
             let session = SessionId()
             let creating = Task {
-                try await server.agents.handle(.create(session: session, project: server.homeProject, provider: .codex))
+                try await server.agents.handle(.create(session: session, repository: server.homeRepository, provider: .codex))
             }
             await fulfillment(of: [directoryEntered], timeout: 2)
             let stopping = Task.detached {
@@ -1071,7 +1071,7 @@ final class AgentSessionsTests: XCTestCase {
         }
         XCTAssertEqual(server.requestStopIfIdle(), .serverStopping)
         do {
-            _ = try await server.agents.handle(.create(session: SessionId(), project: server.homeProject, provider: .claude))
+            _ = try await server.agents.handle(.create(session: SessionId(), repository: server.homeRepository, provider: .claude))
             XCTFail("No create may succeed after idle shutdown reserves the store")
         } catch {}
     }
@@ -1079,18 +1079,18 @@ final class AgentSessionsTests: XCTestCase {
     func testBusyTerminalsDoNotLeaveAgentsRefusedAfterIdleStopRequest() throws {
         let fixture = try CoreTestServer()
         let client = try fixture.connect()
-        let project = try client.home()
-        _ = try client.createSession(project: project, directory: fixture.root.path)
+        let repository = try client.home()
+        _ = try client.createSession(repository: repository, directory: fixture.root.path)
         XCTAssertEqual(fixture.server.requestStopIfIdle(), .serverBusy)
         XCTAssertEqual(fixture.server.requestStop(force: false), .serverBusy)
-        let result = try client.request(.agentChat(.create(session: SessionId(), project: project, provider: .codex)))
+        let result = try client.request(.agentChat(.create(session: SessionId(), repository: repository, provider: .codex)))
         guard case .agentChat(let snapshot) = result else { return XCTFail("Busy terminals must not freeze the agent store") }
         XCTAssertEqual(snapshot.status, .idle)
     }
 
     func testFailedFirstAttemptCanSwitchProviderAndOriginalCreateSeedReconnectsToSelectedProvider() async throws {
         let root = try root(), box = AgentRuntimeBox()
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { provider, _, resume, callback in
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { provider, _, resume, callback in
             XCTAssertNil(resume)
             let runtime = FakeAgentRuntime(callback)
             if provider == .claude {
@@ -1101,8 +1101,8 @@ final class AgentSessionsTests: XCTestCase {
             return runtime
         })
         defer { sessions.shutdown() }
-        let session = SessionId(), project = ProjectId()
-        let seed = AgentChatRequest.create(session: session, project: project, provider: .claude)
+        let session = SessionId(), repository = RepositoryId()
+        let seed = AgentChatRequest.create(session: session, repository: repository, provider: .claude)
         _ = try await sessions.handle(seed)
         let failed = try await sessions.handle(.send(session: session, text: "first attempt", model: nil))
         XCTAssertEqual(failed.status, .failed)
@@ -1150,9 +1150,9 @@ final class AgentSessionsTests: XCTestCase {
             box.install(runtime)
             return runtime
         }
-        let session = SessionId(), project = ProjectId()
-        var sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: factory)
-        _ = try await sessions.handle(.create(session: session, project: project, provider: .claude))
+        let session = SessionId(), repository = RepositoryId()
+        var sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: factory)
+        _ = try await sessions.handle(.create(session: session, repository: repository, provider: .claude))
         _ = try await sessions.handle(.send(session: session, text: "hello", model: nil))
         let established = try await sessions.handle(.read(session: session))
         XCTAssertEqual(established.providerSession, "claude-1")
@@ -1173,7 +1173,7 @@ final class AgentSessionsTests: XCTestCase {
         XCTAssertEqual(shown.items.last { $0.kind == .user }?.text, "carry on", "The transcript shows only what the user typed")
 
         sessions.shutdown()
-        sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: factory)
+        sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: factory)
         defer { sessions.shutdown() }
         _ = try await sessions.handle(.send(session: session, text: "retry", model: nil, provider: .codex))
         let retried = try XCTUnwrap(box.runtime?.texts.last)
@@ -1188,14 +1188,14 @@ final class AgentSessionsTests: XCTestCase {
 
     func testUnsupportedEffortAndBusyConfigurationChangesLeaveSnapshotUntouched() async throws {
         let root = try root(), box = AgentRuntimeBox()
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in
             let runtime = FakeAgentRuntime(callback)
             box.install(runtime)
             return runtime
         })
         defer { sessions.shutdown() }
         let session = SessionId()
-        let original = try await sessions.handle(.create(session: session, project: ProjectId(), provider: .claude))
+        let original = try await sessions.handle(.create(session: session, repository: RepositoryId(), provider: .claude))
         do {
             _ = try await sessions.handle(.send(session: session, text: "unsupported", model: "claude-haiku-4-5",
                                                reasoningEffort: .init(rawValue: "bad\nvalue")))
@@ -1224,7 +1224,7 @@ final class AgentSessionsTests: XCTestCase {
     /// runtime, its process and its background agents; the runtime gets each selection.
     func testClaudeSelectionChangeKeepsTheRunningRuntime() async throws {
         let root = try root(), box = AgentRuntimeBox(), created = AgentRuntimeResumes()
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { provider, _, resume, callback in
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { provider, _, resume, callback in
             XCTAssertEqual(provider, .claude)
             created.append(resume)
             let runtime = FakeAgentRuntime(callback)
@@ -1234,7 +1234,7 @@ final class AgentSessionsTests: XCTestCase {
         })
         defer { sessions.shutdown() }
         let session = SessionId()
-        _ = try await sessions.handle(.create(session: session, project: ProjectId(), provider: .claude))
+        _ = try await sessions.handle(.create(session: session, repository: RepositoryId(), provider: .claude))
         _ = try await sessions.handle(.send(session: session, text: "one", model: "claude-opus-5-5", reasoningEffort: .low))
         let old = try XCTUnwrap(box.runtime)
         let selected = try await sessions.handle(.send(session: session, text: "two", model: "claude-opus-5-5", reasoningEffort: .max))
@@ -1254,17 +1254,17 @@ final class AgentSessionsTests: XCTestCase {
 
     func testSuccessfulTurnWithoutProviderIDHandsOffItsHistoryAfterRestart() async throws {
         let root = try root(), box = AgentRuntimeBox(), resumes = AgentRuntimeResumes()
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in
             let runtime = FakeAgentRuntime(callback)
             runtime.providerSession = nil
             runtime.onSend = { callback(.status(.idle)) }
             return runtime
         })
         let session = SessionId()
-        _ = try await sessions.handle(.create(session: session, project: ProjectId(), provider: .claude))
+        _ = try await sessions.handle(.create(session: session, repository: RepositoryId(), provider: .claude))
         _ = try await sessions.handle(.send(session: session, text: "completed without output", model: nil))
         sessions.shutdown()
-        let recovered = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, resume, callback in
+        let recovered = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, resume, callback in
             resumes.append(resume)
             let runtime = FakeAgentRuntime(callback)
             box.install(runtime)
@@ -1283,7 +1283,7 @@ final class AgentSessionsTests: XCTestCase {
 
     func testAccessChangesApplyToPendingApprovalsPersistAndConfigureReplacementRuntime() async throws {
         let root = try root(), box = AgentRuntimeBox()
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in
             let runtime = FakeAgentRuntime(callback)
             runtime.onSend = {
                 callback(.item(AgentChatItem(id: "search", kind: .approval, text: "WebSearch", isComplete: false)))
@@ -1303,8 +1303,8 @@ final class AgentSessionsTests: XCTestCase {
             box.install(runtime)
             return runtime
         })
-        let session = SessionId(), project = ProjectId()
-        let initial = try await sessions.handle(.create(session: session, project: project, provider: .claude))
+        let session = SessionId(), repository = RepositoryId()
+        let initial = try await sessions.handle(.create(session: session, repository: repository, provider: .claude))
         XCTAssertEqual(initial.accessMode, .fullAccess)
         let ask = try await sessions.handle(.setAccess(session: session, mode: .ask))
         XCTAssertEqual(ask.accessMode, .ask)
@@ -1324,12 +1324,12 @@ final class AgentSessionsTests: XCTestCase {
         XCTAssertEqual(full.accessMode, .fullAccess)
         XCTAssertTrue(full.items.filter { $0.kind == .approval }.allSatisfy(\.isComplete))
         XCTAssertEqual(runtime.stops, 0, "Changing pending approvals must not restart the active turn")
-        let refreshed = try await sessions.handle(.create(session: session, project: project, provider: .claude))
+        let refreshed = try await sessions.handle(.create(session: session, repository: repository, provider: .claude))
         XCTAssertEqual(refreshed, full)
         sessions.shutdown()
 
         let replacement = AgentRuntimeBox()
-        let restored = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, resume, callback in
+        let restored = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, resume, callback in
             XCTAssertEqual(resume, "provider-resume-id")
             let runtime = FakeAgentRuntime(callback)
             replacement.install(runtime)
@@ -1346,7 +1346,7 @@ final class AgentSessionsTests: XCTestCase {
         let root = try root()
         let gate = AgentSubmissionGate()
         let entered = expectation(description: "access update in flight")
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in
             let runtime = FakeAgentRuntime(callback)
             runtime.onAccess = { mode in
                 guard mode == .fullAccess else { return }
@@ -1359,7 +1359,7 @@ final class AgentSessionsTests: XCTestCase {
         })
         defer { sessions.shutdown() }
         let session = SessionId()
-        _ = try await sessions.handle(.create(session: session, project: ProjectId(), provider: .claude))
+        _ = try await sessions.handle(.create(session: session, repository: RepositoryId(), provider: .claude))
         _ = try await sessions.handle(.setAccess(session: session, mode: .standard))
         _ = try await sessions.handle(.send(session: session, text: "start", model: nil))
         let changing = Task { try await sessions.handle(.setAccess(session: session, mode: .fullAccess)) }
@@ -1375,14 +1375,14 @@ final class AgentSessionsTests: XCTestCase {
 
     func testTurnsRecordRealAcceptanceCompletionAndDoNotRewriteCompletedHistory() async throws {
         let root = try root(), box = AgentRuntimeBox()
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in
             let runtime = FakeAgentRuntime(callback)
             box.install(runtime)
             return runtime
         })
         defer { sessions.shutdown() }
         let session = SessionId()
-        _ = try await sessions.handle(.create(session: session, project: ProjectId(), provider: .claude))
+        _ = try await sessions.handle(.create(session: session, repository: RepositoryId(), provider: .claude))
         let before = Date()
         let sent = try await sessions.handle(.send(session: session, text: "first turn", model: nil))
         let turn = try XCTUnwrap(sent.turns?.first)
@@ -1420,12 +1420,12 @@ final class AgentSessionsTests: XCTestCase {
 
     func testObservedItemDatesAndRunIdentitySurviveProviderReplacements() async throws {
         let root = try root(), box = AgentRuntimeBox()
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in
             let runtime = FakeAgentRuntime(callback); box.install(runtime); return runtime
         })
         defer { sessions.shutdown() }
         let session = SessionId()
-        _ = try await sessions.handle(.create(session: session, project: ProjectId(), provider: .codex))
+        _ = try await sessions.handle(.create(session: session, repository: RepositoryId(), provider: .codex))
         let sent = try await sessions.handle(.send(session: session, text: "First", model: nil))
         let runtime = try XCTUnwrap(box.runtime)
         runtime.callback(.item(.init(id: "answer", kind: .assistant, text: "A", isComplete: false)))
@@ -1451,7 +1451,7 @@ final class AgentSessionsTests: XCTestCase {
         let root = try root()
         let content = String(repeating: "Plan detail 🙂 ", count: 4000)
         let detail = try XCTUnwrap(agentRuntimeJSON(["steps": [["id": "step-1", "text": content, "status": "running"]]]))
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in
             let runtime = FakeAgentRuntime(callback)
             runtime.onSend = {
                 for index in 0..<40 {
@@ -1464,7 +1464,7 @@ final class AgentSessionsTests: XCTestCase {
         })
         defer { sessions.shutdown() }
         let session = SessionId()
-        _ = try await sessions.handle(.create(session: session, project: ProjectId(), provider: .codex))
+        _ = try await sessions.handle(.create(session: session, repository: RepositoryId(), provider: .codex))
         let snapshot = try await sessions.handle(.send(session: session, text: "Retain my plan", model: nil))
         XCTAssertLessThanOrEqual(snapshot.items.reduce(0, { $0 + $1.transcriptByteCount }), 512 * 1024)
         let plans = snapshot.items.filter { $0.workContext?.itemType == "todo_list" }
@@ -1500,7 +1500,7 @@ final class AgentSessionsTests: XCTestCase {
         web.searchPatterns = ["query"]
         web.webResults = (0..<100).map { _ in .init(title: "Found", url: "https://example.com", snippet: large) }
         let tools = [change, search, web]
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in
             let runtime = FakeAgentRuntime(callback)
             runtime.onSend = {
                 for (index, tool) in tools.enumerated() {
@@ -1512,7 +1512,7 @@ final class AgentSessionsTests: XCTestCase {
         })
         defer { sessions.shutdown() }
         let session = SessionId()
-        _ = try await sessions.handle(.create(session: session, project: ProjectId(), provider: .codex))
+        _ = try await sessions.handle(.create(session: session, repository: RepositoryId(), provider: .codex))
         let snapshot = try await sessions.handle(.send(session: session, text: "Inspect typed results", model: nil))
         let retained = snapshot.items.filter { $0.id.hasPrefix("typed-") }
         XCTAssertEqual(retained.count, 3, "Large typed payloads must not remove the tool call itself")
@@ -1532,7 +1532,7 @@ final class AgentSessionsTests: XCTestCase {
                                          filePaths: (0..<50).map { "/project/\($0)/" + String(repeating: "p", count: 2000) },
                                          fileChanges: (0..<50).map { .init(path: "/project/\($0)", diff: content, kind: "edit") },
                                          urls: (0..<50).map { "https://example.com/\($0)/" + String(repeating: "u", count: 3000) })
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in
             let runtime = FakeAgentRuntime(callback)
             runtime.onSend = {
                 for index in 0..<30 {
@@ -1545,7 +1545,7 @@ final class AgentSessionsTests: XCTestCase {
         })
         defer { sessions.shutdown() }
         let session = SessionId()
-        _ = try await sessions.handle(.create(session: session, project: ProjectId(), provider: .claude))
+        _ = try await sessions.handle(.create(session: session, repository: RepositoryId(), provider: .claude))
         let snapshot = try await sessions.handle(.send(session: session, text: "keep this turn header", model: nil))
         XCTAssertLessThanOrEqual(snapshot.items.reduce(0, { $0 + $1.transcriptByteCount }), 512 * 1024)
         XCTAssertEqual(snapshot.items.first { $0.kind == .user }?.text, "keep this turn header")
@@ -1578,10 +1578,10 @@ final class AgentSessionsTests: XCTestCase {
         let session = SessionId()
         var omitted = 0
         do {
-            let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in
+            let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in
                 let runtime = FakeAgentRuntime(callback); box.install(runtime); return runtime
             })
-            _ = try await sessions.handle(.create(session: session, project: ProjectId(), provider: .claude))
+            _ = try await sessions.handle(.create(session: session, repository: RepositoryId(), provider: .claude))
             _ = try await sessions.handle(.send(session: session, text: "read everything", model: nil))
             for index in 0..<40 { box.runtime?.callback(.item(tool(index))) }
             box.runtime?.callback(.status(.idle))
@@ -1602,7 +1602,7 @@ final class AgentSessionsTests: XCTestCase {
             omitted = second.omittedItems ?? 0
             sessions.shutdown()
         }
-        let restarted = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in FakeAgentRuntime(callback) })
+        let restarted = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in FakeAgentRuntime(callback) })
         defer { restarted.shutdown() }
         let reloaded = try await restarted.handle(.read(session: session))
         XCTAssertEqual(reloaded.omittedItems, omitted, "The count is saved with the conversation")
@@ -1629,13 +1629,13 @@ final class AgentSessionsTests: XCTestCase {
     /// returning candidates with their archive positions.
     func testArchiveSearchFindsCandidatesWithTheSharedSemanticsPageByPage() async throws {
         let root = try root(), box = AgentRuntimeBox()
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in
             let runtime = FakeAgentRuntime(callback); box.install(runtime); return runtime
         })
         defer { sessions.shutdown() }
         let session = SessionId()
         let body = String(repeating: "r", count: 15 * 1024)
-        _ = try await sessions.handle(.create(session: session, project: ProjectId(), provider: .claude))
+        _ = try await sessions.handle(.create(session: session, repository: RepositoryId(), provider: .claude))
         _ = try await sessions.handle(.send(session: session, text: "read everything", model: nil))
         for index in 0..<40 {
             let output = index == 3 ? "Résumé of the archived needle\n" + body : body
@@ -1668,12 +1668,12 @@ final class AgentSessionsTests: XCTestCase {
     /// Output kept only its last 16 KiB with no way to see the rest; a file read lost its start.
     func testLongToolOutputIsKeptWholeOnTheServerAndReadsKeepTheirStart() async throws {
         let root = try root(), box = AgentRuntimeBox()
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in
             let runtime = FakeAgentRuntime(callback); box.install(runtime); return runtime
         })
         defer { sessions.shutdown() }
         let session = SessionId()
-        _ = try await sessions.handle(.create(session: session, project: ProjectId(), provider: .claude))
+        _ = try await sessions.handle(.create(session: session, repository: RepositoryId(), provider: .claude))
         _ = try await sessions.handle(.send(session: session, text: "go", model: nil))
         let log = (0..<2000).map { "log line \($0)" }.joined(separator: "\n")
         let file = (0..<2000).map { "source line \($0)" }.joined(separator: "\n")
@@ -1702,12 +1702,12 @@ final class AgentSessionsTests: XCTestCase {
 
     func testRepeatedMessagesOnlyUpdateItemsTheConversationStillHolds() async throws {
         let root = try root(), box = AgentRuntimeBox()
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in
             let runtime = FakeAgentRuntime(callback); box.install(runtime); return runtime
         })
         defer { sessions.shutdown() }
         let session = SessionId()
-        _ = try await sessions.handle(.create(session: session, project: ProjectId(), provider: .claude))
+        _ = try await sessions.handle(.create(session: session, repository: RepositoryId(), provider: .claude))
         _ = try await sessions.handle(.send(session: session, text: "hello", model: nil))
         box.runtime?.callback(.item(AgentChatItem(id: "kept", kind: .assistant, text: "Draft", isComplete: false)))
         box.runtime?.callback(.itemUpdate(AgentChatItem(id: "kept", kind: .assistant, text: "Final")))
@@ -1720,9 +1720,9 @@ final class AgentSessionsTests: XCTestCase {
 
     func testOlderSnapshotsWithDuplicatedToolBodiesStillLoad() async throws {
         let root = try root()
-        let session = SessionId(), project = ProjectId()
+        let session = SessionId(), repository = RepositoryId()
         let body = String(repeating: "o", count: 2048)
-        var snapshot = AgentChatSnapshot(session: session, project: project, provider: .claude, status: .idle, revision: 4)
+        var snapshot = AgentChatSnapshot(session: session, repository: repository, provider: .claude, status: .idle, revision: 4)
         snapshot.items = [AgentChatItem(id: "u", kind: .user, text: "read"),
                           AgentChatItem(id: "t", kind: .tool, text: "Read", detail: body,
                                         tool: AgentToolActivity(name: "Read", category: .read, output: body, status: .completed)),
@@ -1731,7 +1731,7 @@ final class AgentSessionsTests: XCTestCase {
         let saved: [String: Any] = ["snapshot": try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(snapshot))),
                                     "directory": root.path]
         try JSONSerialization.data(withJSONObject: saved).write(to: root.appendingPathComponent(session.description + ".json"))
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in FakeAgentRuntime(callback) })
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in FakeAgentRuntime(callback) })
         defer { sessions.shutdown() }
         let loaded = try await sessions.handle(.read(session: session))
         XCTAssertEqual(loaded.items.first { $0.id == "t" }?.tool?.output, body)
@@ -1744,12 +1744,12 @@ final class AgentSessionsTests: XCTestCase {
     /// through appends, streamed text and items trimmed away.
     func testIncrementalReadsMatchFullReadsThroughAppendsStreamingAndTrims() async throws {
         let root = try root(), box = AgentRuntimeBox()
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in
             let runtime = FakeAgentRuntime(callback); box.install(runtime); return runtime
         })
         defer { sessions.shutdown() }
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .claude))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .claude))
         var held = try await sessions.handle(.send(session: id, text: "start", model: nil))
         func step(_ change: () -> Void, file: StaticString = #filePath, line: UInt = #line) async throws {
             change()
@@ -1782,12 +1782,12 @@ final class AgentSessionsTests: XCTestCase {
         let id = SessionId()
         var held: AgentChatSnapshot
         do {
-            let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in FakeAgentRuntime(callback) })
-            _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .claude))
+            let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in FakeAgentRuntime(callback) })
+            _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .claude))
             held = try await sessions.handle(.send(session: id, text: "start", model: nil))
             sessions.shutdown()
         }
-        let restarted = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in FakeAgentRuntime(callback) })
+        let restarted = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in FakeAgentRuntime(callback) })
         defer { restarted.shutdown() }
         let full = try await restarted.handle(.read(session: id))
         held.revision = full.revision - 1
@@ -1802,7 +1802,7 @@ final class AgentSessionsTests: XCTestCase {
         let gate = AgentSubmissionGate()
         let configuring = expectation(description: "initial access is pending")
         let configured = expectation(description: "old access operation finishes")
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in
             let runtime = FakeAgentRuntime(callback)
             runtime.onAccess = { _ in
                 configuring.fulfill()
@@ -1815,7 +1815,7 @@ final class AgentSessionsTests: XCTestCase {
         })
         defer { sessions.shutdown() }
         let session = SessionId()
-        _ = try await sessions.handle(.create(session: session, project: ProjectId(), provider: .claude))
+        _ = try await sessions.handle(.create(session: session, repository: RepositoryId(), provider: .claude))
         let sending = Task { try await sessions.handle(.send(session: session, text: "cancel before launch", model: nil)) }
         await fulfillment(of: [configuring], timeout: 2)
         let stopped = try await sessions.handle(.interrupt(session: session))
@@ -1843,7 +1843,7 @@ final class AgentSessionsTests: XCTestCase {
         let fixture = try CoreTestServer()
         let first = try fixture.connect()
         let session = SessionId()
-        let reply = try first.request(.agentChat(.create(session: session, project: first.home(), provider: .codex)))
+        let reply = try first.request(.agentChat(.create(session: session, repository: first.home(), provider: .codex)))
         guard case .agentChat(let original) = reply else { return XCTFail("Expected snapshot") }
         first.close()
         let second = try fixture.connect()
@@ -1874,12 +1874,12 @@ extension AgentSessionsTests {
     func testDurableQueueDeduplicationEditOrderingStopAndResume() async throws {
         let root = try root()
         let box = AgentRuntimeBox()
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in
             let runtime = FakeAgentRuntime(callback); runtime.onSteer = {}; box.install(runtime); return runtime
         })
         defer { sessions.shutdown() }
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .codex))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .codex))
         let first = AgentPrompt(text: "First", model: nil, effort: nil, provider: .codex, planMode: false)
         _ = try await sessions.handle(.submit(session: id, prompt: first))
         _ = try await waitForQueue(sessions, id) { $0.status == .working && $0.queuedPrompts?.isEmpty == true }
@@ -1911,12 +1911,12 @@ extension AgentSessionsTests {
     /// conversation stayed idle, with no turn and Stop disabled.
     func testTurnTheProviderBeginsItselfIsRecordedAndKeepsTheQueueWaiting() async throws {
         let root = try root(), box = AgentRuntimeBox()
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in
             let runtime = FakeAgentRuntime(callback); box.install(runtime); return runtime
         })
         defer { sessions.shutdown() }
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .claude))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .claude))
         _ = try await sessions.handle(.submit(session: id, prompt: AgentPrompt(text: "Launch", model: nil, effort: nil,
                                                                                provider: .claude, planMode: false)))
         _ = try await waitForQueue(sessions, id) { $0.status == .working && $0.queuedPrompts?.isEmpty == true }
@@ -1954,10 +1954,10 @@ extension AgentSessionsTests {
         let root = try root(), box = AgentRuntimeBox()
         let id = SessionId()
         do {
-            let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in
+            let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in
                 let runtime = FakeAgentRuntime(callback); box.install(runtime); return runtime
             })
-            _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .claude))
+            _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .claude))
             _ = try await sessions.handle(.send(session: id, text: "Launch", model: nil))
             box.runtime?.callback(.subagents([AgentSubagent(id: "a1", description: "one", background: true),
                                               AgentSubagent(id: "a2", description: "two", background: true)]))
@@ -1965,7 +1965,7 @@ extension AgentSessionsTests {
             _ = try await waitForQueue(sessions, id) { $0.status == .idle && $0.subagents?.count == 2 }
             sessions.shutdown()
         }
-        let restarted = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in
+        let restarted = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in
             FakeAgentRuntime(callback)
         })
         defer { restarted.shutdown() }
@@ -1976,14 +1976,14 @@ extension AgentSessionsTests {
 
     func testSubmitWhileIdleRepliesWithTheMessageAlreadyInTheConversation() async throws {
         let root = try root()
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in
             let runtime = FakeAgentRuntime(callback)
             runtime.onSend = { try await Task.sleep(for: .seconds(30)) } // A slow provider startup.
             return runtime
         })
         defer { sessions.shutdown() }
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .claude))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .claude))
         let prompt = AgentPrompt(text: "Hello", model: nil, effort: nil, provider: .claude, planMode: false)
         let reply = try await sessions.handle(.submit(session: id, prompt: prompt))
         XCTAssertEqual(reply.status, .working)
@@ -1995,12 +1995,12 @@ extension AgentSessionsTests {
     func testNewMessageAfterStopResumesTheQueueAndSendsAtOnce() async throws {
         let root = try root()
         let box = AgentRuntimeBox()
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in
             let runtime = FakeAgentRuntime(callback); box.install(runtime); return runtime
         })
         defer { sessions.shutdown() }
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .codex))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .codex))
         _ = try await sessions.handle(.submit(session: id, prompt: AgentPrompt(text: "First", model: nil, effort: nil,
                                                                                provider: .codex, planMode: false)))
         _ = try await waitForQueue(sessions, id) { $0.status == .working && $0.queuedPrompts?.isEmpty == true }
@@ -2023,7 +2023,7 @@ extension AgentSessionsTests {
 
     func testStopAfterTheTurnFinishedOnlyHoldsTheQueue() async throws {
         let root = try root(), box = AgentRuntimeBox()
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in
             let runtime = FakeAgentRuntime(callback)
             runtime.onInterrupt = { XCTFail("An idle agent has nothing to interrupt") }
             box.install(runtime)
@@ -2031,7 +2031,7 @@ extension AgentSessionsTests {
         })
         defer { sessions.shutdown() }
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .codex))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .codex))
         _ = try await sessions.handle(.send(session: id, text: "First", model: nil))
         box.runtime?.callback(.status(.idle))
         let finished = try await waitForQueue(sessions, id) { $0.status == .idle }
@@ -2044,7 +2044,7 @@ extension AgentSessionsTests {
 
     func testStopWhenTheRuntimeHasNoTurnToInterruptKeepsTheConversation() async throws {
         let root = try root(), box = AgentRuntimeBox()
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in
             let runtime = FakeAgentRuntime(callback)
             // As Codex does before a compaction reports its turn.
             runtime.onInterrupt = { callback(.status(.closed)) }
@@ -2053,7 +2053,7 @@ extension AgentSessionsTests {
         })
         defer { sessions.shutdown() }
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .codex))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .codex))
         _ = try await sessions.handle(.send(session: id, text: "/compact", model: nil))
         let first = try XCTUnwrap(box.runtime)
         _ = try await sessions.handle(.interrupt(session: id))
@@ -2068,12 +2068,12 @@ extension AgentSessionsTests {
     func testNewMessageAfterFailureStartsANewTurn() async throws {
         let root = try root()
         let box = AgentRuntimeBox()
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in
             let runtime = FakeAgentRuntime(callback); box.install(runtime); return runtime
         })
         defer { sessions.shutdown() }
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .codex))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .codex))
         _ = try await sessions.handle(.send(session: id, text: "First", model: nil))
         let first = try XCTUnwrap(box.runtime)
         first.callback(.failure("Provider crashed"))
@@ -2088,13 +2088,13 @@ extension AgentSessionsTests {
 
     func testQueueStorageFailureDoesNotDeliverAndRetainsPrompt() async throws {
         let root = try root()
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in
             XCTFail("A queue that cannot be saved must never launch a provider")
             return FakeAgentRuntime(callback)
         })
         defer { sessions.shutdown() }
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .codex))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .codex))
         try Data("block directory creation".utf8).write(to: root.appendingPathComponent("inbox"))
         let prompt = AgentPrompt(text: "Keep this", model: nil, effort: nil, provider: .codex, planMode: false)
         do { _ = try await sessions.handle(.submit(session: id, prompt: prompt)); XCTFail("Must report storage failure") } catch {}
@@ -2105,14 +2105,14 @@ extension AgentSessionsTests {
 
     func testRestartPreservesQueueWithoutAutomaticallyExecutingIt() async throws {
         let root = try root()
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in FakeAgentRuntime(callback) })
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in FakeAgentRuntime(callback) })
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .codex))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .codex))
         _ = try await sessions.handle(.send(session: id, text: "Busy", model: nil))
         let prompt = AgentPrompt(text: "After restart", model: nil, effort: nil, provider: .codex, planMode: false)
         _ = try await sessions.handle(.submit(session: id, prompt: prompt))
         sessions.shutdown()
-        let restored = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in
+        let restored = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in
             XCTFail("Recovery must not execute queued prompts")
             return FakeAgentRuntime(callback)
         })
@@ -2131,12 +2131,12 @@ extension AgentSessionsTests {
     func testSendNowSteersOnceAndStaleSecondClickCannotDeliverAgain() async throws {
         let root = try root()
         let steers = AgentEventCount()
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in
             let runtime = FakeAgentRuntime(callback); runtime.onSteer = { steers.increment() }; return runtime
         })
         defer { sessions.shutdown() }
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .codex))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .codex))
         _ = try await sessions.handle(.send(session: id, text: "Work", model: nil))
         let prompt = AgentPrompt(text: "Change direction", model: nil, effort: nil, provider: .codex, planMode: false)
         _ = try await sessions.handle(.submit(session: id, prompt: prompt))
@@ -2152,12 +2152,12 @@ extension AgentSessionsTests {
     func testLargePendingQuestionSurvivesTranscriptTrimmingAndAnswerRetryIsIdempotent() async throws {
         let root = try root()
         let box = AgentRuntimeBox()
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in
             let runtime = FakeAgentRuntime(callback); box.install(runtime); return runtime
         })
         defer { sessions.shutdown() }
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .codex))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .codex))
         _ = try await sessions.handle(.send(session: id, text: "Start", model: nil))
         let form = AgentQuestionnaire(questions: [.init(id: "choice", title: "Choose", options: [.init(label: "A", description: String(repeating: "details ", count: 700))])])
         box.runtime?.callback(.item(.init(id: "questions", kind: .approval, text: "Questions", isComplete: false, questionnaire: form)))
@@ -2184,9 +2184,9 @@ extension AgentSessionsTests {
             box.install(runtime)
             return runtime
         }
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: factory)
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: factory)
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .claude))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .claude))
         _ = try await sessions.handle(.send(session: id, text: "hello", model: nil))
         do {
             _ = try await sessions.handle(.approve(session: id, request: "question", allow: true, always: true))
@@ -2205,7 +2205,7 @@ extension AgentSessionsTests {
         saved["alwaysAllowedTools"] = ["Bash", "Read"]
         try JSONSerialization.data(withJSONObject: saved).write(to: file)
 
-        let restored = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: factory)
+        let restored = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: factory)
         defer { restored.shutdown() }
         let reopened = try await restored.handle(.send(session: id, text: "again", model: nil))
         try await waitUntil { box.runtime?.grants != nil }
@@ -2229,13 +2229,13 @@ extension AgentSessionsTests {
     /// limit that is counted, and go with the conversation.
     func testChildStepsRevisePersistPageAndGoWithTheirConversation() async throws {
         let root = try root(), box = AgentRuntimeBox()
-        let id = SessionId(), project = ProjectId()
+        let id = SessionId(), repository = RepositoryId()
         func step(_ index: Int) -> AgentChatItem { AgentChatItem(id: "s\(index)", kind: .assistant, text: "Step \(index)") }
         do {
-            let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in
+            let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in
                 let runtime = FakeAgentRuntime(callback); box.install(runtime); return runtime
             })
-            _ = try await sessions.handle(.create(session: id, project: project, provider: .claude))
+            _ = try await sessions.handle(.create(session: id, repository: repository, provider: .claude))
             _ = try await sessions.handle(.send(session: id, text: "Launch", model: nil))
             let agent = AgentSubagent(id: "a1", toolUseID: "toolu_child", description: "Audit")
             box.runtime?.callback(.subagents([agent]))
@@ -2271,7 +2271,7 @@ extension AgentSessionsTests {
             sessions.shutdown()
         }
 
-        let restarted = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in
+        let restarted = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in
             FakeAgentRuntime(callback)
         })
         guard case .subagentSteps(let saved) = try await restarted.conversation(.subagentSteps(session: id, toolUseID: "toolu_child")) else {
@@ -2323,7 +2323,7 @@ extension AgentSessionsTests {
         let folder = root.appendingPathComponent("subagents/" + archive.description, isDirectory: true)
         XCTAssertTrue(FileManager.default.fileExists(atPath: folder.path))
         let later = Date().addingTimeInterval(8 * 86_400)
-        let pruned = try AgentSessions(root: root, projectDirectory: { _ in root.path }, clock: { later },
+        let pruned = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, clock: { later },
                                        factory: { _, _, _, callback in FakeAgentRuntime(callback) })
         pruned.shutdown()
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
@@ -2331,7 +2331,7 @@ extension AgentSessionsTests {
 
     func testImportedImagesBecomeAttachmentsAndTurnsAreTimed() async throws {
         let root = try root()
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in FakeAgentRuntime(callback) })
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in FakeAgentRuntime(callback) })
         defer { sessions.shutdown() }
         let png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
         let start = Date(timeIntervalSince1970: 1_800_000_000)
@@ -2340,7 +2340,7 @@ extension AgentSessionsTests {
             AgentChatItem(id: "a1", kind: .assistant, text: "A logo.", createdAt: start.addingTimeInterval(7), updatedAt: start.addingTimeInterval(7)),
         ])
         saved.images["u1"] = [AgentChatAttachment(id: "img", name: "Image 1.png", mimeType: "image/png", data: png)]
-        let request = AgentHistoryImport(session: SessionId(), project: ProjectId(), provider: .claude, providerSession: "claude-1")
+        let request = AgentHistoryImport(session: SessionId(), repository: RepositoryId(), provider: .claude, providerSession: "claude-1")
         let imported = try await sessions.importHistory(request, transcript: { [saved] _ in saved })
         let descriptor = try XCTUnwrap(imported.items.first?.attachments?.first)
         XCTAssertEqual(descriptor.mimeType, "image/png")
@@ -2358,14 +2358,14 @@ extension AgentSessionsTests {
         try repo.commit("initial")
         let directory = repo.path
         let output = String(repeating: "Tool output\n", count: 3000)
-        let sessions = try AgentSessions(root: storage, projectDirectory: { _ in directory }, factory: { _, _, _, callback in
+        let sessions = try AgentSessions(root: storage, repositoryDirectory: { _ in directory }, factory: { _, _, _, callback in
             SkillCaptureRuntime(callback) {
                 try "after\n".write(toFile: directory + "/file.txt", atomically: true, encoding: .utf8)
                 callback(.item(.init(id: "read", kind: .tool, text: "Read", tool: .init(name: "Read", category: .read, output: output, status: .completed))))
             }
         })
         let id = SessionId(), archive = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .claude))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .claude))
         let attachment = AgentChatAttachment(id: "notes", name: "notes.txt", mimeType: "text/plain", data: Data("Notes".utf8))
         _ = try await sessions.handle(.send(session: id, text: "Change this file", model: nil, attachments: [attachment]))
         let old = try await waitForQueue(sessions, id) { $0.status == .idle && $0.turns?.first?.checkpoint != nil }
@@ -2386,7 +2386,7 @@ extension AgentSessionsTests {
         try FileManager.default.createDirectory(at: duplicate.deletingLastPathComponent(), withIntermediateDirectories: true)
         // The crash leaves the original bytes behind; JSON key order isn't stable across encodes.
         try FileManager.default.copyItem(at: storage.appendingPathComponent("checkpoints/\(archive)/\(checkpoint.id).json"), to: duplicate)
-        let restored = try AgentSessions(root: storage, projectDirectory: { _ in directory })
+        let restored = try AgentSessions(root: storage, repositoryDirectory: { _ in directory })
         defer { restored.shutdown() }
         let file = try await restored.attachment(.init(session: archive, item: user.id, attachment: attachment.id))
         XCTAssertEqual(file.attachment.data, attachment.data)
@@ -2400,12 +2400,12 @@ extension AgentSessionsTests {
 
     func testClearArchivesInPlaceAndFencesOldRuntimeAcrossRestart() async throws {
         let root = try root(), box = AgentRuntimeBox(), resumes = AgentRuntimeResumes()
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, resume, callback in
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, resume, callback in
             resumes.append(resume)
             let runtime = FakeAgentRuntime(callback); box.install(runtime); return runtime
         })
         let id = SessionId(), archive = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .codex))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .codex))
         _ = try await sessions.handle(.send(session: id, text: "Keep my history", model: nil))
         let old = try XCTUnwrap(box.runtime)
         old.callback(.status(.idle))
@@ -2425,7 +2425,7 @@ extension AgentSessionsTests {
         let current = try await sessions.handle(.read(session: id))
         XCTAssertFalse(current.items.contains { $0.text == "Late old output" })
         sessions.shutdown()
-        let reloaded = try AgentSessions(root: root, projectDirectory: { _ in root.path })
+        let reloaded = try AgentSessions(root: root, repositoryDirectory: { _ in root.path })
         defer { reloaded.shutdown() }
         let restored = try await reloaded.handle(.read(session: id))
         XCTAssertEqual(restored.resetID, archive)
@@ -2436,12 +2436,12 @@ extension AgentSessionsTests {
 
     func testClearRefusesBusyOrStaleConversationWithoutDiscardingMessages() async throws {
         let root = try root(), box = AgentRuntimeBox()
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in
             let runtime = FakeAgentRuntime(callback); box.install(runtime); return runtime
         })
         defer { sessions.shutdown() }
         let id = SessionId()
-        let initial = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .claude))
+        let initial = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .claude))
         let working = try await sessions.handle(.send(session: id, text: "Working", model: nil))
         for revision in [initial.revision, working.revision] {
             do { _ = try await sessions.handle(.clear(session: id, archive: SessionId(), expectedRevision: revision)); XCTFail("Must refuse") }
@@ -2454,10 +2454,10 @@ extension AgentSessionsTests {
 
     func testProviderCommandValidationDoesNotCreateATurnOrQueueEntry() async throws {
         let root = try root()
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path })
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path })
         defer { sessions.shutdown() }
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .codex))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .codex))
         for text in ["/review main", "/compact custom instructions", "/clear name", "/unknown arguments"] {
             do {
                 _ = try await sessions.handle(.submit(session: id, prompt: AgentPrompt(text: text, model: nil, effort: nil, provider: .codex, planMode: false)))
@@ -2495,7 +2495,7 @@ extension AgentSessionsTests {
     func testNativeClaudeSkillUsesProviderCommandWithoutInstructionMarker() async throws {
         let root = try root()
         let capture = SkillCaptureRuntime { _ in }
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, _ in capture })
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, _ in capture })
         defer { sessions.shutdown() }
         sessions.composerCatalog = { _ in
             var catalog = AgentComposerContextReply(skills: [])
@@ -2503,7 +2503,7 @@ extension AgentSessionsTests {
             return catalog
         }
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .claude))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .claude))
         let prompt = AgentPrompt(text: "/skill:plugin:review check this change", model: nil, effort: nil, provider: .claude, planMode: false)
         _ = try await sessions.handle(.submit(session: id, prompt: prompt))
         _ = try await waitForQueue(sessions, id) { $0.queuedPrompts?.isEmpty == true }
@@ -2520,11 +2520,11 @@ extension AgentSessionsTests {
     func testTypedSkillResolvesBeforeAcceptanceAndRetriesDoNotRepeatIt() async throws {
         let root = try root()
         let capture = SkillCaptureRuntime { _ in }
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, _ in capture })
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, _ in capture })
         defer { sessions.shutdown() }
         sessions.composerCatalog = { _ in .init(skills: [.init(id: "review", name: "review", description: "Review", path: ServerPath("/skills/review/SKILL.md"), instructions: "Check concurrency.")]) }
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .codex))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .codex))
         let prompt = AgentPrompt(text: "/skill:review check this change", model: nil, effort: nil, provider: .codex, planMode: false)
         _ = try await sessions.handle(.submit(session: id, prompt: prompt))
         _ = try await waitForQueue(sessions, id) { $0.queuedPrompts?.isEmpty == true }
@@ -2540,10 +2540,10 @@ extension AgentSessionsTests {
 
     func testFailedClearArchiveKeepsOriginalTranscriptAndContext() async throws {
         let root = try root()
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path })
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path })
         defer { sessions.shutdown() }
         let id = SessionId(), archive = SessionId()
-        let original = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .claude))
+        let original = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .claude))
         try FileManager.default.createDirectory(at: root.appendingPathComponent(archive.description + ".json"), withIntermediateDirectories: true)
         do { _ = try await sessions.handle(.clear(session: id, archive: archive, expectedRevision: original.revision)); XCTFail("Must fail saving archive") }
         catch { }
@@ -2556,7 +2556,7 @@ extension AgentSessionsTests {
     func testSkillDiscoveryInFlightCannotSendIntoClearedContext() async throws {
         let root = try root(), gate = AgentSubmissionGate()
         let started = expectation(description: "Discovery started")
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in
             XCTFail("An old prepared prompt must not start a new context")
             return FakeAgentRuntime(callback)
         })
@@ -2567,7 +2567,7 @@ extension AgentSessionsTests {
             return .init(skills: [.init(id: "review", name: "review", description: "", path: ServerPath("/skills/review/SKILL.md"), instructions: "Review code")])
         }
         let id = SessionId()
-        let initial = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .codex))
+        let initial = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .codex))
         let delivery = Task {
             try await sessions.handle(.submit(session: id, prompt: AgentPrompt(text: "/skill:review old context", model: nil, effort: nil, provider: .codex, planMode: false)))
         }
@@ -2603,9 +2603,9 @@ extension AgentSessionsTests {
                 callback(.item(.init(id: "read", kind: .tool, text: "Read", tool: .init(name: "Read", category: .read, output: output, status: .completed))))
             }
         }
-        let project = ProjectId(), id = SessionId()
-        let sessions = try AgentSessions(root: storage, projectDirectory: { _ in directory }, clock: { clock.now }, factory: factory)
-        _ = try await sessions.handle(.create(session: id, project: project, provider: .claude))
+        let repository = RepositoryId(), id = SessionId()
+        let sessions = try AgentSessions(root: storage, repositoryDirectory: { _ in directory }, clock: { clock.now }, factory: factory)
+        _ = try await sessions.handle(.create(session: id, repository: repository, provider: .claude))
         let attachment = AgentChatAttachment(id: "notes", name: "notes.txt", mimeType: "text/plain", data: Data("Notes".utf8))
         _ = try await sessions.handle(.send(session: id, text: "Change this file", model: nil, attachments: [attachment]))
         let finished = try await waitForQueue(sessions, id) { $0.status == .idle && $0.turns?.first?.checkpoint != nil }
@@ -2616,7 +2616,7 @@ extension AgentSessionsTests {
         sessions.shutdown()
         // A record an older build closed: no close date, no retention, an old file date.
         let legacy = SessionId()
-        let legacySnapshot = AgentChatSnapshot(session: legacy, project: project, provider: .codex, status: .closed,
+        let legacySnapshot = AgentChatSnapshot(session: legacy, repository: repository, provider: .codex, status: .closed,
                                                items: [AgentChatItem(kind: .user, text: "Legacy question")])
         let legacyFile = storage.appendingPathComponent(legacy.description + ".json")
         try JSONSerialization.data(withJSONObject: ["snapshot": try JSONSerialization.jsonObject(with: JSONEncoder().encode(legacySnapshot)),
@@ -2624,9 +2624,9 @@ extension AgentSessionsTests {
         try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_000_000_000)], ofItemAtPath: legacyFile.path)
 
         clock.advance(days: 45)
-        let restarted = try AgentSessions(root: storage, projectDirectory: { _ in directory }, clock: { clock.now }, factory: factory)
+        let restarted = try AgentSessions(root: storage, repositoryDirectory: { _ in directory }, clock: { clock.now }, factory: factory)
         defer { restarted.shutdown() }
-        let listed = restarted.savedConversations(project: project)
+        let listed = restarted.savedConversations(repository: repository)
         XCTAssertEqual(Set(listed.map(\.session)), [id, legacy], "Closed conversations stay listed however old")
         XCTAssertEqual(listed.first { $0.session == id }?.title, "Change this file")
         XCTAssertNil(listed.first { $0.session == id }?.expiresAt)
@@ -2642,7 +2642,7 @@ extension AgentSessionsTests {
         XCTAssertEqual(saved.text, output, "Closing no longer discards whole tool outputs")
         let diff = try await restarted.checkpoint(.init(session: id, checkpoint: checkpoint.id, path: "file.txt"))
         XCTAssertTrue(diff.diff?.rows.contains { $0.text == "+after" } == true)
-        XCTAssertFalse(restarted.savedConversations(project: project).contains { $0.session == id })
+        XCTAssertFalse(restarted.savedConversations(repository: repository).contains { $0.session == id })
         let next = try await restarted.handle(.send(session: id, text: "Carry on", model: nil))
         XCTAssertEqual(next.items.filter { $0.kind == .user }.map(\.text), ["Change this file", "Carry on"])
         _ = try await restarted.handle(.read(session: legacy))
@@ -2655,9 +2655,9 @@ extension AgentSessionsTests {
             runtime.onSend = { try await Task.sleep(for: .seconds(30)) }
             box.install(runtime); return runtime
         }
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: factory)
-        let id = SessionId(), project = ProjectId()
-        _ = try await sessions.handle(.create(session: id, project: project, provider: .claude))
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: factory)
+        let id = SessionId(), repository = RepositoryId()
+        _ = try await sessions.handle(.create(session: id, repository: repository, provider: .claude))
         let prompt = AgentPrompt(text: "Maybe delivered", model: nil, effort: nil, provider: .claude, planMode: false)
         _ = try await sessions.handle(.submit(session: id, prompt: prompt))
         _ = try await waitForQueue(sessions, id) { $0.queuedPrompts?.first?.state == .delivering }
@@ -2665,9 +2665,9 @@ extension AgentSessionsTests {
         let closed = try await waitForQueue(sessions, id) { $0.queuedPrompts?.first?.state == .uncertain }
         XCTAssertEqual(closed.queuePaused, true)
         sessions.shutdown()
-        let restarted = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: factory)
+        let restarted = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: factory)
         defer { restarted.shutdown() }
-        XCTAssertEqual(restarted.savedConversations(project: project).first?.needsReview, true)
+        XCTAssertEqual(restarted.savedConversations(repository: repository).first?.needsReview, true)
         guard case .conversation(let reopened) = try await restarted.conversation(.reopen(session: id)) else { return XCTFail("No conversation") }
         XCTAssertEqual(reopened.queuedPrompts?.map(\.id), [prompt.id])
         XCTAssertEqual(reopened.queuedPrompts?.first?.state, .uncertain)
@@ -2686,11 +2686,11 @@ extension AgentSessionsTests {
         let factory: AgentSessions.Factory = { _, _, _, callback in
             SkillCaptureRuntime(callback) { try "after\n".write(toFile: directory + "/file.txt", atomically: true, encoding: .utf8) }
         }
-        let project = ProjectId(), id = SessionId(), archive = SessionId(), other = SessionId(), expiring = SessionId()
-        var sessions = try AgentSessions(root: storage, projectDirectory: { _ in directory }, clock: { clock.now }, factory: factory)
+        let repository = RepositoryId(), id = SessionId(), archive = SessionId(), other = SessionId(), expiring = SessionId()
+        var sessions = try AgentSessions(root: storage, repositoryDirectory: { _ in directory }, clock: { clock.now }, factory: factory)
         let cleaned = AgentRuntimeResumes()
         sessions.registerDeletionCleanup { cleaned.append($0.session.description) }
-        _ = try await sessions.handle(.create(session: id, project: project, provider: .claude))
+        _ = try await sessions.handle(.create(session: id, repository: repository, provider: .claude))
         _ = try await sessions.handle(.send(session: id, text: "Change this file", model: nil))
         let finished = try await waitForQueue(sessions, id) { $0.status == .idle && $0.turns?.first?.checkpoint != nil }
         let checkpoint = try XCTUnwrap(finished.turns?.first?.checkpoint)
@@ -2698,7 +2698,7 @@ extension AgentSessionsTests {
         let archived = storage.appendingPathComponent("checkpoints/\(archive)/\(checkpoint.id).json")
         let record = try JSONDecoder().decode(AgentCheckpointRecord.self, from: Data(contentsOf: archived))
         // Another closed conversation whose checkpoint names the archive's snapshots.
-        _ = try await sessions.handle(.create(session: other, project: project, provider: .claude))
+        _ = try await sessions.handle(.create(session: other, repository: repository, provider: .claude))
         _ = try await sessions.handle(.close(session: other))
         try FileManager.default.createDirectory(at: storage.appendingPathComponent("checkpoints/\(other)"), withIntermediateDirectories: true)
         try FileManager.default.copyItem(at: archived, to: storage.appendingPathComponent("checkpoints/\(other)/\(checkpoint.id).json"))
@@ -2718,25 +2718,25 @@ extension AgentSessionsTests {
         XCTAssertEqual(kept.session, id, "Only the selected conversation goes")
 
         // An explicit retention deletes once its days pass, across restarts.
-        _ = try await sessions.handle(.create(session: expiring, project: project, provider: .claude))
+        _ = try await sessions.handle(.create(session: expiring, repository: repository, provider: .claude))
         guard case .conversation = try await sessions.conversation(.setRetention(session: expiring, retention: .init(deleteAfterDays: 30))) else { return XCTFail() }
         _ = try await sessions.handle(.close(session: expiring))
-        XCTAssertNotNil(sessions.savedConversations(project: project).first { $0.session == expiring }?.expiresAt)
+        XCTAssertNotNil(sessions.savedConversations(repository: repository).first { $0.session == expiring }?.expiresAt)
         sessions.shutdown()
         clock.advance(days: 29)
-        sessions = try AgentSessions(root: storage, projectDirectory: { _ in directory }, clock: { clock.now }, factory: factory)
+        sessions = try AgentSessions(root: storage, repositoryDirectory: { _ in directory }, clock: { clock.now }, factory: factory)
         _ = try await sessions.handle(.read(session: expiring))
         _ = try await sessions.handle(.read(session: archive))
         sessions.shutdown()
         clock.advance(days: 2)
-        sessions = try AgentSessions(root: storage, projectDirectory: { _ in directory }, clock: { clock.now }, factory: factory)
+        sessions = try AgentSessions(root: storage, repositoryDirectory: { _ in directory }, clock: { clock.now }, factory: factory)
         sessions.shutdown()
         do {
             _ = try await sessions.handle(.read(session: expiring))
             XCTFail("Its retention ran out")
         } catch {}
         XCTAssertFalse(FileManager.default.fileExists(atPath: storage.appendingPathComponent("\(expiring).json").path))
-        sessions = try AgentSessions(root: storage, projectDirectory: { _ in directory }, clock: { clock.now }, factory: factory)
+        sessions = try AgentSessions(root: storage, repositoryDirectory: { _ in directory }, clock: { clock.now }, factory: factory)
         defer { sessions.shutdown() }
         _ = try await sessions.handle(.read(session: archive))
         guard case .deleted(let last) = try await sessions.conversation(.delete(session: archive)) else { return XCTFail("Not deleted") }
@@ -2750,12 +2750,12 @@ extension AgentSessionsTests {
 extension AgentSessionsTests {
     func testDecisionMustBeOneTheRequestOfferedAndIsRecordedOnce() async throws {
         let root = try root(), box = AgentRuntimeBox()
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in
             let runtime = FakeAgentRuntime(callback); box.install(runtime); return runtime
         })
         defer { sessions.shutdown() }
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .codex))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .codex))
         _ = try await sessions.handle(.send(session: id, text: "Go", model: nil))
         let offered = AgentApprovalRequest(kind: "command", decisions: [
             .init(id: "acceptForSession", kind: .allowForSession, title: "Allow for this session"),
@@ -2795,14 +2795,14 @@ extension AgentSessionsTests {
             return runtime
         }
         let id = SessionId()
-        var sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: factory)
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .claude))
+        var sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: factory)
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .claude))
         _ = try await sessions.handle(.send(session: id, text: "Long task", model: nil))
         let failed = try await waitForQueue(sessions, id) { $0.status == .failed }
         XCTAssertEqual(failed.turns?.last?.rateLimit, AgentRateLimitStop(resetsAt: reset, message: "Usage limit reached"))
         XCTAssertEqual(failed.turns?.last?.outcome, .failed)
         sessions.shutdown()
-        sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: factory)
+        sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: factory)
         let reconnected = try await sessions.handle(.read(session: id))
         XCTAssertEqual(reconnected.turns?.last?.rateLimit?.resetsAt, reset, "The reset survives reconnects and restarts")
 
@@ -2812,7 +2812,7 @@ extension AgentSessionsTests {
         XCTAssertEqual(scheduled.queuedPrompts?.first?.scheduledAt.map { $0 > Date() }, true)
         XCTAssertEqual(scheduled.queuePaused, false)
         sessions.shutdown()
-        sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: factory)
+        sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: factory)
         let restored = try await sessions.handle(.read(session: id))
         XCTAssertEqual(restored.queuedPrompts?.first?.id, later.id, "The schedule is kept on the server")
         XCTAssertEqual(restored.queuePaused, false)
@@ -2854,9 +2854,9 @@ extension AgentSessionsTests {
             return runtime
         }
         let id = SessionId()
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: factory)
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: factory)
         defer { sessions.shutdown() }
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .claude))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .claude))
         _ = try await sessions.handle(.send(session: id, text: "Long task", model: nil))
         let stop = try await waitForQueue(sessions, id) { $0.status == .failed && $0.turns?.last?.rateLimit != nil }
         XCTAssertNil(stop.queuedPrompts?.first, "Nothing resumes until the user turns auto-resume on")
@@ -2907,10 +2907,10 @@ extension AgentSessionsTests {
     func testSentAttachmentPreviewsBeforeItIsWrittenToDisk() async throws {
         let root = try root()
         let runtime = HeldStagingRuntime { _ in }
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, _ in runtime })
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, _ in runtime })
         defer { sessions.shutdown() }
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .claude))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .claude))
         let png = AgentChatAttachment(name: "Screenshot.png", mimeType: "image/png", data: Data([0x89, 0x50, 0x4E, 0x47, 1, 2, 3]))
         let send = Task { try await sessions.handle(.send(session: id, text: "Look", model: nil, attachments: [png])) }
         let user = try await waitForUserItem(sessions, id)
@@ -2941,7 +2941,7 @@ extension AgentSessionsTests {
             AgentProviderConfig(id: "claude-2", kind: .claude, arguments: ["--chrome"]),
             AgentProviderConfig(id: "off", kind: .claude, enabled: false),
         ])
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in
             let runtime = FakeAgentRuntime(callback)
             runtime.onSend = { callback(.status(.idle)) }
             box.install(runtime)
@@ -2951,7 +2951,7 @@ extension AgentSessionsTests {
         defer { sessions.shutdown() }
 
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .claude))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .claude))
         let started = try await sessions.handle(.send(session: id, text: "Start", model: nil, provider: .claude, providerID: "claude-2"))
         XCTAssertEqual(started.providerID, "claude-2")
         XCTAssertEqual(box.runtime?.launches.last?.provider?.arguments, ["--chrome"])
@@ -2972,7 +2972,7 @@ extension AgentSessionsTests {
         }
 
         let fresh = SessionId()
-        _ = try await sessions.handle(.create(session: fresh, project: ProjectId(), provider: .claude))
+        _ = try await sessions.handle(.create(session: fresh, repository: RepositoryId(), provider: .claude))
         do {
             _ = try await sessions.handle(.send(session: fresh, text: "Hi", model: nil, provider: .claude, providerID: "off"))
             XCTFail("A provider turned off starts no conversation")

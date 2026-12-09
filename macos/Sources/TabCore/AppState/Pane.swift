@@ -4,14 +4,14 @@ import Foundation
 // tabs. These are the app's additions.
 
 extension PaneContent {
-    /// A project-relative path with `/` separators, refusing paths that
-    /// leave the project.
+    /// A repository-relative path with `/` separators, refusing paths that
+    /// leave the repository.
     public static func relativePath(_ path: String) throws -> String {
         var path = Substring(path)
         while path.hasPrefix("./") { path = path.dropFirst(2) }
         while path.hasSuffix("/") { path = path.dropLast() }
         if path.isEmpty || path.hasPrefix("/") || path.split(separator: "/").contains("..") {
-            throw AppError.invalidState("pane path must be relative to the project")
+            throw AppError.invalidState("pane path must be relative to the repository")
         }
         return String(path)
     }

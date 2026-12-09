@@ -517,7 +517,7 @@ final class SessionOwner: @unchecked Sendable {
             reportedAgent = nil
         }
         guard let provider = tracker.provider else { return }
-        activity.update(AgentActivity(session: info.id, project: info.project, provider: provider,
+        activity.update(AgentActivity(session: info.id, repository: info.repository, provider: provider,
                                       state: tracker.state), completed: completed)
     }
 
@@ -545,7 +545,7 @@ final class SessionOwner: @unchecked Sendable {
                 }
                 return
             }
-            activity.update(AgentActivity(session: info.id, project: info.project, provider: provider, state: state),
+            activity.update(AgentActivity(session: info.id, repository: info.repository, provider: provider, state: state),
                             completed: previous == .working && state == .idle)
         }
     }
@@ -555,7 +555,7 @@ final class SessionOwner: @unchecked Sendable {
     private func finishReportedTurn(_ provider: AgentProvider, at: TimeInterval) {
         guard !finishing, let reported = reportedAgent, reported.provider == provider, reported.at == at,
               reported.state == .idle else { return }
-        activity.update(AgentActivity(session: info.id, project: info.project, provider: provider, state: .idle),
+        activity.update(AgentActivity(session: info.id, repository: info.repository, provider: provider, state: .idle),
                         completed: true)
     }
 
@@ -564,7 +564,7 @@ final class SessionOwner: @unchecked Sendable {
     private func notify(title: String, body: String) {
         guard agent == nil, reportedAgent == nil, now - lastNotification >= Self.notificationInterval else { return }
         lastNotification = now
-        activity.notification(session: info.id, project: info.project, title: title, body: body)
+        activity.notification(session: info.id, repository: info.repository, title: title, body: body)
     }
 
     // MARK: Memory and saving

@@ -13,8 +13,8 @@ final class ShellParityTests: XCTestCase {
         settings.servers = entries
         try AtomicFile.write(JSONEncoder().encode(settings), to: dirs.settings)
         let identity = ServerId()
-        let home = ProjectDescriptor.home(directory: ServerPath(NSHomeDirectory()))
-        let server = ModelFakeServer(identity: identity, catalog: CatalogPage(server: identity, home: home.id, revision: 1, projects: [home]))
+        let home = RepositoryDescriptor.home(directory: ServerPath(NSHomeDirectory()))
+        let server = ModelFakeServer(identity: identity, catalog: CatalogPage(server: identity, home: home.id, revision: 1, repositories: [home]))
         let model = AppModel(dirs: dirs, theme: AppTheme(systemIsDark: true)) { _, _ in FakeConnector(server: server) }
         addTeardownBlock { @MainActor in
             for connection in model.connections.values { connection.disconnect() }
@@ -54,15 +54,15 @@ final class ShellParityTests: XCTestCase {
     func testExplicitRemoteDisconnectForgetsMissingStatus() async throws {
         let entry = ServerEntry(name: "box", ssh: "box")
         let (model, server) = try fixture(entries: [entry])
-        let descriptor = ProjectDescriptor(id: ProjectId(), directory: "/missing", name: "remote")
-        server.catalogPage.projects.append(descriptor)
+        let descriptor = RepositoryDescriptor(id: RepositoryId(), directory: "/missing", name: "remote")
+        server.catalogPage.repositories.append(descriptor)
         model.connectOnDemand(entry.id)
-        let ready = await ModelFixtures.wait { model.state.project(descriptor.id) != nil }
+        let ready = await ModelFixtures.wait { model.state.repository(descriptor.id) != nil }
         XCTAssertTrue(ready)
-        model.edit { try $0.setRemoteProjectStatus(descriptor.id, .missing) }
+        model.edit { try $0.setRemoteRepositoryStatus(descriptor.id, .missing) }
         model.disconnectRemoteServer(entry.id)
         XCTAssertTrue(model.connectionState(entry.id).isOffline)
-        XCTAssertEqual(model.state.project(descriptor.id)?.status, .available)
+        XCTAssertEqual(model.state.repository(descriptor.id)?.status, .available)
     }
 
     func testRestartTransfersProxyBeforeSessionCreationAndConsumesChoice() async throws {
@@ -153,14 +153,14 @@ final class ShellParityTests: XCTestCase {
         XCTAssertTrue(model.connections[direct.id] === replacement)
     }
 
-    func testRemoteProjectPaletteRetriesWhenServerBecomesReady() async throws {
+    func testRemoteRepositoryPaletteRetriesWhenServerBecomesReady() async throws {
         let entry = ServerEntry(name: "box", ssh: "box")
         let (model, server) = try fixture(entries: [entry])
         let source = PaletteSource(model: model)
-        source.opened(.addProject(entry.id))
+        source.opened(.addRepository(entry.id))
         let listed = await ModelFixtures.wait { !server.folderRequests.isEmpty }
         XCTAssertTrue(listed)
-        let content = source.content(for: .addProject(entry.id), query: "")
+        let content = source.content(for: .addRepository(entry.id), query: "")
         XCTAssertFalse(content.sections.isEmpty)
     }
 
@@ -171,26 +171,26 @@ final class ShellParityTests: XCTestCase {
         XCTAssertTrue(ready)
         let stopped = await model.stopLocalServerIfIdle()
         XCTAssertTrue(stopped)
-        server.live = [SessionInfo(project: model.state.home.id, id: SessionId(), directory: "/tmp")]
+        server.live = [SessionInfo(repository: model.state.home.id, id: SessionId(), directory: "/tmp")]
         let busy = await model.stopLocalServerIfIdle()
         XCTAssertFalse(busy)
         XCTAssertEqual(server.idleStops, 2)
         XCTAssertEqual(server.stops, [])
     }
 
-    func testRemoteLinkMenuUsesProjectRootsAndSidebarShowsLocationTooltip() async throws {
+    func testRemoteLinkMenuUsesRepositoryRootsAndSidebarShowsLocationTooltip() async throws {
         let entry = ServerEntry(name: "box", ssh: "box")
         let (model, server) = try fixture(entries: [entry])
-        let root = ProjectDescriptor(directory: "/remote/repo", name: "repo")
-        let nested = ProjectDescriptor(directory: "/remote/repo/nested", name: "nested")
-        server.catalogPage.projects += [root, nested]
+        let root = RepositoryDescriptor(directory: "/remote/repo", name: "repo")
+        let nested = RepositoryDescriptor(directory: "/remote/repo/nested", name: "nested")
+        server.catalogPage.repositories += [root, nested]
         model.connectOnDemand(entry.id)
-        let ready = await ModelFixtures.wait { model.state.project(nested.id) != nil }
+        let ready = await ModelFixtures.wait { model.state.repository(nested.id) != nil }
         XCTAssertTrue(ready)
-        XCTAssertEqual(RemoteFileCopy.project(for: "/remote/repo/nested/main.swift", server: entry.id, in: model.state.projects)?.id, nested.id)
-        XCTAssertEqual(RemoteFileCopy.project(for: NSHomeDirectory() + "/notes.txt", server: entry.id, in: model.state.projects)?.id,
+        XCTAssertEqual(RemoteFileCopy.repository(for: "/remote/repo/nested/main.swift", server: entry.id, in: model.state.repositories)?.id, nested.id)
+        XCTAssertEqual(RemoteFileCopy.repository(for: NSHomeDirectory() + "/notes.txt", server: entry.id, in: model.state.repositories)?.id,
                        model.state.serverHome(entry.id)?.id)
-        XCTAssertNil(RemoteFileCopy.project(for: "/outside-projects/file", server: entry.id, in: model.state.projects))
+        XCTAssertNil(RemoteFileCopy.repository(for: "/outside-projects/file", server: entry.id, in: model.state.repositories))
         model.newTerminal(in: root.id)
         let pane = try XCTUnwrap(model.activePane)
         let terminal = try XCTUnwrap(model.controller(for: pane) as? TerminalPane)
@@ -200,8 +200,8 @@ final class ShellParityTests: XCTestCase {
         let outside = terminal.remoteFileMenu(path: "/outside-projects/file", line: nil, column: nil)
         XCTAssertFalse(outside.items[0].isEnabled)
         XCTAssertTrue(outside.items[1].isEnabled)
-        let project = try XCTUnwrap(model.state.project(root.id))
-        let row = ProjectHeaderRow(project: project, title: project.name, icon: nil, remoteName: entry.name, canCreateWorktree: false)
+        let repository = try XCTUnwrap(model.state.repository(root.id))
+        let row = RepositoryHeaderRow(repository: repository, title: repository.name, icon: nil, remoteName: entry.name, canCreateWorktree: false)
         XCTAssertEqual(row.toolTip, "box · /remote/repo")
     }
 
@@ -209,7 +209,7 @@ final class ShellParityTests: XCTestCase {
         let entry = ServerEntry(name: "box", ssh: "box")
         let (model, server) = try fixture(entries: [entry])
         server.fileReply = .bytes(FileBytes(path: "main.swift", bytes: Data("let value = 1\n".utf8)))
-        let copy = try await RemoteFileCopy.download("/repo/main.swift", project: model.state.home.id, directory: "/repo", serverName: "box/one", through: server)
+        let copy = try await RemoteFileCopy.download("/repo/main.swift", repository: model.state.home.id, directory: "/repo", serverName: "box/one", through: server)
         defer { try? FileManager.default.removeItem(at: copy.deletingLastPathComponent()) }
         XCTAssertEqual(copy.lastPathComponent, "main (copy from box-one).swift")
         XCTAssertEqual(try Data(contentsOf: copy), Data("let value = 1\n".utf8))
@@ -221,10 +221,10 @@ final class ShellParityTests: XCTestCase {
         XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o444)
         let transport = RemoteCopyTransport(url: copy)
         do {
-            _ = try await transport.files(FilesRequest(project: model.state.home.id, action: .write(path: ServerPath(copy.path), content: "changed")))
+            _ = try await transport.files(FilesRequest(repository: model.state.home.id, action: .write(path: ServerPath(copy.path), content: "changed")))
             XCTFail("a downloaded copy was writable")
         } catch {}
-        let pane = try XCTUnwrap(model.openEditor(project: model.state.home.id, path: copy.path, line: 1, column: 2))
+        let pane = try XCTUnwrap(model.openEditor(repository: model.state.home.id, path: copy.path, line: 1, column: 2))
         let editor = try XCTUnwrap(model.controller(for: pane) as? EditorPaneContent)
         let loaded = await ModelFixtures.wait { editor.controller.text == "let value = 1\n" }
         XCTAssertTrue(loaded)

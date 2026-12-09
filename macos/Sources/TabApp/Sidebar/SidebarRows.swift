@@ -25,8 +25,8 @@ final class HintBadge: ThemedView {
     }
 }
 
-/// A sidebar card: a Home tab, a project's own checkout or a worktree.
-/// Stacked: the project (in the Open Tabs layout), the title, the folder or
+/// A sidebar card: a Home tab, a repository's own checkout or a worktree.
+/// Stacked: the repository (in the Open Tabs layout), the title, the folder or
 /// branch with its pull request, then every pane and what it is doing when
 /// there are several.
 final class SidebarCardView: HoverView {
@@ -67,14 +67,14 @@ final class SidebarCardView: HoverView {
     /// Whether the card is filled: selected, or hovered.
     var isHighlighted: Bool { data.selected || (isHovered && !data.unavailable) }
 
-    /// The project row the Open Tabs layout puts at the bottom.
+    /// The repository row the Open Tabs layout puts at the bottom.
     struct Header {
         var title: String
         var icon: NSImage?
     }
 
     /// Every leading icon's box: the panes' kinds, the
-    /// location's and the project's icons.
+    /// location's and the repository's icons.
     static let iconSide: CGFloat = 14
     /// Where text after a leading icon starts.
     static let textInset: CGFloat = iconSide + 8
@@ -84,7 +84,7 @@ final class SidebarCardView: HoverView {
         static let title: CGFloat = 20
         /// Between the title, the panes and the footer.
         static let sectionGap: CGFloat = 5
-        /// A pane row, and a footer row: the location and the project.
+        /// A pane row, and a footer row: the location and the repository.
         static let row: CGFloat = PaneRowView.height
         static let subtaskGap = SidebarCardView.subtaskGap
     }
@@ -116,7 +116,7 @@ final class SidebarCardView: HoverView {
         return min(max(Int((height / titleLineHeight).rounded(.up)), 1), maxTitleLines)
     }
 
-    /// The card's height for its sections: the padding, the project row, the
+    /// The card's height for its sections: the padding, the repository row, the
     /// title's lines, one row per listed pane and the gaps between subtask
     /// rows, then the footer's location row.
     static func height(header: Bool, location: Bool, panes: Int, subtaskGaps: Int = 0, titleLines: Int = 1) -> CGFloat {
@@ -132,7 +132,7 @@ final class SidebarCardView: HoverView {
     private let usesDefaultHeaderIcon: Bool
     private let headerLabel: NSTextField?
     /// Whether the location row has anything to say: a folder or name the
-    /// project row doesn't already show, a branch or a pull request.
+    /// repository row doesn't already show, a branch or a pull request.
     private let showsLocation: Bool
 
     init(data: ActivityCardData, hint: String?, header: Header? = nil) {
@@ -167,7 +167,7 @@ final class SidebarCardView: HoverView {
         }
         subtaskRows = subtasks
         listRows = list
-        // Skip a name the title or the project row already shows.
+        // Skip a name the title or the repository row already shows.
         let name = data.name.flatMap { $0 == header?.title || $0 == data.title ? nil : $0 }
         showsLocation = name != nil || data.branch != nil || data.pullRequest != nil || data.host != nil
         var locationParts: [(text: String, tone: LocationTone)] = []
@@ -285,7 +285,7 @@ final class SidebarCardView: HoverView {
             headerIcon?.image = AppIcon.folder.image(size: Self.iconSide, theme: theme)
         }
         if headerIcon?.image?.isTemplate ?? false { headerIcon?.contentTintColor = theme.fgDim }
-        // The computer a coordinated project runs on, a plain branch line, else the Home tab's folder.
+        // The computer a project runs on, a plain branch line, else the Home tab's folder.
         if let host = data.host {
             locationIcon.image = (host.remote ? AppIcon.serverRack : AppIcon.laptop).image(size: Self.iconSide, color: theme.fgDim)
         } else if data.branch != nil || data.base != nil || data.primary {
@@ -420,7 +420,7 @@ final class SidebarCardView: HoverView {
         CGRect(x: x, y: (centerY - iconSide / 2).rounded(), width: iconSide, height: iconSide)
     }
 
-    /// A row of the project on top or the location below: its icon in the
+    /// A row of the repository on top or the location below: its icon in the
     /// first column, its text in the second.
     private func layoutIconRow(icon: NSView, label: NSTextField, top: CGFloat, left: CGFloat, right: CGFloat) {
         let center = top + Line.row / 2
@@ -807,7 +807,7 @@ final class PaneStatusView: NSView {
     }
 }
 
-/// A host heading above its terminals and projects.
+/// A host heading above its terminals and repositories.
 final class HostHeaderRow: ThemedView {
     private let iconView: NSImageView
     private let titleLabel: NSTextField
@@ -843,7 +843,7 @@ final class HostHeaderRow: ThemedView {
     }
 }
 
-/// The heading above the coordinated projects, with New Project.
+/// The heading above the projects, with New Project.
 final class ProjectsHeaderRow: ThemedView {
     var onNew: ((NSView) -> Void)?
 
@@ -879,9 +879,9 @@ final class ProjectsHeaderRow: ThemedView {
     }
 }
 
-/// A project's collapsible header with its icon, name and workspace actions.
-final class ProjectHeaderRow: HoverView {
-    let project: ProjectId
+/// A repository's collapsible header with its icon, name and workspace actions.
+final class RepositoryHeaderRow: HoverView {
+    let repository: RepositoryId
     var onGear: ((NSView) -> Void)?
     var onNewWorktree: (() -> Void)?
     var onDrag: ((NSEvent) -> Void)?
@@ -896,15 +896,15 @@ final class ProjectHeaderRow: HoverView {
 
     static let height: CGFloat = 32
 
-    init(project: Project, title: String, icon: NSImage?, remoteName: String?, canCreateWorktree: Bool, match: String = "") {
-        self.project = project.id
+    init(repository: Repository, title: String, icon: NSImage?, remoteName: String?, canCreateWorktree: Bool, match: String = "") {
+        self.repository = repository.id
         self.match = match
-        missing = project.status == .missing
+        missing = repository.status == .missing
         titleLabel = makeLabel(title, font: AppFont.header)
         plus = canCreateWorktree ? ChromeButton(AppIcon.plus, label: "New Worktree", side: 24, glyph: 14) : nil
         plus?.shortcut = .newWorktree
         super.init(frame: .zero)
-        if let remoteName { toolTip = "\(remoteName) · \(project.directory.rawValue)" }
+        if let remoteName { toolTip = "\(remoteName) · \(repository.directory.rawValue)" }
         iconView.image = icon
         iconView.imageScaling = .scaleProportionallyUpOrDown
         iconView.wantsLayer = true

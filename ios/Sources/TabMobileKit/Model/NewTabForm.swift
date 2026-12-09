@@ -3,32 +3,32 @@ import Observation
 import TabProtocol
 
 /// The New Tab sheet's choices, as the desktop's New Terminal and New Agent
-/// in Project pages make them: what opens, on which Mac, in which project or
-/// worktree, and for a Git project whether in its checkout or a new worktree.
+/// in Repository pages make them: what opens, on which Mac, in which repository or
+/// worktree, and for a Git repository whether in its checkout or a new worktree.
 @MainActor
 @Observable
 public final class NewTabForm {
     /// Where in a repository the tab opens.
     public enum Checkout: String, Sendable {
-        /// The chosen project's own folder.
+        /// The chosen repository's own folder.
         case current
         /// A new worktree of its repository.
         case worktree
     }
 
     /// The chosen location's repository, read once per sheet.
-    public enum Repository: Equatable, Sendable {
+    public enum GitState: Equatable, Sendable {
         case loading
         /// Home, or a folder without Git.
         case none
         /// `remote` is the one its checkout tracks, for naming the start point.
-        case loaded(root: ProjectId, branches: [GitBranch], remote: String?)
+        case loaded(root: RepositoryId, branches: [GitBranch], remote: String?)
         case failed(String)
     }
 
     public private(set) var server: ServerModel
     public var kind: MobilePaneKind
-    public private(set) var location: ProjectId
+    public private(set) var location: RepositoryId
     public var checkout: Checkout
     /// The new worktree's branch as typed; `#482` checks out that pull request.
     public var name = ""
@@ -36,20 +36,20 @@ public final class NewTabForm {
     public var base: String?
     /// Start a new worktree from the base's remote copy, fetched first.
     public var fromRemote = true
-    public private(set) var repository: Repository = .none
+    public private(set) var gitState: GitState = .none
     public private(set) var isCreating = false
     public private(set) var failure: String?
-    @ObservationIgnored private var repositories: [ProjectId: Repository] = [:]
+    @ObservationIgnored private var gitStates: [RepositoryId: GitState] = [:]
 
     /// A form for `server`'s tab of `kind` in `location`, Home when nil or
-    /// gone; nil while the server hasn't reported its projects.
-    public init?(server: ServerModel, kind: MobilePaneKind, location: ProjectId?, checkout: Checkout) {
+    /// gone; nil while the server hasn't reported its repositories.
+    public init?(server: ServerModel, kind: MobilePaneKind, location: RepositoryId?, checkout: Checkout) {
         guard let home = server.home else { return nil }
         self.server = server
         self.kind = kind
-        self.location = location.flatMap(server.project)?.id ?? home
+        self.location = location.flatMap(server.repository)?.id ?? home
         self.checkout = checkout
-        loadRepository()
+        loadGitState()
     }
 
     // MARK: Choosing
@@ -61,44 +61,44 @@ public final class NewTabForm {
         choose(location: home)
     }
 
-    public func choose(location next: ProjectId) {
+    public func choose(location next: RepositoryId) {
         guard next != location else { return }
         location = next
         base = nil
         failure = nil
-        loadRepository()
+        loadGitState()
     }
 
-    /// Projects and their worktrees, each repository followed by its own,
-    /// then Home: the desktop's New in Project order.
-    public var locations: [ProjectDescriptor] {
-        let projects = server.projects
-        var ordered: [ProjectDescriptor] = []
-        for parent in projects where !parent.home && parent.parentId == nil {
+    /// Repositories and their worktrees, each repository followed by its own,
+    /// then Home: the desktop's New in Repository order.
+    public var locations: [RepositoryDescriptor] {
+        let repositories = server.repositories
+        var ordered: [RepositoryDescriptor] = []
+        for parent in repositories where !parent.home && parent.parentId == nil {
             ordered.append(parent)
-            ordered += projects.filter { $0.parentId == parent.id }
+            ordered += repositories.filter { $0.parentId == parent.id }
         }
         // Worktrees whose repository the catalog doesn't list.
-        ordered += projects.filter { project in
-            !project.home && project.parentId.map { parent in !projects.contains { $0.id == parent } } == true
+        ordered += repositories.filter { repository in
+            !repository.home && repository.parentId.map { parent in !repositories.contains { $0.id == parent } } == true
         }
-        return ordered + projects.filter(\.home)
+        return ordered + repositories.filter(\.home)
     }
 
-    public var locationProject: ProjectDescriptor? { server.project(location) }
+    public var locationRepository: RepositoryDescriptor? { server.repository(location) }
 
     // MARK: Reading the form
 
     /// A new worktree is made: the location is in a repository and the user chose one.
     public var makesWorktree: Bool {
-        guard checkout == .worktree, case .loaded = repository else { return false }
+        guard checkout == .worktree, case .loaded = gitState else { return false }
         return true
     }
 
     public var pullRequest: UInt64? { ServerModel.pullRequestNumber(name) }
 
     public var branches: [GitBranch] {
-        guard case .loaded(_, let branches, _) = repository else { return [] }
+        guard case .loaded(_, let branches, _) = gitState else { return [] }
         return branches
     }
 
@@ -109,7 +109,7 @@ public final class NewTabForm {
     /// on its remote unless the user chose the local branch.
     public var startLabel: String? {
         guard let base = effectiveBase else { return nil }
-        guard fromRemote, case .loaded(_, _, let remote?) = repository else { return base }
+        guard fromRemote, case .loaded(_, _, let remote?) = gitState else { return base }
         return "\(remote)/\(base)"
     }
 
@@ -123,9 +123,9 @@ public final class NewTabForm {
     public var choosesBase: Bool { makesWorktree && pullRequest == nil && existingBranch == nil }
 
     public var canCreate: Bool {
-        guard !isCreating, locationProject != nil else { return false }
+        guard !isCreating, locationRepository != nil else { return false }
         guard checkout == .worktree else { return true }
-        switch repository {
+        switch gitState {
         case .loading: return false
         case .failed: return false
         case .none, .loaded: return true
@@ -140,7 +140,7 @@ public final class NewTabForm {
         case .simulator: "a simulator"
         }
         guard makesWorktree else {
-            let place = locationProject.map { $0.home ? "Home" : ServerModel.abbreviate($0.directory) } ?? "Home"
+            let place = locationRepository.map { $0.home ? "Home" : ServerModel.abbreviate($0.directory) } ?? "Home"
             return "Opens \(what) in \(place)."
         }
         if let pullRequest { return "Checks out pull request #\(pullRequest) in a new worktree and opens \(what) there." }
@@ -165,42 +165,42 @@ public final class NewTabForm {
         failure = nil
         defer { isCreating = false }
         do {
-            guard makesWorktree, case .loaded(let root, _, _) = repository else {
+            guard makesWorktree, case .loaded(let root, _, _) = gitState else {
                 return try server.newTab(kind, in: location, size: size)
             }
             let made = try await server.quickWorktree(repository: root, name: name, base: base, fromRemote: fromRemote,
                                                       approve: approve)
-            return try server.newTab(kind, in: made.project, setup: made.setup, size: size)
+            return try server.newTab(kind, in: made.repository, setup: made.setup, size: size)
         } catch {
             failure = error.localizedDescription
             return nil
         }
     }
 
-    // MARK: Repository
+    // MARK: Git state
 
-    private func loadRepository() {
-        guard let project = locationProject, !project.home else {
-            repository = .none
+    private func loadGitState() {
+        guard let repository = locationRepository, !repository.home else {
+            gitState = .none
             return
         }
-        let root = project.parentId ?? project.id
-        if let known = repositories[root] {
-            repository = known
+        let root = repository.parentId ?? repository.id
+        if let known = gitStates[root] {
+            gitState = known
             return
         }
-        repository = .loading
+        gitState = .loading
         let server = server
         let location = location
         Task {
-            let read = await Self.readRepository(root, on: server)
-            if case .failed = read {} else { repositories[root] = read }
+            let read = await Self.readGitState(root, on: server)
+            if case .failed = read {} else { gitStates[root] = read }
             guard self.server === server, self.location == location else { return }
-            repository = read
+            gitState = read
         }
     }
 
-    private static func readRepository(_ root: ProjectId, on server: ServerModel) async -> Repository {
+    private static func readGitState(_ root: RepositoryId, on server: ServerModel) async -> GitState {
         do {
             guard case .summary(let summary?) = try await server.git(root, .summary) else { return .none }
             guard case .branches(let branches) = try await server.git(root, .branches) else { return .none }

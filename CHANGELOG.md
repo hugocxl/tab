@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.200.0 - 2026-12-09
+
+### Changed
+
+- Folders Tab works in are now called repositories, and projects are the folders with a coordinator agent.
+
 ## 0.199.1 - 2026-12-09
 
 ### Fixed

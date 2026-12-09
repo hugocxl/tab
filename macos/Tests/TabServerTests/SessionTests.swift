@@ -8,7 +8,7 @@ final class SessionTests: XCTestCase {
         let server = try CoreTestServer()
         let client = try server.connect()
         let home = try client.home()
-        let info = try client.createSession(project: home, directory: server.root.path)
+        let info = try client.createSession(repository: home, directory: server.root.path)
         let snapshot = try client.attach(info.id)
         let channel = snapshot.channel
         try client.wait("a prompt") {
@@ -31,7 +31,7 @@ final class SessionTests: XCTestCase {
     func testTheEnvironmentNamesTabAndTheSession() throws {
         let server = try CoreTestServer()
         let client = try server.connect()
-        let info = try client.createSession(project: try client.home(), directory: server.root.path)
+        let info = try client.createSession(repository: try client.home(), directory: server.root.path)
         let channel = try client.attach(info.id).channel
         try client.type("echo \"$TERM_PROGRAM:$TERM:$TAB_SESSION_ID\"\r", on: channel)
         try client.waitForRow("tab:xterm-256color:\(info.id)", on: channel)
@@ -41,7 +41,7 @@ final class SessionTests: XCTestCase {
         let server = try CoreTestServer()
         let first = try server.connect()
         let second = try server.connect()
-        let info = try first.createSession(project: try first.home(), directory: server.root.path)
+        let info = try first.createSession(repository: try first.home(), directory: server.root.path)
         let firstChannel = try first.attach(info.id, size: Size(cols: 80, rows: 24)).channel
         let joined = try second.attach(info.id, size: Size(cols: 120, rows: 40))
         XCTAssertEqual(joined.size, Size(cols: 80, rows: 24), "a second client gets the session's size")
@@ -60,7 +60,7 @@ final class SessionTests: XCTestCase {
     func testASlowClientGetsOneMergedFrameInsteadOfAQueue() throws {
         let server = try CoreTestServer()
         let client = try server.connect()
-        let info = try client.createSession(project: try client.home(), directory: server.root.path)
+        let info = try client.createSession(repository: try client.home(), directory: server.root.path)
         let channel = try client.attach(info.id).channel
         let first = try client.wait("the first frame") { client.frames(channel).first }
 
@@ -76,7 +76,7 @@ final class SessionTests: XCTestCase {
     func testEndingAProgramReportsHowItExited() throws {
         let server = try CoreTestServer()
         let client = try server.connect()
-        let info = try client.createSession(project: try client.home(), directory: server.root.path,
+        let info = try client.createSession(repository: try client.home(), directory: server.root.path,
                                             command: "exit 3")
         _ = try client.request(.syncSessionReferences(owner: nil, revision: 1, sessions: [info.id]))
         let reason = try client.wait("the end") { () -> ExitReason? in
@@ -88,17 +88,17 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(reason, .exited(3))
     }
 
-    func testDeletingAProjectEndsItsSessions() throws {
+    func testDeletingARepositoryEndsItsSessions() throws {
         let server = try CoreTestServer()
         let client = try server.connect()
         let folder = server.root.appendingPathComponent("project")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let project = ProjectDescriptor.new(directory: ServerPath(folder.path))
-        _ = try client.request(.mutateProject(ProjectIntent(mutation: .create(project))))
-        let info = try client.createSession(project: project.id, directory: folder.path)
+        let repository = RepositoryDescriptor.new(directory: ServerPath(folder.path))
+        _ = try client.request(.mutateRepository(RepositoryIntent(mutation: .create(repository))))
+        let info = try client.createSession(repository: repository.id, directory: folder.path)
 
-        let reply = try client.request(.mutateProject(ProjectIntent(mutation: .delete(project.id))))
-        guard case .projectMutated = reply else { return XCTFail("\(reply)") }
+        let reply = try client.request(.mutateRepository(RepositoryIntent(mutation: .delete(repository.id))))
+        guard case .repositoryMutated = reply else { return XCTFail("\(reply)") }
         XCTAssertFalse(try client.sessions().contains { $0.id == info.id })
         XCTAssertEqual(try client.request(.readSavedScreen(info.id)).errorCode, .savedContentUnavailable,
                        "the project's saved output is gone too")
@@ -107,7 +107,7 @@ final class SessionTests: XCTestCase {
     func testHistorySearchFindsOutputThatScrolledAway() throws {
         let server = try CoreTestServer()
         let client = try server.connect()
-        let info = try client.createSession(project: try client.home(), directory: server.root.path)
+        let info = try client.createSession(repository: try client.home(), directory: server.root.path)
         let channel = try client.attach(info.id, size: Size(cols: 80, rows: 10)).channel
         try client.type("echo NEEDLE; i=0; while [ $i -lt 40 ]; do echo filler; i=$((i+1)); done; echo end\r",
                         on: channel)

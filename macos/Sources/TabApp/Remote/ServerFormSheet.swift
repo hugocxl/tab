@@ -191,7 +191,7 @@ final class ServerFormSheet: SheetWindow {
     private func refresh() {
         let kind = ServerEntry.Kind(rawValue: kindPopUp.selectedId) ?? .tab
         kindNote.stringValue = kind == .tab
-            ? "Runs Tab on the remote Mac for projects, agents, Git, tunnels, and simulators."
+            ? "Runs Tab on the remote Mac for repositories, agents, Git, tunnels, and simulators."
             : "Simple SSH host without Tab installed. Opens SSH terminals and lets agents reach this host."
         let custom = customSwitch.isOn
         commandFields.isHidden = !custom

@@ -2,7 +2,7 @@ import Foundation
 import TabProtocol
 
 /// Writes short text, such as commit messages, pull requests, branch names and conversation
-/// titles, with the person's own coding agent: one non-interactive run in the project's folder
+/// titles, with the person's own coding agent: one non-interactive run in the repository's folder
 /// of the first enabled provider that can do it, Claude Code first.
 ///
 /// Each kind of text has a JSON shape (`{subject, body, branch?}` for a commit, `{title, body}`

@@ -142,7 +142,7 @@ final class AgentTimelineTests: XCTestCase {
         let surface = AgentPaneView(frame: NSRect(x: 0, y: 0, width: 700, height: 700))
         let approval = AgentChatItem(id: "pending", kind: .approval, text: "Allow pending command?", isComplete: false)
         let later = (0..<250).map { AgentChatItem(id: "tool-\($0)", kind: .tool, text: "Read source \($0)") }
-        surface.render(AgentChatSnapshot(session: SessionId(), project: ProjectId(), provider: .claude,
+        surface.render(AgentChatSnapshot(session: SessionId(), repository: RepositoryId(), provider: .claude,
                                         status: .waiting, items: [approval] + later))
         let document = try XCTUnwrap(surface.transcriptScroll.documentView as? AgentTranscriptDocument)
         let frame = try XCTUnwrap(document.frameForEntry(approval.id))

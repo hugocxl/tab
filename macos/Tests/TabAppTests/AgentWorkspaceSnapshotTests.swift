@@ -8,7 +8,7 @@ import XCTest
 /// Exercises the real workspace shell around agent panes, using in-memory conversations.
 @MainActor
 final class AgentWorkspaceSnapshotTests: XCTestCase {
-    func testAgentTabsAlongsideTerminalAndEmptyProjectEntry() async throws {
+    func testAgentTabsAlongsideTerminalAndEmptyRepositoryEntry() async throws {
         guard let output = ProcessInfo.processInfo.environment["TAB_SNAPSHOT_DIR"] else {
             throw XCTSkip("set TAB_SNAPSHOT_DIR to render the agent workspace")
         }
@@ -16,9 +16,9 @@ final class AgentWorkspaceSnapshotTests: XCTestCase {
         _ = NSApplication.shared
         let dirs = try ModelFixtures.profile()
         let identity = ServerId()
-        let home = ProjectDescriptor.home(directory: ServerPath(NSHomeDirectory()))
+        let home = RepositoryDescriptor.home(directory: ServerPath(NSHomeDirectory()))
         let server = ModelFakeServer(identity: identity,
-            catalog: CatalogPage(server: identity, home: home.id, revision: 1, projects: [home]))
+            catalog: CatalogPage(server: identity, home: home.id, revision: 1, repositories: [home]))
         let theme = AppTheme(catalog: ThemeCatalog.load(customDirectory: nil), systemIsDark: true)
         let model = AppModel(dirs: dirs, theme: theme) { id, _ in
             id.isLocal ? FakeConnector(server: server) : nil
@@ -27,23 +27,23 @@ final class AgentWorkspaceSnapshotTests: XCTestCase {
             guard case let .agent(session, provider) = context.pane.content else {
                 preconditionFailure("Expected an agent pane")
             }
-            let snapshot = AgentChatSnapshot(session: session, project: context.project.id,
+            let snapshot = AgentChatSnapshot(session: session, repository: context.repository.id,
                 provider: provider, revision: 1, items: [
                     AgentChatItem(kind: .user, text: "How does this workspace fit together?"),
                     AgentChatItem(kind: .tool, text: "Read README.md", detail: "Native macOS workspace · Swift · AppKit"),
                     AgentChatItem(kind: .assistant, text: "### One workspace, everything in reach\n\nEach project can contain **terminals**, editors and agent conversations.\n\n- Keep your shell beside the chat.\n- Choose a model and effort below.\n- Reopen Tab to resume your conversation.\n\nThe background server keeps the conversation connected while you work."),
                 ])
-            return AgentPaneController(session: session, project: context.project.id,
+            return AgentPaneController(session: session, repository: context.repository.id,
                                        provider: provider, request: { _ in snapshot })
         }
         model.start()
         defer { model.connection(.local)?.disconnect() }
         let connected = await ModelFixtures.wait { model.state.serverIdentity(.local) != nil }
         XCTAssertTrue(connected)
-        let project = try XCTUnwrap(model.addProject(try ModelFixtures.folder("Agent Workspace")))
-        let synced = await ModelFixtures.wait { model.state.projectIntents(.local).isEmpty }
+        let repository = try XCTUnwrap(model.addRepository(try ModelFixtures.folder("Agent Workspace")))
+        let synced = await ModelFixtures.wait { model.state.repositoryIntents(.local).isEmpty }
         XCTAssertTrue(synced)
-        model.selectProject(project)
+        model.selectRepository(repository)
         let controller = MainWindowController(model: model)
         let window = try XCTUnwrap(controller.window)
         defer {
@@ -57,9 +57,9 @@ final class AgentWorkspaceSnapshotTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(150))
         try render(window.contentView, to: output + "/agent-empty-project.png")
 
-        let claude = try XCTUnwrap(model.newAgent(in: project, provider: .claude))
-        model.newTerminal(in: project)
-        let codex = try XCTUnwrap(model.newAgent(in: project, provider: .codex))
+        let claude = try XCTUnwrap(model.newAgent(in: repository, provider: .claude))
+        model.newTerminal(in: repository)
+        let codex = try XCTUnwrap(model.newAgent(in: repository, provider: .codex))
         let loaded = await ModelFixtures.wait {
             (model.panes.controller(for: claude) as? AgentPaneController)?.snapshot != nil &&
             (model.panes.controller(for: codex) as? AgentPaneController)?.snapshot != nil

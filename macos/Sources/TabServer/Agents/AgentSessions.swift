@@ -357,7 +357,7 @@ final class AgentSessions: @unchecked Sendable {
     /// Each agent's saved steps; see `AgentSubagentStore`.
     let subagentStore: AgentSubagentStore
     private let factory: Factory
-    private let projectDirectory: @Sendable (ProjectId) throws -> String
+    private let repositoryDirectory: @Sendable (RepositoryId) throws -> String
     private let submissionTimeout: TimeInterval
     private let interruptTimeout: TimeInterval
     /// How long an idle provider process stays alive before retiring for lazy resume; 0 disables.
@@ -388,8 +388,8 @@ final class AgentSessions: @unchecked Sendable {
     var launchRefusal: @Sendable (String?, AgentChatProvider) -> String? = { _, _ in nil }
     /// The folder holding this Tab's `tab`, put first on agents' `PATH`.
     var cliDirectory: String?
-    /// The project an agent works in, as its instructions describe it to that conversation.
-    var projectContext: @Sendable (ProjectId, SessionId) -> AgentContext.Project? = { _, _ in nil }
+    /// The repository an agent works in, as its instructions describe it to that conversation.
+    var repositoryContext: @Sendable (RepositoryId, SessionId) -> AgentContext.Repository? = { _, _ in nil }
     /// The user's computers and this one, so an agent knows where it runs.
     var infrastructure: @Sendable () -> Infrastructure? = { nil }
     var machine: MachineInfo?
@@ -411,17 +411,17 @@ final class AgentSessions: @unchecked Sendable {
     /// Conversations that started others, ever; see `AgentLineage`. Confined to `queue`.
     var parents: Set<SessionId> = []
     var composerCatalog: (@Sendable (AgentComposerContextRequest) async throws -> AgentComposerContextReply)?
-    /// Hears the slash commands a provider reports in a conversation, with its provider and project.
-    var onCommandDescriptors: ((AgentChatProvider, ProjectId, [AgentCommandDescriptor]) -> Void)?
+    /// Hears the slash commands a provider reports in a conversation, with its provider and repository.
+    var onCommandDescriptors: ((AgentChatProvider, RepositoryId, [AgentCommandDescriptor]) -> Void)?
     /// A usage window Claude reported during a turn, with the ID of the provider that ran it.
     var onClaudeRateLimit: ((String, ClaudeRateLimitUpdate) -> Void)?
     /// Hears the usage limits a conversation's provider reported, with the provider's ID.
     var onUsageLimits: ((String?, AgentUsageLimits) -> Void)?
-    /// The commands a provider last reported in a project, for a conversation that has none yet.
-    var cachedCommands: ((AgentChatProvider, ProjectId) -> [AgentCommandDescriptor]?)?
+    /// The commands a provider last reported in a repository, for a conversation that has none yet.
+    var cachedCommands: ((AgentChatProvider, RepositoryId) -> [AgentCommandDescriptor]?)?
     var stopping = false
 
-    init(root: URL, projectDirectory: @escaping @Sendable (ProjectId) throws -> String,
+    init(root: URL, repositoryDirectory: @escaping @Sendable (RepositoryId) throws -> String,
          changed: @escaping @Sendable (SessionId, UInt64) -> Void = { _, _ in },
          submissionTimeout: TimeInterval = 120,
          interruptTimeout: TimeInterval = 15,
@@ -434,7 +434,7 @@ final class AgentSessions: @unchecked Sendable {
         self.checkpointStore = checkpointStore
         subagentStore = AgentSubagentStore(root: root, writer: writer)
         self.factory = factory
-        self.projectDirectory = projectDirectory
+        self.repositoryDirectory = repositoryDirectory
         self.submissionTimeout = submissionTimeout
         self.interruptTimeout = interruptTimeout
         self.idleRuntimeTimeout = idleRuntimeTimeout
@@ -642,7 +642,7 @@ final class AgentSessions: @unchecked Sendable {
         if !command.name.hasPrefix("skill:") {
             if selected == .claude, !AgentSlashCommand.unavailable(command.name),
                !(snapshot.commands ?? []).contains(command.name), let composerCatalog {
-                let catalog = try await composerCatalog(.init(project: snapshot.project, provider: selected))
+                let catalog = try await composerCatalog(.init(repository: snapshot.repository, provider: selected))
                 queue.sync {
                     guard let entry = entries[session], entry.snapshot.resetID == snapshot.resetID else { return }
                     entry.snapshot.commandDescriptors = catalog.commands ?? entry.snapshot.commandDescriptors
@@ -651,7 +651,7 @@ final class AgentSessions: @unchecked Sendable {
             return request
         }
         guard let composerCatalog else { throw AgentRuntimeError("Skill discovery is unavailable on this server.") }
-        let catalog = try await composerCatalog(.init(project: snapshot.project, provider: selected))
+        let catalog = try await composerCatalog(.init(repository: snapshot.repository, provider: selected))
         let name = String(command.name.dropFirst(6))
         let attachment: AgentChatAttachment
         if let skill = catalog.skills.first(where: { $0.name == name }) {
@@ -694,20 +694,20 @@ final class AgentSessions: @unchecked Sendable {
         try queue.sync { try authorize(request, caller: caller) }
         switch request {
         case .subagentSteps(let session, let toolUseID):
-            let (items, shell, project, revision, listed) = try queue.sync { () throws -> ([AgentChatItem]?, (AgentChatItem, AgentSubagent)?, ProjectId, UInt64?, Bool) in
+            let (items, shell, repository, revision, listed) = try queue.sync { () throws -> ([AgentChatItem]?, (AgentChatItem, AgentSubagent)?, RepositoryId, UInt64?, Bool) in
                 guard let entry = entries[session] else { throw ServiceError.unknownSession(session) }
-                let project = entry.snapshot.project
+                let repository = entry.snapshot.repository
                 let revision = subagentStore.revision(session: session, toolUseID: toolUseID)
                 let listed = entry.snapshot.subagents?.contains { $0.toolUseID == toolUseID } == true
-                if let steps = entry.subagentSteps[toolUseID] { return (steps, nil, project, revision, listed) }
+                if let steps = entry.subagentSteps[toolUseID] { return (steps, nil, repository, revision, listed) }
                 guard let task = entry.snapshot.subagents?.first(where: { $0.toolUseID == toolUseID && $0.agentType == "Shell" }),
-                      let item = entry.snapshot.items.last(where: { $0.id == toolUseID }) else { return (nil, nil, project, revision, listed) }
-                return (nil, (item, task), project, revision, listed)
+                      let item = entry.snapshot.items.last(where: { $0.id == toolUseID }) else { return (nil, nil, repository, revision, listed) }
+                return (nil, (item, task), repository, revision, listed)
             }
             guard let (item, task) = shell else {
                 let store = subagentStore
                 var steps = try await runBlocking {
-                    store.steps(session: session, project: project, toolUseID: toolUseID, live: items, listed: listed)
+                    store.steps(session: session, repository: repository, toolUseID: toolUseID, live: items, listed: listed)
                 }
                 // The provider's own steps are newer than the record being written.
                 if items != nil, let revision { steps.revision = revision }
@@ -738,16 +738,16 @@ final class AgentSessions: @unchecked Sendable {
                 return AgentToolOutput(item: item, text: String(decoding: data, as: UTF8.self),
                                        truncated: data.count >= AgentToolOutput.maximumBytes)
             })
-        case .fork(let session, let from, let project, let at):
-            return .forked(try queue.sync { try fork(session, from: from, into: project, at: at, caller: caller) })
+        case .fork(let session, let from, let repository, let at):
+            return .forked(try queue.sync { try fork(session, from: from, into: repository, at: at, caller: caller) })
         case .earlier(let session, let before, let limit):
             guard queue.sync(execute: { entries[session] != nil }) else { throw ServiceError.unknownSession(session) }
             return .earlier(try await earlierItems(session: session, before: before, limit: limit))
         case .subagentEarlier(let session, let toolUseID, let before, let limit):
-            guard let project = queue.sync(execute: { entries[session]?.snapshot.project }) else { throw ServiceError.unknownSession(session) }
+            guard let repository = queue.sync(execute: { entries[session]?.snapshot.repository }) else { throw ServiceError.unknownSession(session) }
             let store = subagentStore
             return .earlier(try await runBlocking {
-                store.earlier(session: session, project: project, toolUseID: toolUseID, before: before, limit: limit)
+                store.earlier(session: session, repository: repository, toolUseID: toolUseID, before: before, limit: limit)
             })
         case .searchEarlier(let session, let query, let before):
             guard queue.sync(execute: { entries[session] != nil }) else { throw ServiceError.unknownSession(session) }
@@ -1109,9 +1109,9 @@ final class AgentSessions: @unchecked Sendable {
     func begin(_ request: AgentChatRequest,
                        continuation: Reply, deliveryID: String? = nil, caller: SessionId? = nil,
                        restartResume: Bool = false) throws {
-        if case .create(let id, let project, let provider, let options) = request {
+        if case .create(let id, let repository, let provider, let options) = request {
             if let entry = entries[id] {
-                guard entry.snapshot.project == project else {
+                guard entry.snapshot.repository == repository else {
                     throw ServiceError(.badRequest, "This agent session ID is already in use")
                 }
                 continuation.resume(returning: entry.snapshot)
@@ -1120,11 +1120,11 @@ final class AgentSessions: @unchecked Sendable {
             guard !stopping else { throw ServiceError(.badRequest, "The server is stopping") }
             try refuseUnreadable(id)
             let ceiling = try admitChild(of: caller)
-            let directory = try projectDirectory(project)
+            let directory = try repositoryDirectory(repository)
             try checkDirectory(directory)
             // The user's conversations start with Full access, as they always have; an agent's
             // start with its own access unless it asks for less.
-            var snapshot = AgentChatSnapshot(session: id, project: project, provider: provider, model: options?.model,
+            var snapshot = AgentChatSnapshot(session: id, repository: repository, provider: provider, model: options?.model,
                                              reasoningEffort: options?.reasoningEffort,
                                              accessMode: options?.accessMode ?? ceiling ?? .fullAccess)
             snapshot.parent = caller
@@ -1137,8 +1137,8 @@ final class AgentSessions: @unchecked Sendable {
             continuation.resume(returning: entry.snapshot)
             return
         }
-        if case .fork(let id, let from, let project) = request {
-            continuation.resume(returning: try fork(id, from: from, into: project, caller: caller))
+        if case .fork(let id, let from, let repository) = request {
+            continuation.resume(returning: try fork(id, from: from, into: repository, caller: caller))
             return
         }
         let id: SessionId
@@ -1212,7 +1212,7 @@ final class AgentSessions: @unchecked Sendable {
             var descriptors = entry.snapshot.commandDescriptors ?? []
             // Before its first turn an ACP agent has reported nothing; take what it last reported here.
             if descriptors.isEmpty, entry.snapshot.commands?.isEmpty != false {
-                descriptors = cachedCommands?(provider, entry.snapshot.project) ?? []
+                descriptors = cachedCommands?(provider, entry.snapshot.repository) ?? []
             }
             let names = provider == .codex ? ["compact", "review"] : (entry.snapshot.commands ?? []) + descriptors.flatMap(\.names)
             if let error = command.validationError(provider: provider, commands: names, hasAttachments: attachments,
@@ -1279,7 +1279,7 @@ final class AgentSessions: @unchecked Sendable {
                 throw ServiceError(.badRequest, "A queued prompt is being delivered.")
             }
             if restoreHoldsWork(entry) { throw AgentRuntimeError(Self.restoreHoldMessage) }
-            _ = try projectDirectory(entry.snapshot.project)
+            _ = try repositoryDirectory(entry.snapshot.repository)
             try checkDirectory(entry.directory)
             if !entry.submitting, entry.snapshot.status == .working, let runtime = entry.runtime {
                 guard requestedProvider == nil || requestedProvider == entry.snapshot.provider,
@@ -1359,7 +1359,7 @@ final class AgentSessions: @unchecked Sendable {
             guard !entry.submitting, entry.snapshot.status != .working, entry.snapshot.status != .waiting else {
                 throw ServiceError(.badRequest, "The agent is already handling a message")
             }
-            _ = try projectDirectory(entry.snapshot.project)
+            _ = try repositoryDirectory(entry.snapshot.repository)
             try checkDirectory(entry.directory)
             let provider = requestedProvider ?? entry.snapshot.provider
             // A prompt without a provider ID keeps the conversation's provider of its kind.
@@ -1555,7 +1555,7 @@ final class AgentSessions: @unchecked Sendable {
                 environment["TAB_AGENT_ID"] = id.description
                 environment[AgentContext.providedVariable] = "1"
                 let context = AgentContext(place: .agentPane(agent: id.description),
-                                           project: projectContext(entry.snapshot.project, id),
+                                           repository: repositoryContext(entry.snapshot.repository, id),
                                            cli: cliDirectory.map { ($0 as NSString).appendingPathComponent(Executable.cli) },
                                            infrastructure: infrastructure(), machine: machine)
                 // A fork carries the conversation's title to the provider's new thread.
@@ -1878,7 +1878,7 @@ final class AgentSessions: @unchecked Sendable {
             entry.subagentSteps[toolUseID] = items
             let index = entry.snapshot.subagents?.firstIndex(where: { $0.toolUseID == toolUseID })
             // Steps that changed in place leave their count alone; the revision tells clients.
-            guard let revision = subagentStore.record(session: session, project: entry.snapshot.project, toolUseID: toolUseID,
+            guard let revision = subagentStore.record(session: session, repository: entry.snapshot.repository, toolUseID: toolUseID,
                                                       agent: index.flatMap { entry.snapshot.subagents?[$0] },
                                                       previous: previous, items: items, revision: entry.snapshot.revision &+ 1),
                   let index else { return }
@@ -1916,7 +1916,7 @@ final class AgentSessions: @unchecked Sendable {
             return
         case .commandDescriptors(let descriptors):
             entry.snapshot.commandDescriptors = Array(descriptors.filter(\.isValid).prefix(256))
-            onCommandDescriptors?(entry.snapshot.provider, entry.snapshot.project, entry.snapshot.commandDescriptors ?? [])
+            onCommandDescriptors?(entry.snapshot.provider, entry.snapshot.repository, entry.snapshot.commandDescriptors ?? [])
         case .commands(let commands):
             entry.snapshot.commands = Array(commands.filter {
                 !$0.isEmpty && $0.utf8.count <= 128 &&
@@ -2003,11 +2003,11 @@ final class AgentSessions: @unchecked Sendable {
     /// sees what the other says next. Claude forks at the message `from` had
     /// reached when the fork was made; Codex forks the whole thread as it is
     /// at the first message.
-    private func fork(_ id: SessionId, from: SessionId, into project: ProjectId?, caller: SessionId?) throws -> AgentChatSnapshot {
+    private func fork(_ id: SessionId, from: SessionId, into repository: RepositoryId?, caller: SessionId?) throws -> AgentChatSnapshot {
         guard let source = entries[from] else { throw ServiceError.unknownSession(from) }
-        let project = project ?? source.snapshot.project
+        let repository = repository ?? source.snapshot.repository
         if let entry = entries[id] {
-            guard entry.snapshot.project == project else {
+            guard entry.snapshot.repository == repository else {
                 throw ServiceError(.badRequest, "This agent session ID is already in use")
             }
             return entry.snapshot
@@ -2015,13 +2015,13 @@ final class AgentSessions: @unchecked Sendable {
         guard !stopping else { throw ServiceError(.badRequest, "The server is stopping") }
         try refuseUnreadable(id)
         let ceiling = try admitChild(of: caller)
-        let folder = try projectDirectory(project)
-        // A fork in its source's project keeps working where the source does.
-        let directory = project == source.snapshot.project ? source.directory : folder
+        let folder = try repositoryDirectory(repository)
+        // A fork in its source's repository keeps working where the source does.
+        let directory = repository == source.snapshot.repository ? source.directory : folder
         try checkDirectory(directory)
         var snapshot = source.snapshot
         snapshot.session = id
-        snapshot.project = project
+        snapshot.repository = repository
         snapshot.revision = 0
         snapshot.status = .idle
         snapshot.turns = nil
@@ -2051,12 +2051,12 @@ final class AgentSessions: @unchecked Sendable {
     /// A new conversation `id` with what `from` said before its user message `at`. Claude
     /// resumes `from`'s provider conversation at the message that turn began after; Codex
     /// forks `from`'s thread at the turn before it.
-    private func fork(_ id: SessionId, from: SessionId, into project: ProjectId?, at: String,
+    private func fork(_ id: SessionId, from: SessionId, into repository: RepositoryId?, at: String,
                       caller: SessionId?) throws -> AgentChatSnapshot {
         guard let source = entries[from] else { throw ServiceError.unknownSession(from) }
-        let project = project ?? source.snapshot.project
+        let repository = repository ?? source.snapshot.repository
         if let entry = entries[id] {
-            guard entry.snapshot.project == project else { throw ServiceError(.badRequest, "This agent session ID is already in use") }
+            guard entry.snapshot.repository == repository else { throw ServiceError(.badRequest, "This agent session ID is already in use") }
             return entry.snapshot
         }
         guard !stopping else { throw ServiceError(.badRequest, "The server is stopping") }
@@ -2073,12 +2073,12 @@ final class AgentSessions: @unchecked Sendable {
         guard first || point != nil else {
             throw ServiceError(.badRequest, "This message predates fork points. Fork from the latest message instead.")
         }
-        let folder = try projectDirectory(project)
-        let directory = project == source.snapshot.project ? source.directory : folder
+        let folder = try repositoryDirectory(repository)
+        let directory = repository == source.snapshot.repository ? source.directory : folder
         try checkDirectory(directory)
         var snapshot = source.snapshot
         snapshot.session = id
-        snapshot.project = project
+        snapshot.repository = repository
         snapshot.revision = 0
         snapshot.status = .idle
         snapshot.turns = nil
@@ -2109,13 +2109,13 @@ final class AgentSessions: @unchecked Sendable {
     }
 
     /// Continues a conversation a provider CLI saved outside Tab; see `AgentHistoryImport`.
-    /// `transcript` reads the saved conversation for the project's folder.
+    /// `transcript` reads the saved conversation for the repository's folder.
     func importHistory(_ request: AgentHistoryImport,
                        transcript: @escaping @Sendable (String) throws -> AgentHistoryTranscript) async throws -> AgentChatSnapshot {
         try request.validate()
         if let existing = try queue.sync(execute: { try importTarget(request) }) { return existing }
         let directory = try queue.sync { () throws -> String in
-            let directory = try projectDirectory(request.project)
+            let directory = try repositoryDirectory(request.repository)
             try checkDirectory(directory)
             return directory
         }
@@ -2137,7 +2137,7 @@ final class AgentSessions: @unchecked Sendable {
         return try queue.sync {
             if let existing = try importTarget(request) { return existing }
             var snapshot = entries[request.session]?.snapshot
-                ?? AgentChatSnapshot(session: request.session, project: request.project, provider: request.provider)
+                ?? AgentChatSnapshot(session: request.session, repository: request.repository, provider: request.provider)
             snapshot.provider = request.provider
             snapshot.providerID = request.providerID
             snapshot.providerSession = request.providerSession
@@ -2171,7 +2171,7 @@ final class AgentSessions: @unchecked Sendable {
             return existing.snapshot
         }
         guard let entry = entries[request.session] else { return nil }
-        guard entry.snapshot.project == request.project, entry.snapshot.items.isEmpty, entry.snapshot.providerSession == nil,
+        guard entry.snapshot.repository == request.repository, entry.snapshot.items.isEmpty, entry.snapshot.providerSession == nil,
               entry.snapshot.status == .idle, entry.runtime == nil, !entry.submitting, !entry.hasSuccessfulTurn else {
             throw ServiceError(.badRequest, "This agent session ID is already in use")
         }
@@ -2250,7 +2250,7 @@ final class AgentSessions: @unchecked Sendable {
             hasSuccessfulTurn: entry.hasSuccessfulTurn, forkSource: entry.forkSource, forkPoint: entry.forkPoint,
             lastProviderMessage: entry.lastProviderMessage, archived: true, closedAt: now(),
             retention: entry.retention == .keep ? nil : entry.retention)
-        var fresh = AgentChatSnapshot(session: session, project: archived.project, provider: archived.provider,
+        var fresh = AgentChatSnapshot(session: session, repository: archived.repository, provider: archived.provider,
             model: archived.model, reasoningEffort: archived.reasoningEffort, accessMode: archived.accessMode,
             revision: archived.revision + 1)
         fresh.resetID = id; fresh.planMode = archived.planMode
@@ -2964,13 +2964,13 @@ final class AgentSessions: @unchecked Sendable {
         }
     }
 
-    /// Called before removing a project/worktree, including conversations never attached to a client.
-    func close(project: ProjectId, directory: String? = nil) {
+    /// Called before removing a repository/worktree, including conversations never attached to a client.
+    func close(repository: RepositoryId, directory: String? = nil) {
         queue.sync {
             for entry in entries.values {
                 let inside = directory.map { WorktreeProcesses.isInside(Catalog.canonical(entry.directory),
                                                                         Catalog.canonical($0)) } ?? false
-                if entry.snapshot.project == project || inside { close(entry) }
+                if entry.snapshot.repository == repository || inside { close(entry) }
             }
         }
     }

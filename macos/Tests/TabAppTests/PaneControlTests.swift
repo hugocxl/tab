@@ -10,11 +10,11 @@ import XCTest
 /// the agent hears back.
 @MainActor
 final class PaneControlTests: XCTestCase {
-    private func model(projects: [ProjectDescriptor] = []) async throws -> AppModel {
+    private func model(repositories: [RepositoryDescriptor] = []) async throws -> AppModel {
         let identity = ServerId()
-        let home = ProjectDescriptor.home(directory: ServerPath(NSHomeDirectory()))
+        let home = RepositoryDescriptor.home(directory: ServerPath(NSHomeDirectory()))
         let server = ModelFakeServer(identity: identity, catalog: CatalogPage(
-            server: identity, home: home.id, revision: 1, projects: [home] + projects
+            server: identity, home: home.id, revision: 1, repositories: [home] + repositories
         ))
         let model = ModelFixtures.model(try ModelFixtures.profile(), server: server)
         model.start()
@@ -33,8 +33,8 @@ final class PaneControlTests: XCTestCase {
         let model = try await model()
         defer { model.connection(.local)?.disconnect() }
         let handler = AppSocketHandler(model: model)
-        let project = try XCTUnwrap(model.addProject(try ModelFixtures.folder("app")))
-        let agent = try XCTUnwrap(model.newAgent(in: project))
+        let repository = try XCTUnwrap(model.addRepository(try ModelFixtures.folder("app")))
+        let agent = try XCTUnwrap(model.newAgent(in: repository))
         let session = try XCTUnwrap(model.state.pane(agent)?.content.activitySession)
         func control(_ action: AppPaneControl.Action, pane: String? = nil, other: String? = nil, edge: Direction? = nil,
                      percent: Int? = nil, axis: Axis? = nil) async -> AppReply {
@@ -43,13 +43,13 @@ final class PaneControlTests: XCTestCase {
         }
 
         // "Open the page below me", then "and one on the right".
-        let below = try model.openBrowserPane(url: "about:blank", profile: nil, project: nil, beside: session,
+        let below = try model.openBrowserPane(url: "about:blank", profile: nil, repository: nil, beside: session,
                                               newTab: false, edge: .down, anchor: nil)
-        let right = try model.openBrowserPane(url: "about:blank", profile: nil, project: nil, beside: session,
+        let right = try model.openBrowserPane(url: "about:blank", profile: nil, repository: nil, beside: session,
                                               newTab: false, edge: .right, anchor: "self")
         XCTAssertEqual(model.state.neighbor(of: agent, .down)?.description, below.tabId)
         XCTAssertEqual(model.state.neighbor(of: agent, .right)?.description, right.tabId)
-        XCTAssertThrowsError(try model.openBrowserPane(url: nil, profile: nil, project: nil, beside: session,
+        XCTAssertThrowsError(try model.openBrowserPane(url: nil, profile: nil, repository: nil, beside: session,
                                                        newTab: false, edge: nil, anchor: "nowhere"))
 
         let listed = try panes(await control(.list))
@@ -88,7 +88,7 @@ final class PaneControlTests: XCTestCase {
         XCTAssertEqual(try panes(outside).count, 2)
         guard case .ok(let all) = await handler.handle(.pane(AppPaneControl(.list, all: true))),
               case .array(let tabs)? = all["tabs"] else { return XCTFail("no tabs") }
-        XCTAssertEqual(tabs.count, model.state.projects.flatMap(\.tabs).count)
+        XCTAssertEqual(tabs.count, model.state.repositories.flatMap(\.tabs).count)
 
         // "Close yourself": the reply comes first, then the agent's pane goes.
         let tab = try XCTUnwrap(model.tab(holding: agent))

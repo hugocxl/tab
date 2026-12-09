@@ -46,37 +46,37 @@ final class LockTable<Key: Hashable, Lock: AnyObject>: @unchecked Sendable {
     }
 }
 
-/// Projects and folders with a worktree action in progress.
+/// Repositories and folders with a worktree action in progress.
 final class WorktreeOperations: WorktreeOperationGuard, @unchecked Sendable {
-    private var projects: [ProjectId: Int] = [:]
+    private var repositories: [RepositoryId: Int] = [:]
     private var removals: [String] = []
     private let mutex = NSLock()
 
-    /// Holds `projects` (and a folder being removed) for the duration of `body`.
-    func reserve<T>(_ projects: [ProjectId], removal: String?, _ body: () throws -> T) throws -> T {
-        let unique = Array(Set(projects))
+    /// Holds `repositories` (and a folder being removed) for the duration of `body`.
+    func reserve<T>(_ repositories: [RepositoryId], removal: String?, _ body: () throws -> T) throws -> T {
+        let unique = Array(Set(repositories))
         mutex.lock()
-        if unique.contains(where: { self.projects[$0] != nil }) {
+        if unique.contains(where: { self.repositories[$0] != nil }) {
             mutex.unlock()
-            throw gitError("Project has an active worktree operation; retry when it completes")
+            throw gitError("Repository has an active worktree operation; retry when it completes")
         }
-        for project in unique { self.projects[project] = 1 }
+        for repository in unique { self.repositories[repository] = 1 }
         if let removal { removals.append(removal) }
         mutex.unlock()
         defer {
             mutex.lock()
-            for project in unique { self.projects.removeValue(forKey: project) }
+            for repository in unique { self.repositories.removeValue(forKey: repository) }
             if let removal, let index = removals.firstIndex(of: removal) { removals.remove(at: index) }
             mutex.unlock()
         }
         return try body()
     }
 
-    func checkMutation(of projects: [ProjectId]) throws {
+    func checkMutation(of repositories: [RepositoryId]) throws {
         mutex.lock()
         defer { mutex.unlock() }
-        if projects.contains(where: { self.projects[$0] != nil }) {
-            throw gitError("Project has an active worktree operation; retry when it completes")
+        if repositories.contains(where: { self.repositories[$0] != nil }) {
+            throw gitError("Repository has an active worktree operation; retry when it completes")
         }
     }
 

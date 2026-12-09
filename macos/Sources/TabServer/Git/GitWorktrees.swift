@@ -3,55 +3,55 @@ import Foundation
 import TabCore
 import TabProtocol
 
-/// Creating, registering and removing worktree projects.
+/// Creating, registering and removing worktree repositories.
 extension GitService {
-    func performWorktree(owner: ProjectId, intent: WorktreeIntent) throws -> GitReply {
-        let subject = try catalog.project(owner)
+    func performWorktree(owner: RepositoryId, intent: WorktreeIntent) throws -> GitReply {
+        let subject = try catalog.repository(owner)
         let removing: Bool
-        let created: ProjectId?
+        let created: RepositoryId?
         switch intent.action {
-        case .create(let project, _, _, _), .register(let project, _), .checkoutPullRequest(let project, _, _):
-            (removing, created) = (false, project)
+        case .create(let repository, _, _, _), .register(let repository, _), .checkoutPullRequest(let repository, _, _):
+            (removing, created) = (false, repository)
         case .remove:
             (removing, created) = (true, nil)
         }
-        let repositoryProject: ProjectDescriptor
+        let parentRepository: RepositoryDescriptor
         if removing {
             guard let parentId = subject.parentId else { throw gitError("Missing worktree parent") }
-            repositoryProject = try catalog.project(parentId)
+            parentRepository = try catalog.repository(parentId)
         } else {
-            repositoryProject = subject
+            parentRepository = subject
         }
-        let repository = repositoryProject.directory.rawValue
+        let repo = parentRepository.directory.rawValue
         // Fetching talks to the network, so it happens before the lock that
         // other worktree actions on this repository wait for.
         var fetchedStart: String?
         if case .create(_, _, _, let base?) = intent.action, intent.options?.fetchBase == true, !base.hasPrefix("-") {
-            fetchedStart = remoteStart(GitRepository(path: repository, git: git), base: base)
+            fetchedStart = remoteStart(GitRepository(path: repo, git: git), base: base)
         }
-        return try lock(forRepository: repository).writing {
-            let reserved = [owner, repositoryProject.id] + (created.map { [$0] } ?? [])
+        return try lock(forRepository: repo).writing {
+            let reserved = [owner, parentRepository.id] + (created.map { [$0] } ?? [])
             return try operations.reserve(reserved, removal: removing ? canonical(subject.directory.rawValue) : nil) {
-                _ = try catalog.project(repositoryProject.id)
-                _ = try catalog.project(owner)
-                let run = try commandsToRun(intent, repository: repository, removing: removing)
+                _ = try catalog.repository(parentRepository.id)
+                _ = try catalog.repository(owner)
+                let run = try commandsToRun(intent, repo: repo, removing: removing)
                 switch intent.action {
-                case .create(let project, let directory, let branch, let base):
-                    return try create(parent: subject, project: project, directory: directory, branch: branch,
+                case .create(let repository, let directory, let branch, let base):
+                    return try create(parent: subject, repository: repository, directory: directory, branch: branch,
                                       base: base, name: intent.options?.name, commands: run, start: fetchedStart)
-                case .checkoutPullRequest(let project, let directory, let number):
-                    try validateParent(subject, project: project, directory: directory)
+                case .checkoutPullRequest(let repository, let directory, let number):
+                    try validateParent(subject, repository: repository, directory: directory)
                     if FileManager.default.fileExists(atPath: directory.rawValue) {
                         throw gitError("Worktree directory already exists")
                     }
-                    let branch = try github.prepareWorktree(GitRepository(path: repository, git: git), number: number)
-                    return try create(parent: subject, project: project, directory: directory, branch: branch,
+                    let branch = try github.prepareWorktree(GitRepository(path: repo, git: git), number: number)
+                    return try create(parent: subject, repository: repository, directory: directory, branch: branch,
                                       base: nil, name: nil, commands: run, validated: true)
-                case .register(let project, let directory):
-                    return try register(parent: subject, project: project, directory: directory,
+                case .register(let repository, let directory):
+                    return try register(parent: subject, repository: repository, directory: directory,
                                         name: intent.options?.name)
                 case .remove(let expected):
-                    return try remove(subject, repository: repository, expected: expected, commands: run,
+                    return try remove(subject, repo: repo, expected: expected, commands: run,
                                       reportFailure: intent.options?.runCommands == true)
                 }
             }
@@ -61,46 +61,46 @@ extension GitService {
     /// The commands a worktree action runs: the worktree's `open` or `close`
     /// commands from `settings.json` when the client asks for them, else
     /// those an older client sent.
-    private func commandsToRun(_ intent: WorktreeIntent, repository: String, removing: Bool) throws -> [BranchCommand] {
+    private func commandsToRun(_ intent: WorktreeIntent, repo: String, removing: Bool) throws -> [BranchCommand] {
         if case .register = intent.action { return [] }
         if intent.options?.runCommands == true {
-            let settings = try commands.settings(projectDirectory: repository).worktreeCommands
+            let settings = try commands.settings(repositoryDirectory: repo).worktreeCommands
             return removing ? settings.close : settings.open
         }
-        return (intent.options?.hooks ?? []).map { BranchCommand(command: $0.command, name: $0.name, project: $0.project) }
+        return (intent.options?.hooks ?? []).map { BranchCommand(command: $0.command, name: $0.name, repository: $0.repository) }
     }
 
     // MARK: - Create and register
 
-    private func create(parent: ProjectDescriptor, project: ProjectId, directory: ServerPath, branch: String,
+    private func create(parent: RepositoryDescriptor, repository: RepositoryId, directory: ServerPath, branch: String,
                         base: String?, name: String?, commands open: [BranchCommand], start fetched: String? = nil,
                         validated: Bool = false) throws -> GitReply {
-        let repository = GitRepository(path: parent.directory.rawValue, git: git)
+        let repo = GitRepository(path: parent.directory.rawValue, git: git)
         var start = base
         if !validated {
-            try validateParent(parent, project: project, directory: directory)
-            try repository.validateBranch(branch)
+            try validateParent(parent, repository: repository, directory: directory)
+            try repo.validateBranch(branch)
             if let base {
                 if base.hasPrefix("-") { throw gitError("Invalid base branch") }
-                try git.run(repository.path, ["rev-parse", "--verify", "\(base)^{commit}"])
+                try git.run(repo.path, ["rev-parse", "--verify", "\(base)^{commit}"])
                 if let fetched { start = fetched }
             }
         }
-        let branchExisted = git.optionalText(repository.path, ["rev-parse", "--verify", "--quiet", "refs/heads/\(branch)"]) != nil
+        let branchExisted = git.optionalText(repo.path, ["rev-parse", "--verify", "--quiet", "refs/heads/\(branch)"]) != nil
         try Self.reserveFolder(directory.rawValue)
         let target = canonical(directory.rawValue)
         guard let reserved = Self.identity(target) else { throw gitError("Reserved worktree directory is missing") }
         do {
-            try addWorktree(repository, target: target, branch: branch, base: start, reserved: reserved)
+            try addWorktree(repo, target: target, branch: branch, base: start, reserved: reserved)
         } catch {
             if let current = Self.identity(target), current == reserved { rmdir(target) }
-            if !branchExisted { deleteUnusedBranch(repository, branch) }
+            if !branchExisted { deleteUnusedBranch(repo, branch) }
             throw error
         }
-        let descriptor = ProjectDescriptor(id: project, directory: ServerPath(target), name: name ?? branch,
-                                           kind: .worktree, parentId: parent.id)
+        let descriptor = RepositoryDescriptor(id: repository, directory: ServerPath(target), name: name ?? branch,
+                                              kind: .worktree, parentId: parent.id)
         var setupFailure: String?
-        if let clones = try? commands.settings(projectDirectory: parent.directory.rawValue).worktreeClones, !clones.isEmpty {
+        if let clones = try? commands.settings(repositoryDirectory: parent.directory.rawValue).worktreeClones, !clones.isEmpty {
             let failed = Self.clone(clones, from: parent.directory.rawValue, into: target)
             if !failed.isEmpty { setupFailure = "Couldn't clone \(failed.joined(separator: ", ")) into the worktree" }
         }
@@ -108,27 +108,27 @@ extension GitService {
             do {
                 let checkedOut = try GitRepository(path: target, git: git).summary().branch ?? branch
                 try commands.run(open, in: target, variables: BranchCommandRunner.variables(
-                    project: parent.directory.rawValue, directory: target, branch: checkedOut, worktree: descriptor))
+                    repository: parent.directory.rawValue, directory: target, branch: checkedOut, worktree: descriptor))
             } catch let error as ServiceError {
                 setupFailure = [setupFailure, error.message].compactMap { $0 }.joined(separator: ". ")
             }
         }
         do {
-            try catalog.addWorktreeProject(descriptor)
+            try catalog.addWorktreeRepository(descriptor)
         } catch {
-            // Without a project nothing shows the worktree, so undo it.
-            _ = git.optionalText(repository.path, ["worktree", "remove", "--force", "--", target])
-            if !branchExisted { deleteUnusedBranch(repository, branch) }
+            // Without a repository nothing shows the worktree, so undo it.
+            _ = git.optionalText(repo.path, ["worktree", "remove", "--force", "--", target])
+            if !branchExisted { deleteUnusedBranch(repo, branch) }
             throw error
         }
-        if let setupFailure { return .worktreeSetupFailed(project: descriptor, message: setupFailure) }
-        return .project(descriptor)
+        if let setupFailure { return .worktreeSetupFailed(repository: descriptor, message: setupFailure) }
+        return .repository(descriptor)
     }
 
     /// Gives the worktree at `target` copy-on-write clones of `paths` in the
-    /// project folder `source`, such as installed dependencies Git ignores:
+    /// repository folder `source`, such as installed dependencies Git ignores:
     /// on APFS they take no space until either copy changes. Skips paths the
-    /// project lacks or the worktree already has; returns those it couldn't clone.
+    /// repository lacks or the worktree already has; returns those it couldn't clone.
     static func clone(_ paths: [String], from source: String, into target: String) -> [String] {
         var failed: [String] = []
         for relative in paths {
@@ -160,73 +160,73 @@ extension GitService {
     /// and returns the fresh remote copy as a start point. Nil, which starts
     /// from the local branch, when there is no remote or the fetch fails, so
     /// a stale or deleted remote branch is never used.
-    private func remoteStart(_ repository: GitRepository, base: String) -> String? {
-        let remotes = git.optionalText(repository.path, ["remote"])?.split(separator: "\n").map(String.init) ?? []
-        let tracked = git.optionalText(repository.path, ["config", "--get", "branch.\(base).remote"]).flatMap { remotes.contains($0) ? $0 : nil }
-        let merge = tracked == nil ? nil : git.optionalText(repository.path, ["config", "--get", "branch.\(base).merge"])
+    private func remoteStart(_ repo: GitRepository, base: String) -> String? {
+        let remotes = git.optionalText(repo.path, ["remote"])?.split(separator: "\n").map(String.init) ?? []
+        let tracked = git.optionalText(repo.path, ["config", "--get", "branch.\(base).remote"]).flatMap { remotes.contains($0) ? $0 : nil }
+        let merge = tracked == nil ? nil : git.optionalText(repo.path, ["config", "--get", "branch.\(base).merge"])
         let name = merge.flatMap { $0.hasPrefix("refs/heads/") ? String($0.dropFirst("refs/heads/".count)) : nil } ?? base
         guard let remote = tracked ?? (remotes.contains("origin") ? "origin" : nil),
               !remote.hasPrefix("-"), !name.hasPrefix("-") else { return nil }
         let ref = "refs/remotes/\(remote)/\(name)"
         do {
-            try git.network(repository.path, ["fetch", "--no-tags", "--", remote, "+refs/heads/\(name):\(ref)"])
+            try git.network(repo.path, ["fetch", "--no-tags", "--", remote, "+refs/heads/\(name):\(ref)"])
         } catch {
             return nil
         }
-        guard git.optionalText(repository.path, ["rev-parse", "--verify", "--quiet", "\(ref)^{commit}"]) != nil else { return nil }
+        guard git.optionalText(repo.path, ["rev-parse", "--verify", "--quiet", "\(ref)^{commit}"]) != nil else { return nil }
         return "\(remote)/\(name)"
     }
 
     /// Deletes a branch a failed creation made, unless a worktree uses it.
-    private func deleteUnusedBranch(_ repository: GitRepository, _ branch: String) {
-        guard let worktrees = try? repository.worktrees(), !worktrees.contains(where: { $0.branch == branch }) else { return }
-        _ = git.optionalText(repository.path, ["branch", "-D", "--", branch])
+    private func deleteUnusedBranch(_ repo: GitRepository, _ branch: String) {
+        guard let worktrees = try? repo.worktrees(), !worktrees.contains(where: { $0.branch == branch }) else { return }
+        _ = git.optionalText(repo.path, ["branch", "-D", "--", branch])
     }
 
-    private func register(parent: ProjectDescriptor, project: ProjectId, directory: ServerPath,
+    private func register(parent: RepositoryDescriptor, repository: RepositoryId, directory: ServerPath,
                           name: String?) throws -> GitReply {
-        try validateParent(parent, project: project, directory: directory)
-        let entry = try validateMember(repository: parent.directory.rawValue, directory: directory.rawValue)
+        try validateParent(parent, repository: repository, directory: directory)
+        let entry = try validateMember(repo: parent.directory.rawValue, directory: directory.rawValue)
         let target = canonical(directory.rawValue)
         if entry.primary || canonical(parent.directory.rawValue) == target {
-            throw gitError("This worktree is already the parent project")
+            throw gitError("This worktree is already the parent repository")
         }
         let folder = (target as NSString).lastPathComponent
-        let descriptor = ProjectDescriptor(id: project, directory: ServerPath(target),
-                                           name: name ?? entry.branch ?? (folder.isEmpty ? "Detached worktree" : folder),
-                                           kind: .worktree, parentId: parent.id)
-        try catalog.addWorktreeProject(descriptor)
-        return .project(descriptor)
+        let descriptor = RepositoryDescriptor(id: repository, directory: ServerPath(target),
+                                              name: name ?? entry.branch ?? (folder.isEmpty ? "Detached worktree" : folder),
+                                              kind: .worktree, parentId: parent.id)
+        try catalog.addWorktreeRepository(descriptor)
+        return .repository(descriptor)
     }
 
-    private func validateParent(_ parent: ProjectDescriptor, project: ProjectId, directory: ServerPath) throws {
+    private func validateParent(_ parent: RepositoryDescriptor, repository: RepositoryId, directory: ServerPath) throws {
         if parent.home || parent.parentId != nil || parent.kind != nil {
             throw gitError("Worktrees require an ordinary top-level parent")
         }
         if !directory.isAbsolute { throw gitError("Worktree directory must be absolute") }
         let target = canonical(directory.rawValue)
-        if (try? catalog.project(project)) != nil
+        if (try? catalog.repository(repository)) != nil
             || catalog.children(of: parent.id).contains(where: { canonical($0.directory.rawValue) == target }) {
             throw gitError("Worktree is already registered")
         }
     }
 
-    private func addWorktree(_ repository: GitRepository, target: String, branch: String, base: String?,
+    private func addWorktree(_ repo: GitRepository, target: String, branch: String, base: String?,
                              reserved: FileIdentity) throws {
-        if let entry = try? validateMember(repository: repository.path, directory: target) {
+        if let entry = try? validateMember(repo: repo.path, directory: target) {
             if entry.primary || entry.branch != branch { throw gitError("Worktree changed during creation") }
             return
         }
-        try git.run(repository.path, ["worktree", "prune"])
+        try git.run(repo.path, ["worktree", "prune"])
         var arguments = ["worktree", "add"]
         // A remote start point would otherwise become the new branch's upstream.
         if base != nil { arguments += ["--no-track", "-b", branch] }
         arguments += ["--", target, base ?? branch]
         do {
-            try git.run(repository.path, arguments)
+            try git.run(repo.path, arguments)
         } catch {
             // A failing post-checkout hook still leaves a usable worktree.
-            guard let entry = try? validateMember(repository: repository.path, directory: target),
+            guard let entry = try? validateMember(repo: repo.path, directory: target),
                   !entry.primary, entry.branch == branch else { throw error }
         }
         if Self.identity(target) != reserved {
@@ -234,7 +234,7 @@ extension GitService {
         }
         if let base {
             // Only a label for the sidebar: losing it costs nothing.
-            _ = git.optionalText(repository.path, ["config", GitRepository.baseKey(branch), base])
+            _ = git.optionalText(repo.path, ["config", GitRepository.baseKey(branch), base])
         }
     }
 
@@ -256,21 +256,21 @@ extension GitService {
 
     /// The worktree's identity and Git state, which a removal must still
     /// match. `ignored` also lists what Git ignores, for the question.
-    func inspectRemoval(_ project: ProjectDescriptor, ignored: Bool = true) throws -> WorktreeRemoval {
-        guard project.kind == .worktree else { throw gitError("Only a child worktree can be removed from disk") }
-        guard let parentId = project.parentId else { throw gitError("Missing worktree parent") }
-        let parent = try catalog.project(parentId)
-        let target = project.directory.rawValue
-        let entry = try validateMember(repository: parent.directory.rawValue, directory: target)
+    func inspectRemoval(_ repository: RepositoryDescriptor, ignored: Bool = true) throws -> WorktreeRemoval {
+        guard repository.kind == .worktree else { throw gitError("Only a child worktree can be removed from disk") }
+        guard let parentId = repository.parentId else { throw gitError("Missing worktree parent") }
+        let parent = try catalog.repository(parentId)
+        let target = repository.directory.rawValue
+        let entry = try validateMember(repo: parent.directory.rawValue, directory: target)
         if entry.primary || entry.locked { throw gitError("Primary or locked worktrees cannot be removed") }
         var info = stat()
         guard lstat(target, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR else {
             throw gitError("Worktree directory was replaced")
         }
-        let repository = GitRepository(path: target, git: git)
+        let repo = GitRepository(path: target, git: git)
         let status = try git.run(target, ["status", "--porcelain=v1", "-z", "--untracked-files=all"])
-        let summary = try repository.summary()
-        return WorktreeRemoval(directory: project.directory, device: UInt64(UInt32(bitPattern: info.st_dev)),
+        let summary = try repo.summary()
+        return WorktreeRemoval(directory: repository.directory, device: UInt64(UInt32(bitPattern: info.st_dev)),
                                inode: info.st_ino, dirty: !status.isEmpty, status: status, head: summary.head,
                                branch: summary.branch, ignoredPaths: ignored ? try ignoredPaths(in: target) : nil)
     }
@@ -286,41 +286,41 @@ extension GitService {
     /// Removes the worktree, running its `close` commands first. They
     /// can't keep it: when one fails the worktree still goes, and with
     /// `reportFailure` the reply says what failed.
-    private func remove(_ project: ProjectDescriptor, repository: String, expected: WorktreeRemoval,
+    private func remove(_ repository: RepositoryDescriptor, repo: String, expected: WorktreeRemoval,
                         commands close: [BranchCommand], reportFailure: Bool) throws -> GitReply {
-        if try !matches(inspectRemoval(project, ignored: false), expected) {
+        if try !matches(inspectRemoval(repository, ignored: false), expected) {
             throw gitError("Worktree changed; inspect and confirm removal again")
         }
-        let target = project.directory.rawValue
-        try catalog.endSessions(project: project.id, directory: canonical(target))
+        let target = repository.directory.rawValue
+        try catalog.endSessions(repository: repository.id, directory: canonical(target))
         try WorktreeProcesses.stop(in: target)
-        if try !matches(inspectRemoval(project, ignored: false), expected) {
+        if try !matches(inspectRemoval(repository, ignored: false), expected) {
             throw gitError("Worktree changed while stopping sessions; inspect removal again")
         }
         var closeFailure: String?
         if !close.isEmpty {
             do {
                 try commands.run(close, in: target, variables: BranchCommandRunner.variables(
-                    project: repository, directory: target, branch: expected.branch ?? "", worktree: project))
+                    repository: repo, directory: target, branch: expected.branch ?? "", worktree: repository))
             } catch let error as ServiceError {
-                ServerLog.error("worktree \(project.name): close commands failed: \(error.message)")
+                ServerLog.error("worktree \(repository.name): close commands failed: \(error.message)")
                 closeFailure = error.message
             }
         }
-        let current = try inspectRemoval(project, ignored: false)
+        let current = try inspectRemoval(repository, ignored: false)
         if current.device != expected.device || current.inode != expected.inode || current.head != expected.head
             || current.branch != expected.branch {
             throw gitError("Worktree identity changed while its close commands ran; files were preserved")
         }
         let discarded = try Self.moveContentsAside(target)
         do {
-            try git.run(repository, ["worktree", "remove", "--force", "--", target])
+            try git.run(repo, ["worktree", "remove", "--force", "--", target])
         } catch {
             Self.restoreContents(from: discarded, to: target)
             throw error
         }
         Self.deleteInBackground(discarded)
-        try catalog.removeWorktreeProject(project.id)
+        try catalog.removeWorktreeRepository(repository.id)
         if reportFailure, let closeFailure { return .commandsFailed(message: closeFailure) }
         return .done
     }

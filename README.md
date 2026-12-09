@@ -10,8 +10,8 @@
 
 ## Highlights
 
-- **Four panes, equal footing.** Terminals, Claude Code / Codex agent panes, iOS/Android simulators, and local browser panes in one split layout per project or Git worktree.
-- **Persistent background server.** Close the app and keep your terminals and workspaces running; connect to another Mac over SSH and its projects feel local.
+- **Four panes, equal footing.** Terminals, Claude Code / Codex agent panes, iOS/Android simulators, and local browser panes in one split layout per repository or Git worktree.
+- **Persistent background server.** Close the app and keep your terminals and workspaces running; connect to another Mac over SSH and its repositories feel local.
 - **Fully native.** Written in Swift and AppKit with native shortcuts, split panes, and macOS glass surfaces — no Electron.
 - **Scriptable.** The `tab` CLI lets you and your agents open panes, read terminals, and drive browsers from any shell.
 - **On your iPhone and iPad.** Pair in Settings → Mobile to reach the same tabs, live terminals and agents from anywhere, over certificate-pinned TLS.

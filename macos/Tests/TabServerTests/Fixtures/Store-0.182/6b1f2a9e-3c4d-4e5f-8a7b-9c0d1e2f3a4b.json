@@ -70,7 +70,7 @@
         "text": "Agent interrupted."
       }
     ],
-    "project": "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
+    "repository": "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
     "provider": "claude",
     "providerSession": "0f6a3c1e-claude-session",
     "queuePaused": true,

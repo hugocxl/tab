@@ -2,7 +2,7 @@ import AppKit
 import Combine
 import TabCore
 
-/// The window's content: the sidebar, the current project's split layout,
+/// The window's content: the sidebar, the current repository's split layout,
 /// and the right sidebar with Files and Source Control.
 @MainActor
 final class WorkspaceView: ThemedView {
@@ -18,7 +18,7 @@ final class WorkspaceView: ThemedView {
     let notices = NoticeStack()
     private var shownPanel: String?
     private var shownSidebarVisible = false
-    private var shownPanelProject: ProjectId?
+    private var shownPanelRepository: RepositoryId?
     private var liveSidebarWidth: CGFloat?
     private var livePanelWidth: CGFloat?
     private var subscription: AnyCancellable?
@@ -164,7 +164,7 @@ final class WorkspaceView: ThemedView {
         needsLayout = true
     }
 
-    /// Shows the right panel the model asks for, following the project.
+    /// Shows the right panel the model asks for, following the repository.
     private func syncPanel() {
         rightSidebar.panels = model.rightSidebarPanels
         let visible = model.rightSidebarVisible
@@ -184,14 +184,14 @@ final class WorkspaceView: ThemedView {
             rightSidebar.updateEmptyState()
             shownPanel = id
             shownSidebarVisible = visible
-            shownPanelProject = nil
+            shownPanelRepository = nil
             if let id { model.rightPanelContent(id)?.didShow() }
         }
         guard let id, let content = model.rightPanelContent(id) else { return }
-        let project = model.currentProject
-        if shownPanelProject != project.id {
-            shownPanelProject = project.id
-            content.projectDidChange(project)
+        let repository = model.currentRepository
+        if shownPanelRepository != repository.id {
+            shownPanelRepository = repository.id
+            content.currentRepositoryDidChange(repository)
         }
         model.updateFilesRoot()
         model.focusRightPanelIfRequested(id)
@@ -200,9 +200,9 @@ final class WorkspaceView: ThemedView {
     private static let connectionNotice = "connection"
     private static let updateNotice = "update"
 
-    /// Says while the current project's server is offline, until it is back.
+    /// Says while the current repository's server is offline, until it is back.
     private func updateConnectionNotice() {
-        let server = model.currentProject.serverId
+        let server = model.currentRepository.serverId
         let notice: Notice
         if let connection = model.connections[server], connection.isRestarting {
             // A quick restart goes unmentioned, and the update chip speaks for
@@ -365,7 +365,7 @@ final class PanelResizeHandle: NSView {
 
 /// The chrome's tint and darkening over the window backdrop, cut out under
 /// every glass surface so its glass samples the backdrop alone and the
-/// desktop's colors project through it.
+/// desktop's colors repository through it.
 private final class WindowVeilView: ThemedView {
     private let planes = [CALayer(), CALayer()]
     private let masks = [CAShapeLayer(), CAShapeLayer()]

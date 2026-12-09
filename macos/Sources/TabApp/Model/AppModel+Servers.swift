@@ -21,7 +21,7 @@ extension AppModel {
         return connection
     }
 
-    /// Connects a remote server when one of its projects is opened.
+    /// Connects a remote server when one of its repositories is opened.
     public func connectOnDemand(_ server: ServerId) {
         guard let connection = connection(server) else { return }
         if case .needsUser = connection.state { return }
@@ -30,7 +30,7 @@ extension AppModel {
 
     /// Connects every listed remote Tab server so its cards show live agents,
     /// branches and activity. Servers that log in with a password wait until
-    /// one of their projects is opened, so launching never asks.
+    /// one of their repositories is opened, so launching never asks.
     func startServers() {
         for entry in settings.servers where entry.isTabServer && !entry.passwordLogin {
             connectOnDemand(entry.id)
@@ -100,10 +100,10 @@ extension AppModel {
                 let catalog = try await main.catalog()
                 guard connection.main === main else { return }
                 applyCatalog(server, catalog)
-                if main.supports(.coordinatedProjects) { refreshCoordinatedProjects(on: server) }
+                if main.supports(.projects) { refreshProjects(on: server) }
                 // Icons and Git facts load while the rest of the server's state does.
                 refreshGit(server: server)
-                refreshProjectIcons(server: server)
+                refreshRepositoryIcons(server: server)
                 await replayIntents(server)
                 guard connection.main === main else { return }
                 edit { $0.forgetTabAcknowledgements(server) }
@@ -139,50 +139,50 @@ extension AppModel {
         server.isLocal ? "this Mac's server" : (serverName(server) ?? "the server")
     }
 
-    /// Replaces the server's projects with its catalog.
+    /// Replaces the server's repositories with its catalog.
     func applyCatalog(_ server: ServerId, _ catalog: CatalogPage) {
         guard catalog.revision >= state.catalogRevision(server) || state.serverIdentity(server) != catalog.server else {
             return
         }
-        let previousProjects = Set(state.projects.filter { $0.serverId == server }.map(\.id))
+        let previousRepositories = Set(state.repositories.filter { $0.serverId == server }.map(\.id))
         edit { try $0.applyCatalog(server, catalog) }
-        for project in state.projects where project.serverId == server
-            && !previousProjects.contains(project.id) && !project.home && project.status == .available {
-            refreshGit(project.id)
+        for repository in state.repositories where repository.serverId == server
+            && !previousRepositories.contains(repository.id) && !repository.home && repository.status == .available {
+            refreshGit(repository.id)
         }
     }
 
     func refreshCatalog(_ server: ServerId) async {
-        guard let main = connections[server]?.main, state.projectIntents(server).isEmpty else { return }
+        guard let main = connections[server]?.main, state.repositoryIntents(server).isEmpty else { return }
         do {
             applyCatalog(server, try await main.catalog())
         } catch {
-            report("Could not refresh projects: \(error.message)")
+            report("Could not refresh repositories: \(error.message)")
         }
     }
 
-    /// Sends project edits made while the server was away, oldest first.
+    /// Sends repository edits made while the server was away, oldest first.
     func replayIntents(_ server: ServerId) async {
         guard let main = connections[server]?.main, !replaying.contains(server) else { return }
         replaying.insert(server)
         defer { replaying.remove(server) }
         var sent = false
-        while let intent = state.projectIntents(server).first {
+        while let intent = state.repositoryIntents(server).first {
             do {
-                _ = try await main.mutateProject(intent)
+                _ = try await main.mutateRepository(intent)
             } catch let error as ClientError where error.serverCode != nil && error.serverCode != .persistenceFailed {
                 report(error.description)
             } catch {
                 return
             }
-            edit { try $0.completeProjectIntent(server, intent.operation) }
+            edit { try $0.completeRepositoryIntent(server, intent.operation) }
             sent = true
         }
         if sent { await refreshCatalog(server) }
     }
 
     func replayAllIntents() {
-        for server in knownServers where !state.projectIntents(server).isEmpty && connectionState(server).isReady {
+        for server in knownServers where !state.repositoryIntents(server).isEmpty && connectionState(server).isReady {
             Task { await replayIntents(server) }
         }
     }
@@ -227,12 +227,12 @@ extension AppModel {
     }
 
     /// Sends `server` the tabs this app kept before servers kept them, then
-    /// the changes made here, oldest first, once its projects are up to
+    /// the changes made here, oldest first, once its repositories are up to
     /// date. A change the server refuses, because another app changed the
     /// same tab first, gives way to the server's tabs.
     func sendTabIntents(_ server: ServerId) async {
         guard let main = connections[server]?.main, state.tabsRevision(server) != nil,
-              state.projectIntents(server).isEmpty, sendingTabs.insert(server).inserted
+              state.repositoryIntents(server).isEmpty, sendingTabs.insert(server).inserted
         else { return }
         defer { sendingTabs.remove(server) }
         var sent = false
@@ -298,28 +298,28 @@ extension AppModel {
     /// start one: the pane names the creation, so the server starts it once
     /// and shows it in the pane.
     func createMissingSessions() {
-        for project in state.projects where project.status == .available {
-            guard let connection = connections[project.serverId], connection.state.isReady,
-                  connection.main != nil, state.projectIntents(project.serverId).isEmpty
+        for repository in state.repositories where repository.status == .available {
+            guard let connection = connections[repository.serverId], connection.state.isReady,
+                  connection.main != nil, state.repositoryIntents(repository.serverId).isEmpty
             else { continue }
-            let confirmed = state.confirmedPanes(project.serverId)
-            for pane in project.tabs.flatMap(\.panes)
+            let confirmed = state.confirmedPanes(repository.serverId)
+            for pane in repository.tabs.flatMap(\.panes)
             where pane.content == .terminal(session: nil) && confirmed.contains(pane.id) {
-                createSession(pane, in: project)
+                createSession(pane, in: repository)
             }
         }
     }
 
-    private func createSession(_ pane: Pane, in project: Project) {
-        guard !creating.contains(pane.id), let main = connections[project.serverId]?.main else { return }
+    private func createSession(_ pane: Pane, in repository: Repository) {
+        guard !creating.contains(pane.id), let main = connections[repository.serverId]?.main else { return }
         creating.insert(pane.id)
-        let (environment, _) = creationEnvironment(pane.id, server: project.serverId)
+        let (environment, _) = creationEnvironment(pane.id, server: repository.serverId)
         let request = CreateSession(
-            project: project.id, operation: pane.id.creationToken, directory: pane.launch?.directory ?? project.directory,
+            repository: repository.id, operation: pane.id.creationToken, directory: pane.launch?.directory ?? repository.directory,
             size: (panes.controller(for: pane.id) as? TerminalPane)?.estimatedSize ?? Size(cols: 80, rows: 24),
             environment: environment, pane: pane.id, input: pane.launch?.command
         )
-        let server = project.serverId
+        let server = repository.serverId
         Task {
             defer { creating.remove(pane.id) }
             do {
@@ -365,8 +365,8 @@ extension AppModel {
                 Task { await refreshTabs(server) }
             case .agentProviders:
                 agentProvidersChangedAction?(server)
-            case .coordinatedProjects:
-                refreshCoordinatedProjects(on: server)
+            case .projects:
+                refreshProjects(on: server)
             case .unknown: break
             }
         case .sessionMetadata(let session, let metadata):
@@ -379,10 +379,10 @@ extension AppModel {
             notify(.activity)
         case .sessionEnded(let session, _):
             sessionEnded(server, session)
-        case .gitChanged(let project):
-            gitChanged(project)
-        case .filesChanged(let project, let changes):
-            filesChanged(project, changes)
+        case .gitChanged(let repository):
+            gitChanged(repository)
+        case .filesChanged(let repository, let changes):
+            filesChanged(repository, changes)
         case .branchCommandsFailed(_, let message):
             report(message)
         case .serverRestarting, .disconnected:
@@ -391,7 +391,7 @@ extension AppModel {
     }
 
     func sessionPanes(_ server: ServerId, _ session: SessionId) -> [PaneId] {
-        state.projects.filter { $0.serverId == server }.flatMap(\.tabs).flatMap(\.panes)
+        state.repositories.filter { $0.serverId == server }.flatMap(\.tabs).flatMap(\.panes)
             .filter { $0.content.activitySession == session }.map(\.id)
     }
 
@@ -420,48 +420,48 @@ extension AppModel {
     // MARK: Git
 
     /// Refreshes the branch, last commit and pull request of every listed
-    /// project on `server`.
+    /// repository on `server`.
     func refreshGit(server: ServerId) {
-        for project in state.projects where project.serverId == server && !project.home && project.status == .available {
-            refreshGit(project.id)
+        for repository in state.repositories where repository.serverId == server && !repository.home && repository.status == .available {
+            refreshGit(repository.id)
         }
     }
 
-    /// Watches the current project's working tree on its side connection,
+    /// Watches the current repository's working tree on its side connection,
     /// so its card follows changes made in a shell.
     /// The server keeps one watch per connection; a new connection needs it
     /// again.
     func syncGitWatch() {
-        let project = currentProject
-        guard !project.home, project.status == .available, let side = sideClient(for: project.id) else { return }
+        let repository = currentRepository
+        guard !repository.home, repository.status == .available, let side = sideClient(for: repository.id) else { return }
         let connection = ObjectIdentifier(side as AnyObject)
-        if let gitWatch, gitWatch.project == project.id, gitWatch.connection == connection { return }
-        gitWatch = (project.id, connection)
-        let id = project.id
-        Task { _ = try? await side.git(GitRequest(project: id, action: .watch)) }
+        if let gitWatch, gitWatch.repository == repository.id, gitWatch.connection == connection { return }
+        gitWatch = (repository.id, connection)
+        let id = repository.id
+        Task { _ = try? await side.git(GitRequest(repository: id, action: .watch)) }
     }
 
-    public func refreshGit(_ project: ProjectId) {
-        guard !gitRefreshing.contains(project), let side = sideClient(for: project) else { return }
-        gitRefreshing.insert(project)
+    public func refreshGit(_ repository: RepositoryId) {
+        guard !gitRefreshing.contains(repository), let side = sideClient(for: repository) else { return }
+        gitRefreshing.insert(repository)
         Task {
-            defer { gitRefreshing.remove(project) }
+            defer { gitRefreshing.remove(repository) }
             // The local summary shows at once; the pull request, which asks
             // GitHub, follows.
-            let summary = try? await side.gitSummary(project)
-            setGit(project, GitInfo(summary: summary ?? nil, pullRequest: shownGit(project)?.pullRequest))
+            let summary = try? await side.gitSummary(repository)
+            setGit(repository, GitInfo(summary: summary ?? nil, pullRequest: shownGit(repository)?.pullRequest))
             guard summary != nil else { return }
-            let pullRequest = try? await side.pullRequestNumber(project)
-            guard var info = git[project], info.summary != nil else { return }
+            let pullRequest = try? await side.pullRequestNumber(repository)
+            guard var info = git[repository], info.summary != nil else { return }
             info.pullRequest = pullRequest
-            setGit(project, info)
+            setGit(repository, info)
         }
     }
 
-    private func setGit(_ project: ProjectId, _ info: GitInfo) {
-        sidebarMemory.setGit(project, info)
-        guard git[project] != info else { return }
-        git[project] = info
+    private func setGit(_ repository: RepositoryId, _ info: GitInfo) {
+        sidebarMemory.setGit(repository, info)
+        guard git[repository] != info else { return }
+        git[repository] = info
         notify(.activity)
         notify(.state)
     }
@@ -509,7 +509,7 @@ extension AppModel {
     /// Rechecks pane ownership and visibility after a notification claim returns.
     private func notificationEvents(_ server: ServerId) -> [AgentEvent] {
         let focused = focusedSession()
-        let referenced = Set(state.projects.filter { $0.serverId == server }.flatMap(\.tabs).flatMap(\.panes).compactMap(\.content.activitySession))
+        let referenced = Set(state.repositories.filter { $0.serverId == server }.flatMap(\.tabs).flatMap(\.panes).compactMap(\.content.activitySession))
         return connections[server]?.activity.events.filter { event in
             !event.read && reports(event) && referenced.contains(event.session)
                 && !(focused?.0 == server && focused?.1 == event.session)
@@ -519,7 +519,7 @@ extension AppModel {
     /// Detached and closed terminals no longer leave a notification behind.
     func clearUnreferencedNotifications() {
         for (server, connection) in connections {
-            let referenced = Set(state.projects.filter { $0.serverId == server }.flatMap(\.tabs).flatMap(\.panes).compactMap(\.content.activitySession))
+            let referenced = Set(state.repositories.filter { $0.serverId == server }.flatMap(\.tabs).flatMap(\.panes).compactMap(\.content.activitySession))
             let removed = connection.activity.events.filter { !referenced.contains($0.session) }.map(\.id)
             notifier.clear(removed, server: server)
         }
@@ -527,8 +527,8 @@ extension AppModel {
 
     func notificationTitle(_ server: ServerId, _ event: AgentEvent) -> String {
         let pane = sessionPanes(server, event.session).first
-        let project = pane.flatMap { state.paneProject($0) }.flatMap { state.project($0) }
-        let name = project?.name ?? "Tab"
+        let repository = pane.flatMap { state.paneRepository($0) }.flatMap { state.repository($0) }
+        let name = repository?.name ?? "Tab"
         let remote = server.isLocal ? nil : serverName(server)
         let source = event.kind == .notification ? (event.body == nil ? nil : event.title) ?? "Terminal" : event.provider.displayName
         return [source, name, remote].compactMap { $0 }.joined(separator: " · ")

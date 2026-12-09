@@ -81,7 +81,7 @@ final class SearchTests: XCTestCase {
         {"type":"match","data":{}}
         {"type":"summary"}
         """
-        let result = ProjectSearch.parse(Data(output.utf8))
+        let result = RepositorySearch.parse(Data(output.utf8))
         XCTAssertFalse(result.truncated)
         XCTAssertEqual(result.files.count, 2)
         XCTAssertEqual(result.files[0].path, "src/a.rs")
@@ -103,10 +103,10 @@ final class SearchTests: XCTestCase {
                     + #""line_number":\#(line),"submatches":[{"start":0,"end":1}]}}"# + "\n"
             }
         }
-        let perFile = ProjectSearch.parse(Data(output.utf8), maxMatchesPerFile: 3)
+        let perFile = RepositorySearch.parse(Data(output.utf8), maxMatchesPerFile: 3)
         XCTAssertEqual(perFile.files.map(\.matches.count), [3, 3])
         XCTAssertTrue(perFile.truncated)
-        let total = ProjectSearch.parse(Data(output.utf8), maxTotal: 4)
+        let total = RepositorySearch.parse(Data(output.utf8), maxTotal: 4)
         XCTAssertEqual(total.files.map(\.matches.count), [2, 2])
         XCTAssertTrue(total.truncated)
     }

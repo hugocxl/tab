@@ -3,7 +3,7 @@ import TabApp
 import TabCore
 import TabProtocol
 
-/// The Git Graph panel pinned on the right of a project: every branch's
+/// The Git Graph panel pinned on the right of a repository: every branch's
 /// commits as a graph, newest first. History loads a page at a time as the
 /// list nears its end, and the table only makes rows on screen, so long
 /// histories cost nothing until they are scrolled to.
@@ -55,7 +55,7 @@ public final class GitGraphController: NSViewController, NSTableViewDataSource, 
     public override func loadView() {
         card.theme = host?.theme ?? .shared
         view = card
-        footer.title = host?.nativeProject.name ?? "Git Graph"
+        footer.title = host?.nativeRepository.name ?? "Git Graph"
         footer.addButton(.locate, label: "Show HEAD") { [weak self] in self?.revealHead() }
         refreshButton = footer.addButton(.refresh, label: "Refresh") { [weak self] in self?.refresh() }
         spinner.isHidden = true
@@ -179,7 +179,7 @@ public final class GitGraphController: NSViewController, NSTableViewDataSource, 
             return
         }
         guard let host, let transport = host.nativeTransport else { return }
-        let project = host.nativeProject.id
+        let repository = host.nativeRepository.id
         let count = min(max(model.commits.count, Self.pageSize), Self.refreshLimit)
         let action = graphAction(UInt32(count), 0)
         refreshing = true
@@ -188,8 +188,8 @@ public final class GitGraphController: NSViewController, NSTableViewDataSource, 
             var loaded: (GitSummary?, [GitCommit])?
             var failure: Error?
             do {
-                async let summaryReply = transport.git(GitRequest(project: project, action: .summary))
-                async let logReply = transport.git(GitRequest(project: project, action: action))
+                async let summaryReply = transport.git(GitRequest(repository: repository, action: .summary))
+                async let logReply = transport.git(GitRequest(repository: repository, action: action))
                 let (summary, log) = try await (summaryReply, logReply)
                 if case .summary(let summaryValue) = summary, case .log(let commits) = log {
                     loaded = (summaryValue, commits)
@@ -246,7 +246,7 @@ public final class GitGraphController: NSViewController, NSTableViewDataSource, 
         loadingMore = true
         let generation = generation
         let skip = model.commits.count
-        let request = GitRequest(project: host.nativeProject.id, action: graphAction(UInt32(Self.pageSize), UInt32(skip)))
+        let request = GitRequest(repository: host.nativeRepository.id, action: graphAction(UInt32(Self.pageSize), UInt32(skip)))
         Task { [weak self] in
             let reply = try? await transport.git(request)
             guard let self, self.generation == generation else { return }
@@ -283,7 +283,7 @@ public final class GitGraphController: NSViewController, NSTableViewDataSource, 
     private func render() {
         guard isViewLoaded else { return }
         footer.title = model.currentBranch ?? model.summary?.head.map { String($0.prefix(7)) }
-            ?? host?.nativeProject.name ?? footer.title
+            ?? host?.nativeRepository.name ?? footer.title
         if let error {
             message.setError(error, repositoryIcon: .gitGraph)
             message.isHidden = false
@@ -433,12 +433,12 @@ public final class GitGraphController: NSViewController, NSTableViewDataSource, 
     private func change(_ action: GitAction) {
         guard let host, !isBusy else { return }
         guard let transport = host.nativeTransport else {
-            host.showToast("The project's server isn't connected.", style: .error)
+            host.showToast("The repository's server isn't connected.", style: .error)
             return
         }
         isBusy = true
         setLoading(true)
-        let request = GitRequest(project: host.nativeProject.id, action: action)
+        let request = GitRequest(repository: host.nativeRepository.id, action: action)
         Task { [weak self] in
             var failure: String?
             do {

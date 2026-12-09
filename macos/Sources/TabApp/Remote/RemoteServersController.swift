@@ -70,7 +70,7 @@ public final class RemoteServersController {
         var builder = MenuBuilder()
         if server.isTabServer {
             builder.add("New Terminal") { [weak self] in self?.host?.openRemoteHome(on: id) }
-            builder.add("Add Project…") { [weak self] in self?.host?.addRemoteProject(on: id) }
+            builder.add("Add Repository…") { [weak self] in self?.host?.addRemoteRepository(on: id) }
             builder.section()
             addConnectionItems(&builder, [server])
         } else {
@@ -217,8 +217,8 @@ public final class RemoteServersController {
             on: dialogWindow,
             title: single ? "Forget \(names[0])?" : "Forget \(names.count) Servers?",
             message: single
-                ? "Its projects and layouts leave this app; nothing on the server changes."
-                : "Their projects and layouts leave this app; nothing on the servers changes.",
+                ? "Its repositories and layouts leave this app; nothing on the server changes."
+                : "Their repositories and layouts leave this app; nothing on the servers changes.",
             confirm: "Forget", destructive: true
         ) { [weak self] confirmed in
             guard confirmed, let self else { return }
@@ -294,7 +294,7 @@ public final class RemoteServersController {
     // MARK: Factories
 
     /// A browser of `server`'s folders from `start` (its Home), for Add
-    /// Project → Remote. `choose` gets the folder to add.
+    /// Repository → Remote. `choose` gets the folder to add.
     public func makeFolderBrowser(server: ServerId, start: ServerPath,
                                   choose: @escaping (ServerPath) -> Void) -> RemoteFolderBrowser? {
         guard let name = model.entry(server)?.name else { return nil }

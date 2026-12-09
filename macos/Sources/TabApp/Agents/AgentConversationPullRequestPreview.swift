@@ -2,7 +2,7 @@ import Foundation
 import TabProtocol
 
 /// Read-only pull-request metadata for an in-message link, without exposing
-/// generic API requests, credentials, PR mutations or other project operations.
+/// generic API requests, credentials, PR mutations or other repository operations.
 @MainActor
 enum AgentConversationPullRequestPreview {
     struct Target: Equatable {
@@ -21,14 +21,14 @@ enum AgentConversationPullRequestPreview {
         return target
     }
 
-    static func perform(_ target: Target, project: ProjectId,
+    static func perform(_ target: Target, repository: RepositoryId,
                         request: (GitRequest) async throws -> GitReply) async throws -> GitPullRequestPreview {
         try GitPullRequestPreview.validateTarget(host: target.host, repository: target.repository, number: target.number)
-        let reply = try await request(.init(project: project, action: .pullRequest(.preview(host: target.host, repository: target.repository, number: target.number))))
+        let reply = try await request(.init(repository: repository, action: .pullRequest(.preview(host: target.host, repository: target.repository, number: target.number))))
         try Task.checkCancellation()
         guard case .pullRequestPreview(let preview) = reply, preview.number == target.number,
               preview.repository.lowercased() == target.repository.lowercased() else {
-            throw ModelError("The project server returned an unrelated pull-request preview.")
+            throw ModelError("The repository’s server returned an unrelated pull-request preview.")
         }
         return preview
     }

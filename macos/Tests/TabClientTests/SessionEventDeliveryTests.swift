@@ -42,7 +42,7 @@ final class SessionEventDeliveryTests: XCTestCase {
             + "\u{1b}]9;4;1;42\u{07}"
         let escaped = output.utf8.map { String(format: "\\0%03o", $0) }.joined()
         let home = try await client.catalogPage().home
-        let session = try await client.createSession(CreateSession(project: home, directory: ServerPath(root.path),
+        let session = try await client.createSession(CreateSession(repository: home, directory: ServerPath(root.path),
             size: Size(cols: 80, rows: 24), command: "read ready; printf '%b' '\(escaped)'; sleep 30"))
         let attachment = try await client.attach(session: session.id, size: Size(cols: 80, rows: 24))
         try await client.syncSessionReferences(sessions: [session.id])

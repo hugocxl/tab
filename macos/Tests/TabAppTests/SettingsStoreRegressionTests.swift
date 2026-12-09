@@ -195,7 +195,7 @@ final class SettingsStoreRegressionTests: XCTestCase {
             XCTAssertFalse(BackupArchive.hasPending(dirs))
         }
         XCTAssertNoThrow(try BackupArchive(files: ["settings.json": Data("{}".utf8), "server.json": Data("{}".utf8)]).validate())
-        XCTAssertThrowsError(try BackupArchive(files: ["settings.json": Data("{}".utf8), "state.json": Data(#"{"projects":[]}"#.utf8)]).stage(in: dirs))
+        XCTAssertThrowsError(try BackupArchive(files: ["settings.json": Data("{}".utf8), "state.json": Data(#"{"repositories":[]}"#.utf8)]).stage(in: dirs))
         XCTAssertFalse(BackupArchive.hasPending(dirs))
     }
 

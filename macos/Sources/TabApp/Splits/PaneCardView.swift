@@ -231,14 +231,14 @@ final class PaneCardView: HoverView {
         needsLayout = true
     }
 
-    /// A coordinated project's closed view: no pane splits there, its
+    /// A project's closed view: no pane splits there, its
     /// coordinator pane can't close, and it can't zoom while it shows alone.
     /// A thread pane beside it keeps Zoom and Close.
     private func updateClosedViewButtons(_ model: AppModel) {
-        let coordinated = model.state.paneProject(pane).map(model.isCoordinatedProject) ?? false
-        let coordinator = coordinated && model.isCoordinatorPane(pane)
+        let inProject = model.state.paneRepository(pane).map(model.isProject) ?? false
+        let coordinator = inProject && model.isCoordinatorPane(pane)
         let alone = model.tab(holding: pane).map { $0.panes.count <= 1 } ?? true
-        let hidden: [(HeaderButton, Bool)] = splitButtons.map { ($0, coordinated) }
+        let hidden: [(HeaderButton, Bool)] = splitButtons.map { ($0, inProject) }
             + [(zoomButton, coordinator && alone)] + (closeButton.map { [($0, coordinator)] } ?? [])
         for (button, isHidden) in hidden where button.isHidden != isHidden {
             button.isHidden = isHidden

@@ -38,7 +38,7 @@ final class AgentFileLinkMetadataTests: XCTestCase {
         XCTAssertEqual(AgentFileLinkTooltip.text(path: "a.swift", root: nil, state: .failed("Offline")), "a.swift\nOffline")
     }
 
-    func testFullPathResolvesAgainstTheProjectFolder() {
+    func testFullPathResolvesAgainstTheRepositoryFolder() {
         XCTAssertEqual(AgentFileLinkTooltip.fullPath("./Sources/../Package.swift", root: "/work/tab"), "/work/tab/Package.swift")
         XCTAssertEqual(AgentFileLinkTooltip.fullPath("/etc/hosts", root: "/work/tab"), "/etc/hosts")
         XCTAssertEqual(AgentFileLinkTooltip.fullPath("README.md", root: nil), "README.md")

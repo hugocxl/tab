@@ -106,9 +106,9 @@ final class AgentKeyboardAccessTests: XCTestCase {
     }
 
     func testNextFailureAndScrollKeysReachTheConversation() throws {
-        let pane = AgentPaneController(session: SessionId(), project: ProjectId(), provider: .claude) { _ in throw CancellationError() }
+        let pane = AgentPaneController(session: SessionId(), repository: RepositoryId(), provider: .claude) { _ in throw CancellationError() }
         defer { pane.dispose() }
-        var snapshot = AgentChatSnapshot(session: pane.session, project: ProjectId(), provider: .claude, status: .idle, revision: 1)
+        var snapshot = AgentChatSnapshot(session: pane.session, repository: RepositoryId(), provider: .claude, status: .idle, revision: 1)
         snapshot.items = [AgentChatItem(kind: .user, text: "Build it"),
                           AgentChatItem(id: "ok", kind: .tool, text: "Bash", tool: .init(name: "Bash", status: .completed)),
                           AgentChatItem(id: "bad", kind: .tool, text: "Bash", tool: .init(name: "Bash", status: .failed))]

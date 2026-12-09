@@ -82,7 +82,7 @@ final class AgentComposerSurfaceTests: XCTestCase {
         XCTAssertTrue(surface.send.isHidden, "An empty draft offers Stop, not Send")
         XCTAssertFalse(surface.stop.isHidden)
         XCTAssertFalse(visibleLabels(surface).contains("Sending…"), "A send must not flash a card over the composer")
-        var snapshot = AgentChatSnapshot(session: SessionId(), project: ProjectId(), provider: .claude,
+        var snapshot = AgentChatSnapshot(session: SessionId(), repository: RepositoryId(), provider: .claude,
                                          status: .working, items: [AgentChatItem(id: "tool", kind: .tool, text: "Read source", isComplete: false)])
         surface.setActivity(status: .working, submitting: false)
         surface.render(snapshot)
@@ -120,7 +120,7 @@ final class AgentComposerSurfaceTests: XCTestCase {
 
     func testLongStreamingAnswerFollowsEndButUserScrollAwaySurvivesGrowthAndResize() throws {
         let surface = surface()
-        var snapshot = AgentChatSnapshot(session: SessionId(), project: ProjectId(), provider: .claude,
+        var snapshot = AgentChatSnapshot(session: SessionId(), repository: RepositoryId(), provider: .claude,
                                          status: .working, items: [AgentChatItem(id: "answer", kind: .assistant,
                                              text: String(repeating: "A streamed line of prose.\n\n", count: 50), isComplete: false)])
         surface.render(snapshot)
@@ -213,7 +213,7 @@ final class AgentComposerSurfaceTests: XCTestCase {
     // MARK: Following by the reader's intent
 
     private func longStreaming(_ surface: AgentPaneView) -> AgentChatSnapshot {
-        let snapshot = AgentChatSnapshot(session: SessionId(), project: ProjectId(), provider: .claude, status: .working,
+        let snapshot = AgentChatSnapshot(session: SessionId(), repository: RepositoryId(), provider: .claude, status: .working,
                                          items: [AgentChatItem(id: "answer", kind: .assistant,
                                                                text: String(repeating: "A streamed line of prose.\n\n", count: 60), isComplete: false)])
         surface.render(snapshot)
@@ -356,7 +356,7 @@ final class AgentComposerSurfaceTests: XCTestCase {
     func testAnchoredPromptStaysAtTheTopWhenToolOrReasoningWorkAppears() {
         let surface = surface()
         let history = (0..<20).map { AgentChatItem(id: "old-\($0)", kind: .assistant, text: "Earlier answer \($0).\n\nWith a paragraph.") }
-        var snapshot = AgentChatSnapshot(session: SessionId(), project: ProjectId(), provider: .claude, items: history)
+        var snapshot = AgentChatSnapshot(session: SessionId(), repository: RepositoryId(), provider: .claude, items: history)
         surface.render(snapshot)
         surface.layoutSubtreeIfNeeded()
         snapshot.status = .working
@@ -373,7 +373,7 @@ final class AgentComposerSurfaceTests: XCTestCase {
 
     func testAnchoredPromptStaysForAProseAnswer() {
         let surface = surface()
-        var snapshot = AgentChatSnapshot(session: SessionId(), project: ProjectId(), provider: .claude, items: [])
+        var snapshot = AgentChatSnapshot(session: SessionId(), repository: RepositoryId(), provider: .claude, items: [])
         snapshot.items = (0..<20).map { AgentChatItem(id: "old-\($0)", kind: .assistant, text: "Earlier \($0).\n\nMore.") }
         surface.render(snapshot)
         surface.layoutSubtreeIfNeeded()
@@ -580,7 +580,7 @@ final class AgentComposerSurfaceTests: XCTestCase {
         let window = NSWindow(contentRect: surface.frame, styleMask: .borderless, backing: .buffered, defer: false)
         window.contentView = surface
         defer { window.contentView = nil }
-        let snapshot = AgentChatSnapshot(session: SessionId(), project: ProjectId(), provider: .claude,
+        let snapshot = AgentChatSnapshot(session: SessionId(), repository: RepositoryId(), provider: .claude,
                                          items: [AgentChatItem(id: "a", kind: .assistant, text: "Some selectable answer")])
         surface.render(snapshot)
         surface.layoutSubtreeIfNeeded()

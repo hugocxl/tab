@@ -14,19 +14,19 @@ final class AgentEntryPointTests: XCTestCase {
         let connection = ServerConnection(id: .local, connector: InactiveAgentConnector())
         model.connections[.local] = connection
         connection.activity = ActivitySnapshot(agents: [
-            .init(session: session, project: model.currentProject.id, provider: .codex,
+            .init(session: session, repository: model.currentRepository.id, provider: .codex,
                   state: .working, title: "Fix the sidebar")
         ])
-        var card = ActivityCardData.make(project: model.currentProject, tab: model.activeTab, primary: false, model: model)
+        var card = ActivityCardData.make(repository: model.currentRepository, tab: model.activeTab, primary: false, model: model)
         XCTAssertEqual(card.headline, .agent(provider: .codex, task: "Fix the sidebar"))
         XCTAssertEqual(card.status, .working)
         connection.activity.agents[0].state = .blocked
-        card = ActivityCardData.make(project: model.currentProject, tab: model.activeTab, primary: false, model: model)
+        card = ActivityCardData.make(repository: model.currentRepository, tab: model.activeTab, primary: false, model: model)
         XCTAssertEqual(card.status, .attention)
         connection.activity.agents[0].state = .idle
-        connection.activity.events = [.init(id: 1, session: session, project: model.currentProject.id,
+        connection.activity.events = [.init(id: 1, session: session, repository: model.currentRepository.id,
                                             provider: .codex, timestamp: 0, kind: .completed)]
-        card = ActivityCardData.make(project: model.currentProject, tab: model.activeTab, primary: false, model: model)
+        card = ActivityCardData.make(repository: model.currentRepository, tab: model.activeTab, primary: false, model: model)
         XCTAssertEqual(card.status, .attention)
         XCTAssertTrue(model.state.sessionReferences(.local).isEmpty, "Activity must not claim terminal ownership")
     }
@@ -41,9 +41,9 @@ final class AgentEntryPointTests: XCTestCase {
         var agent: PaneId?
         var editor: PaneId?
         XCTAssertTrue(model.edit { state in
-            let project = try state.addProject(server: .local, directory: FileManager.default.currentDirectoryPath)
-            agent = try state.openAgent(project, provider: .codex)
-            editor = try state.openEditorPane(project, path: "unsaved.swift")
+            let repository = try state.addRepository(server: .local, directory: FileManager.default.currentDirectoryPath)
+            agent = try state.openAgent(repository, provider: .codex)
+            editor = try state.openEditorPane(repository, path: "unsaved.swift")
         })
         let ids = [try XCTUnwrap(agent), try XCTUnwrap(editor)]
         XCTAssertEqual(model.activeTab?.panes.map(\.id), ids)
@@ -105,13 +105,13 @@ final class AgentEntryPointTests: XCTestCase {
         XCTAssertEqual(model.state.home.tabs.count, before + 2, "New Pane adds no card")
         XCTAssertEqual(model.state.home.tabs.first { $0.id == card.id }?.layout.leaves, [first, added])
 
-        var project: ProjectId?
-        XCTAssertTrue(model.edit { project = try $0.addProject(server: .local, directory: FileManager.default.currentDirectoryPath) })
-        let id = try XCTUnwrap(project)
+        var repository: RepositoryId?
+        XCTAssertTrue(model.edit { repository = try $0.addRepository(server: .local, directory: FileManager.default.currentDirectoryPath) })
+        let id = try XCTUnwrap(repository)
         let opened = try XCTUnwrap(model.newPane(.simulator, in: id))
         let beside = try XCTUnwrap(model.newPane(.simulator, in: id))
-        XCTAssertEqual(model.state.project(id)?.tabs.count, 1, "a project is one card")
-        XCTAssertEqual(model.state.project(id)?.tabs.first?.layout.leaves, [opened, beside])
+        XCTAssertEqual(model.state.repository(id)?.tabs.count, 1, "a project is one card")
+        XCTAssertEqual(model.state.repository(id)?.tabs.first?.layout.leaves, [opened, beside])
         XCTAssertEqual(model.activePane, beside)
     }
 
@@ -137,7 +137,7 @@ final class AgentEntryPointTests: XCTestCase {
         XCTAssertEqual(PaneKind(panes[0].content), .agent)
         XCTAssertEqual(PaneKind.agent.glyph, .codeBlock)
         XCTAssertEqual(PaneKind.agent.name, "Agent")
-        let card = ActivityCardData.make(project: model.currentProject, tab: model.activeTab, primary: false, model: model)
+        let card = ActivityCardData.make(repository: model.currentRepository, tab: model.activeTab, primary: false, model: model)
         XCTAssertEqual(card.headline, .agent(provider: .claude, task: nil))
         XCTAssertNil(card.name, "A Home agent has no folder to show")
         model.saveNow()
@@ -153,7 +153,7 @@ final class AgentEntryPointTests: XCTestCase {
         registry.register(.agent) { EntryTestController(title: $0.pane.title) }
         var pane = Pane(title: "Agent", content: .agent(session: SessionId(), provider: .codex))
         func controller() -> PaneContentController {
-            registry.controller(for: PaneContext(pane: pane, project: model.currentProject, model: model))
+            registry.controller(for: PaneContext(pane: pane, repository: model.currentRepository, model: model))
         }
         let first = controller()
         pane.title = "Updated"
@@ -196,7 +196,7 @@ final class AgentEntryPointTests: XCTestCase {
             return XCTFail("Explicit provider seed remains compatible")
         }
         XCTAssertEqual(model.state.pane(pane)?.title, "Agent")
-        let card = ActivityCardData.make(project: model.currentProject, tab: model.activeTab, primary: false, model: model)
+        let card = ActivityCardData.make(repository: model.currentRepository, tab: model.activeTab, primary: false, model: model)
         XCTAssertEqual(card.headline, .agent(provider: .codex, task: nil))
         XCTAssertNil(card.name, "A Home agent has no folder to show")
     }

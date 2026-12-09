@@ -67,7 +67,7 @@ final class AgentRestartResumeTests: XCTestCase {
     func testATurnCutShortByACrashCarriesOn() async throws {
         let root = try temporaryRoot()
         let id = SessionId()
-        var snapshot = AgentChatSnapshot(session: id, project: ProjectId(), provider: .claude)
+        var snapshot = AgentChatSnapshot(session: id, repository: RepositoryId(), provider: .claude)
         snapshot.providerSession = "crashed-conversation"
         snapshot.status = .working
         snapshot.items = [AgentChatItem(kind: .user, text: "Long job")]
@@ -84,7 +84,7 @@ final class AgentRestartResumeTests: XCTestCase {
     func testResumesThatGetNowhereStopAfterAFewTries() async throws {
         let root = try temporaryRoot()
         let id = SessionId()
-        var snapshot = AgentChatSnapshot(session: id, project: ProjectId(), provider: .claude)
+        var snapshot = AgentChatSnapshot(session: id, repository: RepositoryId(), provider: .claude)
         snapshot.providerSession = "conversation"
         snapshot.status = .working
         snapshot.items = [AgentChatItem(kind: .user, text: "Long job"), AgentChatItem(kind: .assistant, text: "On it")]
@@ -129,13 +129,13 @@ final class AgentRestartResumeTests: XCTestCase {
     // MARK: Helpers
 
     private func make(_ root: URL, _ runtimes: ResumeRuntimes) throws -> AgentSessions {
-        try AgentSessions(root: root, projectDirectory: { _ in root.path },
+        try AgentSessions(root: root, repositoryDirectory: { _ in root.path },
                           factory: { _, _, resume, callback in runtimes.make(resume, callback) })
     }
 
     private func create(_ sessions: AgentSessions) async throws -> SessionId {
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .claude, options: nil))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .claude, options: nil))
         return id
     }
 

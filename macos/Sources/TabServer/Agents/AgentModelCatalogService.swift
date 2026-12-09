@@ -8,17 +8,17 @@ actor AgentModelCatalogService {
     private let home: URL
     /// The providers' environment, read at each use: the login shell's variables may arrive after this opens.
     private let environment: @Sendable () -> [String: String]
-    private let projectDirectory: @Sendable (ProjectId) throws -> URL
+    private let repositoryDirectory: @Sendable (RepositoryId) throws -> URL
     private let launch: AgentProcess.Launch?
     private let timeout: TimeInterval
     private let cacheDirectory: URL?
     private let now: @Sendable () -> Date
     private let providers: @Sendable (String?, AgentChatProvider) -> AgentProviderConfig
     private struct Key: Hashable, Sendable {
-        var project: ProjectId
+        var repository: RepositoryId
         /// The provider's ID; a built-in provider's is its kind's name.
         var provider: String
-        var filename: String { "\(project.description)-\(provider).json" }
+        var filename: String { "\(repository.description)-\(provider).json" }
     }
     private struct Refresh: Sendable {
         var id = UUID()
@@ -34,7 +34,7 @@ actor AgentModelCatalogService {
          cacheDirectory: URL? = nil,
          now: @escaping @Sendable () -> Date = { Date() },
          providers: @escaping @Sendable (String?, AgentChatProvider) -> AgentProviderConfig = { _, kind in .builtIn(kind) },
-         projectDirectory: @escaping @Sendable (ProjectId) throws -> URL) {
+         repositoryDirectory: @escaping @Sendable (RepositoryId) throws -> URL) {
         self.home = home
         self.environment = environment
         self.launch = launch
@@ -42,7 +42,7 @@ actor AgentModelCatalogService {
         self.cacheDirectory = cacheDirectory
         self.now = now
         self.providers = providers
-        self.projectDirectory = projectDirectory
+        self.repositoryDirectory = repositoryDirectory
     }
 
     /// How long a discovery holds before the next request starts the CLI again: a found
@@ -67,9 +67,9 @@ actor AgentModelCatalogService {
     }
 
     private func discover(_ request: AgentModelCatalogRequest, config: AgentProviderConfig) async throws -> AgentModelCatalogReply {
-        let directory = try projectDirectory(request.project)
+        let directory = try repositoryDirectory(request.repository)
         let provider = request.provider
-        let key = Key(project: request.project, provider: config.id)
+        let key = Key(repository: request.repository, provider: config.id)
         // An OpenCode server that announced a changed catalog, such as a new skill, is read again.
         let announced = provider == .openCode && openCodeStamps[key].map { $0 != OpenCodeCatalogInvalidation.stamp } == true
         if !request.forceRefresh, !announced, let cached = cached[key], now().timeIntervalSince(cached.0) < Self.freshness(cached.1) { return cached.1 }
@@ -87,7 +87,7 @@ actor AgentModelCatalogService {
             ?? readPersisted(key: key)
         if let disk, !disk.models.isEmpty {
             if memory?.models.isEmpty != false { cached[key] = (now(), disk) }
-            // A saved catalog may be another project's, so only fresher sources are written back.
+            // A saved catalog may be another repository's, so only fresher sources are written back.
             if disk.source != "saved" { persist(disk, key: key) }
             let modified = try? Self.cacheURL(home: home, environment: environment)
                 .resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
@@ -202,8 +202,8 @@ actor AgentModelCatalogService {
         try? data.write(to: cacheDirectory.appendingPathComponent(key.filename), options: .atomic)
     }
 
-    /// The project's saved catalog or, for a project that has none yet (a new worktree), the
-    /// provider's most recent one from another project: the live refresh that follows
+    /// The repository's saved catalog or, for a repository that has none yet (a new worktree), the
+    /// provider's most recent one from another repository: the live refresh that follows
     /// replaces it, so the menu never waits on a first discovery with nothing to show.
     private func readPersisted(key: Key) -> AgentModelCatalogReply? {
         guard let cacheDirectory else { return nil }
@@ -584,7 +584,7 @@ extension AgentModelCatalogDiscovery {
     }
 }
 
-/// An ACP agent lists its models only for a session: this opens one in the project with no
+/// An ACP agent lists its models only for a session: this opens one in the repository with no
 /// MCP servers and nothing sent, reads its model and reasoning options, and deletes it
 /// again where the agent can, so it never shows among the agent's own conversations. Where
 /// it can't, as with Antigravity, the files of that one session are removed once it exits.

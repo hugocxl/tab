@@ -1,9 +1,9 @@
 import Foundation
 import TabProtocol
 
-/// Go to File and Find in Files for a project folder, with `rg`, falling
+/// Go to File and Find in Files for a repository folder, with `rg`, falling
 /// back to `git ls-files` for file lists when `rg` isn't installed.
-struct ProjectSearch: Sendable {
+struct RepositorySearch: Sendable {
     /// Matches kept across all files before the result is marked truncated.
     static let maxTotalMatches = 10_000
     /// Characters of a matching line kept as its preview.

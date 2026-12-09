@@ -2,7 +2,7 @@ import Foundation
 
 /// Why a request failed. Also the error type of validation.
 public enum ErrorCode: OpenEnum, Error {
-    case unknownProject
+    case unknownRepository
     case catalogChanged
     case unknownSession
     case unknownChannel
@@ -21,7 +21,7 @@ public enum ErrorCode: OpenEnum, Error {
 
     /// Every case this build knows; others decode as `unknown`.
     public static let knownCases: [ErrorCode] = [
-        .unknownProject, .catalogChanged, .unknownSession, .unknownChannel, .badSize, .badPath,
+        .unknownRepository, .catalogChanged, .unknownSession, .unknownChannel, .badSize, .badPath,
         .spawnFailed, .badRequest, .savedContentUnavailable, .staleHistoryCursor, .historyUnavailable,
         .persistenceFailed, .unauthorized, .unsupported,
     ]
@@ -29,7 +29,7 @@ public enum ErrorCode: OpenEnum, Error {
     /// The code's wire string.
     public var rawValue: String {
         switch self {
-        case .unknownProject: "unknownProject"
+        case .unknownRepository: "unknownRepository"
         case .catalogChanged: "catalogChanged"
         case .unknownSession: "unknownSession"
         case .unknownChannel: "unknownChannel"

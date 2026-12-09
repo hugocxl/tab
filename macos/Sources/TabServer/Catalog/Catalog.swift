@@ -3,7 +3,7 @@ import Foundation
 import TabCore
 import TabProtocol
 
-/// The server's projects and the sessions they own, kept in
+/// The server's repositories and the sessions they own, kept in
 /// `sessions/catalog.json`. Every change bumps the revision and is saved
 /// before it is visible.
 final class Catalog: @unchecked Sendable {
@@ -43,7 +43,7 @@ final class Catalog: @unchecked Sendable {
     }
 
     var serverId: ServerId { lock.withLock { state.server } }
-    var homeId: ProjectId { lock.withLock { state.home } }
+    var homeId: RepositoryId { lock.withLock { state.home } }
     var revision: UInt64 { lock.withLock { state.revision } }
 
     /// Applies `edit` to a copy, saves it, then makes it current.
@@ -60,7 +60,7 @@ final class Catalog: @unchecked Sendable {
                     encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
                     try AtomicFile.write(try encoder.encode(next), to: url)
                 } catch {
-                    throw ServiceError(.persistenceFailed, "Could not save the project catalog: \(error.localizedDescription)")
+                    throw ServiceError(.persistenceFailed, "Could not save the repository catalog: \(error.localizedDescription)")
                 }
             }
             lock.withLock { state = next }
@@ -74,46 +74,46 @@ final class Catalog: @unchecked Sendable {
         try lock.withLock { try body(state) }
     }
 
-    // MARK: Projects
+    // MARK: Repositories
 
-    func page(after: ProjectId?, revision: UInt64?) throws -> CatalogPage {
+    func page(after: RepositoryId?, revision: UInt64?) throws -> CatalogPage {
         try read { state in
             try Self.check(revision, state)
-            let visible = state.projects.values
-                .filter { project in !state.deleting.contains(project.id) && (after.map { project.id > $0 } ?? true) }
+            let visible = state.repositories.values
+                .filter { repository in !state.deleting.contains(repository.id) && (after.map { repository.id > $0 } ?? true) }
                 .sorted { $0.id < $1.id }
-            let projects = Array(visible.prefix(Limits.catalogPageSize))
-            return CatalogPage(server: state.server, home: state.home, revision: state.revision, projects: projects,
-                               next: visible.count > projects.count ? projects.last?.id : nil)
+            let repositories = Array(visible.prefix(Limits.catalogPageSize))
+            return CatalogPage(server: state.server, home: state.home, revision: state.revision, repositories: repositories,
+                               next: visible.count > repositories.count ? repositories.last?.id : nil)
         }
     }
 
-    func project(_ id: ProjectId) throws -> ProjectDescriptor {
+    func repository(_ id: RepositoryId) throws -> RepositoryDescriptor {
         try read { state in
-            guard !state.deleting.contains(id), let project = state.projects[id] else {
-                throw ServiceError.unknownProject(id)
+            guard !state.deleting.contains(id), let repository = state.repositories[id] else {
+                throw ServiceError.unknownRepository(id)
             }
-            return project
+            return repository
         }
     }
 
-    func projects() -> [ProjectDescriptor] {
-        read { state in state.projects.values.filter { !state.deleting.contains($0.id) }.sorted { $0.id < $1.id } }
+    func repositories() -> [RepositoryDescriptor] {
+        read { state in state.repositories.values.filter { !state.deleting.contains($0.id) }.sorted { $0.id < $1.id } }
     }
 
-    /// The project shown for `directory`, comparing resolved paths.
-    func project(at directory: String) -> ProjectDescriptor? {
+    /// The repository shown for `directory`, comparing resolved paths.
+    func repository(at directory: String) -> RepositoryDescriptor? {
         let target = Self.canonical(directory)
-        return projects().first { Self.canonical($0.directory.rawValue) == target }
+        return repositories().first { Self.canonical($0.directory.rawValue) == target }
     }
 
     static func canonical(_ path: String) -> String {
         URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
     }
 
-    /// Applies a project mutation once per operation. Returns the revision;
-    /// a delete leaves the projects in `deleting` for the caller to clean up.
-    func mutate(_ intent: ProjectIntent) throws -> UInt64 {
+    /// Applies a repository mutation once per operation. Returns the revision;
+    /// a delete leaves the repositories in `deleting` for the caller to clean up.
+    func mutate(_ intent: RepositoryIntent) throws -> UInt64 {
         if let receipt = read({ $0.receipts.first { $0.operation == intent.operation } }) {
             guard receipt.mutation == intent.mutation else {
                 throw ServiceError(.badRequest, "The operation was already used for another change")
@@ -124,7 +124,7 @@ final class Catalog: @unchecked Sendable {
         do {
             try intent.mutation.validate()
         } catch {
-            throw ServiceError(.badRequest, "The project change is not valid")
+            throw ServiceError(.badRequest, "The repository change is not valid")
         }
         return try update { state in
             var failure: ErrorReply?
@@ -133,112 +133,112 @@ final class Catalog: @unchecked Sendable {
             } catch {
                 failure = errorReply(error)
             }
-            state.remember(ProjectReceipt(operation: intent.operation, mutation: intent.mutation, error: failure,
-                                          revision: state.revision + 1), in: \.receipts)
+            state.remember(RepositoryReceipt(operation: intent.operation, mutation: intent.mutation, error: failure,
+                                             revision: state.revision + 1), in: \.receipts)
             if let failure { throw ServiceError(failure.code, failure.message) }
             return state.revision + 1
         }
     }
 
-    private static func apply(_ mutation: ProjectMutation, to state: inout CatalogState) throws {
+    private static func apply(_ mutation: RepositoryMutation, to state: inout CatalogState) throws {
         switch mutation {
-        case .create(let project):
-            guard state.projects[project.id] == nil, state.projects.count < Limits.maxProjects else {
-                throw ServiceError(.badRequest, "The project already exists or the catalog is full")
+        case .create(let repository):
+            guard state.repositories[repository.id] == nil, state.repositories.count < Limits.maxRepositories else {
+                throw ServiceError(.badRequest, "The repository already exists or the catalog is full")
             }
-            guard project.directory.isAbsolute, project.directory.isDirectory else {
-                throw ServiceError(.badPath, "\(project.directory.rawValue) is not a folder")
+            guard repository.directory.isAbsolute, repository.directory.isDirectory else {
+                throw ServiceError(.badPath, "\(repository.directory.rawValue) is not a folder")
             }
-            try state.validateParent(project)
-            if let parent = project.parentId, state.deleting.contains(parent) { throw ServiceError.unknownProject(parent) }
-            state.projects[project.id] = project
+            try state.validateParent(repository)
+            if let parent = repository.parentId, state.deleting.contains(parent) { throw ServiceError.unknownRepository(parent) }
+            state.repositories[repository.id] = repository
         case .rename(let id, let name):
-            guard !state.deleting.contains(id), state.projects[id] != nil else { throw ServiceError.unknownProject(id) }
-            state.projects[id]?.name = name
+            guard !state.deleting.contains(id), state.repositories[id] != nil else { throw ServiceError.unknownRepository(id) }
+            state.repositories[id]?.name = name
         case .delete(let id):
             guard id != state.home else { throw ServiceError(.badRequest, "Home can't be removed") }
-            guard state.projects[id] != nil else { throw ServiceError.unknownProject(id) }
+            guard state.repositories[id] != nil else { throw ServiceError.unknownRepository(id) }
             state.deleting.insert(id)
-            for child in state.projects.values where child.parentId == id {
+            for child in state.repositories.values where child.parentId == id {
                 state.deleting.insert(child.id)
             }
         case .pruneWorktree(let id):
-            if canPrune(id, state) { state.projects[id] = nil }
+            if canPrune(id, state) { state.repositories[id] = nil }
         }
     }
 
     /// A worktree whose folder is gone while its parent's remains, and that
     /// has no sessions or saved output.
-    private static func canPrune(_ id: ProjectId, _ state: CatalogState) -> Bool {
-        guard let project = state.projects[id], project.kind == .worktree, !state.deleting.contains(id),
-              let parent = project.parentId.flatMap({ state.projects[$0] }), parent.directory.isDirectory
+    private static func canPrune(_ id: RepositoryId, _ state: CatalogState) -> Bool {
+        guard let repository = state.repositories[id], repository.kind == .worktree, !state.deleting.contains(id),
+              let parent = repository.parentId.flatMap({ state.repositories[$0] }), parent.directory.isDirectory
         else { return false }
         var info = stat()
-        guard stat(project.directory.rawValue, &info) != 0, errno == ENOENT || errno == ENOTDIR else { return false }
-        return !state.sessions.values.contains { $0.info.project == id }
+        guard stat(repository.directory.rawValue, &info) != 0, errno == ENOENT || errno == ENOTDIR else { return false }
+        return !state.sessions.values.contains { $0.info.repository == id }
     }
 
-    func deleting() -> [ProjectId] {
+    func deleting() -> [RepositoryId] {
         read { $0.deleting.sorted() }
     }
 
-    /// Removes the projects being deleted, once they own no sessions.
+    /// Removes the repositories being deleted, once they own no sessions.
     func finishDeletions() throws {
         try update { state in
             for id in state.deleting {
-                guard !state.sessions.values.contains(where: { $0.info.project == id }) else {
-                    throw ServiceError(.persistenceFailed, "A removed project still has sessions")
+                guard !state.sessions.values.contains(where: { $0.info.repository == id }) else {
+                    throw ServiceError(.persistenceFailed, "A removed repository still has sessions")
                 }
-                state.projects[id] = nil
+                state.repositories[id] = nil
             }
             state.deleting = []
         }
     }
 
-    /// Adds a worktree project a worktree action made or registered.
-    func addWorktree(_ project: ProjectDescriptor) throws {
+    /// Adds a worktree repository a worktree action made or registered.
+    func addWorktree(_ repository: RepositoryDescriptor) throws {
         do {
-            try project.validate()
+            try repository.validate()
         } catch {
-            throw ServiceError(.badRequest, "The worktree project is not valid")
+            throw ServiceError(.badRequest, "The worktree repository is not valid")
         }
-        guard project.kind == .worktree, project.parentId != nil, !project.home else {
-            throw ServiceError(.badRequest, "A worktree project needs a parent")
+        guard repository.kind == .worktree, repository.parentId != nil, !repository.home else {
+            throw ServiceError(.badRequest, "A worktree repository needs a parent")
         }
         try update { state in
-            guard state.projects[project.id] == nil else { throw ServiceError(.badRequest, "The project already exists") }
-            guard state.projects.count < Limits.maxProjects else {
-                throw ServiceError(.badRequest, "The project catalog is full")
+            guard state.repositories[repository.id] == nil else { throw ServiceError(.badRequest, "The repository already exists") }
+            guard state.repositories.count < Limits.maxRepositories else {
+                throw ServiceError(.badRequest, "The repository catalog is full")
             }
-            if let parent = project.parentId, state.deleting.contains(parent) { throw ServiceError.unknownProject(parent) }
-            try state.validateParent(project)
-            state.projects[project.id] = project
+            if let parent = repository.parentId, state.deleting.contains(parent) { throw ServiceError.unknownRepository(parent) }
+            try state.validateParent(repository)
+            state.repositories[repository.id] = repository
         }
     }
 
-    func children(of parent: ProjectId) -> [ProjectDescriptor] {
-        projects().filter { $0.parentId == parent }
+    func children(of parent: RepositoryId) -> [RepositoryDescriptor] {
+        repositories().filter { $0.parentId == parent }
     }
 
-    /// Worktree projects of `parent` whose folder is gone and that have no
+    /// Worktree repositories of `parent` whose folder is gone and that have no
     /// sessions or saved output.
-    func prunableWorktrees(of parent: ProjectId) -> [ProjectId] {
+    func prunableWorktrees(of parent: RepositoryId) -> [RepositoryId] {
         read { state in
-            state.projects.values.filter { $0.parentId == parent && Self.canPrune($0.id, state) }.map(\.id)
+            state.repositories.values.filter { $0.parentId == parent && Self.canPrune($0.id, state) }.map(\.id)
         }
     }
 
-    func prune(_ ids: [ProjectId]) throws {
+    func prune(_ ids: [RepositoryId]) throws {
         guard !ids.isEmpty else { return }
         try update { state in
-            for id in ids where Self.canPrune(id, state) { state.projects[id] = nil }
+            for id in ids where Self.canPrune(id, state) { state.repositories[id] = nil }
         }
     }
 
     // MARK: Sessions
 
-    func sessions(of project: ProjectId) -> [SessionId] {
-        read { state in state.sessions.values.filter { $0.info.project == project }.map(\.info.id).sorted() }
+    func sessions(of repository: RepositoryId) -> [SessionId] {
+        read { state in state.sessions.values.filter { $0.info.repository == repository }.map(\.info.id).sorted() }
     }
 
     func record(_ session: SessionId) -> SessionRecord? {
@@ -246,13 +246,13 @@ final class Catalog: @unchecked Sendable {
     }
 
     /// The session an earlier `createSession` with `operation` made, if any.
-    func creation(_ operation: OperationId, project: ProjectId, directory: ServerPath) throws -> SessionInfo? {
+    func creation(_ operation: OperationId, repository: RepositoryId, directory: ServerPath) throws -> SessionInfo? {
         try read { state in
             if state.cancelled.contains(operation) {
                 throw ServiceError(.badRequest, "The session creation was cancelled")
             }
             guard let receipt = state.creations.first(where: { $0.operation == operation }) else { return nil }
-            guard receipt.info.project == project, receipt.info.directory == directory else {
+            guard receipt.info.repository == repository, receipt.info.directory == directory else {
                 throw ServiceError(.badRequest, "The operation was already used for another session")
             }
             if let error = receipt.error { throw ServiceError(error.code, error.message) }
@@ -262,8 +262,8 @@ final class Catalog: @unchecked Sendable {
 
     func reserve(_ operation: OperationId, _ info: SessionInfo) throws {
         try update { state in
-            guard state.projects[info.project] != nil, !state.deleting.contains(info.project) else {
-                throw ServiceError.unknownProject(info.project)
+            guard state.repositories[info.repository] != nil, !state.deleting.contains(info.repository) else {
+                throw ServiceError.unknownRepository(info.repository)
             }
             guard state.sessions[info.id] == nil else { throw ServiceError(.badRequest, "The session already exists") }
             state.sessions[info.id] = SessionRecord(info: info, status: .starting)
@@ -353,19 +353,19 @@ final class Catalog: @unchecked Sendable {
         }
     }
 
-    func listProject(_ project: ProjectId, after: SessionId?, revision: UInt64?) throws -> ProjectSessions {
+    func listRepository(_ repository: RepositoryId, after: SessionId?, revision: UInt64?) throws -> RepositorySessions {
         try read { state in
             try Self.check(revision, state)
-            guard state.projects[project] != nil, !state.deleting.contains(project) else {
-                throw ServiceError.unknownProject(project)
+            guard state.repositories[repository] != nil, !state.deleting.contains(repository) else {
+                throw ServiceError.unknownRepository(repository)
             }
             let records = state.sessions.values
-                .filter { record in record.info.project == project && !state.discarding.contains(record.info.id)
+                .filter { record in record.info.repository == repository && !state.discarding.contains(record.info.id)
                     && (after.map { record.info.id > $0 } ?? true) }
                 .sorted { $0.info.id < $1.info.id }
-            let page = records.prefix(Limits.catalogPageSize).map { ProjectSession(info: $0.info, status: $0.status) }
-            return ProjectSessions(revision: state.revision, sessions: Array(page),
-                                   next: records.count > page.count ? page.last?.info.id : nil)
+            let page = records.prefix(Limits.catalogPageSize).map { RepositorySession(info: $0.info, status: $0.status) }
+            return RepositorySessions(revision: state.revision, sessions: Array(page),
+                                      next: records.count > page.count ? page.last?.info.id : nil)
         }
     }
 

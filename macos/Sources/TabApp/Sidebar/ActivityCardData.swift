@@ -3,7 +3,7 @@ import TabCore
 import TabProtocol
 
 /// What a sidebar card shows, derived from the model only: the headline of
-/// the pane the project shows, its folder or name, branch, pull request and
+/// the pane the repository shows, its folder or name, branch, pull request and
 /// activity. Equatable so the sidebar rebuilds only when a card changes.
 struct ActivityCardData: Equatable {
     enum Headline: Equatable {
@@ -44,7 +44,7 @@ struct ActivityCardData: Equatable {
             case file(String)
             /// A page's favicon.
             case image(NSImage)
-            /// A UI glyph, such as a coordinated project's icon.
+            /// A UI glyph, such as a project's icon.
             case symbol(AppIcon)
         }
 
@@ -138,7 +138,7 @@ struct ActivityCardData: Equatable {
     /// What the tab is about, whichever pane is focused; see `title(rows:customTitle:branch:)`.
     var title: String
     /// The location row's first word: the shown terminal's folder for a
-    /// Home tab, the project or worktree name otherwise. Nil when a Home
+    /// Home tab, the repository or worktree name otherwise. Nil when a Home
     /// tab's folder isn't known.
     var name: String?
     var branch: String?
@@ -157,7 +157,7 @@ struct ActivityCardData: Equatable {
     /// Another computer's card while its server isn't connected: dimmed,
     /// but selecting it still connects.
     var offline: Bool
-    /// The computer a coordinated project runs on, named when more than one could.
+    /// The computer a project runs on, named when more than one could.
     var host: Host?
 
     struct Host: Equatable {
@@ -179,15 +179,15 @@ struct ActivityCardData: Equatable {
     }
 
     @MainActor
-    static func make(project: Project, tab: Tab?, primary: Bool, model: AppModel) -> ActivityCardData {
-        let tabs = tab.map { [$0] } ?? project.tabs
-        let selectedTab = model.state.window.selectedTab[project.id]
+    static func make(repository: Repository, tab: Tab?, primary: Bool, model: AppModel) -> ActivityCardData {
+        let tabs = tab.map { [$0] } ?? repository.tabs
+        let selectedTab = model.state.window.selectedTab[repository.id]
         let shownTab = tabs.first { $0.id == selectedTab } ?? tabs.first
         let shownId = shownTab.flatMap { model.state.shownPane($0) }
         let shownPane = shownTab?.displayedPane(active: shownId)
         let title = shownTab.map { $0.title(active: shownId).trimmingCharacters(in: .whitespaces) } ?? ""
-        // The pane is the project's, so its server is the project's.
-        let agent = shownPane?.content.activitySession.flatMap { model.connections[project.serverId]?.agent($0) }
+        // The pane is the repository's, so its server is the repository's.
+        let agent = shownPane?.content.activitySession.flatMap { model.connections[repository.serverId]?.agent($0) }
         let headline: Headline
         switch shownPane?.content {
         case .agent(_, let seed)?:
@@ -209,24 +209,24 @@ struct ActivityCardData: Equatable {
             } else if case .simulator? = shownPane?.content {
                 headline = .simulator(title)
             } else if let directory = idleDirectory(title) {
-                headline = .shell(shellName, directory: !project.home && directory != project.name ? directory : nil)
+                headline = .shell(shellName, directory: !repository.home && directory != repository.name ? directory : nil)
             } else {
                 headline = .command(withoutHost(title))
             }
         }
-        let info = project.home ? nil : model.shownGit(project.id)
-        let branch = info?.summary?.branch.flatMap { $0 == project.name ? nil : $0 }
-        let name = tab != nil ? shownPane.flatMap { idleDirectory($0.title) } : project.name
+        let info = repository.home ? nil : model.shownGit(repository.id)
+        let branch = info?.summary?.branch.flatMap { $0 == repository.name ? nil : $0 }
+        let name = tab != nil ? shownPane.flatMap { idleDirectory($0.title) } : repository.name
         let selected: Bool
         if model.selectedWorktreeCreation != nil {
             selected = false
         } else if let tab {
-            selected = model.currentProject.id == project.id && model.activeTab?.id == tab.id
+            selected = model.currentRepository.id == repository.id && model.activeTab?.id == tab.id
         } else {
-            selected = model.currentProject.id == project.id
+            selected = model.currentRepository.id == repository.id
         }
-        let status = status(tabs: tabs, server: project.serverId, model: model)
-        let rows = paneRows(tabs: tabs, server: project.serverId, model: model)
+        let status = status(tabs: tabs, server: repository.serverId, model: model)
+        let rows = paneRows(tabs: tabs, server: repository.serverId, model: model)
         // A Home tab's folder follows its shell's name in the title or pane rows.
         let location = tab != nil ? nil : name
         // A worktree's branch usually names the feature it is for.
@@ -237,8 +237,8 @@ struct ActivityCardData: Equatable {
             status: status,
             panes: rows,
             selected: selected,
-            unavailable: project.status == .missing || model.worktreeRemovals.contains(project.id),
-            offline: !project.serverId.isLocal && model.connectionState(project.serverId).isOffline
+            unavailable: repository.status == .missing || model.worktreeRemovals.contains(repository.id),
+            offline: !repository.serverId.isLocal && model.connectionState(repository.serverId).isOffline
         )
     }
 
@@ -352,21 +352,21 @@ struct ActivityCardData: Equatable {
                        topic: topic, subtasks: notifications.showsInTabs(.working) ? subtasks : [])
     }
 
-    /// A coordinated project's card: its icon and name, what its coordinator and
+    /// A project's card: its icon and name, what its coordinator and
     /// threads are doing, with the threads at work listed below, and its
     /// computer when `showsHost`.
     @MainActor
-    static func coordinated(project: Project, showsHost: Bool, model: AppModel) -> ActivityCardData {
-        let snapshot = model.coordinatedSnapshot(for: project.id)
-        let name = snapshot?.config.name ?? project.name
+    static func project(repository: Repository, showsHost: Bool, model: AppModel) -> ActivityCardData {
+        let snapshot = model.projectSnapshot(for: repository.id)
+        let name = snapshot?.config.name ?? repository.name
         let icon = AppIcon(rawValue: snapshot?.config.icon ?? AppIcon.layers.rawValue) ?? .layers
-        let server = project.serverId
+        let server = repository.serverId
         let connection = model.connections[server]
         let coordinator = snapshot?.config.coordinatorSession
         let agent = coordinator.flatMap { connection?.agent($0) }
         var statuses: [PaneRow.Status] = [coordinator.map { sessionStatus($0, server: server, model: model) } ?? .idle]
-        statuses += project.tabs.flatMap(\.panes).map { paneStatus($0, server: server, model: model) }
-        let threads = model.coordinatedProjectThreads[project.id] ?? []
+        statuses += repository.tabs.flatMap(\.panes).map { paneStatus($0, server: server, model: model) }
+        let threads = model.projectThreads[repository.id] ?? []
         statuses += threads.map { threadStatus($0, server: server, model: model) }
         let lead = statuses.max { $0.urgency < $1.urgency } ?? .idle
         let notifications = model.settings.notifications
@@ -380,7 +380,7 @@ struct ActivityCardData: Equatable {
         case .working, .blocked, .paused: since = agent?.workingSince.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) }
         default: since = nil
         }
-        let row = PaneRow(id: PaneId(uuid: project.id.uuid), icon: .symbol(icon), title: name, detail: agent?.note,
+        let row = PaneRow(id: PaneId(uuid: repository.id.uuid), icon: .symbol(icon), title: name, detail: agent?.note,
                           status: lead, workingSince: since, active: true, topic: nil,
                           subtasks: notifications.showsInTabs(.working) ? subtasks : [])
         let status: Status
@@ -398,17 +398,17 @@ struct ActivityCardData: Equatable {
                              task: agent?.title),
             title: name, name: nil, branch: nil, base: nil, baseAhead: nil, baseBehind: nil, primary: false, pullRequest: nil,
             status: status, panes: [row],
-            selected: model.selectedWorktreeCreation == nil && model.currentProject.id == project.id,
-            unavailable: project.status == .missing,
+            selected: model.selectedWorktreeCreation == nil && model.currentRepository.id == repository.id,
+            unavailable: repository.status == .missing,
             offline: !server.isLocal && model.connectionState(server).isOffline,
             host: showsHost ? Host(name: model.projectHostName(for: server), remote: !server.isLocal) : nil
         )
     }
 
-    /// What a coordinated project's thread is doing: its live activity once the
+    /// What a project's thread is doing: its live activity once the
     /// server reports it, else what the project's thread list said.
     @MainActor
-    static func threadStatus(_ thread: CoordinatedProjectThread, server: ServerId, model: AppModel) -> PaneRow.Status {
+    static func threadStatus(_ thread: ProjectThread, server: ServerId, model: AppModel) -> PaneRow.Status {
         if model.connections[server]?.agent(thread.id) != nil {
             return sessionStatus(thread.id, server: server, model: model)
         }

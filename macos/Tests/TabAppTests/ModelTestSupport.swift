@@ -34,7 +34,7 @@ final class ModelFakeServer: ServerAPI, TerminalBackend, @unchecked Sendable {
     private var _created: [CreateSession] = []
     private var _closed: [SessionId] = []
     private var _references: [[SessionId]] = []
-    private var _mutations: [ProjectIntent] = []
+    private var _mutations: [RepositoryIntent] = []
     private var _tabs = TabsSnapshot(revision: 0)
     private var _tabIntents: [TabIntent] = []
     private var _activity = ActivitySnapshot()
@@ -76,7 +76,7 @@ final class ModelFakeServer: ServerAPI, TerminalBackend, @unchecked Sendable {
     var created: [CreateSession] { locked { _created } }
     var closed: [SessionId] { locked { _closed } }
     var references: [[SessionId]] { locked { _references } }
-    var mutations: [ProjectIntent] { locked { _mutations } }
+    var mutations: [RepositoryIntent] { locked { _mutations } }
     var tabIntents: [TabIntent] { locked { _tabIntents } }
     var tabSnapshot: TabsSnapshot {
         get { locked { _tabs } }
@@ -111,14 +111,14 @@ final class ModelFakeServer: ServerAPI, TerminalBackend, @unchecked Sendable {
     func sessions() async throws -> [SessionInfo] { live }
 
     func createSession(_ session: CreateSession) async throws -> SessionInfo {
-        let info = SessionInfo(project: session.project, id: SessionId(), directory: session.directory)
+        let info = SessionInfo(repository: session.repository, id: SessionId(), directory: session.directory)
         locked {
             _created.append(session)
             _live.append(info)
             guard let pane = session.pane else { return }
-            var board = TabBoard(home: _catalog.home, projects: _tabs.projects)
+            var board = TabBoard(home: _catalog.home, repositories: _tabs.repositories)
             if TabReducer.bind(info.id, to: pane, proxy: !session.environment.isEmpty, in: &board) {
-                _tabs = TabsSnapshot(revision: _tabs.revision + 1, applied: _tabs.applied, projects: board.projects)
+                _tabs = TabsSnapshot(revision: _tabs.revision + 1, applied: _tabs.applied, repositories: board.repositories)
             }
         }
         return info
@@ -130,9 +130,9 @@ final class ModelFakeServer: ServerAPI, TerminalBackend, @unchecked Sendable {
     /// them does; this computer's Home is the server's.
     func keepTabs(of state: AppState) {
         let home = state.home.id
-        tabSnapshot = TabsSnapshot(revision: tabSnapshot.revision + 1, projects: state.projects
+        tabSnapshot = TabsSnapshot(revision: tabSnapshot.revision + 1, repositories: state.repositories
             .filter { $0.serverId.isLocal && !$0.tabs.isEmpty }
-            .map { ProjectTabs(project: $0.id == home ? catalogPage.home : $0.id, tabs: $0.tabs) })
+            .map { RepositoryTabs(repository: $0.id == home ? catalogPage.home : $0.id, tabs: $0.tabs) })
     }
 
     /// Applies the change as the server does, ending the terminals of the
@@ -140,13 +140,13 @@ final class ModelFakeServer: ServerAPI, TerminalBackend, @unchecked Sendable {
     func mutateTabs(_ intent: TabIntent) async throws -> UInt64 {
         try locked {
             _tabIntents.append(intent)
-            var board = TabBoard(home: _catalog.home, projects: _tabs.projects)
-            let projects = Set(_catalog.projects.map(\.id))
-            let effects = try TabReducer.apply(intent.mutation, to: &board) { projects.contains($0) }
+            var board = TabBoard(home: _catalog.home, repositories: _tabs.repositories)
+            let repositories = Set(_catalog.repositories.map(\.id))
+            let effects = try TabReducer.apply(intent.mutation, to: &board) { repositories.contains($0) }
             _closed += effects.endedSessions
             _live.removeAll { effects.endedSessions.contains($0.id) }
             _tabs = TabsSnapshot(revision: _tabs.revision + 1, applied: _tabs.applied + [intent.operation],
-                                 projects: board.projects)
+                                 repositories: board.repositories)
             return _tabs.revision
         }
     }
@@ -163,14 +163,14 @@ final class ModelFakeServer: ServerAPI, TerminalBackend, @unchecked Sendable {
         locked { _references.append(sessions) }
     }
 
-    func availableProjectSessions(_ project: ProjectId) async throws -> [ProjectSession] { [] }
+    func availableRepositorySessions(_ repository: RepositoryId) async throws -> [RepositorySession] { [] }
     func catalog() async throws -> CatalogPage { catalogPage }
 
-    func mutateProject(_ intent: ProjectIntent) async throws -> UInt64 {
+    func mutateRepository(_ intent: RepositoryIntent) async throws -> UInt64 {
         locked {
             _mutations.append(intent)
             if case .create(let descriptor) = intent.mutation {
-                _catalog.projects.append(descriptor)
+                _catalog.repositories.append(descriptor)
                 _catalog.revision += 1
             }
             return _catalog.revision
@@ -276,7 +276,7 @@ enum ModelFixtures {
         return TabDirs(root: root)
     }
 
-    /// A real folder to add as a project.
+    /// A real folder to add as a repository.
     static func folder(_ name: String) throws -> String {
         let url = URL(fileURLWithPath: "/tmp/tab-folders-\(UUID().uuidString.prefix(8))/\(name)", isDirectory: true)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
@@ -305,9 +305,9 @@ enum ModelFixtures {
 extension AppState {
     /// Opens a terminal and returns the tab holding it.
     @discardableResult
-    mutating func openTerminalTab(_ project: ProjectId) throws -> TabId {
-        let pane = try openTerminal(project)
-        guard let tab = self.project(project)?.tabs.first(where: { $0.layout.contains(pane) }) else {
+    mutating func openTerminalTab(_ repository: RepositoryId) throws -> TabId {
+        let pane = try openTerminal(repository)
+        guard let tab = self.repository(repository)?.tabs.first(where: { $0.layout.contains(pane) }) else {
             throw AppError.unknownPane(pane)
         }
         return tab.id
@@ -317,12 +317,12 @@ extension AppState {
     /// with `change` made on the server meanwhile.
     mutating func confirmTabs(_ server: ServerId = .local, _ change: (inout TabBoard) -> Void = { _ in }) throws {
         guard let home = serverHome(server)?.id else { throw AppError.invalidState("no Home") }
-        var board = TabBoard(home: home, projects: projects.filter { $0.serverId == server }
-            .map { ProjectTabs(project: $0.id, tabs: $0.tabs) })
+        var board = TabBoard(home: home, repositories: repositories.filter { $0.serverId == server }
+            .map { RepositoryTabs(repository: $0.id, tabs: $0.tabs) })
         change(&board)
         let pending = pendingTabIntents(server)
         applyTabs(server, TabsSnapshot(revision: (tabsRevision(server) ?? 0) + 1, applied: pending.map(\.operation),
-                                       projects: board.projects))
+                                       repositories: board.repositories))
         completeLegacyTabs(server)
     }
 

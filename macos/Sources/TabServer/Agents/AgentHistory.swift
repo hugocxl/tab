@@ -194,7 +194,7 @@ struct AgentHistory: Sendable {
 
     // MARK: Claude Code
 
-    /// Claude Code keeps a folder's conversations in `projects/<path>`, with
+    /// Claude Code keeps a folder's conversations in `repositories/<path>`, with
     /// every character but letters and digits turned into `-`, shortened when long.
     static func claudeFolderName(_ path: String) -> String {
         String(path.unicodeScalars.map { $0.isASCII && CharacterSet.alphanumerics.contains($0) ? Character($0) : "-" })
@@ -516,7 +516,7 @@ struct AgentHistory: Sendable {
         return title
     }
 
-    /// Compares folders as the CLIs recorded them with the project's, following links once per path.
+    /// Compares folders as the CLIs recorded them with the repository's, following links once per path.
     private struct CwdMatcher {
         let directory: String
         let canonical: String

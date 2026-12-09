@@ -2,7 +2,7 @@ import Darwin
 import Foundation
 import TabProtocol
 
-/// Programs a connection runs in project folders, without a terminal. Each
+/// Programs a connection runs in repository folders, without a terminal. Each
 /// job runs on its own thread; cancelling or disconnecting stops it.
 final class ExecJobs: @unchecked Sendable {
     private let lock = NSLock()
@@ -90,7 +90,7 @@ enum Exec {
         return supervise(child, request: request, cancelled: cancelled)
     }
 
-    /// `~` is the home folder; relative paths start in the project folder.
+    /// `~` is the home folder; relative paths start in the repository folder.
     static func workingDirectory(root: String, cwd: ServerPath?) -> String {
         guard let cwd = cwd?.rawValue, !cwd.isEmpty else { return root }
         if cwd == "~" { return NSHomeDirectory() }

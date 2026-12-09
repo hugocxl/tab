@@ -230,11 +230,11 @@ public final class RemoteServersModel {
         return entry.id
     }
 
-    /// Removes servers from settings in one write, and their projects and
+    /// Removes servers from settings in one write, and their repositories and
     /// layouts from this app. Nothing on those computers changes.
     public func forget(_ ids: [ServerId]) throws {
         try editList { settings, url in try settings.removeServers(ids, in: url) }
-        host?.forgetProjects(on: ids)
+        host?.forgetRepositories(on: ids)
     }
 
     /// Moves servers to the end of `group`, or of the ungrouped.

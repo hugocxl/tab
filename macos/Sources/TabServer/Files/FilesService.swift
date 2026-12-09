@@ -1,27 +1,27 @@
 import Foundation
 import TabProtocol
 
-/// File operations, file watches and search inside server projects.
+/// File operations, file watches and search inside server repositories.
 public final class FilesService: FilesServiceProtocol, @unchecked Sendable {
     /// Watches one client may hold at once.
     static let maxWatchesPerClient = 32
     static let watchDebounce: TimeInterval = 0.3
 
-    private let projects: ProjectLocator
+    private let repositories: RepositoryLocator
     private let events: ServiceEvents
-    private let search: ProjectSearch
+    private let search: RepositorySearch
     private let state = NSLock()
     private var watches: [ClientId: [WatchKey: FileSystemWatcher]] = [:]
     private var locks: [String: WeakLock] = [:]
 
-    public convenience init(projects: ProjectLocator, events: ServiceEvents) {
-        self.init(projects: projects, events: events, lookup: .system)
+    public convenience init(repositories: RepositoryLocator, events: ServiceEvents) {
+        self.init(repositories: repositories, events: events, lookup: .system)
     }
 
-    init(projects: ProjectLocator, events: ServiceEvents, lookup: ExecutableLookup) {
-        self.projects = projects
+    init(repositories: RepositoryLocator, events: ServiceEvents, lookup: ExecutableLookup) {
+        self.repositories = repositories
         self.events = events
-        self.search = ProjectSearch(lookup: lookup)
+        self.search = RepositorySearch(lookup: lookup)
     }
 
     deinit {
@@ -30,7 +30,7 @@ public final class FilesService: FilesServiceProtocol, @unchecked Sendable {
 
     public func handle(_ request: FilesRequest, client: ClientId) async throws -> FilesReply {
         try request.validate()
-        let directory = try request.root?.rawValue ?? projects.projectPath(request.project)
+        let directory = try request.root?.rawValue ?? repositories.repositoryPath(request.repository)
         let reply: FilesReply = try await runBlocking { [self] in
             try perform(request, directory: directory, client: client)
         }
@@ -52,24 +52,24 @@ public final class FilesService: FilesServiceProtocol, @unchecked Sendable {
     private func perform(_ request: FilesRequest, directory: String, client: ClientId) throws -> FilesReply {
         switch request.action {
         case .watch:
-            try watch(WatchKey(project: request.project, root: request.root), directory: directory, client: client)
+            try watch(WatchKey(repository: request.repository, root: request.root), directory: directory, client: client)
             return .done
         case .unwatch:
             state.lock()
-            let removed = watches[client]?.removeValue(forKey: WatchKey(project: request.project, root: request.root))
+            let removed = watches[client]?.removeValue(forKey: WatchKey(repository: request.repository, root: request.root))
             state.unlock()
             removed?.stop()
             return .done
         case .searchFiles(let limit):
-            let root = try ProjectRoot(path: directory)
+            let root = try RepositoryRoot(path: directory)
             return .fileList(try search.files(in: root.path, limit: Int(limit)))
         case .searchContent(let query):
-            let root = try ProjectRoot(path: directory)
+            let root = try RepositoryRoot(path: directory)
             return .searchResults(try search.content(in: root.path, query: query))
         default:
             break
         }
-        let root = try ProjectRoot(path: directory)
+        let root = try RepositoryRoot(path: directory)
         let lock = lock(for: root.path)
         switch request.action {
         case .list(let path):
@@ -103,7 +103,7 @@ public final class FilesService: FilesServiceProtocol, @unchecked Sendable {
     }
 
     private func watch(_ key: WatchKey, directory: String, client: ClientId) throws {
-        let root = try ProjectRoot(path: directory)
+        let root = try RepositoryRoot(path: directory)
         state.lock()
         let count = watches[client]?.count ?? 0
         let replacing = watches[client]?[key] != nil
@@ -118,7 +118,7 @@ public final class FilesService: FilesServiceProtocol, @unchecked Sendable {
             var changes = Self.changes(batch, root: root.path, prefix: prefix)
             guard changes.rescan || !changes.paths.isEmpty else { return }
             changes.root = key.root
-            events.send(.filesChanged(project: key.project, changes: changes), to: client)
+            events.send(.filesChanged(repository: key.repository, changes: changes), to: client)
         }
         state.lock()
         let previous = watches[client]?.updateValue(watcher, forKey: key)
@@ -127,7 +127,7 @@ public final class FilesService: FilesServiceProtocol, @unchecked Sendable {
         previous?.stop()
     }
 
-    /// Paths relative to the project, without anything inside `.git`.
+    /// Paths relative to the repository, without anything inside `.git`.
     static func changes(_ batch: FileSystemWatcher.Batch, root: String, prefix: String) -> FileChanges {
         var changes = FileChanges(rescan: batch.rescan)
         if changes.rescan { return changes }
@@ -151,7 +151,7 @@ public final class FilesService: FilesServiceProtocol, @unchecked Sendable {
         return changes
     }
 
-    /// One reader-writer lock per project folder: reads overlap, changes wait.
+    /// One reader-writer lock per repository folder: reads overlap, changes wait.
     private func lock(for path: String) -> ReadWriteLock {
         state.lock()
         defer { state.unlock() }
@@ -163,9 +163,9 @@ public final class FilesService: FilesServiceProtocol, @unchecked Sendable {
     }
 }
 
-/// One watch of a client: a project's folder, or a root standing in for it.
+/// One watch of a client: a repository's folder, or a root standing in for it.
 private struct WatchKey: Hashable {
-    var project: ProjectId
+    var repository: RepositoryId
     var root: ServerPath?
 }
 

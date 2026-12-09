@@ -5,8 +5,8 @@ import TabCore
 import TabProtocol
 
 /// Answers every palette page from the model: commands, files, Find in
-/// Files, branches, changes, worktrees, terminals, projects, workspaces,
-/// themes and Open Project. Lists that come from a server load once per
+/// Files, branches, changes, worktrees, terminals, repositories, workspaces,
+/// themes and Open Repository. Lists that come from a server load once per
 /// opening and refresh the page when they arrive.
 @MainActor
 final class PaletteSource: PaletteDataSource {
@@ -16,10 +16,10 @@ final class PaletteSource: PaletteDataSource {
     /// Runs a shortcut's action as its key would.
     var perform: ((ShortcutId) -> Void)?
 
-    private var files: [ProjectId: Loadable<[String]>] = [:]
-    private var branches: [ProjectId: Loadable<[GitBranch]>] = [:]
-    private var changes: [ProjectId: Loadable<[GitFile]>] = [:]
-    private var sessions: [ProjectId: Loadable<[ProjectSession]>] = [:]
+    private var files: [RepositoryId: Loadable<[String]>] = [:]
+    private var branches: [RepositoryId: Loadable<[GitBranch]>] = [:]
+    private var changes: [RepositoryId: Loadable<[GitFile]>] = [:]
+    private var sessions: [RepositoryId: Loadable<[RepositorySession]>] = [:]
     private var find = FindState()
     private let folders = FolderSearch()
     private var subscription: AnyCancellable?
@@ -46,7 +46,7 @@ final class PaletteSource: PaletteDataSource {
 
     init(model: AppModel) {
         self.model = model
-        folders.onChange = { [weak self] in self?.palette?.refresh(.addProject(.local)) }
+        folders.onChange = { [weak self] in self?.palette?.refresh(.addRepository(.local)) }
         subscription = model.changes.sink { [weak self] _ in
             guard let self else { return }
             for server in self.waitingForFolders where self.model.connectionState(server).isReady {
@@ -56,7 +56,7 @@ final class PaletteSource: PaletteDataSource {
         }
     }
 
-    private var current: Project { model.currentProject }
+    private var current: Repository { model.currentRepository }
 
     /// Fuzzy ranking for a query; the list's own order without one.
     private func rankKeepingOrder<Item>(_ items: [Item], key: (Item) -> String, query: String, limit: Int) -> [Fuzzy.Ranked<Item>] {
@@ -84,7 +84,7 @@ final class PaletteSource: PaletteDataSource {
                 .toggle(id: "case", label: "Aa", active: find.caseSensitive),
                 .toggle(id: "regex", label: ".*", active: find.regex),
             ]
-            spec.emptyMessage = "Type to search the project's files"
+            spec.emptyMessage = "Type to search the repository's files"
             return spec
         case .branches: return PageSpec(page, placeholder: "Switch to branch…", breadcrumb: "Switch Branch")
         case .newBranch:
@@ -95,21 +95,21 @@ final class PaletteSource: PaletteDataSource {
         case .worktrees: return PageSpec(page, placeholder: "Switch to worktree…", breadcrumb: "Switch Worktree")
         case .terminals:
             var spec = PageSpec(page, placeholder: "Search terminals…", breadcrumb: "Detached Terminals")
-            spec.emptyMessage = "Every terminal of this project is in a tab"
+            spec.emptyMessage = "Every terminal of this repository is in a tab"
             return spec
-        case .projects: return PageSpec(page, placeholder: "Switch to project…", breadcrumb: "Switch Project")
+        case .repositories: return PageSpec(page, placeholder: "Switch to repository…", breadcrumb: "Switch Repository")
         case .workspaces: return PageSpec(page, placeholder: "Switch to workspace…", breadcrumb: "Switch Workspace")
         case .worktreeBase:
             return PageSpec(page, placeholder: "Start the new worktree from…", breadcrumb: "Base Branch")
-        case .newInProject(let kind):
+        case .newInRepository(let kind):
             let opens = kind == .agent ? "an agent" : "a terminal"
             var spec = PageSpec(page, placeholder: newTerminalInWorktree ? "Name the new worktree…" : "Open \(opens) in…",
-                                breadcrumb: kind == .agent ? "New Agent in Project" : "New Terminal in Project")
+                                breadcrumb: kind == .agent ? "New Agent in Repository" : "New Terminal in Repository")
             let tab = try? KeyChord("tab")
             if newTerminalInWorktree {
                 spec.accessories = [.mode(id: "worktree", label: "New worktree", icon: .gitBranch, key: tab)]
-                if let project = selectedWorktreeParent, Self.pullRequestNumber(palette?.currentQuery ?? "") == nil {
-                    let base = startLabel(of: project).map { "from \($0)" } ?? "from default branch"
+                if let repository = selectedWorktreeParent, Self.pullRequestNumber(palette?.currentQuery ?? "") == nil {
+                    let base = startLabel(of: repository).map { "from \($0)" } ?? "from default branch"
                     spec.accessories.append(.mode(id: "base", label: base, icon: .gitBranch, key: try? KeyChord("shift-tab")))
                     spec.shiftTabSwitches = "base"
                 }
@@ -118,12 +118,12 @@ final class PaletteSource: PaletteDataSource {
             }
             spec.tabSwitches = "worktree"
             spec.followsSelection = true
-            spec.emptyMessage = newTerminalInWorktree ? "No Git projects" : "No results"
+            spec.emptyMessage = newTerminalInWorktree ? "No Git repositories" : "No results"
             return spec
         case .themes: return PageSpec(page, placeholder: "Search themes…", breadcrumb: "Change Theme")
-        case .addProject(let server):
+        case .addRepository(let server):
             var spec = PageSpec(page, placeholder: "Search folders or enter a path…",
-                                breadcrumb: server.isLocal ? "Open Project" : "Add Project on \(model.serverName(server) ?? "Server")")
+                                breadcrumb: server.isLocal ? "Open Repository" : "Add Repository on \(model.serverName(server) ?? "Server")")
             spec.completesOnTab = true
             return spec
         }
@@ -133,18 +133,18 @@ final class PaletteSource: PaletteDataSource {
 
     func opened(_ page: PalettePage) {
         switch page {
-        case .newInProject:
+        case .newInRepository:
             worktreeBases = [:]
             worktreeFromLocal = []
-        case .worktreeBase(let project): loadBranches(project, force: true)
+        case .worktreeBase(let repository): loadBranches(repository, force: true)
         case .root:
             if !current.home { loadFiles(current.id) }
             if model.git[current.id]?.isRepository ?? false { loadBranches(current.id) }
         case .files: loadFiles(current.id, force: true)
-        case .branches(let project), .newBranch(let project): loadBranches(project, force: true)
-        case .changes(let project): loadChanges(project)
-        case .terminals(let project): loadSessions(project)
-        case .addProject(let server):
+        case .branches(let repository), .newBranch(let repository): loadBranches(repository, force: true)
+        case .changes(let repository): loadChanges(repository)
+        case .terminals(let repository): loadSessions(repository)
+        case .addRepository(let server):
             if server.isLocal { folders.start(root: searchRoot) } else { loadRemoteFolders(server, path: nil) }
         default: break
         }
@@ -170,8 +170,8 @@ final class PaletteSource: PaletteDataSource {
     }
 
     func toggled(_ page: PalettePage, accessory: String, active: Bool) {
-        if case .newInProject = page, accessory == "worktree" { _ = model.edit { $0.setNewTerminalInWorktree(!newTerminalInWorktree) } }
-        if case .newInProject = page, accessory == "base", let project = selectedWorktreeParent { palette?.push(.worktreeBase(project)) }
+        if case .newInRepository = page, accessory == "worktree" { _ = model.edit { $0.setNewTerminalInWorktree(!newTerminalInWorktree) } }
+        if case .newInRepository = page, accessory == "base", let repository = selectedWorktreeParent { palette?.push(.worktreeBase(repository)) }
         guard page == .find else { return }
         if accessory == "case" { find.caseSensitive = active }
         if accessory == "regex" { find.regex = active }
@@ -186,17 +186,17 @@ final class PaletteSource: PaletteDataSource {
         case .root: return rootContent(query)
         case .files: return filesContent(query)
         case .find: return findContent(query)
-        case .branches(let project): return branchesContent(project, query)
-        case .newBranch(let project): return newBranchContent(project, query)
-        case .changes(let project): return changesContent(project, query)
+        case .branches(let repository): return branchesContent(repository, query)
+        case .newBranch(let repository): return newBranchContent(repository, query)
+        case .changes(let repository): return changesContent(repository, query)
         case .worktrees(let parent): return .items(worktreeItems(parent, query, limit: .max))
-        case .terminals(let project): return terminalsContent(project, query)
-        case .projects: return .items(projectItems(query, limit: .max))
+        case .terminals(let repository): return terminalsContent(repository, query)
+        case .repositories: return .items(repositoryItems(query, limit: .max))
         case .workspaces: return .items(workspaceItems(query))
-        case .newInProject(let kind): return .items(newInProjectItems(kind, query))
-        case .worktreeBase(let project): return worktreeBaseContent(project, query)
+        case .newInRepository(let kind): return .items(newInRepositoryItems(kind, query))
+        case .worktreeBase(let repository): return worktreeBaseContent(repository, query)
         case .themes: return .items(themeItems(query))
-        case .addProject(let server): return addProjectContent(server, query)
+        case .addRepository(let server): return addRepositoryContent(server, query)
         }
     }
 
@@ -223,15 +223,15 @@ final class PaletteSource: PaletteDataSource {
                             (.agentHistory, "Agent: Continue Conversation…")] {
             command(id, title, .panes, disabled: !agentPane)
         }
-        let project = current.id
+        let repository = current.id
         let paneCount = model.activeTab?.panes.count ?? 0
         let missing = current.status == .missing
         command(.newTab, "New Terminal", .terminal)
         command(.newAgent, "New Agent", .panes, disabled: missing)
         command(.newHomeTab, "New Home Terminal", .terminal)
-        page(ShortcutId.newTabInProject.rawValue, "New Terminal in Project…", .terminal, .newInProject(.terminal), shortcut: .newTabInProject)
-        page(ShortcutId.newAgentInProject.rawValue, "New Agent in Project…", .panes, .newInProject(.agent), shortcut: .newAgentInProject)
-        page(ShortcutId.existingTerminals.rawValue, "Detached Terminals…", .terminal, .terminals(project), shortcut: .existingTerminals)
+        page(ShortcutId.newTabInRepository.rawValue, "New Terminal in Repository…", .terminal, .newInRepository(.terminal), shortcut: .newTabInRepository)
+        page(ShortcutId.newAgentInRepository.rawValue, "New Agent in Repository…", .panes, .newInRepository(.agent), shortcut: .newAgentInRepository)
+        page(ShortcutId.existingTerminals.rawValue, "Detached Terminals…", .terminal, .terminals(repository), shortcut: .existingTerminals)
         command(.closeTab, "Close Tab", .terminal, disabled: model.activeTab == nil)
         let single = model.sidebarListing.targets.count < 2
         command(.nextTab, "Next Tab", .terminal, disabled: single)
@@ -252,7 +252,7 @@ final class PaletteSource: PaletteDataSource {
             command(id, title, .panes, disabled: missing || paneCount < 2)
         }
         // Older servers reject the change, so only a connected one that offers it is checked.
-        let positioningUnsupported = model.client(for: project).map { !$0.supports(.panePositioning) } ?? false
+        let positioningUnsupported = model.client(for: repository).map { !$0.supports(.panePositioning) } ?? false
         let positioningOff = missing || paneCount < 2 || positioningUnsupported || !model.state.canEditTabs(current.serverId)
         for (edge, label) in [(Direction.left, "Left"), (.right, "Right"), (.up, "Top"), (.down, "Bottom")] {
             for (name, fraction, share) in [("Third", "1/3", 1.0 / 3), ("Half", "1/2", 0.5), ("Two Thirds", "2/3", 2.0 / 3)] {
@@ -278,29 +278,29 @@ final class PaletteSource: PaletteDataSource {
         page(ShortcutId.goToFile.rawValue, "Go to File…", .files, .files, shortcut: .goToFile, keywords: "quick open file")
         page(ShortcutId.findInFiles.rawValue, "Find in Files…", .files, .find, shortcut: .findInFiles, keywords: "search grep")
         command(.toggleFiles, "Toggle Files", .files, keywords: "explorer tree folder")
-        let repository = model.git[project]?.isRepository ?? false
-        page("switch_branch", "Switch Branch…", .git, .branches(project), keywords: "git checkout", disabled: !repository)
-        page("git_changes", "Changes…", .git, .changes(project), keywords: "git status stage diff", disabled: !repository)
-        page("new_branch", "New Branch…", .git, .newBranch(project), keywords: "git create", disabled: !repository)
+        let isGitRepository = model.git[repository]?.isRepository ?? false
+        page("switch_branch", "Switch Branch…", .git, .branches(repository), keywords: "git checkout", disabled: !isGitRepository)
+        page("git_changes", "Changes…", .git, .changes(repository), keywords: "git status stage diff", disabled: !isGitRepository)
+        page("new_branch", "New Branch…", .git, .newBranch(repository), keywords: "git create", disabled: !isGitRepository)
         command(.toggleSourceControl, "Toggle Source Control", .git, keywords: "git changes stage commit")
         command(.newWorktree, "New Worktree…", .worktrees, disabled: model.newWorktreeTarget == nil)
-        if let parent = worktreeSwitcherProject {
+        if let parent = worktreeSwitcherRepository {
             page(ShortcutId.switchWorktree.rawValue, "Switch Worktree…", .worktrees, .worktrees(parent), shortcut: .switchWorktree)
         } else {
             command(.switchWorktree, "Switch Worktree…", .worktrees, disabled: true)
         }
-        let singleProject = model.navigationProjects.count < 2
-        command(.nextProject, "Next Project", .projects, disabled: singleProject)
-        command(.previousProject, "Previous Project", .projects, disabled: singleProject)
-        page("switch_project", "Switch Project…", .projects, .projects)
+        let singleRepository = model.navigationRepositories.count < 2
+        command(.nextRepository, "Next Repository", .repositories, disabled: singleRepository)
+        command(.previousRepository, "Previous Repository", .repositories, disabled: singleRepository)
+        page("switch_repository", "Switch Repository…", .repositories, .repositories)
         if !model.state.workspaces.isEmpty || model.offersRemoteServersWorkspace {
-            page("switch_workspace", "Switch Workspace…", .projects, .workspaces)
+            page("switch_workspace", "Switch Workspace…", .repositories, .workspaces)
         }
-        page(ShortcutId.addProject.rawValue, "Open Project…", .projects, .addProject(.local), shortcut: .addProject,
-             keywords: "add project folder")
+        page(ShortcutId.addRepository.rawValue, "Open Repository…", .repositories, .addRepository(.local), shortcut: .addRepository,
+             keywords: "add repository folder")
         for server in model.settings.servers {
             if server.isTabServer {
-                page("add_project_on:\(server.id)", "Add Project on \(server.name)…", .projects, .addProject(server.id),
+                page("add_repository_on:\(server.id)", "Add Repository on \(server.name)…", .repositories, .addRepository(server.id),
                      keywords: server.destination)
             } else {
                 commands.append(RootCommand(id: "ssh_terminal:\(server.id)", title: "Open SSH Terminal on \(server.name)",
@@ -341,8 +341,8 @@ final class PaletteSource: PaletteDataSource {
         commands.append(RootCommand(id: "remote_servers", title: "Remote Servers…", category: .remote,
                                     target: .run { [weak self] in self?.model.showRemoteServersSettings() }))
         command(.openSettings, "Open Settings", .settings)
-        if current.isCoordinated {
-            // A coordinated project's closed view: no other panes, files, Git or worktrees.
+        if current.isProject {
+            // A project's closed view: no other panes, files, Git or worktrees.
             let git: Set<String> = ["switch_branch", "git_changes", "new_branch"]
             commands.removeAll { command in
                 ShortcutId(rawValue: command.id).map(Actions.closedViewBlocked.contains) == true
@@ -353,7 +353,7 @@ final class PaletteSource: PaletteDataSource {
     }
 
     /// Panes waiting on you, as `AppModel.needsYou` orders them; with a
-    /// query, only those whose title or project matches.
+    /// query, only those whose title or repository matches.
     private func needsYouItems(_ query: String) -> [PaletteItem] {
         let normalized = Fuzzy.normalize(query)
         return model.needsYou.compactMap { entry in
@@ -361,14 +361,14 @@ final class PaletteSource: PaletteDataSource {
             if !query.isEmpty {
                 if let match = Fuzzy.match(entry.title, normalized) {
                     highlights = match.ranges
-                } else if Fuzzy.match(entry.project, normalized) == nil {
+                } else if Fuzzy.match(entry.repository, normalized) == nil {
                     return nil
                 }
             }
             var item = PaletteItem(id: "needs_you:\(entry.pane)", title: entry.title,
                                    target: .run { [weak self] in self?.model.openNeedsYou(entry) })
             item.highlights = highlights
-            item.subtitle = entry.project
+            item.subtitle = entry.repository
             item.kind = entry.statusLabel
             item.location = entry.server.isLocal ? nil : model.serverName(entry.server)
             switch entry.status {
@@ -381,10 +381,10 @@ final class PaletteSource: PaletteDataSource {
         }
     }
 
-    private var worktreeSwitcherProject: ProjectId? {
+    private var worktreeSwitcherRepository: RepositoryId? {
         let root = current.parentId ?? current.id
-        guard let project = model.state.project(root), !project.home,
-              model.listingBuilder().hasWorktrees(project) else { return nil }
+        guard let repository = model.state.repository(root), !repository.home,
+              model.listingBuilder().hasWorktrees(repository) else { return nil }
         return root
     }
 
@@ -407,12 +407,12 @@ final class PaletteSource: PaletteDataSource {
         }
         let (branchHits, moreBranches) = branchItems(current.id, query, limit: limit)
         push(&sections, "Branches", branchHits, more: moreBranches, page: .branches(current.id), query: query)
-        if let parent = worktreeSwitcherProject {
+        if let parent = worktreeSwitcherRepository {
             let items = worktreeItems(parent, query, limit: limit + 1)
             push(&sections, "Worktrees", Array(items.prefix(limit)), more: items.count > limit, page: .worktrees(parent), query: query)
         }
-        let projects = projectItems(query, limit: limit + 1)
-        push(&sections, "Projects", Array(projects.prefix(limit)), more: projects.count > limit, page: .projects, query: query)
+        let repositories = repositoryItems(query, limit: limit + 1)
+        push(&sections, "Repositories", Array(repositories.prefix(limit)), more: repositories.count > limit, page: .repositories, query: query)
         let terminals = openTerminalItems(query, limit: limit)
         push(&sections, "Terminals", terminals, more: false, page: .terminals(current.id), query: query)
         if sections.isEmpty { return .empty("No results for “\(query)”") }
@@ -439,19 +439,19 @@ final class PaletteSource: PaletteDataSource {
 
     // MARK: Files
 
-    private func loadFiles(_ project: ProjectId, force: Bool = false) {
-        if !force, files[project] != nil { return }
-        guard let side = model.sideClient(for: project) else {
-            files[project] = .failed("The project's server is not connected.")
+    private func loadFiles(_ repository: RepositoryId, force: Bool = false) {
+        if !force, files[repository] != nil { return }
+        guard let side = model.sideClient(for: repository) else {
+            files[repository] = .failed("The repository's server is not connected.")
             return
         }
-        if files[project]?.value == nil { files[project] = .loading }
+        if files[repository]?.value == nil { files[repository] = .loading }
         Task {
             do {
-                let list = try await side.searchFiles(project)
-                files[project] = .loaded(list.paths)
+                let list = try await side.searchFiles(repository)
+                files[repository] = .loaded(list.paths)
             } catch {
-                files[project] = .failed(error.message)
+                files[repository] = .failed(error.message)
             }
             palette?.refresh()
         }
@@ -469,13 +469,13 @@ final class PaletteSource: PaletteDataSource {
         } else {
             ranked = rankKeepingOrder(paths, key: { $0 }, query: query, limit: limit + 1).map { ($0.item, $0.ranges) }
         }
-        let project = current.id
+        let repository = current.id
         let items = ranked.prefix(limit).map { path, ranges -> PaletteItem in
             let name = (path as NSString).lastPathComponent
             let directory = (path as NSString).deletingLastPathComponent
             let offset = (path as NSString).length - (name as NSString).length
             var item = PaletteItem(id: path, title: name, target: .run { [weak self] in
-                self?.model.openEditor(project: project, path: path)
+                self?.model.openEditor(repository: repository, path: path)
             })
             item.highlights = ranges.compactMap { range in
                 range.lowerBound >= offset ? (range.lowerBound - offset)..<(range.upperBound - offset) : nil
@@ -483,15 +483,15 @@ final class PaletteSource: PaletteDataSource {
             item.subtitle = directory.isEmpty ? nil : directory + "/"
             item.kind = PaletteKind.file.rawValue
             item.tile = PaletteTile(.file(path: path, isDirectory: false), .none)
-            item.actions = fileActions(project)
+            item.actions = fileActions(repository)
             return item
         }
         return (items, ranked.count > limit)
     }
 
-    private func fileActions(_ project: ProjectId) -> [PaletteItemAction] {
+    private func fileActions(_ repository: RepositoryId) -> [PaletteItemAction] {
         var actions = [PaletteItemAction("open", "Open File")]
-        if model.state.project(project)?.serverId.isLocal == true {
+        if model.state.repository(repository)?.serverId.isLocal == true {
             actions.append(PaletteItemAction("reveal", "Reveal in Finder"))
         }
         actions.append(PaletteItemAction("copy", "Copy Path"))
@@ -518,12 +518,12 @@ final class PaletteSource: PaletteDataSource {
         case .loading?, nil: return .loading("Searching…")
         case .failed(let message)?: return .error(message)
         case .loaded(let result)?:
-            let project = current.id
+            let repository = current.id
             let sections = result.files.map { file -> PaletteSection in
                 let items = file.matches.map { match -> PaletteItem in
                     var item = PaletteItem(id: "\(file.path):\(match.line):\(match.column)",
                                            title: match.preview.trimmingCharacters(in: .whitespaces), target: .run { [weak self] in
-                        self?.model.openEditor(project: project, path: file.path, line: Int(match.line), column: Int(match.column))
+                        self?.model.openEditor(repository: repository, path: file.path, line: Int(match.line), column: Int(match.column))
                     })
                     item.subtitle = "line \(match.line)"
                     item.tile = PaletteTile(.file(path: file.path, isDirectory: false), .none)
@@ -541,17 +541,17 @@ final class PaletteSource: PaletteDataSource {
         find.query = query
         find.task?.cancel()
         guard let side = model.sideClient(for: current.id) else {
-            find.result = .failed("The project's server is not connected.")
+            find.result = .failed("The repository's server is not connected.")
             return
         }
         find.result = .loading
-        let project = current.id
+        let repository = current.id
         let search = ContentSearchQuery(query: query, caseSensitive: find.caseSensitive, regex: find.regex)
         find.task = Task {
             try? await Task.sleep(nanoseconds: 150_000_000)
             guard !Task.isCancelled else { return }
             do {
-                let result = try await side.searchContent(project, search)
+                let result = try await side.searchContent(repository, search)
                 guard !Task.isCancelled, find.query == query else { return }
                 find.result = .loaded(result)
             } catch {
@@ -564,29 +564,29 @@ final class PaletteSource: PaletteDataSource {
 
     // MARK: Git
 
-    private func loadBranches(_ project: ProjectId, force: Bool = false) {
-        if !force, branches[project] != nil { return }
-        guard let side = model.sideClient(for: project) else { return }
-        if branches[project]?.value == nil { branches[project] = .loading }
+    private func loadBranches(_ repository: RepositoryId, force: Bool = false) {
+        if !force, branches[repository] != nil { return }
+        guard let side = model.sideClient(for: repository) else { return }
+        if branches[repository]?.value == nil { branches[repository] = .loading }
         Task {
             do {
-                branches[project] = .loaded(try await side.gitBranches(project))
+                branches[repository] = .loaded(try await side.gitBranches(repository))
             } catch {
-                branches[project] = .failed(error.message)
+                branches[repository] = .failed(error.message)
             }
             palette?.refresh()
         }
     }
 
-    private func branchItems(_ project: ProjectId, _ query: String, limit: Int) -> ([PaletteItem], Bool) {
-        guard let list = branches[project]?.value else { return ([], false) }
+    private func branchItems(_ repository: RepositoryId, _ query: String, limit: Int) -> ([PaletteItem], Bool) {
+        guard let list = branches[repository]?.value else { return ([], false) }
         let ranked: [(GitBranch, [Range<Int>])] = query.isEmpty
             ? list.map { ($0, []) }
             : rankKeepingOrder(list, key: \.name, query: query, limit: .max).map { ($0.item, $0.ranges) }
         let items = ranked.prefix(limit).map { entry -> PaletteItem in
             let branch = entry.0
             var item = PaletteItem(id: branch.name, title: branch.name, target: .run { [weak self] in
-                self?.switchBranch(project, branch.name)
+                self?.switchBranch(repository, branch.name)
             })
             item.highlights = entry.1
             item.current = branch.current
@@ -601,25 +601,25 @@ final class PaletteSource: PaletteDataSource {
         return (items, ranked.count > limit)
     }
 
-    private func branchesContent(_ project: ProjectId, _ query: String) -> PageContent {
-        switch branches[project] {
+    private func branchesContent(_ repository: RepositoryId, _ query: String) -> PageContent {
+        switch branches[repository] {
         case .loading?, nil: return .loading("Loading branches…")
         case .failed(let message)?: return .error(message)
         case .loaded?:
-            let (items, _) = branchItems(project, query, limit: .max)
+            let (items, _) = branchItems(repository, query, limit: .max)
             return items.isEmpty ? .empty("No branches match “\(query)”") : .items(items)
         }
     }
 
-    private func switchBranch(_ project: ProjectId, _ name: String) {
-        runGit(project, .switchBranch(name), done: "Switched to \(name)")
+    private func switchBranch(_ repository: RepositoryId, _ name: String) {
+        runGit(repository, .switchBranch(name), done: "Switched to \(name)")
     }
 
-    private func newBranchContent(_ project: ProjectId, _ query: String) -> PageContent {
+    private func newBranchContent(_ repository: RepositoryId, _ query: String) -> PageContent {
         guard !query.isEmpty else { return PageContent() }
-        let base = model.git[project]?.summary?.branch
+        let base = model.git[repository]?.summary?.branch
         var item = PaletteItem(id: "create", title: "Create branch “\(query)”", target: .run { [weak self] in
-            self?.runGit(project, .createBranch(query), done: "Created and switched to \(query)")
+            self?.runGit(repository, .createBranch(query), done: "Created and switched to \(query)")
         })
         item.subtitle = base.map { "from \($0)" }
         item.tile = PaletteKind.branch.tile
@@ -627,37 +627,37 @@ final class PaletteSource: PaletteDataSource {
         return .items([item])
     }
 
-    private func runGit(_ project: ProjectId, _ action: GitAction, done: String) {
-        guard let side = model.sideClient(for: project) else { return }
+    private func runGit(_ repository: RepositoryId, _ action: GitAction, done: String) {
+        guard let side = model.sideClient(for: repository) else { return }
         Task {
             do {
-                _ = try await side.git(GitRequest(project: project, action: action))
+                _ = try await side.git(GitRequest(repository: repository, action: action))
                 model.presenter?.showToast(done, error: false)
-                model.gitChanged(project)
+                model.gitChanged(repository)
             } catch {
                 model.report(error.message)
             }
         }
     }
 
-    private func loadChanges(_ project: ProjectId) {
-        guard let side = model.sideClient(for: project) else {
-            changes[project] = .failed("The project's server is not connected.")
+    private func loadChanges(_ repository: RepositoryId) {
+        guard let side = model.sideClient(for: repository) else {
+            changes[repository] = .failed("The repository's server is not connected.")
             return
         }
-        if changes[project]?.value == nil { changes[project] = .loading }
+        if changes[repository]?.value == nil { changes[repository] = .loading }
         Task {
             do {
-                changes[project] = .loaded(try await side.gitChanges(project))
+                changes[repository] = .loaded(try await side.gitChanges(repository))
             } catch {
-                changes[project] = .failed(error.message)
+                changes[repository] = .failed(error.message)
             }
             palette?.refresh()
         }
     }
 
-    private func changesContent(_ project: ProjectId, _ query: String) -> PageContent {
-        switch changes[project] {
+    private func changesContent(_ repository: RepositoryId, _ query: String) -> PageContent {
+        switch changes[repository] {
         case .loading?, nil: return .loading("Loading changes…")
         case .failed(let message)?: return .error(message)
         case .loaded(let files)?:
@@ -673,7 +673,7 @@ final class PaletteSource: PaletteDataSource {
                     let path = file.path.rawValue
                     guard let match = Fuzzy.match(path, needle) else { return nil }
                     var item = PaletteItem(id: "\(title):\(path)", title: (path as NSString).lastPathComponent, target: .run { [weak self] in
-                        self?.model.openDiff(project: project, path: path, staged: staged)
+                        self?.model.openDiff(repository: repository, path: path, staged: staged)
                     })
                     let directory = (path as NSString).deletingLastPathComponent
                     item.subtitle = directory.isEmpty ? nil : directory + "/"
@@ -697,33 +697,33 @@ final class PaletteSource: PaletteDataSource {
 
     // MARK: Worktrees
 
-    private func worktreeItems(_ parent: ProjectId, _ query: String, limit: Int) -> [PaletteItem] {
-        guard let root = model.state.project(parent) else { return [] }
+    private func worktreeItems(_ parent: RepositoryId, _ query: String, limit: Int) -> [PaletteItem] {
+        guard let root = model.state.repository(parent) else { return [] }
         let recent = model.appearance.worktreeRecent
-        var projects = ([root] + model.state.projects.filter { $0.parentId == parent }).enumerated().sorted { left, right in
+        var repositories = ([root] + model.state.repositories.filter { $0.parentId == parent }).enumerated().sorted { left, right in
             let leftRank = recent.firstIndex(of: left.element.id) ?? Int.max
             let rightRank = recent.firstIndex(of: right.element.id) ?? Int.max
             return leftRank != rightRank ? leftRank < rightRank : left.offset < right.offset
         }.map(\.element)
-        if let index = projects.firstIndex(where: { $0.id == current.id }) {
-            projects.insert(projects.remove(at: index), at: 0)
+        if let index = repositories.firstIndex(where: { $0.id == current.id }) {
+            repositories.insert(repositories.remove(at: index), at: 0)
         }
         let needle = Fuzzy.normalize(query)
         var items: [PaletteItem] = []
-        for project in projects {
-            guard let match = Fuzzy.match(project.name, needle) else { continue }
-            var item = PaletteItem(id: project.id.description, title: project.name, target: .run { [weak self] in
-                self?.model.selectProject(project.id)
+        for repository in repositories {
+            guard let match = Fuzzy.match(repository.name, needle) else { continue }
+            var item = PaletteItem(id: repository.id.description, title: repository.name, target: .run { [weak self] in
+                self?.model.selectRepository(repository.id)
             })
             item.highlights = match.ranges
-            item.subtitle = model.git[project.id]?.summary?.branch
-            item.current = project.id == current.id
-            item.badge = project.id == parent ? "primary" : nil
-            item.disabled = project.status != .available
+            item.subtitle = model.git[repository.id]?.summary?.branch
+            item.current = repository.id == current.id
+            item.badge = repository.id == parent ? "primary" : nil
+            item.disabled = repository.status != .available
             item.kind = PaletteKind.worktree.rawValue
             item.tile = PaletteKind.worktree.tile
             var actions = [PaletteItemAction("open", "Switch to Worktree")]
-            if project.parentId != nil {
+            if repository.parentId != nil {
                 actions.append(PaletteItemAction("rename", "Rename Worktree…"))
                 actions.append(PaletteItemAction("remove", "Remove Worktree and Files…", destructive: true))
             }
@@ -743,26 +743,26 @@ final class PaletteSource: PaletteDataSource {
 
     // MARK: Terminals
 
-    private func loadSessions(_ project: ProjectId) {
-        guard let main = model.client(for: project) else {
-            sessions[project] = .failed("The project's server is not connected.")
+    private func loadSessions(_ repository: RepositoryId) {
+        guard let main = model.client(for: repository) else {
+            sessions[repository] = .failed("The repository's server is not connected.")
             return
         }
-        sessions[project] = .loading
+        sessions[repository] = .loading
         Task {
             do {
-                let shown = Set(model.state.sessionReferences(model.state.projectServer(project) ?? .local))
-                let available = try await main.availableProjectSessions(project).filter { !shown.contains($0.info.id) }
-                sessions[project] = .loaded(available)
+                let shown = Set(model.state.sessionReferences(model.state.repositoryServer(repository) ?? .local))
+                let available = try await main.availableRepositorySessions(repository).filter { !shown.contains($0.info.id) }
+                sessions[repository] = .loaded(available)
             } catch {
-                sessions[project] = .failed(error.message)
+                sessions[repository] = .failed(error.message)
             }
             palette?.refresh()
         }
     }
 
-    private func terminalsContent(_ project: ProjectId, _ query: String) -> PageContent {
-        switch sessions[project] {
+    private func terminalsContent(_ repository: RepositoryId, _ query: String) -> PageContent {
+        switch sessions[repository] {
         case .loading?, nil: return .loading("Loading terminals…")
         case .failed(let message)?: return .error(message)
         case .loaded(let list)?:
@@ -771,7 +771,7 @@ final class PaletteSource: PaletteDataSource {
                 let title = TerminalSessionController.abbreviate(session.info.directory.rawValue)
                 guard let match = Fuzzy.match(title, needle) else { return nil }
                 var item = PaletteItem(id: session.info.id.description, title: title, target: .run { [weak self] in
-                    self?.model.openExistingSession(session.info.id, in: project)
+                    self?.model.openExistingSession(session.info.id, in: repository)
                 })
                 item.highlights = match.ranges
                 item.badge = session.status == .starting ? "starting" : nil
@@ -779,68 +779,68 @@ final class PaletteSource: PaletteDataSource {
                 item.tile = PaletteKind.terminal.tile
                 return item
             }
-            return items.isEmpty ? .empty(query.isEmpty ? "Every terminal of this project is in a tab" : "No terminals match") : .items(items)
+            return items.isEmpty ? .empty(query.isEmpty ? "Every terminal of this repository is in a tab" : "No terminals match") : .items(items)
         }
     }
 
     /// Open terminal panes, for the root search.
     private func openTerminalItems(_ query: String, limit: Int) -> [PaletteItem] {
         guard !query.isEmpty else { return [] }
-        var candidates: [(Pane, Project)] = []
-        for project in model.state.projects where model.state.isListed(project) || project.home {
-            for pane in project.tabs.flatMap(\.panes) where pane.content.isTerminal { candidates.append((pane, project)) }
+        var candidates: [(Pane, Repository)] = []
+        for repository in model.state.repositories where model.state.isListed(repository) || repository.home {
+            for pane in repository.tabs.flatMap(\.panes) where pane.content.isTerminal { candidates.append((pane, repository)) }
         }
         return rankKeepingOrder(candidates, key: { $0.0.title }, query: query, limit: limit).map { entry in
-            let (pane, project) = entry.item
+            let (pane, repository) = entry.item
             var item = PaletteItem(id: pane.id.description, title: pane.title, target: .run { [weak self] in
                 self?.model.focusPane(pane.id)
             })
             item.highlights = entry.ranges
-            item.subtitle = model.title(of: project)
+            item.subtitle = model.title(of: repository)
             item.kind = PaletteKind.terminal.rawValue
             item.tile = PaletteKind.terminal.tile
             return item
         }
     }
 
-    // MARK: Projects and workspaces
+    // MARK: Repositories and workspaces
 
-    private func projectItems(_ query: String, limit: Int) -> [PaletteItem] {
+    private func repositoryItems(_ query: String, limit: Int) -> [PaletteItem] {
         let builder = model.listingBuilder()
-        let projects = builder.listedParents()
-        return rankKeepingOrder(projects, key: { builder.title($0) }, query: query, limit: limit).map { entry in
-            let project = entry.item
-            var item = PaletteItem(id: project.id.description, title: builder.title(project), target: .run { [weak self] in
+        let repositories = builder.listedParents()
+        return rankKeepingOrder(repositories, key: { builder.title($0) }, query: query, limit: limit).map { entry in
+            let repository = entry.item
+            var item = PaletteItem(id: repository.id.description, title: builder.title(repository), target: .run { [weak self] in
                 guard let self else { return }
-                self.model.selectProject(self.model.preferredWorktree(project.id))
+                self.model.selectRepository(self.model.preferredWorktree(repository.id))
             })
             item.highlights = entry.ranges
-            item.subtitle = displayPath(project)
-            item.location = location(project)
-            item.current = project.id == current.id || project.id == current.parentId
-            item.disabled = project.status != .available
-            item.kind = PaletteKind.project.rawValue
-            item.tile = model.projectIcon(project.id).map { PaletteTile(.image($0), .none) } ?? PaletteKind.project.tile
+            item.subtitle = displayPath(repository)
+            item.location = location(repository)
+            item.current = repository.id == current.id || repository.id == current.parentId
+            item.disabled = repository.status != .available
+            item.kind = PaletteKind.repository.rawValue
+            item.tile = model.repositoryIcon(repository.id).map { PaletteTile(.image($0), .none) } ?? PaletteKind.repository.tile
             return item
         }
     }
 
-    func displayPath(_ project: Project) -> String {
-        let path = project.directory.rawValue
-        if project.serverId.isLocal { return TabDirs.abbreviateHome(path, home: NSHomeDirectory()) ?? path }
+    func displayPath(_ repository: Repository) -> String {
+        let path = repository.directory.rawValue
+        if repository.serverId.isLocal { return TabDirs.abbreviateHome(path, home: NSHomeDirectory()) ?? path }
         return path
     }
 
-    /// The computer a project's row names at its right edge: another
+    /// The computer a repository's row names at its right edge: another
     /// computer's name, nil for this Mac.
-    func location(_ project: Project) -> String? {
-        project.serverId.isLocal ? nil : model.serverName(project.serverId) ?? "Remote"
+    func location(_ repository: Repository) -> String? {
+        repository.serverId.isLocal ? nil : model.serverName(repository.serverId) ?? "Remote"
     }
 
     private func workspaceItems(_ query: String) -> [PaletteItem] {
         let active = model.state.activeWorkspace?.id
         var entries: [(String, String, Bool, @MainActor () -> Void)] = [
-            ("all", "All Projects", active == nil && !model.state.remoteServersSelected, { [weak self] in self?.model.selectWorkspace(nil) }),
+            ("all", "All Repositories", active == nil && !model.state.remoteServersSelected, { [weak self] in self?.model.selectWorkspace(nil) }),
         ]
         for workspace in model.state.workspaces {
             entries.append((workspace.id.description, workspace.name, workspace.id == active, { [weak self] in
@@ -868,10 +868,10 @@ final class PaletteSource: PaletteDataSource {
         return items
     }
 
-    /// Each project and its worktrees, the current project's first, then
+    /// Each repository and its worktrees, the current repository's first, then
     /// Home and other computers' Homes. In New worktree mode, the Git
-    /// projects instead, unfiltered: the query names the worktree.
-    private func newInProjectItems(_ kind: PaneKind, _ query: String) -> [PaletteItem] {
+    /// repositories instead, unfiltered: the query names the worktree.
+    private func newInRepositoryItems(_ kind: PaneKind, _ query: String) -> [PaletteItem] {
         let builder = model.listingBuilder()
         let currentRoot = current.parentId ?? current.id
         var parents = builder.listedParents(everyHost: true).filter { !$0.home }
@@ -881,9 +881,9 @@ final class PaletteSource: PaletteDataSource {
         if newTerminalInWorktree {
             let name = AppModel.quickBranchName(query)
             let pullRequest = Self.pullRequestNumber(query)
-            return parents.filter { worktreeParent(of: $0) != nil }.map { project in
-                var item = PaletteItem(id: project.id.description, title: builder.title(project), target: .run { [weak self] in
-                    self?.createWorktree(in: project.id, query: query, opening: kind)
+            return parents.filter { worktreeParent(of: $0) != nil }.map { repository in
+                var item = PaletteItem(id: repository.id.description, title: builder.title(repository), target: .run { [weak self] in
+                    self?.createWorktree(in: repository.id, query: query, opening: kind)
                 })
                 if let pullRequest {
                     item.subtitle = "Check out pull request #\(pullRequest)"
@@ -895,39 +895,39 @@ final class PaletteSource: PaletteDataSource {
                         PaletteItemAction("base", "Choose Base Branch…", shortcut: try? KeyChord("shift-tab")),
                         PaletteItemAction("checkout", "Use Current Checkout", shortcut: try? KeyChord("tab")),
                     ]
-                    item.actions.append(worktreeFromLocal.contains(project.id)
+                    item.actions.append(worktreeFromLocal.contains(repository.id)
                         ? PaletteItemAction("remote", "Start From the Remote Branch")
                         : PaletteItemAction("local", "Start From the Local Branch"))
-                    let base = startLabel(of: project.id, load: false).map { " from \($0)" } ?? ""
+                    let base = startLabel(of: repository.id, load: false).map { " from \($0)" } ?? ""
                     item.subtitle = (name.isEmpty ? "New branch" : "New worktree “\(name)”") + base
                 }
-                item.location = location(project)
-                item.current = project.id == currentRoot
-                item.kind = PaletteKind.project.rawValue
+                item.location = location(repository)
+                item.current = repository.id == currentRoot
+                item.kind = PaletteKind.repository.rawValue
                 item.tile = .icon(.gitBranch, .purple)
                 return item
             }
         }
-        var projects: [Project] = []
+        var repositories: [Repository] = []
         for parent in parents {
-            projects.append(parent)
-            projects += builder.children(of: parent.id)
+            repositories.append(parent)
+            repositories += builder.children(of: parent.id)
         }
-        projects += [model.state.home] + model.state.projects.filter { $0.isRemoteHome }
-        return rankKeepingOrder(projects, key: { builder.title($0) }, query: query, limit: .max).map { entry in
-            let project = entry.item
-            var item = PaletteItem(id: project.id.description, title: builder.title(project), target: .run { [weak self] in
+        repositories += [model.state.home] + model.state.repositories.filter { $0.isRemoteHome }
+        return rankKeepingOrder(repositories, key: { builder.title($0) }, query: query, limit: .max).map { entry in
+            let repository = entry.item
+            var item = PaletteItem(id: repository.id.description, title: builder.title(repository), target: .run { [weak self] in
                 guard let self else { return }
-                self.model.connectOnDemand(project.serverId)
-                self.open(kind, in: project.id)
+                self.model.connectOnDemand(repository.serverId)
+                self.open(kind, in: repository.id)
             })
             item.highlights = entry.ranges
-            item.subtitle = displayPath(project)
-            item.location = location(project)
-            item.disabled = project.status != .available
-            item.current = project.id == current.id
-            item.kind = project.parentId == nil ? PaletteKind.project.rawValue : PaletteKind.worktree.rawValue
-            item.tile = project.parentId == nil ? PaletteKind.project.tile : PaletteKind.worktree.tile
+            item.subtitle = displayPath(repository)
+            item.location = location(repository)
+            item.disabled = repository.status != .available
+            item.current = repository.id == current.id
+            item.kind = repository.parentId == nil ? PaletteKind.repository.rawValue : PaletteKind.worktree.rawValue
+            item.tile = repository.parentId == nil ? PaletteKind.repository.tile : PaletteKind.worktree.tile
             item.actions = [PaletteItemAction("open", kind == .agent ? "Open Agent" : "Open Terminal"),
                             PaletteItemAction("worktree", "Use New Worktree", shortcut: try? KeyChord("tab"))]
             return item
@@ -935,36 +935,36 @@ final class PaletteSource: PaletteDataSource {
     }
 
     /// The repository of the selected New worktree row.
-    private var selectedWorktreeParent: ProjectId? {
-        guard let id = palette?.selectedItemId.flatMap(UUID.init(uuidString:)).map({ ProjectId(uuid: $0) }),
-              let project = model.state.project(id) else { return nil }
-        return worktreeParent(of: project)
+    private var selectedWorktreeParent: RepositoryId? {
+        guard let id = palette?.selectedItemId.flatMap(UUID.init(uuidString:)).map({ RepositoryId(uuid: $0) }),
+              let repository = model.state.repository(id) else { return nil }
+        return worktreeParent(of: repository)
     }
 
-    /// The branch a new worktree of `project` starts from: the one chosen, else
+    /// The branch a new worktree of `repository` starts from: the one chosen, else
     /// the default branch once branches load.
-    /// Loads the project's branches when `load` and they aren't yet; rows
+    /// Loads the repository's branches when `load` and they aren't yet; rows
     /// pass false so one page doesn't ask every repository at once.
-    private func worktreeBase(of project: ProjectId, load: Bool = true) -> String? {
-        if let chosen = worktreeBases[project] { return chosen }
-        if load { loadBranches(project) }
-        let list = branches[project]?.value
+    private func worktreeBase(of repository: RepositoryId, load: Bool = true) -> String? {
+        if let chosen = worktreeBases[repository] { return chosen }
+        if load { loadBranches(repository) }
+        let list = branches[repository]?.value
         return list?.first(where: \.isDefault)?.name ?? list?.first(where: \.current)?.name
     }
 
-    /// The remote a project's checkout tracks, read from its branch's
+    /// The remote a repository's checkout tracks, read from its branch's
     /// upstream, for naming the start point; the server finds the base's own
     /// remote. Nil when the checkout tracks none.
-    private func remoteName(of project: ProjectId) -> String? {
-        guard let upstream = model.git[project]?.summary?.upstream, let slash = upstream.firstIndex(of: "/") else { return nil }
+    private func remoteName(of repository: RepositoryId) -> String? {
+        guard let upstream = model.git[repository]?.summary?.upstream, let slash = upstream.firstIndex(of: "/") else { return nil }
         return String(upstream[..<slash])
     }
 
-    /// What a new worktree of `project` starts from, as the chip and rows
+    /// What a new worktree of `repository` starts from, as the chip and rows
     /// name it: the base, on its remote unless the user chose the local branch.
-    private func startLabel(of project: ProjectId, load: Bool = true) -> String? {
-        guard let base = worktreeBase(of: project, load: load) else { return nil }
-        guard !worktreeFromLocal.contains(project), let remote = remoteName(of: project) else { return base }
+    private func startLabel(of repository: RepositoryId, load: Bool = true) -> String? {
+        guard let base = worktreeBase(of: repository, load: load) else { return nil }
+        guard !worktreeFromLocal.contains(repository), let remote = remoteName(of: repository) else { return base }
         return "\(remote)/\(base)"
     }
 
@@ -977,31 +977,31 @@ final class PaletteSource: PaletteDataSource {
 
     /// Return on a New worktree row: a pull request's worktree for `#482`,
     /// else a new worktree named after the query.
-    private func createWorktree(in project: ProjectId, query: String, opening kind: PaneKind) {
+    private func createWorktree(in repository: RepositoryId, query: String, opening kind: PaneKind) {
         if let number = Self.pullRequestNumber(query) {
-            return model.pullRequestWorktree(parent: project, number: number, opening: kind)
+            return model.pullRequestWorktree(parent: repository, number: number, opening: kind)
         }
-        model.quickWorktree(parent: project, name: query, base: worktreeBases[project],
-                            fetchBase: !worktreeFromLocal.contains(project), opening: kind)
+        model.quickWorktree(parent: repository, name: query, base: worktreeBases[repository],
+                            fetchBase: !worktreeFromLocal.contains(repository), opening: kind)
     }
 
-    /// Opens the New in Project page's pane: an agent, else a terminal.
-    private func open(_ kind: PaneKind, in project: ProjectId) {
-        if kind == .agent { model.newAgent(in: project) } else { model.newTerminal(in: project) }
+    /// Opens the New in Repository page's pane: an agent, else a terminal.
+    private func open(_ kind: PaneKind, in repository: RepositoryId) {
+        if kind == .agent { model.newAgent(in: repository) } else { model.newTerminal(in: repository) }
     }
 
-    private func worktreeBaseContent(_ project: ProjectId, _ query: String) -> PageContent {
-        switch branches[project] {
+    private func worktreeBaseContent(_ repository: RepositoryId, _ query: String) -> PageContent {
+        switch branches[repository] {
         case .loading?, nil: return .loading("Loading branches…")
         case .failed(let message)?: return .error(message)
         case .loaded?:
-            let chosen = worktreeBase(of: project)
-            let (items, _) = branchItems(project, query, limit: .max)
+            let chosen = worktreeBase(of: repository)
+            let (items, _) = branchItems(repository, query, limit: .max)
             return items.isEmpty ? .empty("No branches match “\(query)”") : .items(items.map { branch in
                 var item = branch
                 let name = branch.id
                 item.target = .apply { [weak self] in
-                    self?.worktreeBases[project] = name
+                    self?.worktreeBases[repository] = name
                     self?.palette?.pop()
                 }
                 item.actions = []
@@ -1013,10 +1013,10 @@ final class PaletteSource: PaletteDataSource {
         }
     }
 
-    /// The repository a new worktree from `project`'s row belongs to.
-    private func worktreeParent(of project: Project) -> ProjectId? {
-        guard !project.home, project.status == .available else { return nil }
-        let root = project.parentId ?? project.id
+    /// The repository a new worktree from `repository`'s row belongs to.
+    private func worktreeParent(of repository: Repository) -> RepositoryId? {
+        guard !repository.home, repository.status == .available else { return nil }
+        let root = repository.parentId ?? repository.id
         return model.git[root]?.isRepository == true ? root : nil
     }
 
@@ -1040,17 +1040,17 @@ final class PaletteSource: PaletteDataSource {
         }
     }
 
-    // MARK: Open Project
+    // MARK: Open Repository
 
     var searchRoot: String {
-        TabDirs.expandHome(model.settings.projects.searchRoot ?? "~")
+        TabDirs.expandHome(model.settings.repositories.searchRoot ?? "~")
     }
 
-    /// Projects whose new worktrees start from the local base branch rather
+    /// Repositories whose new worktrees start from the local base branch rather
     /// than its remote copy, chosen since the New Terminal page opened.
-    private var worktreeFromLocal: Set<ProjectId> = []
+    private var worktreeFromLocal: Set<RepositoryId> = []
     /// Base branches chosen on the New Terminal page since it opened.
-    private var worktreeBases: [ProjectId: String] = [:]
+    private var worktreeBases: [RepositoryId: String] = [:]
 
     /// The New Terminal page makes a worktree rather than opening a checkout.
     private var newTerminalInWorktree: Bool { model.state.window.newTerminalInWorktree }
@@ -1081,8 +1081,8 @@ final class PaletteSource: PaletteDataSource {
         }
     }
 
-    private func addProjectContent(_ server: ServerId, _ query: String) -> PageContent {
-        if !server.isLocal { return remoteAddProjectContent(server, query) }
+    private func addRepositoryContent(_ server: ServerId, _ query: String) -> PageContent {
+        if !server.isLocal { return remoteAddRepositoryContent(server, query) }
         var sections: [PaletteSection] = []
         let typedPath = query.hasPrefix("/") || query.hasPrefix("~")
         var folderItems: [PaletteItem] = []
@@ -1115,14 +1115,14 @@ final class PaletteSource: PaletteDataSource {
 
     private func folderItem(_ path: String, ranges: [Range<Int>]) -> PaletteItem {
         let name = (path as NSString).lastPathComponent
-        var item = PaletteItem(id: path, title: name, target: .run { [weak self] in self?.model.addProject(path) })
+        var item = PaletteItem(id: path, title: name, target: .run { [weak self] in self?.model.addRepository(path) })
         item.highlights = ranges
         item.subtitle = TabDirs.abbreviateHome((path as NSString).deletingLastPathComponent, home: NSHomeDirectory())
         item.kind = PaletteKind.folder.rawValue
         item.tile = PaletteTile(.file(path: path, isDirectory: true), .none)
         item.actions = [
-            PaletteItemAction("open", "Open Project"),
-            PaletteItemAction("add", "Add Project"),
+            PaletteItemAction("open", "Open Repository"),
+            PaletteItemAction("add", "Add Repository"),
             PaletteItemAction("reveal", "Reveal in Finder"),
             PaletteItemAction("copy", "Copy Path"),
             PaletteItemAction("parent", "Go to Parent Folder", keepOpen: true),
@@ -1130,7 +1130,7 @@ final class PaletteSource: PaletteDataSource {
         return item
     }
 
-    private func remoteAddProjectContent(_ server: ServerId, _ query: String) -> PageContent {
+    private func remoteAddRepositoryContent(_ server: ServerId, _ query: String) -> PageContent {
         guard let entry = remoteFolders[server] else { return .loading("Connecting…") }
         switch entry.folders {
         case .loading: return .loading("Loading folders…")
@@ -1139,7 +1139,7 @@ final class PaletteSource: PaletteDataSource {
             let needle = Fuzzy.normalize(query)
             var items: [PaletteItem] = []
             var here = PaletteItem(id: entry.path, title: "Add “\((entry.path as NSString).lastPathComponent)”", target: .run { [weak self] in
-                self?.model.addProject(entry.path, server: server)
+                self?.model.addRepository(entry.path, server: server)
             })
             here.subtitle = entry.path
             here.tile = .icon(.plus, .pink)
@@ -1162,7 +1162,7 @@ final class PaletteSource: PaletteDataSource {
                 item.highlights = match.ranges
                 item.kind = PaletteKind.folder.rawValue
                 item.tile = PaletteTile(.file(path: path, isDirectory: true), .none)
-                item.actions = [PaletteItemAction("browse", "Open Folder"), PaletteItemAction("add", "Add Project")]
+                item.actions = [PaletteItemAction("browse", "Open Folder"), PaletteItemAction("add", "Add Repository")]
                 items.append(item)
             }
             return PageContent(sections: [PaletteSection(entry.path, items)])
@@ -1170,7 +1170,7 @@ final class PaletteSource: PaletteDataSource {
     }
 
     func complete(_ page: PalettePage, query: String, item: String?) -> String? {
-        guard case .addProject(let server) = page, server.isLocal else { return nil }
+        guard case .addRepository(let server) = page, server.isLocal else { return nil }
         if let item, item.hasPrefix("/") {
             return (TabDirs.abbreviateHome(item, home: NSHomeDirectory()) ?? item) + "/"
         }
@@ -1185,7 +1185,7 @@ final class PaletteSource: PaletteDataSource {
         panel.prompt = "Open"
         panel.directoryURL = URL(fileURLWithPath: searchRoot)
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        model.addProject(url.path)
+        model.addRepository(url.path)
     }
 
     private func changeSearchLocation() {
@@ -1197,12 +1197,12 @@ final class PaletteSource: PaletteDataSource {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         var settings = model.settings
         do {
-            try settings.setProjectSearchRoot(TabDirs.abbreviateHome(url.path, home: NSHomeDirectory()) ?? url.path, in: model.dirs.settings)
+            try settings.setRepositorySearchRoot(TabDirs.abbreviateHome(url.path, home: NSHomeDirectory()) ?? url.path, in: model.dirs.settings)
             model.apply(settings: settings)
         } catch {
             model.report(error)
         }
-        palette?.push(.addProject(.local))
+        palette?.push(.addRepository(.local))
     }
 
     // MARK: Actions
@@ -1216,26 +1216,26 @@ final class PaletteSource: PaletteDataSource {
             : page
         switch target {
         case .files: fileAction(item, action)
-        case .branches(let project):
-            if action == "switch" { switchBranch(project, item) }
-            if action == "delete" { runGit(project, .deleteLocalBranch(name: item, force: false), done: "Deleted \(item)") }
-            branches[project] = nil
-            loadBranches(project)
-        case .changes(let project): changeAction(project, item, action)
+        case .branches(let repository):
+            if action == "switch" { switchBranch(repository, item) }
+            if action == "delete" { runGit(repository, .deleteLocalBranch(name: item, force: false), done: "Deleted \(item)") }
+            branches[repository] = nil
+            loadBranches(repository)
+        case .changes(let repository): changeAction(repository, item, action)
         case .worktrees:
-            guard let id = UUID(uuidString: item).map({ ProjectId(uuid: $0) }) else { return }
+            guard let id = UUID(uuidString: item).map({ RepositoryId(uuid: $0) }) else { return }
             switch action {
-            case "open": model.selectProject(id); palette?.close()
-            case "rename": palette?.close(); actions?.rename(project: id, anchor: nil)
+            case "open": model.selectRepository(id); palette?.close()
+            case "rename": palette?.close(); actions?.rename(repository: id, anchor: nil)
             case "remove": palette?.close(); model.confirmRemoveWorktree(id)
             default: break
             }
-        case .newInProject(let kind):
-            guard let id = UUID(uuidString: item).map({ ProjectId(uuid: $0) }), let project = model.state.project(id) else { return }
+        case .newInRepository(let kind):
+            guard let id = UUID(uuidString: item).map({ RepositoryId(uuid: $0) }), let repository = model.state.repository(id) else { return }
             switch action {
             case "open":
                 palette?.close()
-                model.connectOnDemand(project.serverId)
+                model.connectOnDemand(repository.serverId)
                 open(kind, in: id)
             case "create":
                 palette?.close()
@@ -1250,9 +1250,9 @@ final class PaletteSource: PaletteDataSource {
                 _ = model.edit { $0.setNewTerminalInWorktree(action == "worktree") }
             default: break
             }
-        case .addProject(let server):
+        case .addRepository(let server):
             if server.isLocal { folderAction(item, action) } else if action == "add" {
-                model.addProject(item, server: server)
+                model.addRepository(item, server: server)
                 palette?.close()
             } else {
                 loadRemoteFolders(server, path: item)
@@ -1263,12 +1263,12 @@ final class PaletteSource: PaletteDataSource {
     }
 
     private func fileAction(_ path: String, _ action: String) {
-        let project = current
-        let absolute = (project.directory.rawValue as NSString).appendingPathComponent(path)
+        let repository = current
+        let absolute = (repository.directory.rawValue as NSString).appendingPathComponent(path)
         switch action {
         case "open":
             palette?.close()
-            model.openEditor(project: project.id, path: path)
+            model.openEditor(repository: repository.id, path: path)
         case "reveal": NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: absolute)])
         case "copy": copy(absolute)
         case "copy-relative": copy(path)
@@ -1276,7 +1276,7 @@ final class PaletteSource: PaletteDataSource {
         }
     }
 
-    private func changeAction(_ project: ProjectId, _ item: String, _ action: String) {
+    private func changeAction(_ repository: RepositoryId, _ item: String, _ action: String) {
         let parts = item.split(separator: ":", maxSplits: 1)
         guard parts.count == 2 else { return }
         let path = String(parts[1])
@@ -1285,22 +1285,22 @@ final class PaletteSource: PaletteDataSource {
         switch action {
         case "diff":
             palette?.close()
-            model.openDiff(project: project, path: path, staged: staged)
+            model.openDiff(repository: repository, path: path, staged: staged)
             return
         case "stage": request = .stage([ServerPath(path)])
         case "unstage": request = .unstage([ServerPath(path)])
         case "discard": request = .discard([ServerPath(path)])
         default: return
         }
-        guard let side = model.sideClient(for: project) else { return }
+        guard let side = model.sideClient(for: repository) else { return }
         Task {
             do {
-                _ = try await side.git(GitRequest(project: project, action: request))
-                model.gitChanged(project)
+                _ = try await side.git(GitRequest(repository: repository, action: request))
+                model.gitChanged(repository)
             } catch {
                 model.report(error.message)
             }
-            loadChanges(project)
+            loadChanges(repository)
         }
     }
 
@@ -1308,10 +1308,10 @@ final class PaletteSource: PaletteDataSource {
         switch action {
         case "open":
             palette?.close()
-            model.addProject(path)
+            model.addRepository(path)
         case "add":
-            let shown = model.currentProject.id
-            if model.addProject(path) != nil, model.state.project(shown) != nil { model.selectProject(shown) }
+            let shown = model.currentRepository.id
+            if model.addRepository(path) != nil, model.state.repository(shown) != nil { model.selectRepository(shown) }
             palette?.close()
         case "reveal": NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
         case "copy": copy(path)

@@ -100,7 +100,7 @@ enum ClaudeProbe {
     }
 
     /// The probe's arguments. `isolated` also starts it in safe mode with no MCP servers, for
-    /// probes that need nothing of the project, unlike command discovery, which lists its skills.
+    /// probes that need nothing of the repository, unlike command discovery, which lists its skills.
     static func arguments(isolated: Bool, managedMcpConfig: Bool = hasManagedMcpConfig()) -> [String] {
         var arguments = ["--print", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json",
                          "--no-session-persistence"]

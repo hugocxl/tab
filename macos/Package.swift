@@ -42,7 +42,7 @@ let package = Package(
         // screens and input, and the video codec that streams screens. No AppKit.
         .target(name: "TabSimulators", dependencies: ["TabCore", tabProtocol], swiftSettings: swift5),
 
-        // The server: projects, sessions, history, Git, files, search, agent
+        // The server: repositories, sessions, history, Git, files, search, agent
         // detection, shell integration, mobile access, tunnels and simulators.
         .target(
             name: "TabServer",

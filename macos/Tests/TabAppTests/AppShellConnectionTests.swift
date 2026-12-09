@@ -19,8 +19,8 @@ private actor ShellConnectionPair: ServerConnector {
 final class AppShellConnectionTests: XCTestCase {
     func testSideWatchEventsReachTheModelAndSideDisconnectReconnectsBothClients() async throws {
         let identity = ServerId()
-        let home = ProjectDescriptor.home(directory: ServerPath(NSHomeDirectory()))
-        let catalog = CatalogPage(server: identity, home: home.id, revision: 1, projects: [home])
+        let home = RepositoryDescriptor.home(directory: ServerPath(NSHomeDirectory()))
+        let catalog = CatalogPage(server: identity, home: home.id, revision: 1, repositories: [home])
         let main = ModelFakeServer(identity: identity, catalog: catalog)
         let side = ModelFakeServer(identity: identity, catalog: catalog)
         let connector = ShellConnectionPair([main, side])
@@ -44,8 +44,8 @@ final class AppShellConnectionTests: XCTestCase {
         connection.start()
         let ready = await ModelFixtures.wait { connection.state.isReady }
         XCTAssertTrue(ready, "Expected ready; state=\(connection.state)")
-        side.send(.gitChanged(project: home.id))
-        side.send(.filesChanged(project: home.id, changes: FileChanges(rescan: true)))
+        side.send(.gitChanged(repository: home.id))
+        side.send(.filesChanged(repository: home.id, changes: FileChanges(rescan: true)))
         side.send(.changed(topic: .activity, revision: 1))
         main.send(.changed(topic: .activity, revision: 1))
         let delivered = await ModelFixtures.wait { gitEvents == 1 && fileEvents == 1 && changedEvents == 1 }
@@ -61,8 +61,8 @@ final class AppShellConnectionTests: XCTestCase {
     /// backoff of a dropped connection, and counts as restarting, not offline.
     func testAnAnnouncedRestartReconnectsAtOnce() async throws {
         let identity = ServerId()
-        let home = ProjectDescriptor.home(directory: ServerPath(NSHomeDirectory()))
-        let catalog = CatalogPage(server: identity, home: home.id, revision: 1, projects: [home])
+        let home = RepositoryDescriptor.home(directory: ServerPath(NSHomeDirectory()))
+        let catalog = CatalogPage(server: identity, home: home.id, revision: 1, repositories: [home])
         let servers = (0..<4).map { _ in ModelFakeServer(identity: identity, catalog: catalog) }
         let connection = ServerConnection(id: .local, connector: ShellConnectionPair(servers), backoff: { _ in 60 })
         defer { connection.disconnect() }

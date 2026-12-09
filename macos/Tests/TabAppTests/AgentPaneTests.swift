@@ -85,7 +85,7 @@ final class AgentPaneTests: XCTestCase {
     @MainActor
     private final class Backend {
         let session = SessionId()
-        let project = ProjectId()
+        let repository = RepositoryId()
         var requests: [AgentChatRequest] = []
         var submissions: [AgentPrompt] = []
         var failSend = false
@@ -101,7 +101,7 @@ final class AgentPaneTests: XCTestCase {
         var failApproval = false
         /// Answers auto-resume as a server that predates it.
         var autoResumeUnsupported = false
-        lazy var snapshot = AgentChatSnapshot(session: session, project: project, provider: .claude, accessMode: .fullAccess)
+        lazy var snapshot = AgentChatSnapshot(session: session, repository: repository, provider: .claude, accessMode: .fullAccess)
 
         func request(_ request: AgentChatRequest) async throws -> AgentChatSnapshot {
             // Keep existing lifecycle fixtures shared by legacy send and durable submission.
@@ -183,7 +183,7 @@ final class AgentPaneTests: XCTestCase {
         }
 
         func controller() -> AgentPaneController {
-            let pane = AgentPaneController(session: session, project: project, provider: .claude) { [self] in
+            let pane = AgentPaneController(session: session, repository: repository, provider: .claude) { [self] in
                 try await request($0)
             }
             pane.loadProviders = {
@@ -1039,7 +1039,7 @@ final class AgentPaneTests: XCTestCase {
         let canClose = await pane.commitClose()
         XCTAssertTrue(canClose)
         XCTAssertEqual(backend.requests, [
-            .create(session: backend.session, project: backend.project, provider: .claude),
+            .create(session: backend.session, repository: backend.repository, provider: .claude),
             .close(session: backend.session),
         ])
     }
@@ -1146,9 +1146,9 @@ final class AgentPaneTests: XCTestCase {
 
     func testContextRoutesCreateUsingCurrentHomeAfterCatalogRemapsBootstrapHome() async throws {
         let identity = ServerId()
-        let home = ProjectDescriptor.home(directory: ServerPath(NSHomeDirectory()))
+        let home = RepositoryDescriptor.home(directory: ServerPath(NSHomeDirectory()))
         let server = ModelFakeServer(identity: identity, catalog: CatalogPage(
-            server: identity, home: home.id, revision: 1, projects: [home]))
+            server: identity, home: home.id, revision: 1, repositories: [home]))
         let model = ModelFixtures.model(try ModelFixtures.profile(), server: server)
         defer { model.connection(.local)?.disconnect() }
         let bootstrapHome = model.state.home
@@ -1157,52 +1157,52 @@ final class AgentPaneTests: XCTestCase {
         let paneID = try XCTUnwrap(opened)
         let paneState = try XCTUnwrap(model.state.pane(paneID))
         var routedRequests: [AgentChatRequest] = []
-        let pane = AgentPaneController(context: PaneContext(pane: paneState, project: bootstrapHome, model: model)) { _, request in
+        let pane = AgentPaneController(context: PaneContext(pane: paneState, repository: bootstrapHome, model: model)) { _, request in
             routedRequests.append(request)
-            guard case .create(let session, let project, let provider, _) = request else {
+            guard case .create(let session, let repository, let provider, _) = request else {
                 throw ClientError.unexpectedReply("Expected create")
             }
-            return AgentChatSnapshot(session: session, project: project, provider: provider)
+            return AgentChatSnapshot(session: session, repository: repository, provider: provider)
         }
         defer { pane.dispose() }
         model.start()
         try await wait {
-            model.state.paneProject(paneID) == home.id && model.sideClient(for: home.id) != nil
+            model.state.paneRepository(paneID) == home.id && model.sideClient(for: home.id) != nil
         }
         XCTAssertNotEqual(bootstrapHome.id, home.id)
         pane.refresh()
         try await wait { pane.snapshot != nil }
-        XCTAssertEqual(pane.snapshot?.project, home.id)
+        XCTAssertEqual(pane.snapshot?.repository, home.id)
         let routed = try XCTUnwrap(routedRequests.first)
-        guard case .create(_, let project, _, _) = routed else {
+        guard case .create(_, let repository, _, _) = routed else {
             return XCTFail("No routed create request")
         }
-        XCTAssertEqual(project, home.id)
+        XCTAssertEqual(repository, home.id)
     }
 
     /// `tab pane new agent --worktree` shows a conversation of a new worktree beside its
-    /// caller, in a tab of the caller's project: the pane reads it instead of failing.
-    func testPaneShowsConversationRunningInAnotherProject() async throws {
+    /// caller, in a tab of the caller's repository: the pane reads it instead of failing.
+    func testPaneShowsConversationRunningInAnotherRepository() async throws {
         let identity = ServerId()
-        let home = ProjectDescriptor.home(directory: ServerPath(NSHomeDirectory()))
+        let home = RepositoryDescriptor.home(directory: ServerPath(NSHomeDirectory()))
         let server = ModelFakeServer(identity: identity, catalog: CatalogPage(
-            server: identity, home: home.id, revision: 1, projects: [home]))
+            server: identity, home: home.id, revision: 1, repositories: [home]))
         let model = ModelFixtures.model(try ModelFixtures.profile(), server: server)
         defer { model.connection(.local)?.disconnect() }
         model.start()
-        try await wait { model.state.project(home.id) != nil && model.sideClient(for: home.id) != nil }
+        try await wait { model.state.repository(home.id) != nil && model.sideClient(for: home.id) != nil }
         var opened: PaneId?
         XCTAssertTrue(model.edit { opened = try $0.openAgent(home.id, provider: .claude) })
         let paneState = try XCTUnwrap(model.state.pane(try XCTUnwrap(opened)))
-        let worktree = ProjectId()
+        let worktree = RepositoryId()
         var routedRequests: [AgentChatRequest] = []
-        let pane = AgentPaneController(context: PaneContext(pane: paneState, project: try XCTUnwrap(model.state.project(home.id)),
+        let pane = AgentPaneController(context: PaneContext(pane: paneState, repository: try XCTUnwrap(model.state.repository(home.id)),
                                                             model: model)) { _, request in
             routedRequests.append(request)
             switch request {
             case .create: throw ClientError.unexpectedReply("This agent session ID is already in use")
             case .read(let session):
-                var snapshot = AgentChatSnapshot(session: session, project: worktree, provider: .claude)
+                var snapshot = AgentChatSnapshot(session: session, repository: worktree, provider: .claude)
                 snapshot.items = [AgentChatItem(kind: .user, text: "Redraw slice s2")]
                 snapshot.revision = 4
                 return snapshot
@@ -1212,7 +1212,7 @@ final class AgentPaneTests: XCTestCase {
         defer { pane.dispose() }
         pane.refresh()
         try await wait { pane.snapshot != nil }
-        XCTAssertEqual(pane.snapshot?.project, worktree)
+        XCTAssertEqual(pane.snapshot?.repository, worktree)
         XCTAssertEqual(pane.snapshot?.items.first?.text, "Redraw slice s2")
         XCTAssertNil(pane.errorMessage)
         XCTAssertEqual(routedRequests.count, 2)
@@ -1486,7 +1486,7 @@ final class AgentPaneTests: XCTestCase {
     }
 
     func testConversationCopiesAsMarkdownWithEachSpeakerAndToolLines() {
-        var snapshot = AgentChatSnapshot(session: SessionId(), project: ProjectId(), provider: .claude)
+        var snapshot = AgentChatSnapshot(session: SessionId(), repository: RepositoryId(), provider: .claude)
         let tool = AgentToolActivity(name: "Bash", input: "swift test", status: .completed)
         snapshot.items = [
             AgentChatItem(kind: .user, text: "Run the tests"),
@@ -1547,7 +1547,7 @@ final class AgentPaneTests: XCTestCase {
         XCTAssertEqual(pane.surface.composer.string, "Hello This is a test. Again", "A new dictation adds after the last one")
     }
 
-    func testProjectFilesAreNamedAndOthersAttached() throws {
+    func testRepositoryFilesAreNamedAndOthersAttached() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("tab-e5-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root.appendingPathComponent("Sources"), withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -1555,15 +1555,15 @@ final class AgentPaneTests: XCTestCase {
         let spaced = root.appendingPathComponent("Read Me.md")
         for file in [source, image, spaced] { try Data("x".utf8).write(to: file) }
         let outside = FileManager.default.temporaryDirectory.appendingPathComponent("elsewhere.txt")
-        let split = AgentPaneController.splitProjectFiles([source, image, spaced, outside], root: root.path)
+        let split = AgentPaneController.splitRepositoryFiles([source, image, spaced, outside], root: root.path)
         XCTAssertEqual(split.mentions, ["Sources/App.swift", "Read Me.md"])
         XCTAssertEqual(split.attachments, [image, outside], "Images are attached so the model sees them")
-        XCTAssertEqual(AgentPaneController.splitProjectFiles([source], root: nil).attachments, [source], "A remote project attaches")
+        XCTAssertEqual(AgentPaneController.splitRepositoryFiles([source], root: nil).attachments, [source], "A remote project attaches")
 
         let backend = Backend()
         let pane = backend.controller()
         defer { pane.dispose() }
-        pane.localProjectRoot = root.path
+        pane.localRepositoryRoot = root.path
         pane.attachFiles([source, spaced])
         XCTAssertEqual(pane.surface.composer.string, "@Sources/App.swift @\"Read Me.md\" ")
     }
@@ -1808,16 +1808,16 @@ extension AgentPaneTests {
         pane.conversationRequest = { request in
             conversationRequests.append(request)
             switch request {
-            case .reopen(let session): return .conversation(AgentChatSnapshot(session: session, project: backend.project, provider: .codex))
+            case .reopen(let session): return .conversation(AgentChatSnapshot(session: session, repository: backend.repository, provider: .codex))
             case .delete(let session): return .deleted(AgentConversationDeletion(session: session))
-            default: return .conversation(AgentChatSnapshot(session: closed, project: backend.project, provider: .codex))
+            default: return .conversation(AgentChatSnapshot(session: closed, repository: backend.repository, provider: .codex))
             }
         }
         var shown: [SessionId] = []
         pane.showConversation = { shown.append($0.session) }
         pane.reopenConversation(closed)
         try await wait { shown == [closed] }
-        let saved = AgentSavedConversation(session: closed, project: backend.project, provider: .codex, title: "Old work",
+        let saved = AgentSavedConversation(session: closed, repository: backend.repository, provider: .codex, title: "Old work",
                                            updatedAt: nil, closedAt: Date(), archived: false, retention: .keep, expiresAt: nil, needsReview: true)
         let items = pane.savedConversationActions(saved)
         XCTAssertEqual(items.filter { !$0.isSeparatorItem }.map(\.title),

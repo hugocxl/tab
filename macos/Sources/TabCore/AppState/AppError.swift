@@ -7,8 +7,8 @@ public enum AppError: Error, CustomStringConvertible, LocalizedError {
     case serverChanged(ServerId)
     /// The server answering for `server` is already listed as `existing`.
     case duplicateServer(server: ServerId, existing: ServerId)
-    case unknownProject(ProjectId)
-    case unknownTab(project: ProjectId, tab: TabId)
+    case unknownRepository(RepositoryId)
+    case unknownTab(repository: RepositoryId, tab: TabId)
     case unknownPane(PaneId)
     case notTerminal(PaneId)
     case invalidTabIndex(index: Int, count: Int)
@@ -27,10 +27,10 @@ public enum AppError: Error, CustomStringConvertible, LocalizedError {
             return "invalid app state: server identity changed; original app state preserved"
         case .duplicateServer:
             return "invalid app state: this server is already listed under another name; original app state preserved"
-        case .unknownProject(let id):
-            return "project \(id) does not exist"
-        case let .unknownTab(project, tab):
-            return "tab \(tab) does not belong to project \(project)"
+        case .unknownRepository(let id):
+            return "repository \(id) does not exist"
+        case let .unknownTab(repository, tab):
+            return "tab \(tab) does not belong to repository \(repository)"
         case .unknownPane(let id):
             return "pane \(id) does not exist"
         case .notTerminal(let id):

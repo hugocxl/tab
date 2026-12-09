@@ -80,7 +80,7 @@ public enum PluginCatalog {
     public static let explorer = PluginDescriptor(
         id: .explorer,
         name: "Explorer",
-        summary: "Browse project files and folders in the right sidebar.",
+        summary: "Browse repository files and folders in the right sidebar.",
         iconName: "folder",
         bundleName: "TabExplorerPlugin",
         principalClass: "TabExplorerPluginFactory",

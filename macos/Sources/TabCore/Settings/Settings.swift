@@ -6,7 +6,7 @@ public struct Settings: Codable, Equatable, Sendable {
     public var appearance: Appearance
     public var window: WindowSettings
     public var keymap: Keymap
-    public var projects: ProjectSettings
+    public var repositories: RepositorySettings
     public var openers: OpenerSettings
     public var browser: BrowserSettings
     public var notifications: NotificationSettings
@@ -23,7 +23,7 @@ public struct Settings: Codable, Equatable, Sendable {
         appearance = Appearance()
         window = WindowSettings()
         keymap = Keymap()
-        projects = ProjectSettings()
+        repositories = RepositorySettings()
         openers = OpenerSettings()
         browser = BrowserSettings()
         notifications = NotificationSettings()
@@ -39,7 +39,7 @@ public struct Settings: Codable, Equatable, Sendable {
         appearance = try container.value(.appearance, defaults.appearance)
         window = try container.value(.window, defaults.window)
         keymap = try container.value(.keymap, defaults.keymap)
-        projects = try container.value(.projects, defaults.projects)
+        repositories = try container.value(.repositories, defaults.repositories)
         openers = try container.value(.openers, defaults.openers)
         browser = try container.value(.browser, defaults.browser)
         notifications = try container.value(.notifications, defaults.notifications)
@@ -124,12 +124,12 @@ public struct Settings: Codable, Equatable, Sendable {
         window.confirmRunningProcess = enabled
     }
 
-    /// Saves where the Open Project page searches for folders.
-    public mutating func setProjectSearchRoot(_ root: String, in url: URL) throws {
+    /// Saves where the Open Repository page searches for folders.
+    public mutating func setRepositorySearchRoot(_ root: String, in url: URL) throws {
         var document = try SettingsDocument.read(url)
-        try document.merge("projects", ["searchRoot": root])
+        try document.merge("repositories", ["searchRoot": root])
         try document.write(to: url)
-        projects.searchRoot = root
+        repositories.searchRoot = root
     }
 }
 
@@ -158,8 +158,8 @@ public struct WindowSettings: Codable, Equatable, Sendable {
     }
 }
 
-public struct ProjectSettings: Codable, Equatable, Sendable {
-    /// Where the Open Project page searches for folders.
+public struct RepositorySettings: Codable, Equatable, Sendable {
+    /// Where the Open Repository page searches for folders.
     public var searchRoot: String?
 
     public init(searchRoot: String? = nil) {
@@ -168,7 +168,7 @@ public struct ProjectSettings: Codable, Equatable, Sendable {
 }
 
 public struct OpenerSettings: Codable, Equatable, Sendable {
-    /// The file opener that shows project files in Tab's own editor pane.
+    /// The file opener that shows repository files in Tab's own editor pane.
     public static let tabEditor = "tab.editor"
     /// The opener that sends links to the default browser.
     public static let systemBrowser = "system.browser"
@@ -177,19 +177,19 @@ public struct OpenerSettings: Codable, Equatable, Sendable {
     public var url: String
     /// Where terminal file paths open: `tab.editor`, or an app's identifier.
     public var file: String
-    /// The app projects open in, if one was chosen.
-    public var projectTarget: String?
+    /// The app repositories open in, if one was chosen.
+    public var repositoryTarget: String?
 
-    public init(url: String = OpenerSettings.systemBrowser, file: String = OpenerSettings.tabEditor, projectTarget: String? = nil) {
+    public init(url: String = OpenerSettings.systemBrowser, file: String = OpenerSettings.tabEditor, repositoryTarget: String? = nil) {
         self.url = url
         self.file = file
-        self.projectTarget = projectTarget
+        self.repositoryTarget = repositoryTarget
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         url = try container.value(.url, Self.systemBrowser)
         file = try container.value(.file, Self.tabEditor)
-        projectTarget = try container.decodeIfPresent(String.self, forKey: .projectTarget)
+        repositoryTarget = try container.decodeIfPresent(String.self, forKey: .repositoryTarget)
     }
 }

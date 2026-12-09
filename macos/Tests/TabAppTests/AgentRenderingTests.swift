@@ -79,7 +79,7 @@ final class AgentRenderingTests: XCTestCase {
 
     func testCenteredColumnsAndResponsiveUserBubbleWithoutRoleCards() throws {
         let surface = surface()
-        let snapshot = AgentChatSnapshot(session: SessionId(), project: ProjectId(), provider: .claude, items: [
+        let snapshot = AgentChatSnapshot(session: SessionId(), repository: RepositoryId(), provider: .claude, items: [
             AgentChatItem(id: "user", kind: .user, text: "Please preserve the composer draft."),
             AgentChatItem(id: "assistant", kind: .assistant, text: "## Plan\n\nUse **native** text and preserve the current scroll position."),
             AgentChatItem(id: "tool-one", kind: .tool, text: "Read Metrics.swift"),
@@ -130,7 +130,7 @@ final class AgentRenderingTests: XCTestCase {
 
     func testStreamingRetainsRowsAndDoesNotScrollAwayFromReadingPosition() throws {
         let surface = surface(width: 680)
-        var snapshot = AgentChatSnapshot(session: SessionId(), project: ProjectId(), provider: .claude, items: (0..<60).map {
+        var snapshot = AgentChatSnapshot(session: SessionId(), repository: RepositoryId(), provider: .claude, items: (0..<60).map {
             AgentChatItem(id: "message-\($0)", kind: .assistant,
                           text: "Message \($0)\n\nA second paragraph with **native formatting**.")
         })
@@ -345,7 +345,7 @@ final class AgentRenderingTests: XCTestCase {
         }
         try FileManager.default.createDirectory(atPath: output, withIntermediateDirectories: true)
         let surface = surface(width: 1000, height: 900)
-        let snapshot = AgentChatSnapshot(session: SessionId(), project: ProjectId(), provider: .claude, status: .waiting, items: [
+        let snapshot = AgentChatSnapshot(session: SessionId(), repository: RepositoryId(), provider: .claude, status: .waiting, items: [
             AgentChatItem(id: "user", kind: .user, text: "Make the agent conversation feel like a focused writing surface, not a dashboard."),
             AgentChatItem(id: "tools-1", kind: .tool, text: "Read · Theme/Metrics.swift", detail: "Native spacing and typography tokens"),
             AgentChatItem(id: "tools-2", kind: .tool, text: "Read · Components/Buttons.swift"),

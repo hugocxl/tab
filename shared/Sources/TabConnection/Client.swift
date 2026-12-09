@@ -11,10 +11,10 @@ public enum ClientEvent: Hashable, Sendable {
     case sessionMetadata(session: SessionId, metadata: SessionMetadata)
     case progress(session: SessionId, progress: SessionProgress)
     case sessionEnded(session: SessionId, reason: ExitReason)
-    case gitChanged(project: ProjectId)
-    case filesChanged(project: ProjectId, changes: FileChanges)
-    /// A project's default-branch commands from `settings.json` failed.
-    case branchCommandsFailed(project: ProjectId, message: String)
+    case gitChanged(repository: RepositoryId)
+    case filesChanged(repository: RepositoryId, changes: FileChanges)
+    /// A repository's default-branch commands from `settings.json` failed.
+    case branchCommandsFailed(repository: RepositoryId, message: String)
     /// The server is about to restart; connect again.
     case serverRestarting
     /// The connection closed; always the last event.
@@ -530,9 +530,9 @@ private final class State: @unchecked Sendable {
         case .sessionMetadata(let session, let metadata): mapped = .sessionMetadata(session: session, metadata: metadata)
         case .progress(let session, let progress): mapped = .progress(session: session, progress: progress)
         case .sessionEnded(let session, let reason): mapped = .sessionEnded(session: session, reason: reason)
-        case .gitChanged(let project): mapped = .gitChanged(project: project)
-        case .branchCommandsFailed(let project, let message): mapped = .branchCommandsFailed(project: project, message: message)
-        case .filesChanged(let project, let changes): mapped = .filesChanged(project: project, changes: changes)
+        case .gitChanged(let repository): mapped = .gitChanged(repository: repository)
+        case .branchCommandsFailed(let repository, let message): mapped = .branchCommandsFailed(repository: repository, message: message)
+        case .filesChanged(let repository, let changes): mapped = .filesChanged(repository: repository, changes: changes)
         case .serverRestarting: mapped = .serverRestarting
         case .fatal(let error):
             return close(.server(error))

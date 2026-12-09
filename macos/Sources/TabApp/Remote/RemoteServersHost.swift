@@ -20,7 +20,7 @@ public protocol RemoteServersHost: AnyObject {
     /// connection first, for Reconnect.
     func connectRemoteServer(_ server: ServerId, fresh: Bool)
     /// Hangs up without ending terminals there; it stays offline, not
-    /// retrying, until Connect or until one of its projects is opened.
+    /// retrying, until Connect or until one of its repositories is opened.
     func disconnectRemoteServer(_ server: ServerId)
     /// The connection for requests such as listing folders or stopping the
     /// server there, while connected.
@@ -28,12 +28,12 @@ public protocol RemoteServersHost: AnyObject {
     /// The server list in `settings.json` changed (added, edited, regrouped,
     /// forgotten): the shell takes in the new list and syncs connections.
     func remoteServerListDidChange(_ servers: [ServerEntry])
-    /// `servers` were forgotten: their projects and layouts leave this app.
-    func forgetProjects(on servers: [ServerId])
+    /// `servers` were forgotten: their repositories and layouts leave this app.
+    func forgetRepositories(on servers: [ServerId])
     /// New Terminal in `server`'s Home, connecting it first if needed.
     func openRemoteHome(on server: ServerId)
-    /// Add Project… on `server`: the shell shows a `RemoteFolderBrowser`.
-    func addRemoteProject(on server: ServerId)
+    /// Add Repository… on `server`: the shell shows a `RemoteFolderBrowser`.
+    func addRemoteRepository(on server: ServerId)
     /// Shows the Remote Servers settings page in Settings.
     func showRemoteServersSettings()
     /// A failure the user should see, such as a settings write that failed.

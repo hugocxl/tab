@@ -10,7 +10,7 @@ import TabProtocol
 final class TerminalPane: PaneContentController {
     let pane: PaneId
     let server: ServerId
-    let project: ProjectId
+    let repository: RepositoryId
     weak var model: AppModel?
     let view: NSView
     var titleDidChange: (() -> Void)?
@@ -24,8 +24,8 @@ final class TerminalPane: PaneContentController {
 
     init(context: PaneContext) {
         pane = context.pane.id
-        server = context.project.serverId
-        project = context.project.id
+        server = context.repository.serverId
+        repository = context.repository.id
         model = context.model
         fontSize = context.model.terminalFontSizes[pane.description]
         host = TerminalHostView()
@@ -297,7 +297,7 @@ extension TerminalPane: TerminalViewDelegate {
         guard let model else { return }
         let scheme = url.scheme?.lowercased() ?? ""
         if model.settings.browser.enabled, model.settings.browser.openTerminalLinks, ["http", "https"].contains(scheme) {
-            model.openBrowser(url: url.absoluteString, project: project)
+            model.openBrowser(url: url.absoluteString, repository: repository)
             return
         }
         guard !Self.directLinkSchemes.contains(scheme) else {
@@ -332,11 +332,11 @@ extension TerminalPane: TerminalViewDelegate {
     func terminalView(_ view: TerminalView, openFile path: String, line: Int?, column: Int?) {
         guard let model else { return }
         if model.settings.openers.file == OpenerSettings.tabEditor,
-           let owner = model.state.projects.first(where: {
+           let owner = model.state.repositories.first(where: {
                $0.serverId == server && (path == $0.directory.rawValue || path.hasPrefix($0.directory.rawValue + "/"))
                    && !$0.home
            }) {
-            model.openEditor(project: owner.id, path: path, line: line, column: column)
+            model.openEditor(repository: owner.id, path: path, line: line, column: column)
             return
         }
         let url = URL(fileURLWithPath: path)
@@ -357,19 +357,19 @@ extension TerminalPane: TerminalViewDelegate {
     func remoteFileMenu(path: String, line: Int?, column: Int?) -> NSMenu {
         let open = ClosureMenuItem("Open a Copy") { [weak self] in
             guard let self, let model = self.model,
-                  let owner = RemoteFileCopy.project(for: path, server: self.server, in: model.state.projects),
+                  let owner = RemoteFileCopy.repository(for: path, server: self.server, in: model.state.repositories),
                   let side = model.sideClient(for: owner.id) else { return }
             let name = model.serverName(self.server) ?? "the server"
             Task {
                 do {
-                    let copy = try await RemoteFileCopy.download(path, project: owner.id, directory: owner.directory, serverName: name, through: side)
-                    model.openEditor(project: self.project, path: copy.path, line: line, column: column)
+                    let copy = try await RemoteFileCopy.download(path, repository: owner.id, directory: owner.directory, serverName: name, through: side)
+                    model.openEditor(repository: self.repository, path: copy.path, line: line, column: column)
                 } catch {
                     model.report("Could not open a copy: \(error.message)")
                 }
             }
         }
-        let owner = model.flatMap { RemoteFileCopy.project(for: path, server: server, in: $0.state.projects) }
+        let owner = model.flatMap { RemoteFileCopy.repository(for: path, server: server, in: $0.state.repositories) }
         open.isEnabled = owner.flatMap { model?.sideClient(for: $0.id) } != nil
         let copy = ClosureMenuItem("Copy Path") { [weak self] in
             NSPasteboard.general.clearContents()

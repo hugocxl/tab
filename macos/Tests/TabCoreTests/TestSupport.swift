@@ -52,9 +52,9 @@ extension AppState {
 extension AppState {
     /// Opens a terminal and returns the tab holding it.
     @discardableResult
-    mutating func openTerminalTab(_ project: ProjectId) throws -> TabId {
-        let pane = try openTerminal(project)
-        return try XCTUnwrap(self.project(project)?.tabs.first { $0.layout.contains(pane) }?.id)
+    mutating func openTerminalTab(_ repository: RepositoryId) throws -> TabId {
+        let pane = try openTerminal(repository)
+        return try XCTUnwrap(self.repository(repository)?.tabs.first { $0.layout.contains(pane) }?.id)
     }
 
     /// Answers as `server` would after taking every change waiting for it,
@@ -62,15 +62,15 @@ extension AppState {
     mutating func confirmTabs(_ server: ServerId = .local, _ change: (inout TabBoard) -> Void = { _ in }) throws {
         let home = try XCTUnwrap(serverHome(server)?.id)
         let state = servers[server] ?? ServerState()
-        var board = TabBoard(home: home, projects: state.tabs?.projects ?? [])
-        let isProject: (ProjectId) -> Bool = { id in self.project(id)?.serverId == server }
+        var board = TabBoard(home: home, repositories: state.tabs?.repositories ?? [])
+        let isKnownRepository: (RepositoryId) -> Bool = { id in self.repository(id)?.serverId == server }
         for legacy in state.legacyTabs {
-            try TabReducer.apply(.adoptTabs(project: legacy.project, tabs: legacy.tabs), to: &board, isProject: isProject)
+            try TabReducer.apply(.adoptTabs(repository: legacy.repository, tabs: legacy.tabs), to: &board, isKnownRepository: isKnownRepository)
         }
-        for intent in state.pendingTabs { try TabReducer.apply(intent.mutation, to: &board, isProject: isProject) }
+        for intent in state.pendingTabs { try TabReducer.apply(intent.mutation, to: &board, isKnownRepository: isKnownRepository) }
         change(&board)
         applyTabs(server, TabsSnapshot(revision: (tabsRevision(server) ?? 0) + 1,
-                                       applied: state.pendingTabs.map(\.operation), projects: board.projects))
+                                       applied: state.pendingTabs.map(\.operation), repositories: board.repositories))
         completeLegacyTabs(server)
     }
 
@@ -81,13 +81,13 @@ extension AppState {
     }
 
     /// `state.json` as a build from before servers kept tabs wrote it: each
-    /// project with its tabs, titles and zoom.
+    /// repository with its tabs, titles and zoom.
     func legacyJSON() throws -> [String: Any] {
         var object = try jsonObject(self)
-        var projects = try XCTUnwrap(object["projects"] as? [[String: Any]])
-        for index in projects.indices {
-            let id = try XCTUnwrap((projects[index]["id"] as? String).flatMap(ProjectId.init(string:)))
-            let tabs = self.project(id)?.tabs ?? []
+        var repositories = try XCTUnwrap(object["repositories"] as? [[String: Any]])
+        for index in repositories.indices {
+            let id = try XCTUnwrap((repositories[index]["id"] as? String).flatMap(RepositoryId.init(string:)))
+            let tabs = self.repository(id)?.tabs ?? []
             var encoded = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(tabs)) as? [[String: Any]])
             for (t, tab) in tabs.enumerated() {
                 if let zoomed = tab.zoomed { encoded[t]["zoomed"] = zoomed.description }
@@ -95,9 +95,9 @@ extension AppState {
                 for p in panes.indices { panes[p]["title"] = tab.panes[p].title }
                 encoded[t]["panes"] = panes
             }
-            projects[index]["tabs"] = encoded
+            repositories[index]["tabs"] = encoded
         }
-        object["projects"] = projects
+        object["repositories"] = repositories
         object["servers"] = [String: Any]()
         object["paneTitles"] = nil
         var window = try XCTUnwrap(object["window"] as? [String: Any])

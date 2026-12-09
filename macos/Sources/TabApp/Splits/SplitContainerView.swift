@@ -2,7 +2,7 @@ import AppKit
 import TabCore
 import TabProtocol
 
-/// The current project's split layout: one card per visible pane with 8pt
+/// The current repository's split layout: one card per visible pane with 8pt
 /// gutters, inside one 8pt inset. Gutters resize their split by dragging;
 /// Command-dragging a pane swaps it with another or docks it on an edge.
 /// Frames come from the layout tree once per layout pass.
@@ -18,7 +18,7 @@ final class SplitContainerView: ThemedView {
     private var canvases: [TabId: TabCanvasView] = [:]
     /// Tabs with a canvas, the most recently shown last.
     private var canvasOrder: [TabId] = []
-    private let emptyView = EmptyProjectView()
+    private let emptyView = EmptyRepositoryView()
     private let creatingView = WorktreeCreatingView()
     private let preview = DropPreviewView()
     /// The accent line on the gutter under the pointer or being dragged.
@@ -109,8 +109,8 @@ final class SplitContainerView: ThemedView {
             hideCanvases(except: nil)
             emptyView.isHidden = true
             creatingView.isHidden = false
-            let projectTitle = model.state.project(creation.parent).map { model.title(of: $0) }
-            creatingView.update(creation, projectTitle: projectTitle)
+            let repositoryTitle = model.state.repository(creation.parent).map { model.title(of: $0) }
+            creatingView.update(creation, repositoryTitle: repositoryTitle)
             resizing = nil
             needsLayout = true
             return
@@ -163,7 +163,7 @@ final class SplitContainerView: ThemedView {
             canvas.isHidden = false
         }
         emptyView.isHidden = !visible.isEmpty
-        if visible.isEmpty { emptyView.update(project: model.currentProject, model: model) }
+        if visible.isEmpty { emptyView.update(repository: model.currentRepository, model: model) }
         if shownTab != tab?.id {
             shownTab = tab?.id
             resizing = nil
@@ -181,8 +181,8 @@ final class SplitContainerView: ThemedView {
     func prepare(_ tabId: TabId) -> Bool {
         guard window != nil, bounds.width > 0, bounds.height > 0, canvases[tabId] == nil,
               canvasOrder.count < Self.keptTabs,
-              let project = model.state.projects.first(where: { $0.tabs.contains { $0.id == tabId } }),
-              project.status == .available, let tab = project.tabs.first(where: { $0.id == tabId }) else { return false }
+              let repository = model.state.repositories.first(where: { $0.tabs.contains { $0.id == tabId } }),
+              repository.status == .available, let tab = repository.tabs.first(where: { $0.id == tabId }) else { return false }
         let canvas = TabCanvasView(frame: bounds)
         canvas.isHidden = true
         canvases[tabId] = canvas
@@ -245,10 +245,10 @@ final class SplitContainerView: ThemedView {
         let tabs: [TabId] = model.sidebarListing.targets.compactMap { target in
             switch target {
             case .tab(let id): return id
-            case .project(let id):
-                guard let project = state.project(id) else { return nil }
+            case .repository(let id):
+                guard let repository = state.repository(id) else { return nil }
                 let selected = state.window.selectedTab[id]
-                return (project.tabs.first { $0.id == selected } ?? project.tabs.first)?.id
+                return (repository.tabs.first { $0.id == selected } ?? repository.tabs.first)?.id
             }
         }
         let current = tabs.firstIndex { $0 == shownTab } ?? 0
@@ -257,9 +257,9 @@ final class SplitContainerView: ThemedView {
         for index in nearest {
             let id = tabs[index]
             guard canvases[id] == nil,
-                  let project = state.projects.first(where: { $0.tabs.contains { $0.id == id } }),
-                  project.status == .available, model.connectionState(project.serverId).isReady,
-                  let tab = project.tabs.first(where: { $0.id == id }) else { continue }
+                  let repository = state.repositories.first(where: { $0.tabs.contains { $0.id == id } }),
+                  repository.status == .available, model.connectionState(repository.serverId).isReady,
+                  let tab = repository.tabs.first(where: { $0.id == id }) else { continue }
             let quiet = tab.panes.allSatisfy { pane in
                 switch PaneKind(pane.content) {
                 case .terminal, .agent, .editor, .diff: return true
@@ -299,8 +299,8 @@ final class SplitContainerView: ThemedView {
     private func pruneCanvases() {
         var tabs: Set<TabId> = []
         var panes: Set<PaneId> = []
-        for project in model.state.projects {
-            for tab in project.tabs {
+        for repository in model.state.repositories {
+            for tab in repository.tabs {
                 tabs.insert(tab.id)
                 for pane in tab.panes { panes.insert(pane.id) }
             }
@@ -508,10 +508,10 @@ final class SplitContainerView: ThemedView {
     }
 
     func handleCommandMouseDown(_ event: NSEvent) -> Bool {
-        // A coordinated project's closed view keeps its coordinator first and
+        // A project's closed view keeps its coordinator first and
         // its thread beside it, so its panes don't move.
         guard creatingView.isHidden, event.modifierFlags.contains(.command), let tab, tab.zoomed == nil, tab.panes.count > 1,
-              !model.currentProject.isCoordinated, let window, event.window === window else { return false }
+              !model.currentRepository.isProject, let window, event.window === window else { return false }
         let point = convert(event.locationInWindow, from: nil)
         guard let source = SplitGeometry.frames(tab.layout, in: content, scale: scale)
             .first(where: { $0.1.contains(point) })?.0 else { return false }
@@ -601,10 +601,10 @@ final class DropPreviewView: ThemedView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
-/// A project whose tab has no panes yet, drawn in the pane card frame: the
-/// window glyph, "Nothing open in <project>", a hint and a button per pane
+/// A repository whose tab has no panes yet, drawn in the pane card frame: the
+/// window glyph, "Nothing open in <repository>", a hint and a button per pane
 /// kind; or that the folder is missing.
-final class EmptyProjectView: ThemedView {
+final class EmptyRepositoryView: ThemedView {
     private let glass = GlassView(style: .pane)
     /// Adds a pane of the kind chosen.
     var onNewPane: ((PaneKind) -> Void)?
@@ -674,24 +674,24 @@ final class EmptyProjectView: ThemedView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    func update(project: Project, model: AppModel) {
-        let missing = project.status == .missing
-        let onboarding = project.home && !missing
+    func update(repository: Repository, model: AppModel) {
+        let missing = repository.status == .missing
+        let onboarding = repository.home && !missing
         for (kind, button) in actionButtons {
             button.title = "\(kind.name) \(onboarding ? "Tab" : "Pane")"
         }
-        title.stringValue = missing ? "Project folder is missing" : onboarding ? "Welcome to Tab" : "Nothing open in \(project.name)"
+        title.stringValue = missing ? "Repository folder is missing" : onboarding ? "Welcome to Tab" : "Nothing open in \(repository.name)"
         message.stringValue = missing
-            ? "This project’s folder could not be found. Remove the project from the sidebar to clear its tabs."
+            ? "This repository’s folder could not be found. Remove the repository from the sidebar to clear its tabs."
             : onboarding
                 ? "Your workspace for terminals, AI agents, browsers, and simulators. Pick a place to begin."
-                : "Open a pane to start working in this project."
+                : "Open a pane to start working in this repository."
         tips.stringValue = onboarding
-            ? "A tab is a card in the sidebar. Panes live inside a tab and can be split side by side.\n\nAdd a code folder with Add Project, or press ⌘T for a terminal."
+            ? "A tab is a card in the sidebar. Panes live inside a tab and can be split side by side.\n\nAdd a code folder with Add Repository, or press ⌘T for a terminal."
             : ""
         tips.isHidden = !onboarding
         buttons.isHidden = missing
-        onNewPane = { [weak model] kind in model?.newPane(kind, in: project.id) }
+        onNewPane = { [weak model] kind in model?.newPane(kind, in: repository.id) }
     }
 
     override var wantsUpdateLayer: Bool { true }

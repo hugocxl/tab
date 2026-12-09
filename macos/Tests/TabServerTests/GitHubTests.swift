@@ -219,12 +219,12 @@ final class GitHubTests: XCTestCase {
         XCTAssertEqual(try GitTestRepo.git(remote, "rev-parse", "refs/heads/feature"), hash + "\n")
         _ = try repo.git(.switchBranch("main"))
         let action = GitAction.worktree(WorktreeIntent(action: .checkoutPullRequest(
-            project: ProjectId(), directory: ServerPath(repo.path + "/pr-worktree"), number: 42)))
+            repository: RepositoryId(), directory: ServerPath(repo.path + "/pr-worktree"), number: 42)))
         let reply = try repo.git(action)
         XCTAssertEqual(try repo.git(action), reply)
-        guard case .project(let project) = reply else { return XCTFail("project") }
-        XCTAssertEqual(project.parentId, repo.project)
-        guard case .repoInfo(let info) = try repo.git(.repoInfo, project: project.id) else { return XCTFail("info") }
+        guard case .repository(let repository) = reply else { return XCTFail("project") }
+        XCTAssertEqual(repository.parentId, repo.repository)
+        guard case .repoInfo(let info) = try repo.git(.repoInfo, repository: repository.id) else { return XCTFail("info") }
         XCTAssertTrue(info.isWorktree)
         XCTAssertEqual(info.currentBranch, "pr/42/feature")
     }

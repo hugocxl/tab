@@ -6,7 +6,7 @@ public enum ChromeIcon: String, CaseIterable, Sendable {
     case panelRight
     case command
     case plusCircle
-    case addProject
+    case addRepository
     case globeBadgePlus
     case filter
     case clearField
@@ -37,7 +37,7 @@ public enum ChromeIcon: String, CaseIterable, Sendable {
         case .panelRight: return "sidebar.right"
         case .command: return "command"
         case .plusCircle: return "plus.circle"
-        case .addProject: return "rectangle.stack.badge.plus"
+        case .addRepository: return "rectangle.stack.badge.plus"
         case .globeBadgePlus: return "safari"
         case .filter: return "line.3.horizontal.decrease.circle"
         case .clearField: return "xmark.circle"

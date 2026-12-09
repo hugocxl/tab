@@ -5,7 +5,7 @@ import TabCore
 final class NeedsYouTests: XCTestCase {
     private func entry(_ title: String, _ status: ActivityCardData.PaneRow.Status, since: TimeInterval?) -> NeedsYouEntry {
         NeedsYouEntry(pane: PaneId(), server: .local, session: SessionId(), status: status, icon: .kind(.terminal),
-                      title: title, project: "tab", since: since.map { Date(timeIntervalSince1970: $0) })
+                      title: title, repository: "tab", since: since.map { Date(timeIntervalSince1970: $0) })
     }
 
     func testBlockedComeFirstThenErrorsThenFinishedLongestWaitingFirst() {

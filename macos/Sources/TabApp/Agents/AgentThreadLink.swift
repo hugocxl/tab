@@ -9,18 +9,18 @@ extension NSAttributedString.Key {
     static let agentThreadLink = NSAttributedString.Key("TabAgentThreadLink")
 }
 
-/// A link to another agent conversation: `tab-thread://<project>/<session>`, or
-/// `tab-thread://<session>` for a conversation of the same project. The composer's
-/// `@` thread mention sends `[@Title](tab-thread://<project>/<session>)`; responses
+/// A link to another agent conversation: `tab-thread://<repository>/<session>`, or
+/// `tab-thread://<session>` for a conversation of the same repository. The composer's
+/// `@` thread mention sends `[@Title](tab-thread://<repository>/<session>)`; responses
 /// render the link as a chip that opens the conversation.
 struct AgentThreadLink: Equatable {
     static let scheme = "tab-thread"
     var session: SessionId
-    var project: ProjectId?
+    var repository: RepositoryId?
 
-    init(session: SessionId, project: ProjectId? = nil) {
+    init(session: SessionId, repository: RepositoryId? = nil) {
         self.session = session
-        self.project = project
+        self.repository = repository
     }
 
     init?(_ destination: String) {
@@ -35,13 +35,13 @@ struct AgentThreadLink: Equatable {
             guard let session = SessionId(string: host) else { return nil }
             self.init(session: session)
         case 1:
-            guard let project = ProjectId(string: host), let session = SessionId(string: String(path[0])) else { return nil }
-            self.init(session: session, project: project)
+            guard let repository = RepositoryId(string: host), let session = SessionId(string: String(path[0])) else { return nil }
+            self.init(session: session, repository: repository)
         default: return nil
         }
     }
 
-    var href: String { Self.scheme + "://" + (project.map { $0.description + "/" } ?? "") + session.description }
+    var href: String { Self.scheme + "://" + (repository.map { $0.description + "/" } ?? "") + session.description }
 
     /// The Markdown the composer sends for a mention titled `title`.
     func markdown(title: String) -> String { "[" + Self.escapeLabel("@" + Self.normalizedTitle(title)) + "](" + href + ")" }

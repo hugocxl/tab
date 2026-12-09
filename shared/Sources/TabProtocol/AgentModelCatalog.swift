@@ -1,9 +1,9 @@
 import Foundation
 
-/// Asks for the models and reasoning efforts a provider offers in a project.
+/// Asks for the models and reasoning efforts a provider offers in a repository.
 public struct AgentModelCatalogRequest: Hashable, Codable, Sendable {
-    /// The project whose folder the provider runs in.
-    public var project: ProjectId
+    /// The repository whose folder the provider runs in.
+    public var repository: RepositoryId
     /// The kind of provider to ask.
     public var provider: AgentChatProvider
     /// Asks the provider again instead of answering from what it last said.
@@ -15,22 +15,24 @@ public struct AgentModelCatalogRequest: Hashable, Codable, Sendable {
     /// Also lists the models the user hid from the menu, as Settings does.
     public var includeHidden: Bool
 
-    /// A request; every part but `project` and `provider` is optional.
-    public init(project: ProjectId, provider: AgentChatProvider, forceRefresh: Bool = false,
+    /// A request; every part but `repository` and `provider` is optional.
+    public init(repository: RepositoryId, provider: AgentChatProvider, forceRefresh: Bool = false,
                 providerID: String? = nil, includeHidden: Bool = false) {
-        self.project = project
+        self.repository = repository
         self.provider = provider
         self.forceRefresh = forceRefresh
         self.providerID = providerID
         self.includeHidden = includeHidden
     }
 
-    private enum CodingKeys: String, CodingKey { case project, provider, forceRefresh, providerID, includeHidden }
+    private enum CodingKeys: String, CodingKey {
+        case provider, forceRefresh, providerID, includeHidden, repository
+    }
 
     /// Reads a request, with the parts older clients leave out defaulting to false or nil.
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        project = try container.decode(ProjectId.self, forKey: .project)
+        repository = try container.decode(RepositoryId.self, forKey: .repository)
         provider = try container.decode(AgentChatProvider.self, forKey: .provider)
         forceRefresh = try container.decodeIfPresent(Bool.self, forKey: .forceRefresh) ?? false
         providerID = try container.decodeIfPresent(String.self, forKey: .providerID)

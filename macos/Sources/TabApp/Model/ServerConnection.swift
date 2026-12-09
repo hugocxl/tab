@@ -49,7 +49,7 @@ public enum ConnectionState: Equatable, Sendable {
 
     public var isReady: Bool { self == .ready }
 
-    /// Whether the server's projects and terminals show as offline.
+    /// Whether the server's repositories and terminals show as offline.
     public var isOffline: Bool {
         switch self {
         case .ready, .connecting: return false

@@ -39,7 +39,7 @@ final class AgentToolImagesTests: XCTestCase {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("tab-image-staging-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let image = AgentChatAttachment(name: "Image", mimeType: "image/png", data: Data([1, 2, 3]))
-        let store = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in
+        let store = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in
             ToolImageRuntime(image: image, followingEvents: followingEvents, callback: callback)
         })
         let gate = DispatchSemaphore(value: 0)
@@ -53,9 +53,9 @@ final class AgentToolImagesTests: XCTestCase {
             try AgentAttachments.record(staged, root: directory)
         }
         defer { gate.signal(); store.shutdown() }
-        let session = SessionId(), other = SessionId(), project = ProjectId()
-        _ = try await store.handle(.create(session: session, project: project, provider: .codex))
-        _ = try await store.handle(.create(session: other, project: project, provider: .codex))
+        let session = SessionId(), other = SessionId(), repository = RepositoryId()
+        _ = try await store.handle(.create(session: session, repository: repository, provider: .codex))
+        _ = try await store.handle(.create(session: other, repository: repository, provider: .codex))
         let sending = Task { try await store.handle(.send(session: session, text: "image", model: nil)) }
         await fulfillment(of: [staging], timeout: 2)
         let responsive = expectation(description: "Independent session read while media worker is blocked")
@@ -177,9 +177,9 @@ final class AgentToolImagesTests: XCTestCase {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let image = AgentChatAttachment(name: "Tool output image", mimeType: "image/png", data: Data(repeating: 17, count: AgentChatAttachment.maxPayloadBytes))
-        let store = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in ToolImageRuntime(image: image, callback: callback) })
+        let store = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in ToolImageRuntime(image: image, callback: callback) })
         let session = SessionId()
-        _ = try await store.handle(.create(session: session, project: ProjectId(), provider: .codex))
+        _ = try await store.handle(.create(session: session, repository: RepositoryId(), provider: .codex))
         _ = try await store.handle(.send(session: session, text: "image", model: nil))
         var snapshot = try await store.handle(.read(session: session))
         for _ in 0..<100 where snapshot.status == .working {
@@ -192,7 +192,7 @@ final class AgentToolImagesTests: XCTestCase {
         try reply.validate()
         XCTAssertLessThan(try WireJSON.encode(reply).count, Limits.maxFrame)
         store.shutdown()
-        let restored = try AgentSessions(root: root, projectDirectory: { _ in root.path })
+        let restored = try AgentSessions(root: root, repositoryDirectory: { _ in root.path })
         defer { restored.shutdown() }
         let fetched = try await restored.attachment(.init(session: session, item: "../native/tool", attachment: image.id))
         XCTAssertEqual(fetched.attachment, image)

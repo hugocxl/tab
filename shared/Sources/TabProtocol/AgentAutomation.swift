@@ -61,11 +61,11 @@ public struct AgentSchedule: Codable, Hashable, Sendable {
     }
 }
 
-/// A prompt the server sends to a new agent in a project on a schedule.
+/// A prompt the server sends to a new agent in a repository on a schedule.
 public struct AgentAutomation: Codable, Hashable, Sendable, Identifiable {
     public var id: String
     public var name: String
-    public var project: ProjectId
+    public var repository: RepositoryId
     public var prompt: String
     public var provider: AgentChatProvider
     public var schedule: AgentSchedule
@@ -76,11 +76,11 @@ public struct AgentAutomation: Codable, Hashable, Sendable, Identifiable {
     /// When it runs next; the server fills it in.
     public var nextRun: Date?
 
-    public init(id: String, name: String, project: ProjectId, prompt: String, provider: AgentChatProvider,
+    public init(id: String, name: String, repository: RepositoryId, prompt: String, provider: AgentChatProvider,
                 schedule: AgentSchedule, enabled: Bool = true) {
         self.id = id
         self.name = name
-        self.project = project
+        self.repository = repository
         self.prompt = prompt
         self.provider = provider
         self.schedule = schedule

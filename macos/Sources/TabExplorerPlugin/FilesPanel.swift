@@ -3,12 +3,12 @@ import TabApp
 import TabCore
 import TabProtocol
 
-/// The Files panel pinned on the right of a project: the project's tree,
+/// The Files panel pinned on the right of a repository: the repository's tree,
 /// listed lazily from its server and kept current from file watch events.
 @MainActor
 public final class FilesPanelController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
     public weak var host: FilesPanelHost?
-    /// The server folder shown instead of the project's, such as the
+    /// The server folder shown instead of the repository's, such as the
     /// focused Home terminal's; set with `show(root:)`.
     public private(set) var root: ServerPath?
     public private(set) var tree = FilesTree()
@@ -51,7 +51,7 @@ public final class FilesPanelController: NSViewController, NSTableViewDataSource
     public override func loadView() {
         card.theme = host?.theme ?? .shared
         view = card
-        footer.title = shownProject?.name ?? "Files"
+        footer.title = shownRepository?.name ?? "Files"
         let buttons: [(AppIcon, String, () -> Void)] = [
             (.filePlus, "New File", { [weak self] in self?.beginNewItem(folder: false) }),
             (.folderPlus, "New Folder", { [weak self] in self?.beginNewItem(folder: true) }),
@@ -129,19 +129,19 @@ public final class FilesPanelController: NSViewController, NSTableViewDataSource
         ensureRoot()
     }
 
-    /// The project, with `root` standing in for its folder.
-    private var shownProject: NativeProject? {
-        guard var project = host?.nativeProject else { return nil }
-        guard let root else { return project }
-        project.path = root.rawValue
+    /// The repository, with `root` standing in for its folder.
+    private var shownRepository: NativeRepository? {
+        guard var repository = host?.nativeRepository else { return nil }
+        guard let root else { return repository }
+        repository.path = root.rawValue
         let name = NativePath.basename(root.rawValue)
-        project.name = name.isEmpty ? root.rawValue : name
-        return project
+        repository.name = name.isEmpty ? root.rawValue : name
+        return repository
     }
 
     private func watch() {
         guard let root else {
-            host?.watchProjectFiles()
+            host?.watchRepositoryFiles()
             return
         }
         send(.watch, root: root)
@@ -150,14 +150,14 @@ public final class FilesPanelController: NSViewController, NSTableViewDataSource
     /// Sends a request that only needs to arrive, such as a watch.
     private func send(_ action: FilesAction, root: ServerPath?) {
         guard let host, let transport = host.nativeTransport else { return }
-        let request = FilesRequest(project: host.nativeProject.id, root: root, action: action)
+        let request = FilesRequest(repository: host.nativeRepository.id, root: root, action: action)
         Task { _ = try? await transport.files(request) }
     }
 
     // MARK: Events from the app
 
-    /// Shows the server folder `root` instead of the project's, or the
-    /// project's again for `nil`, listing it from the top.
+    /// Shows the server folder `root` instead of the repository's, or the
+    /// repository's again for `nil`, listing it from the top.
     public func show(root: ServerPath?) {
         guard root != self.root else { return }
         if let old = self.root { send(.unwatch, root: old) }
@@ -166,7 +166,7 @@ public final class FilesPanelController: NSViewController, NSTableViewDataSource
         rows = []
         error = nil
         cancelEdit()
-        footer.title = shownProject?.name ?? footer.title
+        footer.title = shownRepository?.name ?? footer.title
         table.reloadData()
         updateStatus()
         guard isViewLoaded, view.window != nil else { return }
@@ -174,7 +174,7 @@ public final class FilesPanelController: NSViewController, NSTableViewDataSource
         ensureRoot()
     }
 
-    /// Files changed on the project's server: lists the affected folders again.
+    /// Files changed on the repository's server: lists the affected folders again.
     public func filesChanged(_ changes: FileChanges) {
         guard changes.root == root else { return }
         for path in tree.refresh(paths: changes.paths.map(\.rawValue), rescan: changes.rescan) {
@@ -191,9 +191,9 @@ public final class FilesPanelController: NSViewController, NSTableViewDataSource
         filesChanged(FileChanges(rescan: true))
     }
 
-    /// The project was renamed.
-    public func projectDidChange() {
-        footer.title = shownProject?.name ?? footer.title
+    /// The repository was renamed.
+    public func currentRepositoryDidChange() {
+        footer.title = shownRepository?.name ?? footer.title
     }
 
     /// The theme changed.
@@ -230,7 +230,7 @@ public final class FilesPanelController: NSViewController, NSTableViewDataSource
     private func list(_ path: String) {
         guard let host, let transport = host.nativeTransport else { return }
         let root = root
-        let request = FilesRequest(project: host.nativeProject.id, root: root, action: .list(ServerPath(path)))
+        let request = FilesRequest(repository: host.nativeRepository.id, root: root, action: .list(ServerPath(path)))
         Task { [weak self] in
             do {
                 let reply = try await transport.files(request)
@@ -259,15 +259,15 @@ public final class FilesPanelController: NSViewController, NSTableViewDataSource
         updateStatus()
     }
 
-    /// Runs a change to the project's files, then lists the folders it touched.
+    /// Runs a change to the repository's files, then lists the folders it touched.
     private func mutate(_ action: FilesAction, touched: [String], then: (() -> Void)? = nil) {
         guard let host else { return }
         guard let transport = host.nativeTransport else {
-            host.showToast("The project's server isn't connected.", style: .error)
+            host.showToast("The repository's server isn't connected.", style: .error)
             return
         }
         let root = root
-        let request = FilesRequest(project: host.nativeProject.id, root: root, action: action)
+        let request = FilesRequest(repository: host.nativeRepository.id, root: root, action: action)
         Task { [weak self] in
             do {
                 _ = try await transport.files(request)
@@ -299,7 +299,7 @@ public final class FilesPanelController: NSViewController, NSTableViewDataSource
     }
 
     /// Opens a file in an editor: by its absolute path under `root`, which
-    /// the app makes relative to the project again.
+    /// the app makes relative to the repository again.
     private func openEditor(_ path: String) {
         let path = root.map { NativePath.join($0.rawValue, path) } ?? path
         host?.openEditor(path: path, line: nil, column: nil)
@@ -442,7 +442,7 @@ public final class FilesPanelController: NSViewController, NSTableViewDataSource
         let name = NativePath.basename(path)
         host?.confirm(
             title: "Delete “\(name)”?",
-            message: "It moves to the Trash on the computer that has the project.",
+            message: "It moves to the Trash on the computer that has the repository.",
             confirmTitle: "Delete",
             destructive: true
         ) { [weak self] confirmed in
@@ -452,7 +452,7 @@ public final class FilesPanelController: NSViewController, NSTableViewDataSource
     }
 
     func menu(forRow row: Int) -> NSMenu? {
-        guard rows.indices.contains(row), let project = shownProject else { return nil }
+        guard rows.indices.contains(row), let repository = shownRepository else { return nil }
         let node = rows[row].node
         tree.selected = node.path
         table.reloadData()
@@ -467,11 +467,11 @@ public final class FilesPanelController: NSViewController, NSTableViewDataSource
         menu.addItem(ActionMenuItem("Rename…") { [weak self] in self?.beginRename(node.path) })
         menu.addItem(ActionMenuItem("Delete") { [weak self] in self?.confirmDelete(node.path) })
         menu.addItem(.separator())
-        menu.addItem(ActionMenuItem("Copy Path") { Self.copy(project.absolutePath(node.path)) })
+        menu.addItem(ActionMenuItem("Copy Path") { Self.copy(repository.absolutePath(node.path)) })
         menu.addItem(ActionMenuItem("Copy Relative Path") { Self.copy(node.path) })
-        if project.isLocal {
+        if repository.isLocal {
             menu.addItem(ActionMenuItem("Reveal in Finder") {
-                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: project.absolutePath(node.path))])
+                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: repository.absolutePath(node.path))])
             })
         }
         return menu

@@ -187,7 +187,7 @@ enum AgentMediaSource: Hashable {
     /// A complete `data:` URI.
     case data(String)
     case remote(URL)
-    /// A project file path, absolute or relative to the project folder.
+    /// A repository file path, absolute or relative to the repository folder.
     case file(String)
 
     init?(_ raw: String) {

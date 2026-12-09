@@ -15,7 +15,7 @@ import TabProtocol
 @Observable
 public final class AgentChatController {
     public nonisolated let session: SessionId
-    public let project: ProjectId
+    public let repository: RepositoryId
     public private(set) var provider: AgentChatProvider
     public private(set) var snapshot: AgentChatSnapshot?
     /// Each provider's models, as its CLI on the Mac reports them.
@@ -56,10 +56,10 @@ public final class AgentChatController {
     static let waitingMessage = "Reconnecting to the Mac. Your message will send as soon as it's back."
     @ObservationIgnored private static let log = Logger(subsystem: "com.hugocxl.tab", category: "agent")
 
-    init(session: SessionId, project: ProjectId, provider: AgentChatProvider, server: ServerModel?,
+    init(session: SessionId, repository: RepositoryId, provider: AgentChatProvider, server: ServerModel?,
          drafts: AgentDraftStore?) {
         self.session = session
-        self.project = project
+        self.repository = repository
         self.provider = provider
         self.server = server
         self.drafts = drafts
@@ -164,7 +164,7 @@ public final class AgentChatController {
                 readAgain = false
                 let request: AgentChatRequest = created
                     ? .read(session: session)
-                    : .create(session: session, project: project, provider: provider)
+                    : .create(session: session, repository: repository, provider: provider)
                 do {
                     accept(try await client.agentChat(request))
                     created = true
@@ -196,7 +196,7 @@ public final class AgentChatController {
     private func loadModels() {
         guard let client = server?.client else { return }
         for provider in AgentChatProvider.allCases where models[provider] == nil && !loadingModels.contains(provider) {
-            let request = AgentModelCatalogRequest(project: project, provider: provider, forceRefresh: false)
+            let request = AgentModelCatalogRequest(repository: repository, provider: provider, forceRefresh: false)
             loadingModels.insert(provider)
             Task {
                 defer { loadingModels.remove(provider) }
@@ -213,10 +213,10 @@ public final class AgentChatController {
                                                                        offset: offset))
     }
 
-    /// Conversations Claude Code and Codex saved for this project's folder outside Tab.
+    /// Conversations Claude Code and Codex saved for this repository's folder outside Tab.
     public func savedConversations() async throws -> AgentHistoryReply {
         guard let client = server?.client else { throw ClientError.disconnected }
-        return try await client.agentHistory(AgentHistoryRequest(project: project))
+        return try await client.agentHistory(AgentHistoryRequest(repository: repository))
     }
 
     /// Whether this pane can take over a saved conversation: nothing has been said in it.
@@ -231,7 +231,7 @@ public final class AgentChatController {
     public func continueConversation(_ entry: AgentHistoryEntry) async throws -> AgentChatSnapshot? {
         guard let client = server?.client else { throw ClientError.disconnected }
         let target = isUnused ? session : SessionId()
-        let reply = try await client.importAgentHistory(AgentHistoryImport(session: target, project: project,
+        let reply = try await client.importAgentHistory(AgentHistoryImport(session: target, repository: repository,
                                                                            provider: entry.provider,
                                                                            providerSession: entry.providerSession))
         guard reply.session == session else { return reply }

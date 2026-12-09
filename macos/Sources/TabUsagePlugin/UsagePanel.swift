@@ -8,11 +8,11 @@ import TabProtocol
 /// plan and every limit, each with its bar, reset and pace. The footer's filter narrows by name, plan or account and
 /// its menu picks a provider and the figure. Accounts keep the server's order
 /// and limits `UsageMath.ordered`, so nothing moves between readings. Reads the current
-/// project's server, and again on the configured schedule while it shows.
+/// repository's server, and again on the configured schedule while it shows.
 @MainActor
 final class UsagePanelController: NSViewController {
     /// The side connection and, for a remote server, its name.
-    typealias Resolve = @MainActor (ProjectId) -> (client: ServerAPI?, serverName: String?)?
+    typealias Resolve = @MainActor (RepositoryId) -> (client: ServerAPI?, serverName: String?)?
 
     /// How long a reading shows before showing the panel asks again.
     static let freshness: TimeInterval = UsageStore.freshness
@@ -20,7 +20,7 @@ final class UsagePanelController: NSViewController {
     private let resolve: Resolve
     private let theme: AppTheme
     private let store: UsageStore
-    private var project: (id: ProjectId, server: ServerId)?
+    private var repository: (id: RepositoryId, server: ServerId)?
     private(set) var config = UsageConfig()
     /// The provider shown alone; nil shows every account.
     private(set) var filter: AgentChatProvider?
@@ -51,7 +51,7 @@ final class UsagePanelController: NSViewController {
         self.resolve = resolve
         super.init(nibName: nil, bundle: nil)
         store.observe(owner: self) { [weak self] server in
-            guard let self, self.project?.server == server else { return }
+            guard let self, self.repository?.server == server else { return }
             self.render()
         }
     }
@@ -146,8 +146,8 @@ final class UsagePanelController: NSViewController {
     /// Reads again once the configured interval has passed, and otherwise brings the
     /// relative times up to date.
     func tick() {
-        guard visible, let project else { return }
-        if config.refreshMinutes > 0, case .loaded(_, let at) = store.load(for: project.server),
+        guard visible, let repository else { return }
+        if config.refreshMinutes > 0, case .loaded(_, let at) = store.load(for: repository.server),
            Date().timeIntervalSince(at) >= TimeInterval(config.refreshMinutes * 60) - 5 {
             refresh(force: true)
         } else {
@@ -155,11 +155,11 @@ final class UsagePanelController: NSViewController {
         }
     }
 
-    /// Shows the limits of `project`'s server, reading them when they are stale.
-    /// Limits belong to the server, so another project on the same one keeps the cards.
-    func show(project: (id: ProjectId, server: ServerId)?) {
-        let sameServer = isViewLoaded && project != nil && project?.server == self.project?.server
-        self.project = project
+    /// Shows the limits of `repository`'s server, reading them when they are stale.
+    /// Limits belong to the server, so another repository on the same one keeps the cards.
+    func show(repository: (id: RepositoryId, server: ServerId)?) {
+        let sameServer = isViewLoaded && repository != nil && repository?.server == self.repository?.server
+        self.repository = repository
         if sameServer { return }
         loadViewIfNeeded()
         render()
@@ -176,19 +176,19 @@ final class UsagePanelController: NSViewController {
 
     func reconnected(_ server: ServerId) {
         store.clearFailure(for: server)
-        if project?.server == server { refresh(force: false) }
+        if repository?.server == server { refresh(force: false) }
     }
 
     /// Reads `server`'s limits again, as its providers were added, copied or removed.
     func providersChanged(_ server: ServerId) {
         store.markStale(server)
-        if project?.server == server { refresh(force: false) }
+        if repository?.server == server { refresh(force: false) }
     }
 
     /// Reads the limits again; without `force`, only when the last reading is stale.
     func refresh(force: Bool) {
-        guard let project else { return }
-        store.refresh(project: project, force: force, resolve: resolve)
+        guard let repository else { return }
+        store.refresh(repository: repository, force: force, resolve: resolve)
     }
 
     func setFilter(_ provider: AgentChatProvider?) {
@@ -209,7 +209,7 @@ final class UsagePanelController: NSViewController {
     /// The filter glyph's menu: the providers to show, then the figure.
     func filterMenu() -> NSMenu {
         let menu = NSMenu()
-        if let project, let serverName = resolve(project.id)?.serverName {
+        if let repository, let serverName = resolve(repository.id)?.serverName {
             menu.addItem(ActionMenuItem(serverName, enabled: false) {})
             menu.addItem(.separator())
         }
@@ -243,7 +243,7 @@ final class UsagePanelController: NSViewController {
 
     private func render() {
         guard isViewLoaded else { return }
-        let load = project.flatMap { store.load(for: $0.server) }
+        let load = repository.flatMap { store.load(for: $0.server) }
         let busy: Bool
         let reply: AgentUsageLimitsReply?
         switch load {
@@ -260,8 +260,8 @@ final class UsagePanelController: NSViewController {
         case nil:
             busy = false
             reply = nil
-            if project == nil {
-                showPlaceholder("No project open", detail: "Open a project to see AI usage.", icon: .chartLine)
+            if repository == nil {
+                showPlaceholder("No repository open", detail: "Open a repository to see AI usage.", icon: .chartLine)
             } else {
                 // Shown until the first reading starts.
                 showMessage("Loading…")
@@ -273,7 +273,7 @@ final class UsagePanelController: NSViewController {
         if case .loading(nil) = load { showMessage("Loading…") }
         guard let reply else { return }
         if reply.providers.isEmpty {
-            showPlaceholder("No providers", detail: UsagePanelController.noProvidersDetail(on: project.flatMap { resolve($0.id)?.serverName }),
+            showPlaceholder("No providers", detail: UsagePanelController.noProvidersDetail(on: repository.flatMap { resolve($0.id)?.serverName }),
                             icon: .gaugeMedium)
             return
         }
@@ -467,7 +467,7 @@ final class UsageAccountCard: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    /// `Side project Pro`: the name in semibold, the plan regular and muted.
+    /// `Side repository Pro`: the name in semibold, the plan regular and muted.
     private static func title(_ name: String, plan: String?, theme: AppTheme) -> NSAttributedString {
         let text = NSMutableAttributedString(string: name, attributes: [.font: AppFont.header, .foregroundColor: theme.fg])
         if let plan {

@@ -9,7 +9,7 @@ final class ToolStepTests: XCTestCase {
                                               status: running ? .running : .completed))
     }
 
-    /// Agents prefix nearly every command with `cd <project> &&`, which used
+    /// Agents prefix nearly every command with `cd <repository> &&`, which used
     /// to fill the row with the path.
     func testCommandsDropTheLeadingDirectoryChange() {
         XCTAssertEqual(ToolStep.withoutDirectoryChange("cd /Users/me/app && git push origin main"), "git push origin main")

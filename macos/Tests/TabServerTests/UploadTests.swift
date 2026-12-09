@@ -82,7 +82,7 @@ final class UploadTests: XCTestCase {
     func testDiscardLeavesUploadsForSystemTemporaryDirectoryCleanup() throws {
         let host = try CoreTestServer(start: false)
         let server = host.server
-        let session = try server.createSession(CreateSession(project: server.homeProject,
+        let session = try server.createSession(CreateSession(repository: server.homeRepository,
             directory: ServerPath(host.root.path), size: Size(cols: 80, rows: 24), command: "sleep 30"), requester: nil)
         defer { server.endAllSessions() }
         let complete = try XCTUnwrap(try server.uploads.receive(UploadChunk(session: session.id, upload: OperationId(),

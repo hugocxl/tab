@@ -79,7 +79,7 @@ final class TabViewController: UIViewController {
 
     override func updateProperties() {
         super.updateProperties()
-        guard let (project, tab) = server.tab(tabId) else {
+        guard let (repository, tab) = server.tab(tabId) else {
             showClosed()
             let closed = onClosed
             onClosed = nil
@@ -92,7 +92,7 @@ final class TabViewController: UIViewController {
         if focused == nil || !tab.panes.contains(where: { $0.id == focused }) {
             focused = tab.panes.first { $0.content.isTerminal || $0.content.agentSession != nil }?.id ?? tab.panes.first?.id
         }
-        syncChildren(tab, project: project)
+        syncChildren(tab, repository: repository)
         let visible: [(PaneId, UnitRect)] = isCompact
             ? focused.map { [($0, UnitRect(x: 0, y: 0, width: 1, height: 1))] } ?? []
             : layout
@@ -106,7 +106,7 @@ final class TabViewController: UIViewController {
             }
         }
         view.setNeedsLayout()
-        updateNavigation(tab, project: project)
+        updateNavigation(tab, repository: repository)
     }
 
     override func viewDidLayoutSubviews() {
@@ -149,7 +149,7 @@ final class TabViewController: UIViewController {
 
     // MARK: Panes
 
-    private func syncChildren(_ tab: Tab, project: ProjectId) {
+    private func syncChildren(_ tab: Tab, repository: RepositoryId) {
         let ids = Set(tab.panes.map(\.id))
         for (id, controller) in panes where !ids.contains(id) {
             controller.willMove(toParent: nil)
@@ -164,7 +164,7 @@ final class TabViewController: UIViewController {
                 stale.view.removeFromSuperview()
                 stale.removeFromParent()
             }
-            let controller = makeController(pane, project: project)
+            let controller = makeController(pane, repository: repository)
             addChild(controller)
             controller.didMove(toParent: self)
             let tap = UITapGestureRecognizer(target: self, action: #selector(paneTapped))
@@ -186,14 +186,14 @@ final class TabViewController: UIViewController {
         }
     }
 
-    private func makeController(_ pane: Pane, project: ProjectId) -> UIViewController {
+    private func makeController(_ pane: Pane, repository: RepositoryId) -> UIViewController {
         switch pane.content {
         case .terminal(let session?):
             return TerminalPaneViewController(controller: server.terminal(session), server: server)
         case .terminal(nil):
             return StartingPaneViewController()
         case .agent(let session, let provider):
-            return AgentPaneViewController(controller: server.agent(session, project: project, provider: provider))
+            return AgentPaneViewController(controller: server.agent(session, repository: repository, provider: provider))
         case .simulator(let choice):
             return SimulatorPaneViewController(controller: server.simulator(pane.id, choice: choice), server: server)
         default:
@@ -217,26 +217,26 @@ final class TabViewController: UIViewController {
 
     // MARK: Navigation bar
 
-    private func updateNavigation(_ tab: Tab, project: ProjectId) {
+    private func updateNavigation(_ tab: Tab, repository: RepositoryId) {
         let summaries = tab.panes.map { server.summary(of: $0) }
         let current = summaries.first { $0.id == focused }
-        let projectName = server.project(project).map { $0.home ? nil : $0.name } ?? nil
-        title = tab.customTitle ?? current?.title ?? projectName ?? "Tab"
-        navigationItem.subtitle = summaries.count > 1 ? "\(summaries.count) panes" : projectName
+        let repositoryName = server.repository(repository).map { $0.home ? nil : $0.name } ?? nil
+        title = tab.customTitle ?? current?.title ?? repositoryName ?? "Tab"
+        navigationItem.subtitle = summaries.count > 1 ? "\(summaries.count) panes" : repositoryName
 
         updateSwitcher(isCompact && summaries.count > 1 ? summaries : [])
 
         var kinds: [UIMenuElement] = [
             UIAction(title: "Terminal", image: AppIcon.terminal.systemImage) { [weak self] _ in
-                self?.addPane(.terminal, project: project)
+                self?.addPane(.terminal, repository: repository)
             },
             UIAction(title: "Agent", image: AppIcon.codeBlock.systemImage) { [weak self] _ in
-                self?.addPane(.agent(.claude), project: project)
+                self?.addPane(.agent(.claude), repository: repository)
             },
         ]
         if server.sharesSimulators {
             kinds.append(UIAction(title: "Simulator", image: UIImage(systemName: "iphone")) { [weak self] _ in
-                self?.addPane(.simulator, project: project)
+                self?.addPane(.simulator, repository: repository)
             })
         }
         let add = UIBarButtonItem(image: UIImage(systemName: "plus"), menu: UIMenu(title: "New Pane", children: kinds))
@@ -333,9 +333,9 @@ final class TabViewController: UIViewController {
         }
     }
 
-    private func addPane(_ kind: MobilePaneKind, project: ProjectId) {
+    private func addPane(_ kind: MobilePaneKind, repository: RepositoryId) {
         let size = Size(cols: 80, rows: 24)
-        guard let id = try? server.newPane(kind, project: project, beside: focused, size: size) else { return }
+        guard let id = try? server.newPane(kind, repository: repository, beside: focused, size: size) else { return }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         focus(id)
     }
@@ -374,13 +374,13 @@ final class TabViewController: UIViewController {
     /// The desktop's pane shortcuts. In Home, new terminals and agents are
     /// tabs, which the root handles when these leave ⌘T and ⌘⌥A alone.
     override var keyCommands: [UIKeyCommand]? {
-        guard let (project, tab) = server.tab(tabId) else { return nil }
+        guard let (repository, tab) = server.tab(tabId) else { return nil }
         var commands = [
             UIKeyCommand(title: tab.panes.count > 1 ? "Close Pane" : "Close Tab", action: #selector(closeCommand),
                          input: "w", modifierFlags: .command),
             UIKeyCommand(title: "Close Tab", action: #selector(closeTabCommand), input: "w", modifierFlags: [.command, .shift]),
         ]
-        if server.project(project)?.home == false {
+        if server.repository(repository)?.home == false {
             commands += [
                 UIKeyCommand(title: "New Terminal Pane", action: #selector(newTerminalPane), input: "t", modifierFlags: .command),
                 UIKeyCommand(title: "New Agent Pane", action: #selector(newAgentPane), input: "a",
@@ -407,13 +407,13 @@ final class TabViewController: UIViewController {
     @objc private func closeTabCommand() { confirmCloseTab() }
 
     @objc private func newTerminalPane() {
-        guard let project = server.tab(tabId)?.project else { return }
-        addPane(.terminal, project: project)
+        guard let repository = server.tab(tabId)?.repository else { return }
+        addPane(.terminal, repository: repository)
     }
 
     @objc private func newAgentPane() {
-        guard let project = server.tab(tabId)?.project else { return }
-        addPane(.agent(.claude), project: project)
+        guard let repository = server.tab(tabId)?.repository else { return }
+        addPane(.agent(.claude), repository: repository)
     }
 
     @objc private func nextPane() { focusAdjacentPane(1) }

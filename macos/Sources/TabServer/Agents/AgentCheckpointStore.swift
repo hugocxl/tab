@@ -43,7 +43,7 @@ struct AgentCheckpointStore: Sendable {
         } else {
             try git.run(root, config + ["read-tree", "--empty"], environment: environment)
         }
-        // Stage from the project directory, preserving other files in a parent
+        // Stage from the repository directory, preserving other files in a parent
         // repository. The real index (including conflicts) remains untouched.
         try git.run(directory, config + ["add", "--all", "--", "."], environment: environment)
         let tree = try git.text(root, config + ["write-tree"], environment: environment)
@@ -208,13 +208,13 @@ struct AgentCheckpointStore: Sendable {
         let url = root.appendingPathComponent(path).standardizedFileURL
         guard !path.isEmpty, !path.hasPrefix("/"), !path.contains("\0"),
               !path.split(separator: "/").contains(".."), url.path.hasPrefix(root.path + "/") else {
-            throw AgentRuntimeError("\(path) is outside this project")
+            throw AgentRuntimeError("\(path) is outside this repository")
         }
-        // A folder on the way that became a symbolic link must not lead out of the project.
+        // A folder on the way that became a symbolic link must not lead out of the repository.
         let realRoot = root.resolvingSymlinksInPath().path
         let realParent = url.deletingLastPathComponent().resolvingSymlinksInPath().path
         guard realParent == realRoot || realParent.hasPrefix(realRoot + "/") else {
-            throw AgentRuntimeError("\(path) is outside this project")
+            throw AgentRuntimeError("\(path) is outside this repository")
         }
         return url
     }

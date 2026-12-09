@@ -37,7 +37,7 @@ final class AgentChatObservationTests: XCTestCase {
         let context = AgentChatWorkContext(itemType: "compaction", sourceStatus: "completed", beforeTokenCount: 12000, afterTokenCount: 5801)
         let item = AgentChatItem(id: "compact", kind: .tool, text: "Context compacted", workContext: context)
         XCTAssertEqual(try WireJSON.decode(AgentChatItem.self, from: WireJSON.encode(item)), item)
-        var snapshot = AgentChatSnapshot(session: SessionId(), project: ProjectId(), provider: .claude, items: [item])
+        var snapshot = AgentChatSnapshot(session: SessionId(), repository: RepositoryId(), provider: .claude, items: [item])
         try snapshot.validate()
         snapshot.items[0].workContext?.afterTokenCount = -1
         XCTAssertThrowsError(try snapshot.validate())

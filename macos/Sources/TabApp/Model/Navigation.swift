@@ -1,14 +1,14 @@
 import TabCore
 
-/// Back and forward through the projects and Home terminals the window
+/// Back and forward through the repositories and Home terminals the window
 /// showed, like a browser's history.
 public struct NavigationHistory: Equatable, Sendable {
     public struct Location: Hashable, Sendable {
-        public var project: ProjectId
+        public var repository: RepositoryId
         public var tab: TabId?
 
-        public init(project: ProjectId, tab: TabId?) {
-            self.project = project
+        public init(repository: RepositoryId, tab: TabId?) {
+            self.repository = repository
             self.tab = tab
         }
     }

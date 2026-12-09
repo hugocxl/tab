@@ -44,7 +44,7 @@ final class AgentCheckpointProtocolTests: XCTestCase {
         var turn = AgentChatTurn(userItemID: "u", startedAt: Date(timeIntervalSince1970: 0))
         turn.checkpointStatus = AgentTurnCheckpointStatus(state: .unavailable)
         turn.checkpointStatus?.reason = String(repeating: "x", count: AgentTurnCheckpointStatus.maxReasonBytes + 1)
-        let snapshot = AgentChatSnapshot(session: SessionId(), project: ProjectId(), provider: .claude, turns: [turn],
+        let snapshot = AgentChatSnapshot(session: SessionId(), repository: RepositoryId(), provider: .claude, turns: [turn],
                                          items: [.init(id: "u", kind: .user, text: "Hi")])
         XCTAssertThrowsError(try snapshot.validate())
     }

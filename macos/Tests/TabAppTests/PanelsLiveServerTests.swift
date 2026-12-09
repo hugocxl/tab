@@ -7,10 +7,10 @@ import XCTest
 @testable import TabExplorerPlugin
 @testable import TabDiffPlugin
 
-/// A project's native host backed by a real `tabd` side connection.
+/// A repository's native host backed by a real `tabd` side connection.
 @MainActor
 final class LiveNativeHost: FilesPanelHost, SourceControlHost, EditorHost, DiffHost {
-    let nativeProject: NativeProject
+    let nativeRepository: NativeRepository
     let transport: ServerAPITransport
     var nativeTransport: NativeTransport? { transport }
     let theme = AppTheme(catalog: ThemeCatalog.load(customDirectory: nil), systemIsDark: true)
@@ -19,8 +19,8 @@ final class LiveNativeHost: FilesPanelHost, SourceControlHost, EditorHost, DiffH
     var opened: [String] = []
     var repositoryChanges = 0
 
-    init(project: NativeProject, client: ServerClient) {
-        nativeProject = project
+    init(repository: NativeRepository, client: ServerClient) {
+        nativeRepository = repository
         transport = ServerAPITransport(client)
     }
 
@@ -29,8 +29,8 @@ final class LiveNativeHost: FilesPanelHost, SourceControlHost, EditorHost, DiffH
         completion(true)
     }
     func openEditor(path: String, line: Int?, column: Int?) { opened.append(path) }
-    func watchProjectFiles() {
-        let request = FilesRequest(project: nativeProject.id, action: .watch)
+    func watchRepositoryFiles() {
+        let request = FilesRequest(repository: nativeRepository.id, action: .watch)
         Task { _ = try? await transport.files(request) }
     }
     func openDiff(path: String, staged: Bool) {}
@@ -38,7 +38,7 @@ final class LiveNativeHost: FilesPanelHost, SourceControlHost, EditorHost, DiffH
     func editorTitleDidChange(_ title: String, dirty: Bool) {}
 }
 
-/// Starts a real `tabd` in a short temporary `TAB_DIR` with one project for a
+/// Starts a real `tabd` in a short temporary `TAB_DIR` with one repository for a
 /// fresh Git repository. Skips when `tabd` isn't built.
 @MainActor
 class LiveServerTestCase: XCTestCase {
@@ -71,12 +71,12 @@ class LiveServerTestCase: XCTestCase {
         // A throwaway server, so it may start outside the desktop session.
         local.canLaunch = true
         client = try await local.connect(kind: .desktop)
-        let descriptor = ProjectDescriptor.new(directory: ServerPath(repo.path))
-        _ = try await client.mutateProject(ProjectIntent(mutation: .create(descriptor)))
+        let descriptor = RepositoryDescriptor.new(directory: ServerPath(repo.path))
+        _ = try await client.mutateRepository(RepositoryIntent(mutation: .create(descriptor)))
         let catalog = try await client.catalog()
-        let project = try XCTUnwrap(catalog.projects.first { $0.directory.rawValue == repo.path })
+        let repository = try XCTUnwrap(catalog.repositories.first { $0.directory.rawValue == repo.path })
         host = LiveNativeHost(
-            project: NativeProject(id: project.id, name: project.name, path: repo.path, serverId: catalog.server, isLocal: true),
+            repository: NativeRepository(id: repository.id, name: repository.name, path: repo.path, serverId: catalog.server, isLocal: true),
             client: client
         )
         let events = client.events
@@ -159,7 +159,7 @@ final class PanelsLiveServerTests: LiveServerTestCase {
     func testFilesPanelCreatesRenamesDeletesAndFollowsTheDisk() async throws {
         let panel = FilesPanelController(host: host)
         show(panel, size: NSSize(width: 300, height: 600))
-        host.watchProjectFiles()
+        host.watchRepositoryFiles()
         onFilesChanged = { [weak panel] in panel?.filesChanged($0) }
         panel.ensureRoot()
         await settle { panel.tree.isLoaded("") }
@@ -232,7 +232,7 @@ final class PanelsLiveServerTests: LiveServerTestCase {
         let panel = SourceControlController(host: host)
         show(panel, size: NSSize(width: 300, height: 600))
         onGitChanged = { [weak panel] in panel?.gitChanged() }
-        _ = try await client.git(GitRequest(project: host.nativeProject.id, action: .watch))
+        _ = try await client.git(GitRequest(repository: host.nativeRepository.id, action: .watch))
         panel.refresh()
         await settle { panel.model.status != nil }
         XCTAssertTrue(panel.model.rows.isEmpty)
@@ -319,19 +319,19 @@ final class PanelsLiveServerTests: LiveServerTestCase {
 
     func testGoToFileAndFindInFilesThroughThePanelsTransport() async throws {
         try write("Sources/Other.swift", "let answer2 = 1\n")
-        let files = try await host.transport.files(FilesRequest(project: host.nativeProject.id, action: .searchFiles(limit: 1000)))
+        let files = try await host.transport.files(FilesRequest(repository: host.nativeRepository.id, action: .searchFiles(limit: 1000)))
         guard case .fileList(let list) = files else { return XCTFail("unexpected \(files)") }
         XCTAssertEqual(Set(list.paths), ["README.md", "Sources/App.swift", "Sources/Other.swift"])
 
-        let content = try await host.transport.files(FilesRequest(project: host.nativeProject.id, action: .searchContent(ContentSearchQuery(query: "ANSWER"))))
+        let content = try await host.transport.files(FilesRequest(repository: host.nativeRepository.id, action: .searchContent(ContentSearchQuery(query: "ANSWER"))))
         guard case .searchResults(let result) = content else { return XCTFail("unexpected \(content)") }
         XCTAssertEqual(Set(result.files.map(\.path)), ["Sources/App.swift", "Sources/Other.swift"])
 
-        let sensitive = try await host.transport.files(FilesRequest(project: host.nativeProject.id, action: .searchContent(ContentSearchQuery(query: "ANSWER", caseSensitive: true))))
+        let sensitive = try await host.transport.files(FilesRequest(repository: host.nativeRepository.id, action: .searchContent(ContentSearchQuery(query: "ANSWER", caseSensitive: true))))
         guard case .searchResults(let none) = sensitive else { return XCTFail("unexpected \(sensitive)") }
         XCTAssertTrue(none.files.isEmpty)
 
-        let regex = try await host.transport.files(FilesRequest(project: host.nativeProject.id, action: .searchContent(ContentSearchQuery(query: "answer\\d", regex: true))))
+        let regex = try await host.transport.files(FilesRequest(repository: host.nativeRepository.id, action: .searchContent(ContentSearchQuery(query: "answer\\d", regex: true))))
         guard case .searchResults(let one) = regex else { return XCTFail("unexpected \(regex)") }
         XCTAssertEqual(one.files.map(\.path), ["Sources/Other.swift"])
     }

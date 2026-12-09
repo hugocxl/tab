@@ -92,7 +92,7 @@ final class Activity: @unchecked Sendable {
         let previous = agents[session]
         let outcome = snapshot.turns?.last?.outcome
         let stopped = outcome == .interrupted || outcome == .cancelled || wasBackground && held == nil && !agentsFinished
-        return record(AgentActivity(session: session, project: snapshot.project,
+        return record(AgentActivity(session: session, repository: snapshot.repository,
                                     provider: snapshot.provider.activityProvider, state: state, title: title,
                                     condition: condition, subtasks: Self.subtasks(snapshot), parent: snapshot.parent,
                                     note: snapshot.statusNote, attention: snapshot.attention?.reason),
@@ -170,7 +170,7 @@ final class Activity: @unchecked Sendable {
         if let kind {
             removeEvents { $0.session == activity.session }
             nextId += 1
-            events.insert(AgentEvent(id: nextId, session: activity.session, project: activity.project,
+            events.insert(AgentEvent(id: nextId, session: activity.session, repository: activity.repository,
                                      provider: activity.provider, timestamp: Clock.nowMilliseconds(),
                                      kind: kind), at: 0)
             if events.count > Limits.activityHistoryLimit, let expired = events.popLast() {
@@ -184,11 +184,11 @@ final class Activity: @unchecked Sendable {
 
     /// A program in the session asked for a desktop notification; it
     /// replaces the session's unread event.
-    func notification(session: SessionId, project: ProjectId, title: String, body: String) {
+    func notification(session: SessionId, repository: RepositoryId, title: String, body: String) {
         let changed: UInt64 = lock.withLock {
             removeEvents { $0.session == session }
             nextId += 1
-            events.insert(AgentEvent(id: nextId, session: session, project: project, provider: .unknown("terminal"),
+            events.insert(AgentEvent(id: nextId, session: session, repository: repository, provider: .unknown("terminal"),
                                      timestamp: Clock.nowMilliseconds(), kind: .notification,
                                      title: title.isEmpty ? nil : title, body: body.isEmpty ? nil : body), at: 0)
             if events.count > Limits.activityHistoryLimit, let expired = events.popLast() {

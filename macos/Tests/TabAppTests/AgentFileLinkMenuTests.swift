@@ -45,7 +45,7 @@ final class AgentFileLinkMenuTests: XCTestCase {
                        [.openInEditor, .openAtPosition(line: 12, column: 4), .preview, .revealInFinder, .copyPath, .copyRelativePath])
     }
 
-    func testHtmlFilesOpenInBrowserOnlyForLocalProjects() throws {
+    func testHtmlFilesOpenInBrowserOnlyForLocalRepositories() throws {
         XCTAssertTrue(AgentLinkMenu.items(for: try file("site/index.html"), isLocal: true).contains(.openInBrowser))
         XCTAssertTrue(AgentLinkMenu.items(for: try file("site/page.HTM"), isLocal: true).contains(.openInBrowser))
         XCTAssertFalse(AgentLinkMenu.items(for: try file("site/index.html"), isLocal: false).contains(.openInBrowser))
@@ -125,7 +125,7 @@ final class AgentFileLinkMenuTests: XCTestCase {
         } catch {}
     }
 
-    func testRelativePathsAgainstTheProjectFolder() {
+    func testRelativePathsAgainstTheRepositoryFolder() {
         XCTAssertEqual(AgentLinkMenu.relativePath("/work/tab/Sources/A.swift", root: "/work/tab"), "Sources/A.swift")
         XCTAssertEqual(AgentLinkMenu.relativePath("./Sources/../README.md", root: "/work/tab"), "README.md")
         XCTAssertEqual(AgentLinkMenu.relativePath("/etc/hosts", root: "/work/tab"), "/etc/hosts")
@@ -148,7 +148,7 @@ final class AgentFileLinkMenuTests: XCTestCase {
 
     func testMenuItemsRunThroughTheServices() throws {
         let services = AgentConversationLinkServices()
-        services.isLocalProject = { true }
+        services.isLocalRepository = { true }
         var performed: [(AgentLinkMenu.Item, AgentLinkMenu.Target)] = []
         services.performLinkAction = { performed.append(($0, $1)) }
         let target = try file("a.swift:2")
@@ -190,8 +190,8 @@ final class AgentFileLinkMenuTests: XCTestCase {
         surface.performLinkAction(.preview, target: try file("Sources/A.swift"))
         let deadline = Date().addingTimeInterval(2)
         while errors.isEmpty, Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertEqual(errors, ["The project server is offline."])
-        XCTAssertFalse(surface.linkServices.isLocalProject(), "An unbound conversation has no local project")
+        XCTAssertEqual(errors, ["The repository’s server is offline."])
+        XCTAssertFalse(surface.linkServices.isLocalRepository(), "An unbound conversation has no local project")
     }
 
     func testFailedLinkTemplateAndFileOpensReachTheComposerError() async throws {
@@ -203,7 +203,7 @@ final class AgentFileLinkMenuTests: XCTestCase {
         while errors.isEmpty, Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertEqual(errors, ["This link cannot be opened."])
         surface.linkServices.openFile?(.init(path: "a.swift", line: 1))
-        XCTAssertEqual(errors.last, "The project server is offline.")
+        XCTAssertEqual(errors.last, "The repository’s server is offline.")
         surface.composer.isEditable = false
         let template = try XCTUnwrap(AgentArtifactTemplate.parse(#"::artifact-template{artifact_kind="document" display_name="Memo" skill_directory="/skills/doc" skill_name="artifact-template-doc"}"#))
         surface.linkServices.useTemplate?(template)

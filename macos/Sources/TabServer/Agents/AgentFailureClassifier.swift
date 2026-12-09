@@ -58,7 +58,7 @@ enum AgentFailureClassifier {
 
     /// What to do when macOS privacy protection refused the CLI a file or folder.
     static let macOSPrivacyGuidance = "Allow Tab under System Settings › Privacy & Security › Files and Folders, "
-        + "or move the project out of Desktop, Documents or Downloads, then send your message again."
+        + "or move the repository out of Desktop, Documents or Downloads, then send your message again."
 
     /// Whether `text` says macOS refused a file or folder (`EPERM`), as privacy protection
     /// does for a CLI reading a protected folder Tab wasn't allowed into.

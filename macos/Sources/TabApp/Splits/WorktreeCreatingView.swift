@@ -71,14 +71,14 @@ final class WorktreeCreatingView: ThemedView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    func update(_ creation: WorktreeCreation, projectTitle: String?) {
+    func update(_ creation: WorktreeCreation, repositoryTitle: String?) {
         let heading = creation.name == WorktreeCreation.placeholderName
             ? "Creating worktree…"
             : "Creating “\(creation.name)”…"
         titleLabel.stringValue = heading
 
         var parts: [String] = []
-        if let projectTitle, !projectTitle.isEmpty { parts.append(projectTitle) }
+        if let repositoryTitle, !repositoryTitle.isEmpty { parts.append(repositoryTitle) }
         if let pr = creation.pullRequest {
             parts.append("Pull Request #\(pr)")
         } else if let base = creation.base, !base.isEmpty {

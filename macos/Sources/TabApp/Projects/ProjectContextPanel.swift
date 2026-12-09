@@ -16,7 +16,7 @@ enum ProjectContextDocument: Equatable {
 
     var name: String {
         switch self {
-        case .mainMemory: CoordinatedProjectFile.mainMemory
+        case .mainMemory: ProjectFile.mainMemory
         case .memory(let name), .contextFile(let name): name
         }
     }
@@ -35,9 +35,9 @@ enum ProjectContextRules {
         var name = typed.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return nil }
         if (name as NSString).pathExtension.isEmpty { name += ".md" }
-        guard name != CoordinatedProjectFile.mainMemory else { return nil }
+        guard name != ProjectFile.mainMemory else { return nil }
         do {
-            try CoordinatedProjectFile.validateName(name)
+            try ProjectFile.validateName(name)
         } catch {
             return nil
         }
@@ -61,13 +61,13 @@ enum ProjectContextRules {
     }
 
     /// The footer title: `Context`, or `Context · 42 KB` once there is something.
-    static func footerTitle(_ snapshot: CoordinatedProjectSnapshot?) -> String {
+    static func footerTitle(_ snapshot: ProjectSnapshot?) -> String {
         guard let snapshot, snapshot.totalBytes > 0 else { return "Context" }
         return "Context · \(ProjectFormat.bytes(snapshot.totalBytes))"
     }
 }
 
-/// The Context tab of a coordinated project: its instructions, memory and shared files on
+/// The Context tab of a project: its instructions, memory and shared files on
 /// three cards, with memory and text files opening in an editor inside the panel.
 @MainActor
 final class ProjectContextPanelContent: RightPanelContent {
@@ -102,7 +102,7 @@ final class ProjectContextPanelContent: RightPanelContent {
     private var changes: AnyCancellable?
 
     private(set) var target: ProjectPanelTarget?
-    private(set) var snapshot: CoordinatedProjectSnapshot?
+    private(set) var snapshot: ProjectSnapshot?
     private(set) var document: ProjectContextDocument?
     private var failure: String?
     private var visible = false
@@ -115,7 +115,7 @@ final class ProjectContextPanelContent: RightPanelContent {
         self.callbacks = callbacks
         view = card
         build()
-        projectDidChange(model.currentProject)
+        currentRepositoryDidChange(model.currentRepository)
     }
 
     private func build() {
@@ -197,7 +197,7 @@ final class ProjectContextPanelContent: RightPanelContent {
 
     // MARK: RightPanelContent
 
-    func projectDidChange(_ project: Project?) {
+    func currentRepositoryDidChange(_ project: Repository?) {
         let next = ProjectPanelTarget(project)
         guard next != target else { return }
         if instructionsDirty { saveInstructions() }
@@ -215,8 +215,8 @@ final class ProjectContextPanelContent: RightPanelContent {
         visible = true
         changes = model.changes.sink { [weak self] changes in
             guard let self, changes.contains(.state) || changes.contains(.activity) else { return }
-            if changes.contains(.state), ProjectPanelTarget(self.model.currentProject) != self.target {
-                self.projectDidChange(self.model.currentProject)
+            if changes.contains(.state), ProjectPanelTarget(self.model.currentRepository) != self.target {
+                self.currentRepositoryDidChange(self.model.currentRepository)
             } else if changes.contains(.state) {
                 self.reload()
             }
@@ -266,7 +266,7 @@ final class ProjectContextPanelContent: RightPanelContent {
     }
 
     /// Shows `next` and tells the window.
-    private func apply(_ next: CoordinatedProjectSnapshot) {
+    private func apply(_ next: ProjectSnapshot) {
         guard let target else { return }
         snapshot = next
         failure = nil
@@ -280,7 +280,7 @@ final class ProjectContextPanelContent: RightPanelContent {
     }
 
     /// Runs `request` on the project's side connection and shows the snapshot it replies with.
-    private func mutate(_ request: CoordinatedProjectRequest, failing what: String,
+    private func mutate(_ request: ProjectRequest, failing what: String,
                         then: (@MainActor () -> Void)? = nil) {
         guard let target, let client = model.sideClient(for: target.id) else {
             toast("Not connected to the project's computer.")
@@ -343,7 +343,7 @@ final class ProjectContextPanelContent: RightPanelContent {
 
     private func updateInstructionsStatus() {
         let count = instructionsBox.string.utf8.count
-        let limit = CoordinatedProjectConfig.maxInstructions
+        let limit = ProjectConfig.maxInstructions
         let counter = ProjectFormat.count(count, of: limit)
         if savingInstructions {
             instructionsStatus.stringValue = "Saving…"
@@ -354,7 +354,7 @@ final class ProjectContextPanelContent: RightPanelContent {
         instructionsSave.isHidden = !instructionsDirty || savingInstructions
     }
 
-    private func renderMemory(_ snapshot: CoordinatedProjectSnapshot) {
+    private func renderMemory(_ snapshot: ProjectSnapshot) {
         let theme = model.theme
         memoryCard.removeAll()
         let add = ChromeButton(.plus, label: "New Note", side: 22, glyph: 14) { [weak self] _ in self?.beginNewNote() }
@@ -363,7 +363,7 @@ final class ProjectContextPanelContent: RightPanelContent {
         memoryCard.add(projectHint("Notes agents read in every thread.", theme: theme))
         if let field = memoryNameField { memoryCard.add(field) }
         let mainSize = UInt64(snapshot.memory.utf8.count)
-        let main = ProjectFileRow(title: CoordinatedProjectFile.mainMemory,
+        let main = ProjectFileRow(title: ProjectFile.mainMemory,
                                   detail: "\(ProjectContextRules.preview(snapshot.memory)) · \(ProjectFormat.bytes(mainSize))",
                                   icon: AppIcon.markdown.image(size: 14, theme: theme), theme: theme)
         main.onClick = { [weak self] in self?.open(.mainMemory) }
@@ -377,7 +377,7 @@ final class ProjectContextPanelContent: RightPanelContent {
         }
     }
 
-    private func renderFiles(_ snapshot: CoordinatedProjectSnapshot) {
+    private func renderFiles(_ snapshot: ProjectSnapshot) {
         let theme = model.theme
         filesCard.removeAll()
         let upload = ChromeButton(.download, label: "Upload Files", side: 22, glyph: 14) { [weak self] _ in self?.chooseFiles() }
@@ -398,7 +398,7 @@ final class ProjectContextPanelContent: RightPanelContent {
     func saveInstructions() {
         guard instructionsDirty, !savingInstructions, let target else { return }
         let text = instructionsBox.string
-        guard text.utf8.count <= CoordinatedProjectConfig.maxInstructions else {
+        guard text.utf8.count <= ProjectConfig.maxInstructions else {
             toast("Instructions are too long to save.")
             return
         }
@@ -410,7 +410,7 @@ final class ProjectContextPanelContent: RightPanelContent {
         updateInstructionsStatus()
         Task { @MainActor [weak self] in
             do {
-                let next = try await client.projectSnapshot(.update(CoordinatedProjectUpdate(project: target.id, instructions: text)))
+                let next = try await client.projectSnapshot(.update(ProjectUpdate(project: target.id, instructions: text)))
                 guard let self else { return }
                 self.savingInstructions = false
                 guard self.target == target else { return }
@@ -470,7 +470,7 @@ final class ProjectContextPanelContent: RightPanelContent {
         case .mainMemory:
             show(document, text: snapshot.memory)
         case .memory(let name), .contextFile(let name):
-            let kind: CoordinatedProjectFile.Kind = document.isEditable ? .memory : .contextFile
+            let kind: ProjectFile.Kind = document.isEditable ? .memory : .contextFile
             guard let client = model.sideClient(for: target.id) else {
                 toast("Not connected to the project's computer.")
                 return
@@ -531,7 +531,7 @@ final class ProjectContextPanelContent: RightPanelContent {
         guard let target, let document else { return }
         switch document {
         case .mainMemory:
-            mutate(.writeMemory(project: target.id, name: CoordinatedProjectFile.mainMemory, content: ""),
+            mutate(.writeMemory(project: target.id, name: ProjectFile.mainMemory, content: ""),
                    failing: "Couldn't clear MEMORY.md") { [weak self] in self?.editor.markSaved("") }
         case .memory(let name):
             confirmDelete(kind: .memory, name: name)
@@ -540,7 +540,7 @@ final class ProjectContextPanelContent: RightPanelContent {
         }
     }
 
-    private func confirmDelete(kind: CoordinatedProjectFile.Kind, name: String) {
+    private func confirmDelete(kind: ProjectFile.Kind, name: String) {
         guard let target else { return }
         Task { @MainActor [weak self] in
             let confirmed = await self?.model.presenter?.confirm(
@@ -592,11 +592,11 @@ final class ProjectContextPanelContent: RightPanelContent {
         let session = snapshot?.config.coordinatorSession
         setBusy(true)
         Task { @MainActor [weak self] in
-            var latest: CoordinatedProjectSnapshot?
+            var latest: ProjectSnapshot?
             for url in files {
                 let name = url.lastPathComponent
                 do {
-                    try CoordinatedProjectFile.validateName(name)
+                    try ProjectFile.validateName(name)
                     let data = try await Task.detached { try Data(contentsOf: url, options: .mappedIfSafe) }.value
                     if data.count <= Limits.maxFileBytes {
                         latest = try await client.projectSnapshot(.uploadContextFile(project: target.id, name: name, data: data))

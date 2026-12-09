@@ -9,7 +9,7 @@ public struct AgentAssistantCitation: Codable, Equatable, Sendable {
     public static let contextLength = 32
     /// The format's version; only 1 is read.
     public let version: Int
-    /// The project the quoted message belongs to, as the conversation names it.
+    /// The repository the quoted message belongs to, as the conversation names it.
     public var environmentId: String
     /// The conversation the quoted message belongs to.
     public var threadId: String

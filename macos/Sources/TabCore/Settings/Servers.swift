@@ -5,7 +5,7 @@ import Foundation
 public struct ServerEntry: Codable, Equatable, Hashable, Sendable, Identifiable {
     /// How Tab interacts with this remote computer.
     public enum Kind: String, Codable, Equatable, Hashable, Sendable, CaseIterable {
-        /// A remote Mac running Tab (`tabd`): projects, agents, Git, tunnels and simulators.
+        /// A remote Mac running Tab (`tabd`): repositories, agents, Git, tunnels and simulators.
         case tab
         /// A plain SSH host without Tab: SSH terminals and agent awareness only.
         case ssh

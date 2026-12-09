@@ -10,7 +10,7 @@ import UniformTypeIdentifiers
 final class AgentPaneController: NSObject, PaneContentController, NSTextViewDelegate, NSMenuDelegate {
     let session: SessionId
     let provider: TabCore.AgentChatProvider
-    let project: ProjectId
+    let repository: RepositoryId
     let surface = AgentPaneView()
     var view: NSView { surface }
     var title: String {
@@ -126,7 +126,7 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
     private(set) var connectionGeneration: UInt64 = 0
     private(set) var needsAuthoritativeSnapshot = false
     private(set) var snapshot: AgentChatSnapshot?
-    private var authoritativeProject: ProjectId?
+    private var authoritativeRepository: RepositoryId?
     /// A failed request or lost connection; the next accepted snapshot clears it, and Refresh retries.
     private(set) var errorMessage: String?
     /// A composer message, such as a validation hint or `/status`, that snapshots leave alone.
@@ -205,8 +205,8 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
     var scheduledStartingWakeUps: TimeInterval?
 
     @MainActor
-    private final class ProjectRoute {
-        var project: ProjectId?
+    private final class RepositoryRoute {
+        var repository: RepositoryId?
     }
 
     convenience init(context: PaneContext) {
@@ -221,36 +221,36 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
         }
         let model = context.model
         let pane = context.pane.id
-        let route = ProjectRoute()
-        self.init(session: session, project: context.project.id, provider: provider) { [weak model] request in
+        let route = RepositoryRoute()
+        self.init(session: session, repository: context.repository.id, provider: provider) { [weak model] request in
             // The pane's tab picks the server. The conversation can belong to another
-            // project of it: `tab pane new agent --worktree` runs one in a new worktree
-            // but shows it beside its caller, in a tab of the caller's project.
-            guard let model, let paneProject = model.state.paneProject(pane),
-                  let client = model.sideClient(for: paneProject) else {
+            // repository of it: `tab pane new agent --worktree` runs one in a new worktree
+            // but shows it beside its caller, in a tab of the caller's repository.
+            guard let model, let paneRepository = model.state.paneRepository(pane),
+                  let client = model.sideClient(for: paneRepository) else {
                 throw AgentPaneError.offline
             }
-            let project = route.project ?? paneProject
+            let repository = route.repository ?? paneRepository
             let result: AgentChatSnapshot
             if case .create(let session, _, let provider, _) = request {
                 do {
-                    result = try await send(client, .create(session: session, project: project, provider: provider))
+                    result = try await send(client, .create(session: session, repository: repository, provider: provider))
                 } catch {
                     // The server refuses to create a conversation it already runs in
-                    // another project; show that one.
-                    guard route.project == nil,
+                    // another repository; show that one.
+                    guard route.repository == nil,
                           let existing = try? await send(client, .read(session: session)),
                           existing.session == session else { throw error }
-                    route.project = existing.project
+                    route.repository = existing.repository
                     return existing
                 }
             } else {
                 result = try await send(client, request)
             }
-            guard result.session == session, result.project == project else {
-                throw ModelError("The conversation reply does not match its owning session and project.")
+            guard result.session == session, result.repository == repository else {
+                throw ModelError("The conversation reply does not match its owning session and repository.")
             }
-            route.project = project
+            route.repository = repository
             return result
         }
         confirmClose = { [weak model] in
@@ -269,44 +269,44 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
         restorePreferences(defaults: model.state.agentComposerDefaults, draft: model.state.agentComposerDrafts[pane]) { [weak model] preferences in
             model?.edit { $0.setAgentComposerDraft(preferences, for: pane) }
         }
-        let owningProject: () -> ProjectId? = { [weak self, weak model] in
-            self?.authoritativeProject ?? route.project ?? model?.state.paneProject(pane)
+        let owningRepository: () -> RepositoryId? = { [weak self, weak model] in
+            self?.authoritativeRepository ?? route.repository ?? model?.state.paneRepository(pane)
         }
         onTitleChange = { [weak model] title in
             guard let model, let current = model.state.pane(pane), current.title != title else { return }
             model.edit { try $0.setPaneTitle(pane, title) }
         }
         onNewConversation = { [weak model] in
-            guard let model, let project = owningProject() else { return }
-            model.newAgent(in: project)
+            guard let model, let repository = owningRepository() else { return }
+            model.newAgent(in: repository)
         }
         loadHistory = { [weak model] in
-            guard let model, let project = owningProject(), let client = model.sideClient(for: project) else {
+            guard let model, let repository = owningRepository(), let client = model.sideClient(for: repository) else {
                 throw AgentPaneError.offline
             }
-            return try await client.agentHistory(.init(project: project))
+            return try await client.agentHistory(.init(repository: repository))
         }
         importHistory = { [weak model] entry, target in
-            guard let model, let project = owningProject(), let client = model.sideClient(for: project) else {
+            guard let model, let repository = owningRepository(), let client = model.sideClient(for: repository) else {
                 throw AgentPaneError.offline
             }
-            return try await client.importAgentHistory(.init(session: target, project: project, provider: entry.provider,
+            return try await client.importAgentHistory(.init(session: target, repository: repository, provider: entry.provider,
                                                              providerSession: entry.providerSession, providerID: entry.providerID))
         }
         showConversation = { [weak model] snapshot in
-            model?.show(AppPane(kind: .agent, session: snapshot.session, project: snapshot.project,
+            model?.show(AppPane(kind: .agent, session: snapshot.session, repository: snapshot.repository,
                                 provider: snapshot.provider, beside: session, placement: .pane))
         }
-        surface.workspaceRoot = context.project.directory.rawValue
-        if context.project.serverId == .local { localProjectRoot = context.project.directory.rawValue }
+        surface.workspaceRoot = context.repository.directory.rawValue
+        if context.repository.serverId == .local { localRepositoryRoot = context.repository.directory.rawValue }
         surface.workspaceDescription = { [weak model] in
-            guard let model, let id = owningProject(), let project = model.state.project(id), !project.home else { return nil }
+            guard let model, let id = owningRepository(), let repository = model.state.repository(id), !repository.home else { return nil }
             let branch = model.shownGit(id)?.summary?.branch
-            return project.name + (branch.map { $0 == project.name ? "" : " on " + $0 } ?? "")
+            return repository.name + (branch.map { $0 == repository.name ? "" : " on " + $0 } ?? "")
         }
-        AgentConversationProjectActions.install(surface: surface, model: model, pane: pane, session: session)
+        AgentConversationRepositoryActions.install(surface: surface, model: model, pane: pane, session: session)
         loadCheckpoint = { [weak model] request in
-            guard let model, let project = owningProject(), let client = model.sideClient(for: project) else {
+            guard let model, let repository = owningRepository(), let client = model.sideClient(for: repository) else {
                 throw AgentPaneError.offline
             }
             return try await client.agentCheckpoint(request)
@@ -314,13 +314,13 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
         keyDisplay = { [weak model] id in model?.settings.keymap.chord(id)?.display }
         surface.mediaLoader.remotePolicy = { [weak model] in model?.settings.agents.remoteImages ?? AgentSettings().remoteImages }
         conversationRequest = { [weak model] request in
-            guard let model, let project = owningProject(), let client = model.sideClient(for: project) else {
+            guard let model, let repository = owningRepository(), let client = model.sideClient(for: repository) else {
                 throw AgentPaneError.offline
             }
             return try await client.agentConversation(request)
         }
         attachmentCache.fetch = { [weak model] item, attachment in
-            guard let model, let project = owningProject(), let client = model.sideClient(for: project) else { throw AgentPaneError.offline }
+            guard let model, let repository = owningRepository(), let client = model.sideClient(for: repository) else { throw AgentPaneError.offline }
             let reply = try await client.agentAttachment(.init(session: session, item: item, attachment: attachment.id))
             guard reply.attachment.descriptor == attachment else { throw ModelError("The attachment does not match this message.") }
             return reply.attachment.data
@@ -356,25 +356,25 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
         surface.theme = model.theme
         surface.themeDidChange()
         surface.onRunShellCommand = { [weak model] command in
-            guard let model, let project = owningProject(), let target = model.state.project(project) else { return }
-            model.newTerminal(in: project, command: command, directory: target.directory)
+            guard let model, let repository = owningRepository(), let target = model.state.repository(repository) else { return }
+            model.newTerminal(in: repository, command: command, directory: target.directory)
         }
         surface.onOpenFile = { [weak model] path, line in
-            guard let model, let project = owningProject() else { return }
-            model.openEditor(project: project, path: path, line: line)
+            guard let model, let repository = owningRepository() else { return }
+            model.openEditor(repository: repository, path: path, line: line)
         }
         composerCoordinator.loadFiles = { [weak model] in
-            guard let model, let project = model.state.paneProject(pane), let client = model.sideClient(for: project) else {
+            guard let model, let repository = model.state.paneRepository(pane), let client = model.sideClient(for: repository) else {
                 throw AgentPaneError.offline
             }
-            return try await client.searchFiles(project).paths
+            return try await client.searchFiles(repository).paths
         }
         composerCoordinator.loadThreads = { [weak model, weak self] in
-            guard let model, let projectID = model.state.paneProject(pane),
-                  let project = model.state.project(projectID), let client = model.sideClient(for: projectID) else {
+            guard let model, let repositoryID = model.state.paneRepository(pane),
+                  let repository = model.state.repository(repositoryID), let client = model.sideClient(for: repositoryID) else {
                 throw AgentPaneError.offline
             }
-            let sessions = project.tabs.flatMap(\.panes).compactMap { pane -> SessionId? in
+            let sessions = repository.tabs.flatMap(\.panes).compactMap { pane -> SessionId? in
                 if case .agent(let other, _) = pane.content, other != session { return other }
                 return nil
             }
@@ -401,11 +401,11 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
             return threads
         }
         composerCoordinator.loadSkills = { [weak model, weak self] in
-            guard let self, let model, let project = model.state.paneProject(pane),
-                  let client = model.sideClient(for: project),
+            guard let self, let model, let repository = model.state.paneRepository(pane),
+                  let client = model.sideClient(for: repository),
                   let provider = TabProtocol.AgentChatProvider(rawValue: self.selection.provider.rawValue) else { throw AgentPaneError.offline }
             let generation = self.connectionGeneration
-            let catalog = try await client.agentComposerContext(.init(project: project, provider: provider, forceRefresh: true))
+            let catalog = try await client.agentComposerContext(.init(repository: repository, provider: provider, forceRefresh: true))
             guard !Task.isCancelled, !self.disposed, generation == self.connectionGeneration,
                   self.selection.provider.rawValue == provider.rawValue else { throw CancellationError() }
             if let commands = catalog.commands { self.discoveredCommands[self.selection.provider] = commands; self.updateControls() }
@@ -414,28 +414,28 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
             return catalog.skills
         }
         loadModelCatalog = { [weak model] provider, forceRefresh in
-            guard let model, let project = model.state.paneProject(pane), let client = model.sideClient(for: project) else {
+            guard let model, let repository = model.state.paneRepository(pane), let client = model.sideClient(for: repository) else {
                 throw AgentPaneError.offline
             }
-            return try await client.agentModelCatalog(.init(project: project, provider: provider.kind, forceRefresh: forceRefresh,
+            return try await client.agentModelCatalog(.init(repository: repository, provider: provider.kind, forceRefresh: forceRefresh,
                                                             providerID: provider.id))
         }
         loadProviders = { [weak model] in
-            guard let model, let project = model.state.paneProject(pane), let client = model.sideClient(for: project) else {
+            guard let model, let repository = model.state.paneRepository(pane), let client = model.sideClient(for: repository) else {
                 throw AgentPaneError.offline
             }
             return try await client.agentProviders()
         }
         openTerminal = { [weak model] command in
-            guard let model, let project = model.state.paneProject(pane) else { return }
-            model.newTerminal(in: project, command: command)
+            guard let model, let repository = model.state.paneRepository(pane) else { return }
+            model.newTerminal(in: repository, command: command)
         }
         let server = { [weak model] in model?.state.paneServer(pane) ?? .local }
         openAgentSettings = { [weak model] provider in
             model?.showAgentProvidersAction?(server(), provider)
         }
         serverSupports = { [weak model] feature in
-            guard let model, let project = model.state.paneProject(pane), let client = model.sideClient(for: project) else { return false }
+            guard let model, let repository = model.state.paneRepository(pane), let client = model.sideClient(for: repository) else { return false }
             return client.supports(feature)
         }
         addAgentProvider = { [weak model] in
@@ -467,15 +467,15 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
     }
 
     /// Request injection keeps failure, reconnect and event races testable without a server.
-    init(session: SessionId, project: ProjectId, provider: TabCore.AgentChatProvider,
+    init(session: SessionId, repository: RepositoryId, provider: TabCore.AgentChatProvider,
          request: @escaping (AgentChatRequest) async throws -> AgentChatSnapshot) {
         self.session = session
-        self.project = project
+        self.repository = repository
         self.provider = provider
         self.selection = AgentModelSelection(provider: provider, model: nil)
         self.request = request
         super.init()
-        surface.citationEnvironmentId = project.description
+        surface.citationEnvironmentId = repository.description
         surface.citationThreadId = session.description
         surface.composer.delegate = self
         surface.configureProviders.onPress = { [weak self] in self?.setUpProviders() }
@@ -792,7 +792,7 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
         let files = count == 1 ? (paths?.first.map { "“\(($0 as NSString).lastPathComponent)”" } ?? "1 file") : "\(count) files"
         Task { [weak self] in
             guard let self, await self.confirm("Revert \(files)?",
-                "Puts \(count == 1 ? "it" : "them") back as \(count == 1 ? "it was" : "they were") before this turn. Nothing else in the project changes.",
+                "Puts \(count == 1 ? "it" : "them") back as \(count == 1 ? "it was" : "they were") before this turn. Nothing else in the repository changes.",
                 "Revert") else { return }
             // A large checkpoint takes a while to put back; the outcome replaces this.
             self.showNotice("Reverting \(files)…", kind: .progress)
@@ -1005,7 +1005,7 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
     /// Opens a new conversation beside this one with what came before `item`.
     func fork(before item: AgentChatItem) {
         guard !disposed, let request = conversationRequest else { return }
-        let body = AgentConversationRequest.fork(session: SessionId(), from: session, project: nil, at: item.id)
+        let body = AgentConversationRequest.fork(session: SessionId(), from: session, repository: nil, at: item.id)
         Task { [weak self] in
             do {
                 guard case .forked(let snapshot) = try await request(body) else { throw ModelError("The server sent an unexpected reply.") }
@@ -1264,7 +1264,7 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
         view.window?.makeFirstResponder(surface.composer)
     }
     func didShow() { refresh(); markSeenIfVisible() }
-    func didHide() { voice.stop() } // Keep the draft and scroll position when switching projects.
+    func didHide() { voice.stop() } // Keep the draft and scroll position when switching repositories.
 
     func willClose() async -> Bool {
         guard submitting || snapshot?.status == .working || snapshot?.status == .waiting || snapshot?.queuedPrompts?.isEmpty == false || snapshot?.subagents?.contains(where: { $0.status == .running }) == true else { return true }
@@ -1395,7 +1395,7 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
                     } else {
                         result = try await self.request(self.created
                             ? .read(session: self.session)
-                            : .create(session: self.session, project: self.project, provider: self.provider))
+                            : .create(session: self.session, repository: self.repository, provider: self.provider))
                     }
                     guard !Task.isCancelled, !self.disposed, generation == self.connectionGeneration else { return }
                     let firstSnapshot = !self.created
@@ -1559,7 +1559,7 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
             let result = try await request(.approve(session: session, request: id, allow: allow))
             try Task.checkCancellation()
             guard !disposed, generation == connectionGeneration, result.session == session,
-                  result.project == (authoritativeProject ?? project) else { throw CancellationError() }
+                  result.repository == (authoritativeRepository ?? repository) else { throw CancellationError() }
             accept(result, generation: generation)
         } catch {
             if !Task.isCancelled, !disposed, generation == connectionGeneration { showError(error) }
@@ -1580,14 +1580,14 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
         }
     }
 
-    /// The project's folder when it's on this Mac, so its files can be named rather than copied.
-    var localProjectRoot: String?
+    /// The repository's folder when it's on this Mac, so its files can be named rather than copied.
+    var localRepositoryRoot: String?
 
     func attachFiles(_ urls: [URL]) {
         guard !disposed, !urls.isEmpty else { return }
-        let split = Self.splitProjectFiles(urls, root: localProjectRoot)
+        let split = Self.splitRepositoryFiles(urls, root: localRepositoryRoot)
         if !split.mentions.isEmpty {
-            // The agent reads a project file itself; naming it keeps the prompt small and current.
+            // The agent reads a repository file itself; naming it keeps the prompt small and current.
             let composer = surface.composer
             let text = split.mentions.map { $0.contains(where: \.isWhitespace) ? "@\"\($0)\"" : "@" + $0 }.joined(separator: " ")
             let range = composer.selectedRange()
@@ -1602,7 +1602,7 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
     }
 
     /// Files inside `root` that aren't images become `@path` mentions; the rest are attached.
-    static func splitProjectFiles(_ urls: [URL], root: String?) -> (mentions: [String], attachments: [URL]) {
+    static func splitRepositoryFiles(_ urls: [URL], root: String?) -> (mentions: [String], attachments: [URL]) {
         guard let root, root != "/" else { return ([], urls) }
         let base = URL(fileURLWithPath: root).standardizedFileURL.path
         var mentions: [String] = [], attachments: [URL] = []
@@ -1784,7 +1784,7 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
             Task { [weak self] in
                 guard let self else { return }
                 do {
-                    let result = try await self.request(.fork(session: SessionId(), from: self.session, project: nil))
+                    let result = try await self.request(.fork(session: SessionId(), from: self.session, repository: nil))
                     guard !self.disposed else { return }
                     consume(); self.showConversation?(result)
                 } catch { self.showComposerError(error.localizedDescription) }
@@ -2146,7 +2146,7 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
 
     func accept(_ result: AgentChatSnapshot, generation: UInt64, authoritative: Bool = false, itemsUnchanged: Bool = false) {
         guard !disposed, generation == connectionGeneration, result.session == session,
-              authoritativeProject == nil || result.project == authoritativeProject else { return }
+              authoritativeRepository == nil || result.repository == authoritativeRepository else { return }
         if needsAuthoritativeSnapshot {
             guard authoritative else { return }
             needsAuthoritativeSnapshot = false
@@ -2168,9 +2168,9 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
         }
         snapshot = result
         // Home may remap during bootstrap. Bind the first authoritative session
-        // owner, then reject foreign-project replies for this controller's life.
-        authoritativeProject = result.project
-        surface.citationEnvironmentId = result.project.description
+        // owner, then reject foreign-repository replies for this controller's life.
+        authoritativeRepository = result.repository
+        surface.citationEnvironmentId = result.repository.description
         errorMessage = nil
         if !selectionEdited {
             selection = AgentModelSelection(provider: result.provider, providerID: result.providerID, model: result.model)
@@ -2185,7 +2185,7 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
             if let agent = result.subagents?.first(where: { $0.toolUseID == toolUseID }) { window.update(agent) }
         }
         if authoritative {
-            surface.actions.project?.refreshProjectMetadata()
+            surface.actions.repository?.refreshRepositoryMetadata()
         }
         composerWorkAccepted(result)
         updateControls()
@@ -3057,7 +3057,7 @@ struct AgentComposerNotice: Equatable {
 
 private enum AgentPaneError: LocalizedError {
     case offline
-    var errorDescription: String? { "The project server is offline." }
+    var errorDescription: String? { "The repository’s server is offline." }
 }
 
 extension AgentPaneController {

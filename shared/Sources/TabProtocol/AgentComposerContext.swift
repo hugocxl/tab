@@ -1,23 +1,23 @@
 import Foundation
 
-/// Lists server-local skills for the selected project's composer. No arbitrary path reads.
+/// Lists server-local skills for the selected repository's composer. No arbitrary path reads.
 public struct AgentComposerContextRequest: Hashable, Codable, Sendable {
-    /// The project whose folder the skills are read from.
-    public var project: ProjectId
+    /// The repository whose folder the skills are read from.
+    public var repository: RepositoryId
     /// The kind of provider to ask.
     public var provider: AgentChatProvider
     /// Reads the skills again instead of answering from what was discovered last.
     public var forceRefresh: Bool?
 
     /// A request; `forceRefresh` is optional.
-    public init(project: ProjectId, provider: AgentChatProvider, forceRefresh: Bool? = nil) {
-        self.project = project
+    public init(repository: RepositoryId, provider: AgentChatProvider, forceRefresh: Bool? = nil) {
+        self.repository = repository
         self.provider = provider
         self.forceRefresh = forceRefresh
     }
 }
 
-/// A skill the provider offers in a project, for the composer's suggestions.
+/// A skill the provider offers in a repository, for the composer's suggestions.
 public struct AgentComposerSkill: Hashable, Codable, Sendable, Identifiable {
     /// Identifies the skill within the reply.
     public var id: String
@@ -40,7 +40,7 @@ public struct AgentComposerSkill: Hashable, Codable, Sendable, Identifiable {
     }
 }
 
-/// The slash commands and skills a provider offers in a project.
+/// The slash commands and skills a provider offers in a repository.
 public struct AgentComposerContextReply: Hashable, Codable, Sendable {
     /// The most skills one reply lists.
     public static let maxSkills = 128

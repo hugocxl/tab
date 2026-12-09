@@ -13,7 +13,7 @@ final class AgentEarlierTimelineTests: XCTestCase {
     /// window after it.
     private final class Server {
         let session = SessionId()
-        let project = ProjectId()
+        let repository = RepositoryId()
         var archive: [AgentChatItem] = []
         var retained: [AgentChatItem] = []
         var revision: UInt64 = 1
@@ -28,7 +28,7 @@ final class AgentEarlierTimelineTests: XCTestCase {
         }
 
         var snapshot: AgentChatSnapshot {
-            var snapshot = AgentChatSnapshot(session: session, project: project, provider: .claude, status: .idle,
+            var snapshot = AgentChatSnapshot(session: session, repository: repository, provider: .claude, status: .idle,
                                              revision: revision, items: retained)
             snapshot.omittedItems = archive.count
             return snapshot
@@ -63,7 +63,7 @@ final class AgentEarlierTimelineTests: XCTestCase {
     }
 
     private func pane(_ server: Server) -> AgentPaneController {
-        let pane = AgentPaneController(session: server.session, project: server.project, provider: .claude) { _ in server.snapshot }
+        let pane = AgentPaneController(session: server.session, repository: server.repository, provider: .claude) { _ in server.snapshot }
         pane.conversationRequest = { request in
             switch request {
             case .earlier(_, let before, _): return .earlier(await server.page(before: before))

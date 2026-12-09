@@ -3,12 +3,12 @@ import Foundation
 // MARK: - Sessions
 
 public struct SessionInfo: Hashable, Codable, Sendable {
-    public var project: ProjectId
+    public var repository: RepositoryId
     public var id: SessionId
     public var directory: ServerPath
 
-    public init(project: ProjectId, id: SessionId, directory: ServerPath) {
-        self.project = project
+    public init(repository: RepositoryId, id: SessionId, directory: ServerPath) {
+        self.repository = repository
         self.id = id
         self.directory = directory
     }

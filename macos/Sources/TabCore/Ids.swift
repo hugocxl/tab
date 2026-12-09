@@ -1,7 +1,7 @@
 @_exported import TabProtocol
 import Foundation
 
-// Shared ids (ProjectId, SessionId, ServerId, OperationId, ClientId, DeviceId,
+// Shared ids (RepositoryId, SessionId, ServerId, OperationId, ClientId, DeviceId,
 // PaneId, TabId) and their parsing come from TabProtocol, re-exported here. The
 // ids below exist only in apps.
 
@@ -15,7 +15,7 @@ extension ServerId {
     public var isLocal: Bool { self == .local }
 }
 
-/// A client-owned group of projects shown together in the sidebar.
+/// A client-owned group of repositories shown together in the sidebar.
 public struct WorkspaceId: UUIDIdentifier, CodingKeyRepresentable {
     public let uuid: UUID
     public init(uuid: UUID) { self.uuid = uuid }

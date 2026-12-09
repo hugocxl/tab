@@ -67,7 +67,7 @@ final class AgentComposerCoordinator {
         "compact": "Summarize the conversation to free context",
         "context": "Show what fills the context window",
         "cost": "Show what this conversation has cost",
-        "init": "Write a CLAUDE.md that describes this project",
+        "init": "Write a CLAUDE.md that describes this repository",
         "review": "Review uncommitted changes · [branch <name> | commit <sha>]",
         "pr-comments": "Show a pull request's comments",
         "security-review": "Review the pending changes for security issues",
@@ -279,7 +279,7 @@ final class AgentComposerCoordinator {
         let threadMatches = query.isEmpty ? Array(threads.prefix(5))
             : Fuzzy.rank(threads, key: { $0.title }, query: query, limit: 8).map(\.item)
         let paths = files ?? []
-        // With nothing typed yet, the project's top-level files lead rather than whatever came first.
+        // With nothing typed yet, the repository's top-level files lead rather than whatever came first.
         let fileMatches = query.isEmpty ? Self.shallowest(paths, limit: 30)
             : Fuzzy.rank(paths, key: { $0 }, query: query, limit: 30).map(\.item)
         return threadMatches.map {
@@ -319,7 +319,7 @@ final class AgentComposerCoordinator {
         case .thread:
             let thread = threads.first(where: { $0.id == item.id })
             if let session = SessionId(string: item.id),
-               surface.insertThreadMention(AgentThreadLink(session: session, project: surface.snapshot?.project),
+               surface.insertThreadMention(AgentThreadLink(session: session, repository: surface.snapshot?.repository),
                                            title: thread?.title ?? item.title, replacing: trigger.range) {
                 replacement = nil
             } else { replacement = "@\"\(item.title)\" " }

@@ -75,9 +75,9 @@ public final class RootViewController: UIViewController {
         var commands = [
             UIKeyCommand(title: "New Terminal Tab", action: #selector(newTerminalTab), input: "t", modifierFlags: .command),
             UIKeyCommand(title: "New Agent Tab", action: #selector(newAgentTab), input: "a", modifierFlags: [.command, .alternate]),
-            UIKeyCommand(title: "New Terminal in Project…", action: #selector(newTerminalInProject), input: "n",
+            UIKeyCommand(title: "New Terminal in Repository…", action: #selector(newTerminalInRepository), input: "n",
                          modifierFlags: [.command, .shift]),
-            UIKeyCommand(title: "New Agent in Project…", action: #selector(newAgentInProject), input: "o",
+            UIKeyCommand(title: "New Agent in Repository…", action: #selector(newAgentInRepository), input: "o",
                          modifierFlags: [.command, .shift]),
             UIKeyCommand(title: "Next Tab", action: #selector(nextTab), input: "]", modifierFlags: .command),
             UIKeyCommand(title: "Previous Tab", action: #selector(previousTab), input: "[", modifierFlags: .command),
@@ -95,8 +95,8 @@ public final class RootViewController: UIViewController {
 
     @objc private func newTerminalTab() { list?.newTab(.terminal) }
     @objc private func newAgentTab() { list?.newTab(.agent(.claude)) }
-    @objc private func newTerminalInProject() { list?.showNewTab(kind: .terminal) }
-    @objc private func newAgentInProject() { list?.showNewTab(kind: .agent(.claude)) }
+    @objc private func newTerminalInRepository() { list?.showNewTab(kind: .terminal) }
+    @objc private func newAgentInRepository() { list?.showNewTab(kind: .agent(.claude)) }
     @objc private func nextTab() { list?.selectAdjacentTab(1) }
     @objc private func previousTab() { list?.selectAdjacentTab(-1) }
     @objc private func filterTabs() { list?.focusFilter() }
@@ -187,7 +187,7 @@ public final class RootViewController: UIViewController {
     private func show(_ card: TabCard, on server: ServerModel) {
         guard let split else { return }
         showsDetail = true
-        server.watchGit(card.project.id)
+        server.watchGit(card.repository.id)
         // The same tab when the detail already shows it: refocus, no reload.
         if let current = (split.viewController(for: .secondary) as? UINavigationController)?.viewControllers.first
             as? TabViewController, current.server === server, current.tabId == card.tab.id {

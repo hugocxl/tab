@@ -9,9 +9,9 @@ final class FilesWatchTests: XCTestCase {
         try workspace.git("init", "-q")
         let received = expectation(description: "files changed")
         received.assertForOverFulfill = false
-        let project = workspace.project
+        let repository = workspace.repository
         workspace.events.onSend = { event, _ in
-            if case .filesChanged(project, let changes) = event, changes.paths.contains("created.txt") {
+            if case .filesChanged(repository, let changes) = event, changes.paths.contains("created.txt") {
                 received.fulfill()
             }
         }
@@ -47,32 +47,32 @@ final class FilesWatchTests: XCTestCase {
     }
 
     /// A root watch, such as Home's Files panel on a terminal's folder, sits
-    /// beside the project's watch and reports paths relative to the root.
-    func testRootWatchesKeepTheProjectWatchAndReportTheirRoot() async throws {
+    /// beside the repository's watch and reports paths relative to the root.
+    func testRootWatchesKeepTheRepositoryWatchAndReportTheirRoot() async throws {
         let workspace = try FilesWorkspace()
         try FileManager.default.createDirectory(at: workspace.url("sub"), withIntermediateDirectories: true)
         try "x".write(to: workspace.url("sub/listed.txt"), atomically: false, encoding: .utf8)
         let root = ServerPath(workspace.url("sub").path)
-        let list = try await workspace.service.handle(FilesRequest(project: workspace.project, root: root, action: .list("")),
+        let list = try await workspace.service.handle(FilesRequest(repository: workspace.repository, root: root, action: .list("")),
                                                       client: workspace.client)
         guard case .entries(let entries) = list else { return XCTFail("\(list)") }
         XCTAssertEqual(entries.map(\.name), ["listed.txt"])
 
         let inRoot = expectation(description: "root change")
         inRoot.assertForOverFulfill = false
-        let inProject = expectation(description: "project change")
-        inProject.assertForOverFulfill = false
+        let inRepository = expectation(description: "project change")
+        inRepository.assertForOverFulfill = false
         workspace.events.onSend = { event, _ in
             guard case .filesChanged(_, let changes) = event else { return }
             if changes.root == root, changes.paths.contains("created.txt") { inRoot.fulfill() }
-            if changes.root == nil, changes.paths.contains("sub/created.txt") { inProject.fulfill() }
+            if changes.root == nil, changes.paths.contains("sub/created.txt") { inRepository.fulfill() }
         }
         _ = try await workspace.files(.watch)
-        _ = try await workspace.service.handle(FilesRequest(project: workspace.project, root: root, action: .watch),
+        _ = try await workspace.service.handle(FilesRequest(repository: workspace.repository, root: root, action: .watch),
                                                client: workspace.client)
         try await Task.sleep(nanoseconds: 300_000_000)
         try "hello".write(to: workspace.url("sub/created.txt"), atomically: false, encoding: .utf8)
-        await fulfillment(of: [inRoot, inProject], timeout: 10)
+        await fulfillment(of: [inRoot, inRepository], timeout: 10)
     }
 
     func testClientDisconnectStopsItsWatches() async throws {

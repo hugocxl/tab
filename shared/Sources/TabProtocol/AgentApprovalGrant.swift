@@ -88,7 +88,7 @@ public struct AgentApprovalGrant: Codable, Hashable, Sendable {
     }
 
     /// Where a path grant reaches, absolute, with the home folder as `~`, such as
-    /// `~/Projects/App/Sources` for a folder or `/etc/hosts` for a file; nil for other grants.
+    /// `~/Repositories/App/Sources` for a folder or `/etc/hosts` for a file; nil for other grants.
     public var displayPath: String? {
         guard AgentApprovalScope.subject(of: tool) == .path, let rule else { return nil }
         let path = rule.hasSuffix("/**") ? String(rule.dropLast(3)) : rule
@@ -124,7 +124,7 @@ public struct AgentApprovalGrant: Codable, Hashable, Sendable {
     /// Whether this grant answers a call of `tool` whose command, path or URL is `subject`.
     /// A grant whose rule this check can't read covers nothing, so the user is asked, and a
     /// path grant never covers a path `protecting` protects, judged below `folder`, the
-    /// project's, when given, else below the granted folder.
+    /// repository's, when given, else below the granted folder.
     public func covers(tool: String, subject: String?, protecting: AgentProtectedPaths = .standard, within folder: String? = nil) -> Bool {
         guard tool == self.tool, AgentApprovalScope.canAlwaysAllow(tool) else { return false }
         let kind = AgentApprovalScope.subject(of: tool)
@@ -198,14 +198,14 @@ public struct AgentApprovalGrant: Codable, Hashable, Sendable {
     /// `subject`. The subject's folder is resolved and its file must not be a link, so it is
     /// compared where the kernel would write it, with the place the grant was made for.
     static func path(_ rule: String, resolved granted: String?, covers subject: String, protecting: AgentProtectedPaths,
-                     within project: String?) -> Bool {
+                     within repository: String?) -> Bool {
         let folderRule = rule.hasSuffix("/**")
         let path = folderRule ? String(rule.dropLast(3)) : rule
         guard subject.hasPrefix("/"), !hasDotComponent(subject), !hasDotComponent(path),
               let place = granted ?? resolvedLocation(of: rule), let target = placed(subject) else { return false }
-        let root = project ?? (folderRule ? place : nil)
+        let root = repository ?? (folderRule ? place : nil)
         // Both as named and as placed: a link to `.git` under another name is still `.git`.
-        guard !protecting.protects(standardized(subject), in: project ?? (folderRule ? absolute(path) : nil)),
+        guard !protecting.protects(standardized(subject), in: repository ?? (folderRule ? absolute(path) : nil)),
               !protecting.protects(target, in: root) else { return false }
         if folderRule { return isNarrowFolder(place) && samePrefix(target, place) }
         return same(target, place)

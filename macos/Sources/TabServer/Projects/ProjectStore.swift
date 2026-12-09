@@ -2,16 +2,16 @@ import Foundation
 import TabCore
 import TabProtocol
 
-/// The folders of coordinated projects, one per project under `<root>/<project-id>/`:
+/// The folders of projects, one per project under `<root>/<project-id>/`:
 ///
-/// - `project.json`: the project's `CoordinatedProjectConfig`.
+/// - `project.json`: the project's `ProjectConfig`.
 /// - `INSTRUCTIONS.md`: its instructions, which win over the copy in `project.json`.
 /// - `MEMORY.md` and `memory/`: what its agents remember between conversations.
 /// - `files/`: context files every agent in it may read.
 ///
 /// Agents work in the folder and may change any of these on disk, so snapshots read them
 /// again every time. Every change made here raises `revision` and reports it to `onChange`.
-final class CoordinatedProjectStore: @unchecked Sendable {
+final class ProjectStore: @unchecked Sendable {
     let root: URL
     /// Hears the new revision after every change made through the store.
     var onChange: (@Sendable (UInt64) -> Void)?
@@ -42,14 +42,14 @@ final class CoordinatedProjectStore: @unchecked Sendable {
     }
 
     /// The projects with a folder here, whether or not the catalog still has them.
-    func projects() -> [ProjectId] {
+    func projects() -> [RepositoryId] {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []
-        return names.compactMap { ProjectId(string: $0) }.filter(exists).sorted()
+        return names.compactMap { RepositoryId(string: $0) }.filter(exists).sorted()
     }
 
     /// Makes the project's folder with its settings, empty memory and empty folders.
     @discardableResult
-    func create(_ config: CoordinatedProjectConfig) throws -> URL {
+    func create(_ config: ProjectConfig) throws -> URL {
         try mutate {
             let folder = folder(config.project)
             guard !FileManager.default.fileExists(atPath: folder.path) else {
@@ -64,7 +64,7 @@ final class CoordinatedProjectStore: @unchecked Sendable {
                     try FileManager.default.createDirectory(at: folder.appendingPathComponent(name, isDirectory: true),
                                                             withIntermediateDirectories: false)
                 }
-                try write(Data(), to: folder.appendingPathComponent(CoordinatedProjectFile.mainMemory))
+                try write(Data(), to: folder.appendingPathComponent(ProjectFile.mainMemory))
                 try save(config, in: folder)
             } catch {
                 try? FileManager.default.removeItem(at: folder)
@@ -75,13 +75,13 @@ final class CoordinatedProjectStore: @unchecked Sendable {
     }
 
     /// The project's settings, with the instructions as `INSTRUCTIONS.md` has them now.
-    func config(_ project: ProjectId) throws -> CoordinatedProjectConfig {
+    func config(_ project: ProjectId) throws -> ProjectConfig {
         try lock.withLock { try readConfig(project) }
     }
 
     /// Changes the project's settings and writes them back; returns them.
     @discardableResult
-    func update(_ project: ProjectId, _ edit: (inout CoordinatedProjectConfig) throws -> Void) throws -> CoordinatedProjectConfig {
+    func update(_ project: ProjectId, _ edit: (inout ProjectConfig) throws -> Void) throws -> ProjectConfig {
         try mutate {
             var config = try readConfig(project)
             let before = config
@@ -104,27 +104,27 @@ final class CoordinatedProjectStore: @unchecked Sendable {
     }
 
     /// The project as it is on disk now.
-    func snapshot(_ project: ProjectId) throws -> CoordinatedProjectSnapshot {
+    func snapshot(_ project: ProjectId) throws -> ProjectSnapshot {
         try lock.withLock {
             let config = try readConfig(project)
             let folder = folder(project)
-            let memoryURL = folder.appendingPathComponent(CoordinatedProjectFile.mainMemory)
-            let memoryData = (try? readRegular(memoryURL, limit: CoordinatedProjectConfig.maxMemory)) ?? Data()
+            let memoryURL = folder.appendingPathComponent(ProjectFile.mainMemory)
+            let memoryData = (try? readRegular(memoryURL, limit: ProjectConfig.maxMemory)) ?? Data()
             let memoryFiles = list(folder.appendingPathComponent(Self.memoryFolder, isDirectory: true), kind: .memory)
             let contextFiles = list(folder.appendingPathComponent(Self.filesFolder, isDirectory: true), kind: .contextFile)
             let loose = [memoryURL, folder.appendingPathComponent(Self.instructionsName),
                          folder.appendingPathComponent(Self.configName)].compactMap(regularSize).reduce(0, +)
             let total = (memoryFiles + contextFiles).reduce(loose) { $0 + $1.size }
-            return CoordinatedProjectSnapshot(revision: currentRevision, config: config,
-                                              memory: String(decoding: memoryData, as: UTF8.self),
-                                              memoryFiles: memoryFiles, contextFiles: contextFiles, totalBytes: total)
+            return ProjectSnapshot(revision: currentRevision, config: config,
+                                   memory: String(decoding: memoryData, as: UTF8.self),
+                                   memoryFiles: memoryFiles, contextFiles: contextFiles, totalBytes: total)
         }
     }
 
     // MARK: Files
 
     /// A memory or context file's bytes, at most `Limits.maxFileBytes`.
-    func read(_ project: ProjectId, kind: CoordinatedProjectFile.Kind, name: String) throws -> Data {
+    func read(_ project: ProjectId, kind: ProjectFile.Kind, name: String) throws -> Data {
         try lock.withLock {
             _ = try readConfig(project)
             return try readRegular(try fileURL(project, kind: kind, name: name), limit: Limits.maxFileBytes)
@@ -133,8 +133,8 @@ final class CoordinatedProjectStore: @unchecked Sendable {
 
     /// Replaces `MEMORY.md` or a file in `memory/`.
     func writeMemory(_ project: ProjectId, name: String, content: String) throws {
-        guard content.utf8.count <= CoordinatedProjectConfig.maxMemory else {
-            throw ServiceError(.badRequest, "Memory files hold at most \(CoordinatedProjectConfig.maxMemory) bytes")
+        guard content.utf8.count <= ProjectConfig.maxMemory else {
+            throw ServiceError(.badRequest, "Memory files hold at most \(ProjectConfig.maxMemory) bytes")
         }
         try mutate {
             _ = try readConfig(project)
@@ -174,12 +174,12 @@ final class CoordinatedProjectStore: @unchecked Sendable {
     }
 
     /// Deletes a context file or a file in `memory/`; for `MEMORY.md`, empties it.
-    func delete(_ project: ProjectId, kind: CoordinatedProjectFile.Kind, name: String) throws {
+    func delete(_ project: ProjectId, kind: ProjectFile.Kind, name: String) throws {
         try mutate {
             _ = try readConfig(project)
             let url = try fileURL(project, kind: kind, name: name)
             try refuseLink(url)
-            if kind == .memory, name == CoordinatedProjectFile.mainMemory {
+            if kind == .memory, name == ProjectFile.mainMemory {
                 try write(Data(), to: url)
                 return
             }
@@ -192,15 +192,15 @@ final class CoordinatedProjectStore: @unchecked Sendable {
 
     /// Where a file of the project is. Names are checked again here, whatever the request
     /// checked, so no name reaches outside the project's folder.
-    func fileURL(_ project: ProjectId, kind: CoordinatedProjectFile.Kind, name: String) throws -> URL {
+    func fileURL(_ project: ProjectId, kind: ProjectFile.Kind, name: String) throws -> URL {
         do {
-            try CoordinatedProjectFile.validateName(name)
+            try ProjectFile.validateName(name)
         } catch {
             throw ServiceError(.badPath, "\(name) is not a plain file name")
         }
         let folder = folder(project)
         let url: URL = switch kind {
-        case .memory where name == CoordinatedProjectFile.mainMemory: folder.appendingPathComponent(name)
+        case .memory where name == ProjectFile.mainMemory: folder.appendingPathComponent(name)
         case .memory: folder.appendingPathComponent(Self.memoryFolder, isDirectory: true).appendingPathComponent(name)
         case .contextFile: folder.appendingPathComponent(Self.filesFolder, isDirectory: true).appendingPathComponent(name)
         }
@@ -213,7 +213,7 @@ final class CoordinatedProjectStore: @unchecked Sendable {
     /// Raises the revision for a change made elsewhere, such as a new thread, so clients read
     /// the project again.
     func touched() {
-        do { try mutate {} } catch { ServerLog.error("coordinated projects revision not raised: \(error)") }
+        do { try mutate {} } catch { ServerLog.error("projects revision not raised: \(error)") }
     }
 
     // MARK: Private
@@ -230,29 +230,29 @@ final class CoordinatedProjectStore: @unchecked Sendable {
     }
 
     /// Call under `lock`.
-    private func readConfig(_ project: ProjectId) throws -> CoordinatedProjectConfig {
+    private func readConfig(_ project: ProjectId) throws -> ProjectConfig {
         let folder = folder(project)
         let data: Data
         do {
             data = try readRegular(folder.appendingPathComponent(Self.configName), limit: 1024 * 1024)
         } catch {
-            throw ServiceError.unknownProject(project)
+            throw ServiceError.unknownRepository(project)
         }
-        var config: CoordinatedProjectConfig
+        var config: ProjectConfig
         do {
-            config = try WireJSON.decode(CoordinatedProjectConfig.self, from: data)
+            config = try WireJSON.decode(ProjectConfig.self, from: data)
         } catch {
             throw ServiceError(.persistenceFailed, "The project's settings can't be read")
         }
         config.project = project
         if let instructions = try? readRegular(folder.appendingPathComponent(Self.instructionsName),
-                                               limit: CoordinatedProjectConfig.maxInstructions * 4) {
+                                               limit: ProjectConfig.maxInstructions * 4) {
             config.instructions = String(decoding: instructions, as: UTF8.self)
         }
         return config
     }
 
-    private func save(_ config: CoordinatedProjectConfig, in folder: URL) throws {
+    private func save(_ config: ProjectConfig, in folder: URL) throws {
         do {
             try write(try WireJSON.encode(config), to: folder.appendingPathComponent(Self.configName))
             try write(Data(config.instructions.utf8), to: folder.appendingPathComponent(Self.instructionsName))
@@ -268,16 +268,16 @@ final class CoordinatedProjectStore: @unchecked Sendable {
     }
 
     /// The plain files in `folder`, by name; links, folders and hidden files are left out.
-    private func list(_ folder: URL, kind: CoordinatedProjectFile.Kind) -> [CoordinatedProjectFile] {
+    private func list(_ folder: URL, kind: ProjectFile.Kind) -> [ProjectFile] {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
         return names.sorted().compactMap { name in
-            guard (try? CoordinatedProjectFile.validateName(name)) != nil else { return nil }
+            guard (try? ProjectFile.validateName(name)) != nil else { return nil }
             let url = folder.appendingPathComponent(name)
             guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey,
                                                                  .contentModificationDateKey]),
                   values.isRegularFile == true, values.isSymbolicLink != true else { return nil }
-            return CoordinatedProjectFile(name: name, size: UInt64(max(0, values.fileSize ?? 0)),
-                                          modifiedAt: values.contentModificationDate, kind: kind)
+            return ProjectFile(name: name, size: UInt64(max(0, values.fileSize ?? 0)),
+                               modifiedAt: values.contentModificationDate, kind: kind)
         }
     }
 

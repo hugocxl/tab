@@ -6,7 +6,7 @@ import TabProtocol
 
 /// What changed in the model, so views redraw only what depends on it.
 public enum ModelChange: Hashable, Sendable {
-    /// Projects, tabs, panes, focus or workspaces.
+    /// Repositories, tabs, panes, focus or workspaces.
     case state
     /// Connections, activity, Git metadata: what cards and banners show.
     case activity
@@ -28,7 +28,7 @@ public protocol AppPresenter: AnyObject {
     func confirm(title: String, message: String, confirm: String, destructive: Bool) async -> Bool
     /// Shows `message` among the window's notices for a few seconds.
     func showToast(_ message: String, style: Toast.Style)
-    /// Add Project on another computer: its folder browser.
+    /// Add Repository on another computer: its folder browser.
     func showRemoteFolderBrowser(_ server: ServerId)
     func bringToFront()
 }
@@ -53,7 +53,7 @@ public struct WorktreeCreation: Identifiable, Equatable, Sendable {
     static let placeholderName = "New worktree"
 
     public let id: UUID
-    public let parent: ProjectId
+    public let parent: RepositoryId
     public var name: String
     public var branch: String?
     public var base: String?
@@ -61,7 +61,7 @@ public struct WorktreeCreation: Identifiable, Equatable, Sendable {
     public var opening: PaneKind?
     public var status: String
 
-    public init(id: UUID = UUID(), parent: ProjectId, name: String, branch: String? = nil,
+    public init(id: UUID = UUID(), parent: RepositoryId, name: String, branch: String? = nil,
                 base: String? = nil, pullRequest: UInt64? = nil, opening: PaneKind? = nil,
                 status: String = "Creating worktree…") {
         self.id = id
@@ -108,7 +108,7 @@ public final class AppModel {
     public var showAgentProvidersAction: ((ServerId, String?) -> Void)?
     /// Readies a hidden tab's panes; set by the window.
     var prepareTabAction: ((TabId) -> Void)?
-    var projectHosts: [ProjectId: ProjectHost] = [:]
+    var repositoryHosts: [RepositoryId: RepositoryHost] = [:]
     /// Makes the right panel's content; set by the panels module.
     public var rightPanelFactory: RightPanelFactory?
 
@@ -117,8 +117,8 @@ public final class AppModel {
         didSet { if nameFilter != oldValue { notify(.state) } }
     }
 
-    /// Git facts by project, filled by the side connections.
-    public internal(set) var git: [ProjectId: GitInfo] = [:]
+    /// Git facts by repository, filled by the side connections.
+    public internal(set) var git: [RepositoryId: GitInfo] = [:]
     var connections: [ServerId: ServerConnection] = [:]
     /// The proxies remote tabs' browser panes load pages through, by server.
     var browserProxies: [ServerId: ServerProxy] = [:]
@@ -135,10 +135,10 @@ public final class AppModel {
     var deliveredNotifications: [ServerId: Set<UInt64>] = [:]
     /// Server starts whose unclean predecessor was already reported, by instance.
     var reportedUncleanStops: Set<UInt64> = []
-    var gitRefreshing: Set<ProjectId> = []
-    /// The project whose working tree the shell watches, and on which side
+    var gitRefreshing: Set<RepositoryId> = []
+    /// The repository whose working tree the shell watches, and on which side
     /// connection.
-    var gitWatch: (project: ProjectId, connection: ObjectIdentifier)?
+    var gitWatch: (repository: RepositoryId, connection: ObjectIdentifier)?
     var rightPanels: [String: RightPanelContent] = [:]
     /// The right panel to give the keyboard once the shell shows it.
     var rightPanelAwaitingFocus: String?
@@ -156,17 +156,17 @@ public final class AppModel {
     public internal(set) var worktreeCreations: [WorktreeCreation] = []
     /// The in-progress worktree creation currently shown in the workspace.
     public internal(set) var selectedWorktreeCreation: UUID?
-    /// Worktree projects being removed.
-    public internal(set) var worktreeRemovals: Set<ProjectId> = []
-    /// What each server last said of its coordinated projects, by project.
-    public internal(set) var coordinatedProjects: [ProjectId: CoordinatedProjectSnapshot] = [:]
-    /// Each coordinated project's threads, newest first, once read.
-    public internal(set) var coordinatedProjectThreads: [ProjectId: [CoordinatedProjectThread]] = [:]
-    /// The coordinated-projects reads underway, by server, so a burst of changes reads once.
-    var coordinatedProjectsRefreshTasks: [ServerId: Task<Void, Never>] = [:]
+    /// Worktree repositories being removed.
+    public internal(set) var worktreeRemovals: Set<RepositoryId> = []
+    /// What each server last said of its projects, by id.
+    public internal(set) var projects: [ProjectId: ProjectSnapshot] = [:]
+    /// Each project's threads, newest first, once read.
+    public internal(set) var projectThreads: [ProjectId: [ProjectThread]] = [:]
+    /// The projects reads underway, by server, so a burst of changes reads once.
+    var projectsRefreshTasks: [ServerId: Task<Void, Never>] = [:]
     /// Worktrees with a removal or close underway, from its first question
     /// on, so a second click doesn't start another.
-    var pendingWorktreeRemovals: Set<ProjectId> = []
+    var pendingWorktreeRemovals: Set<RepositoryId> = []
     let connectorOverride: ((ServerId, ServerEntry?) -> ServerConnector?)?
     /// The app's proxy from `proxy.json`.
     public let proxy: ProxyModel
@@ -184,12 +184,12 @@ public final class AppModel {
     /// This launch relaunched into an update the person didn't start; set
     /// before anything reads `updater`.
     public var launchedQuietly = false
-    /// Icons of this computer's project folders, by path.
-    public let iconCache = ProjectIconCache()
-    /// Icons of other computers' projects, by project id.
-    public private(set) lazy var remoteIconCache = ProjectIconCache { [weak self] key in
-        guard let project = ProjectId(string: key), let side = await self?.sideClient(for: project) else { return .unavailable }
-        return await AppModel.findRemoteIcon(side: side, project: project)
+    /// Icons of this computer's repository folders, by path.
+    public let iconCache = RepositoryIconCache()
+    /// Icons of other computers' repositories, by repository id.
+    public private(set) lazy var remoteIconCache = RepositoryIconCache { [weak self] key in
+        guard let repository = RepositoryId(string: key), let side = await self?.sideClient(for: repository) else { return .unavailable }
+        return await AppModel.findRemoteIcon(side: side, repository: repository)
     }
     /// What the sidebar showed last time, drawn until live values arrive.
     let sidebarMemory: SidebarMemory
@@ -261,7 +261,7 @@ public final class AppModel {
             problems.append("\(error)")
             state = (try? AppState.bootstrap()) ?? Self.emergencyState()
         }
-        for server in Set(state.projects.map(\.serverId)) where !server.isLocal {
+        for server in Set(state.repositories.map(\.serverId)) where !server.isLocal {
             state.forgetRemoteStatuses(server)
         }
         self.settings = settings
@@ -296,8 +296,8 @@ public final class AppModel {
             cache.onLookedUp = { [weak self] key, png in self?.sidebarMemory.setIcon(key, png: png) }
         }
         recordNavigation()
-        let iconKeys = projectIconKeys()
-        sidebarMemory.retain(projects: Set(state.projects.map(\.id)))
+        let iconKeys = repositoryIconKeys()
+        sidebarMemory.retain(repositories: Set(state.repositories.map(\.id)))
         sidebarMemory.retain(iconKeys: iconKeys.local.union(iconKeys.remote))
         Publishers.Merge3(theme.$palette.dropFirst().map { _ in () }, theme.$interface.dropFirst().map { _ in () }, theme.$accessibility.dropFirst().map { _ in () }).sink { [weak self] _ in
             DispatchQueue.main.async { [weak self] in self?.refreshTerminalAppearance() }
@@ -306,9 +306,9 @@ public final class AppModel {
 
     private static func emergencyState() -> AppState {
         // `bootstrap` only fails without a home folder; decode a minimal one.
-        let home = ProjectId()
+        let home = RepositoryId()
         let json = """
-        {"version":1,"projects":[{"id":"\(home)","home":true,"name":"Home","serverId":"\(ServerId.local)","directory":"/","tabs":[]}],"window":{"currentProject":"\(home)"}}
+        {"version":1,"repositories":[{"id":"\(home)","home":true,"name":"Home","serverId":"\(ServerId.local)","directory":"/","tabs":[]}],"window":{"currentRepository":"\(home)"}}
         """
         return (try? AppStateStore.decode(Data(json.utf8)))!
     }
@@ -328,14 +328,14 @@ public final class AppModel {
     // MARK: Reading
 
     public var appearance: Appearance { settings.appearance }
-    public var currentProject: Project { state.currentProject }
+    public var currentRepository: Repository { state.currentRepository }
     public var activePane: PaneId? { state.window.activePane }
 
-    /// The tab the window shows for the current project.
+    /// The tab the window shows for the current repository.
     public var activeTab: Tab? {
-        let project = currentProject
-        let selected = state.window.selectedTab[project.id]
-        return project.tabs.first { $0.id == selected } ?? project.tabs.first
+        let repository = currentRepository
+        let selected = state.window.selectedTab[repository.id]
+        return repository.tabs.first { $0.id == selected } ?? repository.tabs.first
     }
 
     /// The in-progress worktree creation currently on screen, if any.
@@ -366,16 +366,16 @@ public final class AppModel {
         activeWorktreeCreation == nil ? (activeTab?.visiblePanes ?? []) : []
     }
 
-    /// The main connection of `project`'s server.
-    public func client(for project: ProjectId) -> ServerAPI? {
-        guard let server = state.projectServer(project) else { return nil }
+    /// The main connection of `repository`'s server.
+    public func client(for repository: RepositoryId) -> ServerAPI? {
+        guard let server = state.repositoryServer(repository) else { return nil }
         return connections[server]?.main
     }
 
-    /// The side connection of `project`'s server, for Git, files, search and
+    /// The side connection of `repository`'s server, for Git, files, search and
     /// uploads.
-    public func sideClient(for project: ProjectId) -> ServerAPI? {
-        guard let server = state.projectServer(project) else { return nil }
+    public func sideClient(for repository: RepositoryId) -> ServerAPI? {
+        guard let server = state.repositoryServer(repository) else { return nil }
         return connections[server]?.side
     }
 
@@ -383,12 +383,12 @@ public final class AppModel {
         connections[server]?.state ?? .idle
     }
 
-    /// The name a project goes by: another computer's Home by its server.
-    public func title(of project: Project) -> String {
-        listingBuilder().title(project)
+    /// The name a repository goes by: another computer's Home by its server.
+    public func title(of repository: Repository) -> String {
+        listingBuilder().title(repository)
     }
 
-    /// The server entry's name, for remote projects.
+    /// The server entry's name, for remote repositories.
     public func serverName(_ server: ServerId) -> String? {
         server.isLocal ? nil : settings.server(server)?.name
     }
@@ -396,15 +396,15 @@ public final class AppModel {
     func listingBuilder() -> SidebarListingBuilder {
         SidebarListingBuilder(
             state: state, appearance: appearance, servers: settings.servers, query: nameFilter,
-            repositories: Set(state.projects.map(\.id).filter { shownGit($0)?.isRepository ?? false }),
-            coordinated: coordinatedProjects
+            gitRepositories: Set(state.repositories.map(\.id).filter { shownGit($0)?.isRepository ?? false }),
+            projectSnapshots: projects
         )
     }
 
-    /// The Git facts to show for `project`: the live ones once known, else
+    /// The Git facts to show for `repository`: the live ones once known, else
     /// those remembered from the last launch. Decisions use `git`.
-    public func shownGit(_ project: ProjectId) -> GitInfo? {
-        git[project] ?? sidebarMemory.git(project)
+    public func shownGit(_ repository: RepositoryId) -> GitInfo? {
+        git[repository] ?? sidebarMemory.git(repository)
     }
 
     /// What the sidebar lists now.
@@ -430,7 +430,7 @@ public final class AppModel {
     }
 
     func stateDidChange() {
-        proxy.retainChoices(for: Set(state.projects.flatMap(\.tabs).flatMap(\.panes).map(\.id)))
+        proxy.retainChoices(for: Set(state.repositories.flatMap(\.tabs).flatMap(\.panes).map(\.id)))
         scheduleSave()
         scheduleReferenceSync()
         replayAllIntents()
@@ -511,7 +511,7 @@ public final class AppModel {
     }
 
     private func stateToSave() -> (AppState, [String: Double], URL) {
-        let ids = Set(state.projects.flatMap(\.tabs).flatMap(\.panes).map { $0.id.description })
+        let ids = Set(state.repositories.flatMap(\.tabs).flatMap(\.panes).map { $0.id.description })
         terminalFontSizes = terminalFontSizes.filter { ids.contains($0.key) }
         return (state, terminalFontSizes, dirs.state)
     }
@@ -545,7 +545,7 @@ public final class AppModel {
     }
 
     /// Writes Appearance changed only in memory, such as the recent
-    /// projects, a moment after the last change.
+    /// repositories, a moment after the last change.
     func scheduleAppearanceSave() {
         appearanceSaveWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
@@ -581,8 +581,8 @@ public final class AppModel {
         let saved = settings.appearance
         var settings = settings
         if appearanceSaveWork != nil {
-            // Recent projects not written yet stay, and are written as planned.
-            settings.appearance.projectRecent = self.settings.appearance.projectRecent
+            // Recent repositories not written yet stay, and are written as planned.
+            settings.appearance.repositoryRecent = self.settings.appearance.repositoryRecent
             settings.appearance.worktreeRecent = self.settings.appearance.worktreeRecent
         }
         self.settings = settings
@@ -632,7 +632,7 @@ public final class AppModel {
     /// Shows and hides pane contents to match the window, attaching the
     /// terminals on screen and detaching the rest.
     func syncVisible() {
-        let allPanes = Set(state.projects.flatMap(\.tabs).flatMap(\.panes).map(\.id))
+        let allPanes = Set(state.repositories.flatMap(\.tabs).flatMap(\.panes).map(\.id))
         panes.retain(allPanes)
         let visible = Set(visiblePanes)
         for pane in shownPanes.subtracting(visible) {
@@ -653,38 +653,38 @@ public final class AppModel {
 
     /// The controller for a pane in the current state, made if needed.
     public func controller(for pane: PaneId) -> PaneContentController? {
-        guard let found = state.pane(pane), let projectId = state.paneProject(pane),
-              let project = state.project(projectId) else { return nil }
-        return panes.controller(for: PaneContext(pane: found, project: project, model: self))
+        guard let found = state.pane(pane), let repositoryId = state.paneRepository(pane),
+              let repository = state.repository(repositoryId) else { return nil }
+        return panes.controller(for: PaneContext(pane: found, repository: repository, model: self))
     }
 
     // MARK: Navigation
 
     func recordNavigation() {
-        let project = currentProject
-        let tab = project.home ? state.window.selectedTab[project.id] : nil
-        navigation.record(NavigationHistory.Location(project: project.id, tab: tab))
+        let repository = currentRepository
+        let tab = repository.home ? state.window.selectedTab[repository.id] : nil
+        navigation.record(NavigationHistory.Location(repository: repository.id, tab: tab))
     }
 
-    /// Goes back or forward to the last project or Home terminal shown.
+    /// Goes back or forward to the last repository or Home terminal shown.
     public func navigate(forward: Bool) {
         if !forward, selectedWorktreeCreation != nil {
             clearSelectedWorktreeCreation()
             return
         }
         let live: (NavigationHistory.Location) -> Bool = { [state] location in
-            guard let project = state.project(location.project), project.status == .available else { return false }
+            guard let repository = state.repository(location.repository), repository.status == .available else { return false }
             guard let tab = location.tab else { return true }
-            return project.tabs.contains { $0.id == tab }
+            return repository.tabs.contains { $0.id == tab }
         }
         guard let (index, location) = navigation.target(forward: forward, live: live) else { return }
         clearSelectedWorktreeCreation()
         navigation.commit(index)
         edit { state in
             if let tab = location.tab {
-                try state.selectTab(location.project, tab)
+                try state.selectTab(location.repository, tab)
             } else {
-                try state.selectProject(location.project)
+                try state.selectRepository(location.repository)
             }
         }
     }
@@ -697,12 +697,12 @@ public final class AppModel {
         edit { try $0.setWindowBounds(bounds) }
     }
 
-    /// Rechecks missing project folders when returning to the app.
+    /// Rechecks missing repository folders when returning to the app.
     public func windowDidChangeActive(_ active: Bool) {
         windowActive = active
         if active {
             acknowledgeFocusedActivity()
-            edit { $0.refreshProjectStatuses() }
+            edit { $0.refreshRepositoryStatuses() }
             for pane in visiblePanes { (panes.controller(for: pane) as? TerminalPane)?.session?.reclaimSize() }
         }
     }

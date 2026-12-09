@@ -7,7 +7,7 @@ final class ArchiveTests: XCTestCase {
     func testTheSavedScreenAndHistoryAreReadableAfterTheSessionEnds() throws {
         let server = try CoreTestServer()
         let client = try server.connect()
-        let info = try client.createSession(project: try client.home(), directory: server.root.path,
+        let info = try client.createSession(repository: try client.home(), directory: server.root.path,
                                             size: Size(cols: 80, rows: 8))
         let channel = try client.attach(info.id, size: Size(cols: 80, rows: 8)).channel
         try client.type("echo OLDEST; i=0; while [ $i -lt 30 ]; do echo row$i; i=$((i+1)); done; echo LAST\r",
@@ -35,7 +35,7 @@ final class ArchiveTests: XCTestCase {
         let server = try CoreTestServer()
         let client = try server.connect()
         let home = try client.home()
-        let info = try client.createSession(project: home, directory: server.root.path)
+        let info = try client.createSession(repository: home, directory: server.root.path)
         let channel = try client.attach(info.id).channel
         try client.type("echo BEFORE-RESTART\r", on: channel)
         try client.waitForRow("BEFORE-RESTART", on: channel)
@@ -49,8 +49,8 @@ final class ArchiveTests: XCTestCase {
         XCTAssertTrue(screen.text.contains { $0.trimmingCharacters(in: .whitespaces) == "BEFORE-RESTART" })
         XCTAssertEqual(screen.reason, .serverStopped)
 
-        let listed = try after.request(.listProjectSessions(project: home, after: nil, revision: nil))
-        guard case .projectSessions(let page) = listed else { return XCTFail("\(listed)") }
+        let listed = try after.request(.listRepositorySessions(repository: home, after: nil, revision: nil))
+        guard case .repositorySessions(let page) = listed else { return XCTFail("\(listed)") }
         XCTAssertEqual(page.sessions.first { $0.info.id == info.id }?.status, .ended)
 
         server.server.pruneExpiredSessions(now: Clock.now() + 6 * 24 * 60 * 60)
@@ -59,15 +59,15 @@ final class ArchiveTests: XCTestCase {
         XCTAssertFalse(server.server.archive.contains(info.id))
         XCTAssertFalse(FileManager.default.fileExists(
             atPath: server.configuration.dirs.sessions.appendingPathComponent(info.id.description).path))
-        let gone = try after.request(.listProjectSessions(project: home, after: nil, revision: nil))
-        guard case .projectSessions(let empty) = gone else { return XCTFail("\(gone)") }
+        let gone = try after.request(.listRepositorySessions(repository: home, after: nil, revision: nil))
+        guard case .repositorySessions(let empty) = gone else { return XCTFail("\(gone)") }
         XCTAssertTrue(empty.sessions.isEmpty)
     }
 
     func testDiscardingDeletesTheSavedFiles() throws {
         let server = try CoreTestServer()
         let client = try server.connect()
-        let info = try client.createSession(project: try client.home(), directory: server.root.path)
+        let info = try client.createSession(repository: try client.home(), directory: server.root.path)
         guard case .sessionEnded = try client.request(.endSession(info.id)) else { return XCTFail("end") }
         XCTAssertTrue(server.server.archive.contains(info.id))
         guard case .sessionDiscarded = try client.request(.discardSession(info.id)) else { return XCTFail("discard") }

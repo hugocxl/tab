@@ -74,7 +74,7 @@ final class ShortcutTests: XCTestCase {
             return nil
         }
         XCTAssertTrue(ShortcutId.tabs.allSatisfy(windowItems.contains))
-        XCTAssertTrue(ShortcutId.projects.allSatisfy(windowItems.contains))
+        XCTAssertTrue(ShortcutId.repositories.allSatisfy(windowItems.contains))
     }
 
     // MARK: Keymap
@@ -98,14 +98,14 @@ final class ShortcutTests: XCTestCase {
     }
 
     func testExistingBindingsTakePrecedenceOverNewerDefaults() throws {
-        for project in [ShortcutId.addProject, .previousProject, .nextProject, .selectProject1, .selectProject9, .equalizeSplits] {
-            let key = try XCTUnwrap(project.definition.keys.first)
+        for repository in [ShortcutId.addRepository, .previousRepository, .nextRepository, .selectRepository1, .selectRepository9, .equalizeSplits] {
+            let key = try XCTUnwrap(repository.definition.keys.first)
             for existing in [ShortcutId.newTab, .copy] {
                 let keymap = try Keymap.fromOverrides([existing.rawValue: key])
                 let chord = try KeyChord(key)
                 XCTAssertEqual(keymap.chord(existing), chord)
                 XCTAssertEqual(keymap.action(for: chord), existing)
-                XCTAssertNil(keymap.chord(project), "\(project) yields to \(existing)")
+                XCTAssertNil(keymap.chord(repository), "\(repository) yields to \(existing)")
                 XCTAssertEqual(try roundTrip(keymap), keymap)
             }
         }

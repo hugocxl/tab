@@ -6,7 +6,7 @@ import TabProtocol
 /// `AgentSessions.registerDeletionCleanup` see it.
 struct AgentDeletedConversation: Sendable {
     var session: SessionId
-    var project: ProjectId
+    var repository: RepositoryId
     /// The sessions store's folder.
     var root: URL
     /// Checkpoint snapshots other conversations still reference, which must stay.
@@ -31,10 +31,10 @@ extension AgentSessions {
         return date.timeIntervalSince(closedAt) > TimeInterval(days) * 86_400
     }
 
-    /// Tab's conversations for `project` that no pane shows, newest first.
-    func savedConversations(project: ProjectId) -> [AgentSavedConversation] {
+    /// Tab's conversations for `repository` that no pane shows, newest first.
+    func savedConversations(repository: RepositoryId) -> [AgentSavedConversation] {
         queue.sync {
-            entries.values.filter { $0.snapshot.project == project && $0.snapshot.status == .closed }
+            entries.values.filter { $0.snapshot.repository == repository && $0.snapshot.status == .closed }
                 .map { entry in
                     let snapshot = entry.snapshot
                     let first = snapshot.items.first { $0.kind == .user && !$0.isProviderTurn }?.text
@@ -44,7 +44,7 @@ extension AgentSessions {
                         entry.closedAt.map { $0.addingTimeInterval(TimeInterval(days) * 86_400) }
                     }
                     let review = entry.inbox.visible.contains { $0.state == .uncertain || $0.state == .failed || $0.state == .delivering }
-                    return AgentSavedConversation(session: snapshot.session, project: snapshot.project, provider: snapshot.provider,
+                    return AgentSavedConversation(session: snapshot.session, repository: snapshot.repository, provider: snapshot.provider,
                                                   title: first.map { $0.isEmpty ? "Untitled conversation" : $0 } ?? "Untitled conversation",
                                                   updatedAt: updated, closedAt: entry.closedAt, archived: entry.archived,
                                                   retention: entry.retention, expiresAt: expires, needsReview: review ? true : nil)
@@ -153,7 +153,7 @@ extension AgentSessions {
         }
         subagentStore.removeConversation(session)
         retainedCheckpointIDs.removeValue(forKey: session)
-        let deleted = AgentDeletedConversation(session: session, project: saved.snapshot.project, root: root, sharedReferences: shared)
+        let deleted = AgentDeletedConversation(session: session, repository: saved.snapshot.repository, root: root, sharedReferences: shared)
         for cleanup in deletionCleanups { cleanup(deleted) }
         return AgentConversationDeletion(session: session, removedCheckpoints: removed, sharedCheckpoints: kept)
     }

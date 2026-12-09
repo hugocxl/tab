@@ -35,9 +35,9 @@ final class TabSwitchingTests: XCTestCase {
 
     private func open(tabs count: Int) throws -> Window {
         let identity = ServerId()
-        let home = ProjectDescriptor.home(directory: ServerPath(NSHomeDirectory()))
+        let home = RepositoryDescriptor.home(directory: ServerPath(NSHomeDirectory()))
         let server = ModelFakeServer(identity: identity, catalog: CatalogPage(
-            server: identity, home: home.id, revision: 1, projects: [home]))
+            server: identity, home: home.id, revision: 1, repositories: [home]))
         server.screen = { _, size in
             let rows = (0..<Int(size.rows)).map { Row(index: UInt16($0), runs: [TerminalFixtures.run("row \($0)")]) }
             return AttachSnapshot(channel: ChannelId(1), size: size, rows: rows, cursor: Cursor(), directory: "/tmp")
@@ -51,7 +51,7 @@ final class TabSwitchingTests: XCTestCase {
         var tabs: [TabId] = []
         model.edit { state in
             for _ in 0..<count { tabs.append(try state.openTerminalTab(homeId)) }
-            for pane in state.project(homeId)?.tabs.flatMap(\.panes) ?? [] { try state.setPaneSession(pane.id, SessionId()) }
+            for pane in state.repository(homeId)?.tabs.flatMap(\.panes) ?? [] { try state.setPaneSession(pane.id, SessionId()) }
         }
         server.keepTabs(of: model.state)
         let workspace = WorkspaceView(model: model, sidebar: SidebarViewController(model: model))
@@ -165,31 +165,31 @@ final class TabSwitchingTests: XCTestCase {
         XCTAssertNil(TerminalView.changedRows(from: grid, to: TerminalFixtures.grid(rows, cols: 12)))
     }
 
-    func testSwitchingProjectsWritesTheRecentOrderOnceAfterwards() throws {
+    func testSwitchingRepositoriesWritesTheRecentOrderOnceAfterwards() throws {
         let dirs = try ModelFixtures.profile()
         let identity = ServerId()
-        let home = ProjectDescriptor.home(directory: ServerPath(NSHomeDirectory()))
+        let home = RepositoryDescriptor.home(directory: ServerPath(NSHomeDirectory()))
         let server = ModelFakeServer(identity: identity, catalog: CatalogPage(
-            server: identity, home: home.id, revision: 1, projects: [home]))
+            server: identity, home: home.id, revision: 1, repositories: [home]))
         let model = ModelFixtures.model(dirs, server: server)
         model.start()
         defer { model.connection(.local)?.disconnect() }
         XCTAssertTrue(spin { model.state.serverIdentity(.local) != nil })
-        let first = try XCTUnwrap(model.addProject(try ModelFixtures.folder("first")))
-        let second = try XCTUnwrap(model.addProject(try ModelFixtures.folder("second")))
-        func saved() throws -> [ProjectId] { try Settings.load(dirs.settings).appearance.projectRecent }
+        let first = try XCTUnwrap(model.addRepository(try ModelFixtures.folder("first")))
+        let second = try XCTUnwrap(model.addRepository(try ModelFixtures.folder("second")))
+        func saved() throws -> [RepositoryId] { try Settings.load(dirs.settings).appearance.repositoryRecent }
         let before = try saved()
 
-        model.selectProject(first)
-        model.selectProject(second)
+        model.selectRepository(first)
+        model.selectRepository(second)
 
-        XCTAssertEqual(model.appearance.projectRecent.prefix(2), [second, first])
+        XCTAssertEqual(model.appearance.repositoryRecent.prefix(2), [second, first])
         XCTAssertEqual(try saved(), before, "switching writes nothing at once")
         // Settings saved elsewhere meanwhile keep the order not yet written.
         var edited = model.settings
-        edited.appearance.projectRecent = before
+        edited.appearance.repositoryRecent = before
         model.apply(settings: edited)
-        XCTAssertEqual(model.appearance.projectRecent.prefix(2), [second, first])
+        XCTAssertEqual(model.appearance.repositoryRecent.prefix(2), [second, first])
         model.saveNow()
         XCTAssertEqual(try saved().prefix(2), [second, first])
     }

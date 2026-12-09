@@ -38,7 +38,7 @@ public enum CLICommand: Hashable, Sendable {
     case browserBatch(BrowserBatch)
     /// The skill and hooks of the coding agents on this computer.
     case integrations(CLIIntegrations, json: Bool)
-    /// Threads of a coordinated project on a server: this computer's, or the one `--host` names.
+    /// Threads of a project on a server: this computer's, or the one `--host` names.
     case thread(CLIThread, json: Bool)
     /// Joins stdin and stdout to the server, for clients on other computers.
     case stdio(BridgeStart)
@@ -54,7 +54,7 @@ public struct ManageInvocation: Hashable, Sendable {
 
 public enum ManageAction: Hashable, Sendable {
     case server(CLIServer)
-    case project(CLIProject)
+    case repository(CLIRepository)
     case session(CLISession)
     case worktree(CLIWorktree)
     case mobile(CLIMobile)
@@ -62,9 +62,9 @@ public enum ManageAction: Hashable, Sendable {
     case settingsSet(key: String, value: String)
     case activityList
     case activityAck([UInt64])
-    case git(project: String, action: String)
-    case files(project: String, action: String)
-    case exec(project: String, argv: [String], timeoutMs: UInt32)
+    case git(repository: String, action: String)
+    case files(repository: String, action: String)
+    case exec(repository: String, argv: [String], timeoutMs: UInt32)
     case simulator(CLISimulator)
     case agent(CLIAgent)
     case automation(CLIAutomation)
@@ -96,7 +96,7 @@ public enum CLIAgent: Hashable, Sendable {
     case status(agent: String?, text: String?)
 }
 
-/// The threads of a coordinated project: agents that each work on one task under its
+/// The threads of a project: agents that each work on one task under its
 /// coordinator. A missing project is the one this command runs in.
 public enum CLIThread: Hashable, Sendable {
     /// Starts a thread with `prompt` as its task. A missing provider, model or effort takes
@@ -109,8 +109,8 @@ public enum CLIThread: Hashable, Sendable {
 /// Prompts the server sends to a new agent on a schedule.
 public enum CLIAutomation: Hashable, Sendable {
     case list
-    /// `project` nil is the project this command runs in.
-    case add(name: String, prompt: String, schedule: AgentSchedule, project: String?, provider: AgentChatProvider, enabled: Bool)
+    /// `repository` nil is the repository this command runs in.
+    case add(name: String, prompt: String, schedule: AgentSchedule, repository: String?, provider: AgentChatProvider, enabled: Bool)
     case remove(id: String)
     case setEnabled(id: String, enabled: Bool)
     case run(id: String)
@@ -151,19 +151,19 @@ public enum CLIServer: Hashable, Sendable {
     case restart(force: Bool)
 }
 
-public enum CLIProject: Hashable, Sendable {
+public enum CLIRepository: Hashable, Sendable {
     case list
     case new(directory: String, name: String?, create: Bool, reuse: Bool)
-    case rename(project: String, name: String)
-    case remove(project: String)
+    case rename(repository: String, name: String)
+    case remove(repository: String)
 }
 
 /// Terminals on the server. A missing session means the terminal this
-/// command runs in; a missing project, its project, else Home.
+/// command runs in; a missing repository, its repository, else Home.
 public enum CLISession: Hashable, Sendable {
     /// `command` is typed into the new terminal, followed by Return.
-    case new(project: String?, directory: String?, size: Size, command: String?)
-    case list(project: String?, all: Bool)
+    case new(repository: String?, directory: String?, size: Size, command: String?)
+    case list(repository: String?, all: Bool)
     case send(session: String?, text: String)
     /// A key, encoded by the server for the program's keyboard modes.
     case press(session: String?, key: KeyEvent)
@@ -195,8 +195,8 @@ public struct CLIPane: Hashable, Sendable {
         /// the first one added, sent `message` first when there is one.
         case agent(provider: String?, message: String?)
         /// A copy of the conversation `agent`, or of the caller's, working in
-        /// `project` or else in its source's, sent `message` first when there is one.
-        case fork(agent: String?, project: String?, message: String?)
+        /// `repository` or else in its source's, sent `message` first when there is one.
+        case fork(agent: String?, repository: String?, message: String?)
         case browser(url: String?, profile: String?)
         /// A simulator or emulator by ID or name; `nil`, the only running one,
         /// else the simulator picker.
@@ -208,8 +208,8 @@ public struct CLIPane: Hashable, Sendable {
     }
 
     public var placement: AppPane.Placement
-    /// `nil`: the caller's project, else Home. Tabs always go to Home.
-    public var project: String?
+    /// `nil`: the caller's repository, else Home. Tabs always go to Home.
+    public var repository: String?
     public var content: Content
     /// Which side of its neighbor a new pane opens on; right when missing.
     public var edge: Direction?
@@ -222,10 +222,10 @@ public struct CLIPane: Hashable, Sendable {
     /// `start.worktree` and the provider, so their work can be compared.
     public var compare: [String] = []
 
-    public init(placement: AppPane.Placement, project: String?, content: Content, edge: Direction? = nil,
+    public init(placement: AppPane.Placement, repository: String?, content: Content, edge: Direction? = nil,
                 beside: String? = nil, start: CLIAgentStart = CLIAgentStart()) {
         self.placement = placement
-        self.project = project
+        self.repository = repository
         self.content = content
         self.edge = edge
         self.beside = beside
@@ -251,7 +251,7 @@ public struct CLIAgentStart: Hashable, Sendable {
     public var effort: AgentReasoningEffort?
     /// At most the access of the agent this command runs in; the server refuses more.
     public var access: AgentAccessMode?
-    /// A new worktree, on a branch of this name, of the project the agent would work in.
+    /// A new worktree, on a branch of this name, of the repository the agent would work in.
     public var worktree: String?
 
     public init(model: String? = nil, effort: AgentReasoningEffort? = nil, access: AgentAccessMode? = nil,
@@ -267,19 +267,19 @@ public struct CLIAgentStart: Hashable, Sendable {
 }
 
 public enum CLIWorktree: Hashable, Sendable {
-    case list(project: String)
-    case new(project: String, name: String, branch: String, base: CLIWorktreeBase, directory: String?)
-    case pullRequest(project: String, number: UInt64, name: String?, directory: String?)
-    case register(project: String, directory: String)
+    case list(repository: String)
+    case new(repository: String, name: String, branch: String, base: CLIWorktreeBase, directory: String?)
+    case pullRequest(repository: String, number: UInt64, name: String?, directory: String?)
+    case register(repository: String, directory: String)
     case remove(worktree: String, force: Bool)
-    /// Removes the project's worktrees that are merged, or untouched for `olderThanDays`,
+    /// Removes the repository's worktrees that are merged, or untouched for `olderThanDays`,
     /// unless they have uncommitted changes or open tabs; lists them unless `apply`.
-    case prune(project: String, olderThanDays: Int?, apply: Bool)
+    case prune(repository: String, olderThanDays: Int?, apply: Bool)
 }
 
 /// What a new worktree's branch starts from.
 public enum CLIWorktreeBase: Hashable, Sendable {
-    /// The default branch the project's settings name, else HEAD.
+    /// The default branch the repository's settings name, else HEAD.
     case defaultBranch
     case ref(String)
     /// The branch exists already; check it out.

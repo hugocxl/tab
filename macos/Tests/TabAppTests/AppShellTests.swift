@@ -20,7 +20,7 @@ final class AppKeyDispatchTests: XCTestCase {
         XCTAssertEqual(resolve("cmd-d", paneTakes: true), .pane)
         XCTAssertEqual(resolve("cmd-d"), .action(.splitRight))
         XCTAssertEqual(resolve("ctrl-tab"), .action(.nextTab), "secondary default keys run too")
-        XCTAssertEqual(resolve("ctrl-3"), .action(.selectProject3))
+        XCTAssertEqual(resolve("ctrl-3"), .action(.selectRepository3))
         XCTAssertEqual(resolve("a"), .pass)
         XCTAssertEqual(resolve("cmd-q"), .pass, "the menu bar's standard items keep their keys")
     }
@@ -68,8 +68,8 @@ final class AppKeyDispatchTests: XCTestCase {
         ])
         XCTAssertEqual(titles("File"), [
             "New Terminal", "New Agent", "New Agent Pane",
-            "New Browser Pane", "New Simulator Pane", "New Home Terminal", "New Terminal in Project…", "New Agent in Project…", "New Worktree…",
-            "Switch Worktree…", "Open Project…", "-", "Close Tab",
+            "New Browser Pane", "New Simulator Pane", "New Home Terminal", "New Terminal in Repository…", "New Agent in Repository…", "New Worktree…",
+            "Switch Worktree…", "Open Repository…", "-", "Close Tab",
         ])
         XCTAssertEqual(titles("View"), [
             "Command Palette…", "-", "Toggle Sidebar",
@@ -79,8 +79,8 @@ final class AppKeyDispatchTests: XCTestCase {
         XCTAssertEqual(titles("Window"), [
             "Minimize", "Zoom", "-", "Split Right", "Split Down", "Focus Pane Left", "Focus Pane Right", "Focus Pane Up",
             "Focus Pane Down", "Toggle Pane Zoom", "Equalize Splits", "Close Pane", "Close Tab", "-", "Next Tab",
-            "Previous Tab", "-", "Previous Project", "Next Project", "Next Agent That Needs You", "-",
-        ] + (1...9).map { "Tab \($0)" } + ["-"] + (1...9).map { "Project \($0)" })
+            "Previous Tab", "-", "Previous Repository", "Next Repository", "Next Agent That Needs You", "-",
+        ] + (1...9).map { "Tab \($0)" } + ["-"] + (1...9).map { "Repository \($0)" })
         XCTAssertEqual(titles("Help"), ["\(app) Help"])
         let limited = MenuBarBuilder.build(keymap: Keymap(), actions: Actions(model: model), available: [])
         let limitedTitles = limited.items.flatMap { $0.submenu?.items.map(\.title) ?? [] }
@@ -91,13 +91,13 @@ final class AppKeyDispatchTests: XCTestCase {
 
     func testNavigationHistoryGoesBackAndForwardOverLivePlaces() {
         var history = NavigationHistory()
-        let (a, b, c) = (ProjectId(), ProjectId(), ProjectId())
-        for project in [a, b, c] { history.record(.init(project: project, tab: nil)) }
-        let back = history.target(forward: false) { $0.project != b }
-        XCTAssertEqual(back?.1.project, a, "a removed project is skipped")
+        let (a, b, c) = (RepositoryId(), RepositoryId(), RepositoryId())
+        for repository in [a, b, c] { history.record(.init(repository: repository, tab: nil)) }
+        let back = history.target(forward: false) { $0.repository != b }
+        XCTAssertEqual(back?.1.repository, a, "a removed project is skipped")
         history.commit(back!.0)
-        XCTAssertEqual(history.target(forward: true) { _ in true }?.1.project, b)
-        history.record(.init(project: c, tab: nil))
+        XCTAssertEqual(history.target(forward: true) { _ in true }?.1.repository, b)
+        history.record(.init(repository: c, tab: nil))
         XCTAssertNil(history.target(forward: true) { _ in true }, "going somewhere new drops what was forward")
     }
 }
@@ -107,8 +107,8 @@ final class AppSocketOpenTests: XCTestCase {
     func testOpenAddsOrSelectsTheFolderAndRefusesFiles() async throws {
         let dirs = try ModelFixtures.profile()
         let identity = ServerId()
-        let home = ProjectDescriptor.home(directory: ServerPath(NSHomeDirectory()))
-        let server = ModelFakeServer(identity: identity, catalog: CatalogPage(server: identity, home: home.id, revision: 1, projects: [home]))
+        let home = RepositoryDescriptor.home(directory: ServerPath(NSHomeDirectory()))
+        let server = ModelFakeServer(identity: identity, catalog: CatalogPage(server: identity, home: home.id, revision: 1, repositories: [home]))
         let model = ModelFixtures.model(dirs, server: server)
         model.start()
         _ = await ModelFixtures.wait { model.state.serverIdentity(.local) != nil }
@@ -119,24 +119,24 @@ final class AppSocketOpenTests: XCTestCase {
 
         let reply = await handler.handle(.open(path: folder))
         XCTAssertEqual(reply, .ok(.bool(true)))
-        let project = try XCTUnwrap(model.state.projects.first { $0.directory.rawValue == folder })
-        XCTAssertEqual(model.currentProject.id, project.id)
+        let repository = try XCTUnwrap(model.state.repositories.first { $0.directory.rawValue == folder })
+        XCTAssertEqual(model.currentRepository.id, repository.id)
         XCTAssertEqual(presenter.broughtToFront, 1)
 
         let workspace = try XCTUnwrap(model.createWorkspace("CLI"))
         model.selectWorkspace(workspace)
-        model.selectProject(model.state.home.id)
+        model.selectRepository(model.state.home.id)
         _ = await handler.handle(.open(path: folder + "/"))
-        XCTAssertEqual(model.state.projects.filter { $0.directory.rawValue == folder }.count, 1, "opening again selects it")
-        XCTAssertEqual(model.currentProject.id, project.id)
+        XCTAssertEqual(model.state.repositories.filter { $0.directory.rawValue == folder }.count, 1, "opening again selects it")
+        XCTAssertEqual(model.currentRepository.id, repository.id)
         XCTAssertEqual(model.state.window.workspace, workspace)
-        XCTAssertTrue(model.state.workspace(workspace)?.projects.contains(project.id) == true)
+        XCTAssertTrue(model.state.workspace(workspace)?.repositories.contains(repository.id) == true)
         let alias = URL(fileURLWithPath: folder + "-alias")
         try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: URL(fileURLWithPath: folder))
         let aliased = await handler.handle(.open(path: alias.path))
         XCTAssertEqual(aliased, .ok(.bool(true)))
-        XCTAssertEqual(model.currentProject.id, project.id)
-        XCTAssertEqual(model.state.projects.filter { !$0.home }.count, 1)
+        XCTAssertEqual(model.currentRepository.id, repository.id)
+        XCTAssertEqual(model.state.repositories.filter { !$0.home }.count, 1)
 
         let file = folder + "/file.txt"
         try Data().write(to: URL(fileURLWithPath: file))
@@ -152,8 +152,8 @@ final class AppSocketOpenTests: XCTestCase {
     func testSecondLaunchHandsItsFolderToTheRunningApp() async throws {
         let dirs = try ModelFixtures.profile()
         let identity = ServerId()
-        let home = ProjectDescriptor.home(directory: ServerPath(NSHomeDirectory()))
-        let server = ModelFakeServer(identity: identity, catalog: CatalogPage(server: identity, home: home.id, revision: 1, projects: [home]))
+        let home = RepositoryDescriptor.home(directory: ServerPath(NSHomeDirectory()))
+        let server = ModelFakeServer(identity: identity, catalog: CatalogPage(server: identity, home: home.id, revision: 1, repositories: [home]))
         let model = ModelFixtures.model(dirs, server: server)
         model.start()
         _ = await ModelFixtures.wait { model.state.serverIdentity(.local) != nil }
@@ -165,7 +165,7 @@ final class AppSocketOpenTests: XCTestCase {
         let folder = try ModelFixtures.folder("handed")
         let handed = try await Task.detached { try SingleInstance.claim(folder: folder, dirs: dirs) == nil }.value
         XCTAssertTrue(handed)
-        let added = await ModelFixtures.wait { model.state.projects.contains { $0.directory.rawValue == folder } }
+        let added = await ModelFixtures.wait { model.state.repositories.contains { $0.directory.rawValue == folder } }
         XCTAssertTrue(added)
         model.connection(.local)?.disconnect()
     }

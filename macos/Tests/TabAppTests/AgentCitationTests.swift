@@ -16,7 +16,7 @@ final class AgentCitationTests: XCTestCase {
     private struct Fixture {
         let pane: AgentPaneView
         let window: NSWindow
-        let project: ProjectId
+        let repository: RepositoryId
         let session: SessionId
         let board: NSPasteboard
 
@@ -48,9 +48,9 @@ final class AgentCitationTests: XCTestCase {
 
     private func makePane(_ items: [AgentChatItem]) -> Fixture {
         _ = NSApplication.shared
-        let project = ProjectId(), session = SessionId()
+        let repository = RepositoryId(), session = SessionId()
         let pane = AgentPaneView(frame: NSRect(x: 0, y: 0, width: 680, height: 700))
-        pane.citationEnvironmentId = project.description
+        pane.citationEnvironmentId = repository.description
         pane.citationThreadId = session.description
         let board = NSPasteboard.withUniqueName()
         pane.actions.pasteboard = board
@@ -58,9 +58,9 @@ final class AgentCitationTests: XCTestCase {
         window.isReleasedWhenClosed = false
         window.contentView = pane
         pane.frame = NSRect(x: 0, y: 0, width: 680, height: 700)
-        pane.render(AgentChatSnapshot(session: session, project: project, provider: .codex, status: .idle, items: items))
+        pane.render(AgentChatSnapshot(session: session, repository: repository, provider: .codex, status: .idle, items: items))
         pane.layoutSubtreeIfNeeded()
-        return Fixture(pane: pane, window: window, project: project, session: session, board: board)
+        return Fixture(pane: pane, window: window, repository: repository, session: session, board: board)
     }
 
     private func answer(_ id: String, _ text: String) -> AgentChatItem {
@@ -186,7 +186,7 @@ final class AgentCitationTests: XCTestCase {
         _ = try fixture.select("bold words", in: "a1")
         XCTAssertTrue(fixture.pane.citeSelection())
         let citation = try composerCitation(fixture.pane)
-        XCTAssertEqual(citation.environmentId, fixture.project.description)
+        XCTAssertEqual(citation.environmentId, fixture.repository.description)
         XCTAssertEqual(citation.threadId, fixture.session.description)
         XCTAssertEqual(citation.messageId, "a1")
         XCTAssertEqual(citation.text, "bold words")
@@ -265,7 +265,7 @@ final class AgentCitationTests: XCTestCase {
         XCTAssertTrue(html.contains("bold"), html)
         XCTAssertTrue(html.lowercased().contains("<html") || html.lowercased().contains("<span"), html)
         let fragment = try XCTUnwrap(AgentContextFragment.read(from: fixture.board))
-        XCTAssertEqual(fragment, AgentContextFragment(environmentId: fixture.project.description, threadId: fixture.session.description,
+        XCTAssertEqual(fragment, AgentContextFragment(environmentId: fixture.repository.description, threadId: fixture.session.description,
                                                       messageId: "a1", text: "bold words"))
         XCTAssertEqual(fragment.version, 1)
     }
@@ -413,7 +413,7 @@ final class AgentCitationTests: XCTestCase {
         defer { fixture.close() }
         let clip = fixture.pane.transcriptScroll.contentView
         XCTAssertGreaterThan(clip.bounds.minY, 0)
-        let missing = AgentAssistantCitation(environmentId: fixture.project.description, threadId: fixture.session.description,
+        let missing = AgentAssistantCitation(environmentId: fixture.repository.description, threadId: fixture.session.description,
                                              messageId: "a1", text: "Not in this message", start: 0, end: 19, prefix: "", suffix: "")
         XCTAssertFalse(fixture.pane.revealCitation(missing))
         XCTAssertLessThan(clip.bounds.minY, 40, "The cited message is shown even when its quote changed")

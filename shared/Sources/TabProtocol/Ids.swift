@@ -51,7 +51,7 @@ extension UUIDIdentifier {
     public init?<T: CodingKey>(codingKey: T) { self.init(codingKey.stringValue) }
 }
 
-extension ProjectId: CodingKeyRepresentable {}
+extension RepositoryId: CodingKeyRepresentable {}
 extension SessionId: CodingKeyRepresentable {}
 extension ServerId: CodingKeyRepresentable {}
 extension OperationId: CodingKeyRepresentable {}
@@ -74,11 +74,15 @@ private func parseUUID(_ text: String) -> UUID? {
     return UUID(uuidString: groups.joined(separator: "-"))
 }
 
-/// A project on one server.
-public struct ProjectId: UUIDIdentifier {
+/// An entry of a server's catalog: Home, a repository, a worktree or a project.
+public struct RepositoryId: UUIDIdentifier {
     public let uuid: UUID
     public init(uuid: UUID) { self.uuid = uuid }
 }
+
+/// A project on one server. The server keeps each project as a catalog entry of
+/// kind `RepositoryKind.project`, so it shares that entry's id.
+public typealias ProjectId = RepositoryId
 
 /// A terminal session on one server.
 public struct SessionId: UUIDIdentifier {

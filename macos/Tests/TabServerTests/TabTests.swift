@@ -17,10 +17,10 @@ final class TabTests: XCTestCase {
         try client.request(.mutateTabs(TabIntent(operation: operation, mutation: mutation)))
     }
 
-    private func panes(_ snapshot: TabsSnapshot) -> [Pane] { snapshot.projects.flatMap(\.tabs).flatMap(\.panes) }
+    private func panes(_ snapshot: TabsSnapshot) -> [Pane] { snapshot.repositories.flatMap(\.tabs).flatMap(\.panes) }
 
-    private func create(_ client: CoreTestClient, project: ProjectId, pane: Pane, root: URL) throws -> SessionInfo {
-        let request = CreateSession(project: project, operation: pane.id.creationToken, directory: ServerPath(root.path),
+    private func create(_ client: CoreTestClient, repository: RepositoryId, pane: Pane, root: URL) throws -> SessionInfo {
+        let request = CreateSession(repository: repository, operation: pane.id.creationToken, directory: ServerPath(root.path),
                                     size: Size(cols: 80, rows: 24), pane: pane.id, input: pane.launch?.command)
         guard case .sessionCreated(let info) = try client.request(.createSession(request)) else {
             throw CoreTestError.unexpected("session")
@@ -33,10 +33,10 @@ final class TabTests: XCTestCase {
         let first = try server.connect()
         let second = try server.connect()
         let home = try first.home()
-        XCTAssertTrue(try tabs(second).projects.isEmpty)
+        XCTAssertTrue(try tabs(second).repositories.isEmpty)
         let tab = Tab(pane: Pane(content: .browser(BrowserPane(url: "https://example.com"))))
         let operation = OperationId()
-        guard case .tabsMutated(let revision) = try mutate(first, .createTab(project: home, tab: tab, after: nil),
+        guard case .tabsMutated(let revision) = try mutate(first, .createTab(repository: home, tab: tab, after: nil),
                                                          operation: operation)
         else { return XCTFail("not created") }
         try second.wait("the tabs change") {
@@ -48,7 +48,7 @@ final class TabTests: XCTestCase {
         XCTAssertEqual(seen.tabs(home).map(\.id), [tab.id])
         XCTAssertNotNil(seen.tabs(home).first?.createdAt)
 
-        guard case .tabsMutated(let again) = try mutate(first, .createTab(project: home, tab: tab, after: nil),
+        guard case .tabsMutated(let again) = try mutate(first, .createTab(repository: home, tab: tab, after: nil),
                                                       operation: operation)
         else { return XCTFail("a retry is refused") }
         XCTAssertEqual(again, revision, "a retried change is applied once")
@@ -69,9 +69,9 @@ final class TabTests: XCTestCase {
         let second = try server.connect()
         let home = try first.home()
         let pane = Pane(content: .terminal(session: nil), launch: TerminalLaunch(command: "echo started-once"))
-        try mutate(first, .createTab(project: home, tab: Tab(pane: pane), after: nil))
-        let info = try create(first, project: home, pane: pane, root: server.root)
-        let raced = try create(second, project: home, pane: pane, root: server.root)
+        try mutate(first, .createTab(repository: home, tab: Tab(pane: pane), after: nil))
+        let info = try create(first, repository: home, pane: pane, root: server.root)
+        let raced = try create(second, repository: home, pane: pane, root: server.root)
         XCTAssertEqual(raced.id, info.id, "two apps starting the same pane get one terminal")
         XCTAssertEqual(panes(try tabs(second)).first?.content, .terminal(session: info.id))
         XCTAssertNil(panes(try tabs(second)).first?.launch)
@@ -88,7 +88,7 @@ final class TabTests: XCTestCase {
         try first.wait("the terminal to end") {
             (try? first.sessions().contains { $0.id == info.id }) == false ? true : nil
         }
-        XCTAssertTrue(try tabs(second).projects.isEmpty)
+        XCTAssertTrue(try tabs(second).repositories.isEmpty)
     }
 
     func testAPaneClosedBeforeItsTerminalStartsGetsNone() throws {
@@ -96,9 +96,9 @@ final class TabTests: XCTestCase {
         let client = try server.connect()
         let home = try client.home()
         let pane = Pane(content: .terminal(session: nil))
-        try mutate(client, .createTab(project: home, tab: Tab(pane: pane), after: nil))
+        try mutate(client, .createTab(repository: home, tab: Tab(pane: pane), after: nil))
         try mutate(client, .removePane(pane.id, keepSession: false))
-        let request = CreateSession(project: home, operation: pane.id.creationToken, directory: ServerPath(server.root.path),
+        let request = CreateSession(repository: home, operation: pane.id.creationToken, directory: ServerPath(server.root.path),
                                     size: Size(cols: 80, rows: 24), pane: pane.id)
         guard case .error = try client.request(.createSession(request)) else { return XCTFail("started anyway") }
         XCTAssertTrue(try client.sessions().isEmpty)
@@ -115,9 +115,9 @@ final class TabTests: XCTestCase {
         tab.layout.split(exiting.id, new: running.id, edge: .right)
         tab.layout.split(running.id, new: browser.id, edge: .right)
         tab.panes += [running, browser]
-        try mutate(client, .createTab(project: home, tab: tab, after: nil))
-        let ending = try create(client, project: home, pane: exiting, root: server.root)
-        let kept = try create(client, project: home, pane: running, root: server.root)
+        try mutate(client, .createTab(repository: home, tab: tab, after: nil))
+        let ending = try create(client, repository: home, pane: exiting, root: server.root)
+        let kept = try create(client, repository: home, pane: running, root: server.root)
         guard case .sessionEnded = try client.request(.endSession(ending.id)) else { return XCTFail("end") }
         try client.wait("the pane to close") {
             (try? self.panes(self.tabs(client)).map(\.id)) == [running.id, browser.id] ? true : nil
@@ -127,40 +127,40 @@ final class TabTests: XCTestCase {
         client.close()
         server.stop()
         let onDisk = try JSONDecoder().decode(TabStore.State.self, from: Data(contentsOf: saved))
-        XCTAssertEqual(onDisk.projects.flatMap(\.tabs).flatMap(\.panes).first?.content, .terminal(session: kept.id),
+        XCTAssertEqual(onDisk.repositories.flatMap(\.tabs).flatMap(\.panes).first?.content, .terminal(session: kept.id),
                        "a stopping server's terminals keep their panes")
         try server.restart()
         let later = try server.connect()
         XCTAssertEqual(panes(try tabs(later)).map(\.id), [browser.id], "they ended with the server")
     }
 
-    func testPanesShowOnlyRunningTerminalsOfTheirProject() throws {
+    func testPanesShowOnlyRunningTerminalsOfTheirRepository() throws {
         let server = try CoreTestServer()
         let client = try server.connect()
         let home = try client.home()
-        let other = ProjectDescriptor.new(directory: ServerPath(server.root.appendingPathComponent("uploads").path))
+        let other = RepositoryDescriptor.new(directory: ServerPath(server.root.appendingPathComponent("uploads").path))
         try FileManager.default.createDirectory(atPath: other.directory.rawValue, withIntermediateDirectories: true)
-        guard case .projectMutated = try client.request(.mutateProject(ProjectIntent(mutation: .create(other)))) else {
+        guard case .repositoryMutated = try client.request(.mutateRepository(RepositoryIntent(mutation: .create(other)))) else {
             return XCTFail("project")
         }
-        let info = try client.createSession(project: home, directory: server.root.path)
-        guard case .error = try mutate(client, .createTab(project: other.id, tab: Tab(pane: Pane(content: .terminal(session: info.id))), after: nil))
+        let info = try client.createSession(repository: home, directory: server.root.path)
+        guard case .error = try mutate(client, .createTab(repository: other.id, tab: Tab(pane: Pane(content: .terminal(session: info.id))), after: nil))
         else { return XCTFail("another project's terminal") }
-        guard case .error = try mutate(client, .createTab(project: home, tab: Tab(pane: Pane(content: .terminal(session: SessionId()))), after: nil))
+        guard case .error = try mutate(client, .createTab(repository: home, tab: Tab(pane: Pane(content: .terminal(session: SessionId()))), after: nil))
         else { return XCTFail("a terminal that doesn't run") }
         let dead = Pane(content: .terminal(session: SessionId()))
         let live = Pane(content: .terminal(session: info.id))
         var kept = Tab(pane: dead)
         kept.layout.split(dead.id, new: live.id, edge: .right)
         kept.panes.append(live)
-        try mutate(client, .adoptTabs(project: home, tabs: [kept]))
+        try mutate(client, .adoptTabs(repository: home, tabs: [kept]))
         XCTAssertEqual(panes(try tabs(client)).map(\.id), [live.id], "adopted tabs leave out ended terminals")
 
-        guard case .projectMutated = try client.request(.mutateProject(ProjectIntent(mutation: .delete(other.id)))) else {
+        guard case .repositoryMutated = try client.request(.mutateRepository(RepositoryIntent(mutation: .delete(other.id)))) else {
             return XCTFail("delete")
         }
-        try mutate(client, .createTab(project: home, tab: Tab(pane: Pane(content: .browser(BrowserPane()))), after: nil))
-        XCTAssertNil(try tabs(client).projects.first { $0.project == other.id })
+        try mutate(client, .createTab(repository: home, tab: Tab(pane: Pane(content: .browser(BrowserPane()))), after: nil))
+        XCTAssertNil(try tabs(client).repositories.first { $0.repository == other.id })
     }
 
     func testADamagedTabsFileStopsTheServerInsteadOfLosingTabs() throws {
@@ -168,7 +168,7 @@ final class TabTests: XCTestCase {
         let sessions = root.appendingPathComponent("sessions")
         try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
         try Data("{ not json".utf8).write(to: sessions.appendingPathComponent("tabs.json"))
-        XCTAssertThrowsError(try TabStore(directory: sessions, home: ProjectId(), isProject: { _ in true }, isLive: { _ in true }))
+        XCTAssertThrowsError(try TabStore(directory: sessions, home: RepositoryId(), isKnownRepository: { _ in true }, isLive: { _ in true }))
         XCTAssertEqual(try String(contentsOf: sessions.appendingPathComponent("tabs.json"), encoding: .utf8), "{ not json")
     }
 }

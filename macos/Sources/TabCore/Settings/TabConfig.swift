@@ -2,10 +2,10 @@ import Foundation
 import TabProtocol
 
 /// The hand-edited `settings.json` in `~/.config/tab`, the user's for every
-/// project, and in a project's `.config/tab`, committed with it. Not the
+/// repository, and in a repository's `.config/tab`, committed with it. Not the
 /// app's own `settings.json` in its profile folder.
 ///
-/// Every checkout Tab opens is a branch: the project's folder is its default
+/// Every checkout Tab opens is a branch: the repository's folder is its default
 /// branch, and each worktree is another branch. Every key is optional:
 ///
 /// ```json
@@ -18,20 +18,20 @@ import TabProtocol
 ///   "worktrees": {
 ///     "location": "../{base-dir}.{branch}",
 ///     "clone": ["node_modules", ".env"],
-///     "open": ["npm ci", "cp \"$TAB_PROJECT_PATH/.env\" ."],
+///     "open": ["npm ci", "cp \"$TAB_REPOSITORY_PATH/.env\" ."],
 ///     "close": ["docker compose down"]
 ///   }
 /// }
 /// ```
 ///
-/// The project's `name` and `location` win over the user's. Commands add
-/// up: `open` runs the user's first, `close` the project's first. They run
+/// The repository's `name` and `location` win over the user's. Commands add
+/// up: `open` runs the user's first, `close` the repository's first. They run
 /// on their own, without asking.
 public struct TabConfig: Equatable, Sendable {
-    /// Where a project keeps its file, relative to its folder.
-    public static let projectFile = ".config/tab/settings.json"
+    /// Where a repository keeps its file, relative to its folder.
+    public static let repositoryFile = ".config/tab/settings.json"
     /// Where new worktrees go unless a `location` says otherwise.
-    public static let defaultWorktreeLocation = "~/.tab/worktrees/{project-name}/{branch}"
+    public static let defaultWorktreeLocation = "~/.tab/worktrees/{repository-name}/{branch}"
     public static let maxBytes = 1024 * 1024
     public static let maxCommands = 128
     public static let maxClones = 64
@@ -42,7 +42,7 @@ public struct TabConfig: Equatable, Sendable {
         public var name: String?
         /// Where new worktrees go; only `worktrees` has it.
         public var location: String?
-        /// Paths in the project's folder, such as `node_modules`, a new worktree
+        /// Paths in the repository's folder, such as `node_modules`, a new worktree
         /// gets as copy-on-write clones; only `worktrees` has them.
         public var clone: [String] = []
         public var commands = BranchCommands()
@@ -69,21 +69,21 @@ public struct TabConfig: Equatable, Sendable {
         TabDirs.configHome(environment: environment).appendingPathComponent("settings.json", isDirectory: false)
     }
 
-    /// The file inside the project folder `directory`.
-    public static func projectFile(in directory: String) -> String {
-        (directory as NSString).appendingPathComponent(projectFile)
+    /// The file inside the repository folder `directory`.
+    public static func repositoryFile(in directory: String) -> String {
+        (directory as NSString).appendingPathComponent(repositoryFile)
     }
 
     // MARK: Reading
 
-    /// The project at `directory`'s settings over the user's file.
-    public static func branchSettings(projectDirectory directory: String, userFile: URL = userFile()) throws -> BranchSettings {
-        merge(user: try load(userFile.path, project: false), project: try load(projectFile(in: directory), project: true))
+    /// The repository at `directory`'s settings over the user's file.
+    public static func branchSettings(repositoryDirectory directory: String, userFile: URL = userFile()) throws -> BranchSettings {
+        merge(user: try load(userFile.path, repository: false), repository: try load(repositoryFile(in: directory), repository: true))
     }
 
-    /// The file at `path`; empty when it is missing. `project` marks its
-    /// commands as the project's.
-    public static func load(_ path: String, project: Bool) throws -> TabConfig {
+    /// The file at `path`; empty when it is missing. `repository` marks its
+    /// commands as the repository's.
+    public static func load(_ path: String, repository: Bool) throws -> TabConfig {
         guard let handle = FileHandle(forReadingAtPath: path) else {
             if FileManager.default.fileExists(atPath: path) { throw SettingsError(path, "could not be read") }
             return TabConfig()
@@ -91,12 +91,12 @@ public struct TabConfig: Equatable, Sendable {
         defer { try? handle.close() }
         let data = (try? handle.read(upToCount: maxBytes + 1)) ?? Data()
         if data.count > maxBytes { throw SettingsError(path, "is larger than 1 MB") }
-        return try parse(data, path: path, project: project)
+        return try parse(data, path: path, repository: repository)
     }
 
     /// Settings from JSON; an empty document has none. Unknown keys are
     /// ignored, so files written for newer builds still load.
-    public static func parse(_ data: Data, path: String = "settings.json", project: Bool) throws -> TabConfig {
+    public static func parse(_ data: Data, path: String = "settings.json", repository: Bool) throws -> TabConfig {
         if data.allSatisfy({ $0 == 0x20 || $0 == 0x0A || $0 == 0x0D || $0 == 0x09 }) { return TabConfig() }
         let file: File
         do {
@@ -111,7 +111,7 @@ public struct TabConfig: Equatable, Sendable {
                 guard isBranchName(trimmed) else { throw SettingsError(path, "defaultBranch.name is not a branch name") }
                 config.defaultBranch.name = trimmed
             }
-            config.defaultBranch.commands = try commands(section.open, section.close, project: project,
+            config.defaultBranch.commands = try commands(section.open, section.close, repository: repository,
                                                          path: path, key: "defaultBranch")
         }
         if let section = file.worktrees {
@@ -128,32 +128,32 @@ public struct TabConfig: Equatable, Sendable {
                 guard clone.count <= maxClones else { throw SettingsError(path, "worktrees.clone lists more than \(maxClones) paths") }
                 for entry in clone {
                     guard let relative = clonePath(entry) else {
-                        throw SettingsError(path, "worktrees.clone: “\(entry)” is not a path inside the project")
+                        throw SettingsError(path, "worktrees.clone: “\(entry)” is not a path inside the repository")
                     }
                     if !config.worktrees.clone.contains(relative) { config.worktrees.clone.append(relative) }
                 }
             }
-            config.worktrees.commands = try commands(section.open, section.close, project: project,
+            config.worktrees.commands = try commands(section.open, section.close, repository: repository,
                                                      path: path, key: "worktrees")
         }
         return config
     }
 
-    /// `project` over `user`: values from the project, commands from both.
-    public static func merge(user: TabConfig, project: TabConfig) -> BranchSettings {
-        func combine(_ user: BranchCommands, _ project: BranchCommands) -> BranchCommands {
-            BranchCommands(open: user.open + project.open, close: project.close + user.close)
+    /// `repository` over `user`: values from the repository, commands from both.
+    public static func merge(user: TabConfig, repository: TabConfig) -> BranchSettings {
+        func combine(_ user: BranchCommands, _ repository: BranchCommands) -> BranchCommands {
+            BranchCommands(open: user.open + repository.open, close: repository.close + user.close)
         }
         return BranchSettings(
-            defaultBranch: project.defaultBranch.name ?? user.defaultBranch.name,
-            defaultBranchCommands: combine(user.defaultBranch.commands, project.defaultBranch.commands),
-            worktreeLocation: project.worktrees.location ?? user.worktrees.location,
-            worktreeCommands: combine(user.worktrees.commands, project.worktrees.commands),
-            worktreeClones: user.worktrees.clone + project.worktrees.clone.filter { !user.worktrees.clone.contains($0) }
+            defaultBranch: repository.defaultBranch.name ?? user.defaultBranch.name,
+            defaultBranchCommands: combine(user.defaultBranch.commands, repository.defaultBranch.commands),
+            worktreeLocation: repository.worktrees.location ?? user.worktrees.location,
+            worktreeCommands: combine(user.worktrees.commands, repository.worktrees.commands),
+            worktreeClones: user.worktrees.clone + repository.worktrees.clone.filter { !user.worktrees.clone.contains($0) }
         )
     }
 
-    /// A clone entry as a clean path inside the project, or nil when it
+    /// A clone entry as a clean path inside the repository, or nil when it
     /// is empty, absolute, or climbs out with `..`.
     public static func clonePath(_ entry: String) -> String? {
         let trimmed = entry.trimmingCharacters(in: .whitespaces)
@@ -172,7 +172,7 @@ public struct TabConfig: Equatable, Sendable {
         guard !template.isEmpty else { return }
         guard template.contains("{branch}") else { throw SettingsError("worktrees.location", "must include {branch}") }
         func resolve(_ branch: String) -> String {
-            normalize("/tab/project/" + template.replacingOccurrences(of: "{branch}", with: branch))
+            normalize("/tab/repository/" + template.replacingOccurrences(of: "{branch}", with: branch))
         }
         if resolve("tab-validation-a") == resolve("tab-validation-b") {
             throw SettingsError("worktrees.location", "must keep {branch} in the resolved path")
@@ -180,24 +180,24 @@ public struct TabConfig: Equatable, Sendable {
     }
 
     /// Where a new worktree on `branch` goes for `location`, nil for the
-    /// default. Relative paths start in the project folder; `~` is `home`,
-    /// the Home of the project's computer, or this computer's when nil.
-    public static func worktreeDirectory(location: String?, projectName: String, projectDirectory: String,
+    /// default. Relative paths start in the repository folder; `~` is `home`,
+    /// the Home of the repository's computer, or this computer's when nil.
+    public static func worktreeDirectory(location: String?, repositoryName: String, repositoryDirectory: String,
                                          branch: String, home: String? = nil) throws -> String {
         let trimmed = location?.trimmingCharacters(in: .whitespaces) ?? ""
         let template = trimmed.isEmpty ? defaultWorktreeLocation : trimmed
         try validateLocation(template)
-        let base = (projectDirectory as NSString).lastPathComponent
+        let base = (repositoryDirectory as NSString).lastPathComponent
         let path = template
-            .replacingOccurrences(of: "{project-name}", with: sanitizedComponent(projectName, fallback: "project"))
-            .replacingOccurrences(of: "{base-dir}", with: sanitizedComponent(base, fallback: "project"))
+            .replacingOccurrences(of: "{repository-name}", with: sanitizedComponent(repositoryName, fallback: "repository"))
+            .replacingOccurrences(of: "{base-dir}", with: sanitizedComponent(base, fallback: "repository"))
             .replacingOccurrences(of: "{branch}", with: sanitizedComponent(branch, fallback: "branch"))
-        return resolve(projectDirectory, path, home: home)
+        return resolve(repositoryDirectory, path, home: home)
     }
 
     /// The `worktrees.location` in the user's file at `url`, nil when unset.
     public static func worktreeLocation(in url: URL) throws -> String? {
-        try load(url.path, project: false).worktrees.location
+        try load(url.path, repository: false).worktrees.location
     }
 
     /// Sets `worktrees.location` in the user's file at `url`, or removes it
@@ -253,14 +253,14 @@ public struct TabConfig: Equatable, Sendable {
         }
     }
 
-    private static func commands(_ open: [CommandFile]?, _ close: [CommandFile]?, project: Bool,
+    private static func commands(_ open: [CommandFile]?, _ close: [CommandFile]?, repository: Bool,
                                  path: String, key: String) throws -> BranchCommands {
         func list(_ entries: [CommandFile]?, _ event: String) throws -> [BranchCommand] {
             let commands = (entries ?? []).compactMap { entry -> BranchCommand? in
                 let command = entry.command.trimmingCharacters(in: .whitespacesAndNewlines)
                 let name = entry.name?.trimmingCharacters(in: .whitespaces)
                 return command.isEmpty ? nil : BranchCommand(command: command, name: name?.isEmpty == false ? name : nil,
-                                                             project: project)
+                                                             repository: repository)
             }
             let invalid = commands.count > maxCommands || commands.contains { command in
                 command.command.utf8.count > 16 * 1024 || command.command.utf8.contains(0)
@@ -278,9 +278,9 @@ public struct TabConfig: Equatable, Sendable {
             && !name.contains { $0.isWhitespace || $0.isNewline || $0 == "\0" }
     }
 
-    /// `value` as an absolute path: relative to the folder `project`, `~`
+    /// `value` as an absolute path: relative to the folder `repository`, `~`
     /// meaning `home` (this computer's Home when nil), `.` and `..` resolved.
-    public static func resolve(_ project: String, _ value: String, home: String?) -> String {
+    public static func resolve(_ repository: String, _ value: String, home: String?) -> String {
         let path: String
         if value == "~" || value.hasPrefix("~/") {
             let home = home ?? ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
@@ -288,7 +288,7 @@ public struct TabConfig: Equatable, Sendable {
         } else if value.hasPrefix("/") {
             path = value
         } else {
-            path = project + "/" + value
+            path = repository + "/" + value
         }
         return normalize(path)
     }

@@ -51,11 +51,11 @@ final class AgentManagementImprovementTests: XCTestCase {
     func testScheduledPromptReArmsAfterServerRestart() async throws {
         let root = try temporaryRoot()
         let first = StubRuntimes()
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path },
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path },
                                          idleRuntimeTimeout: 0,
                                          factory: { _, _, resume, callback in first.make(resume, callback) })
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .claude, options: nil))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .claude, options: nil))
         let due = Date().addingTimeInterval(0.35)
         let prompt = AgentPrompt(text: "Retry after reset", model: nil, effort: nil, provider: .claude, planMode: false)
         _ = try await sessions.handle(.schedule(session: id, prompt: prompt, at: due))
@@ -63,7 +63,7 @@ final class AgentManagementImprovementTests: XCTestCase {
         XCTAssertTrue(first.all.isEmpty, "Scheduled prompt must not fire before its due time")
 
         let second = StubRuntimes()
-        let restarted = try AgentSessions(root: root, projectDirectory: { _ in root.path },
+        let restarted = try AgentSessions(root: root, repositoryDirectory: { _ in root.path },
                                           idleRuntimeTimeout: 0,
                                           factory: { _, _, resume, callback in second.make(resume, callback) })
         defer { restarted.shutdown() }
@@ -74,12 +74,12 @@ final class AgentManagementImprovementTests: XCTestCase {
     func testIdleRuntimeReapsAndResumesLazilyOnNextPrompt() async throws {
         let root = try temporaryRoot()
         let runtimes = StubRuntimes()
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path },
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path },
                                          idleRuntimeTimeout: 0.15,
                                          factory: { _, _, resume, callback in runtimes.make(resume, callback) })
         defer { sessions.shutdown() }
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .claude, options: nil))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .claude, options: nil))
         _ = try await sessions.handle(.send(session: id, text: "First", model: nil))
         try await eventually { runtimes.all.first?.stops == 1 }
 
@@ -97,12 +97,12 @@ final class AgentManagementImprovementTests: XCTestCase {
         let root = try temporaryRoot()
         let runtimes = StubRuntimes()
         runtimes.canResume = false
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path },
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path },
                                          idleRuntimeTimeout: 0.1,
                                          factory: { _, _, resume, callback in runtimes.make(resume, callback) })
         defer { sessions.shutdown() }
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .claude, options: nil))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .claude, options: nil))
         _ = try await sessions.handle(.send(session: id, text: "First", model: nil))
         try await Task.sleep(for: .milliseconds(250))
         XCTAssertEqual(runtimes.all.first?.stops, 0)
@@ -111,14 +111,14 @@ final class AgentManagementImprovementTests: XCTestCase {
     func testActiveWorkChangedTracksWorkingAndShutdown() async throws {
         let root = try temporaryRoot()
         let tracker = ActiveWorkTracker()
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path },
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path },
                                          idleRuntimeTimeout: 0,
                                          factory: { _, _, _, callback in
                                              WorkingRuntime(callback)
                                          })
         sessions.activeWorkChanged = { active in tracker.record(active) }
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .claude, options: nil))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .claude, options: nil))
         _ = try await sessions.handle(.send(session: id, text: "Work", model: nil))
         try await eventually { tracker.values.last == true }
         sessions.shutdown()

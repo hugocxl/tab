@@ -14,7 +14,7 @@ public enum CLIHelp {
 
         \(section("On the server; --host DESTINATION uses another computer's over SSH", .server))
 
-        \(section("In the app on this Mac", .app, extra: [("<folder>", "Open a folder as a project")]))
+        \(section("In the app on this Mac", .app, extra: [("<folder>", "Open a folder as a repository")]))
 
         \(section("On this Mac", .local))
 
@@ -23,10 +23,10 @@ public enum CLIHelp {
         A session is a terminal on the server; it runs whether or not the app shows
         it. A tab is a card in the app's sidebar, and a pane is one terminal, agent,
         browser, simulator, editor or diff in a tab's layout.
-        Projects are named by ID, unique name or folder; sessions and agents by ID,
+        Repositories are named by ID, unique name or folder; sessions and agents by ID,
         a unique start of one, or a name such as wispy-cedar. Inside a Tab terminal,
         a missing session means yours; inside a Tab terminal or agent, a missing
-        project means yours, and new panes open beside yours.
+        repository means yours, and new panes open beside yours.
         Commands that print data take --json. Put -- before words that start with a
         dash. Use ./NAME to open a folder named like a command.
         DESTINATION is user@host, an ssh_config alias or ssh://user@host:port; Tab

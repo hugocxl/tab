@@ -219,8 +219,8 @@ final class ThemeTerminalIntegrationTests: XCTestCase {
     func testTerminalAndAppPreferencesReachExistingTerminalPanes() async throws {
         let dirs = try ModelFixtures.profile()
         let identity = ServerId()
-        let home = ProjectDescriptor.home(directory: ServerPath(NSHomeDirectory()))
-        let server = ModelFakeServer(identity: identity, catalog: CatalogPage(server: identity, home: home.id, revision: 1, projects: [home]))
+        let home = RepositoryDescriptor.home(directory: ServerPath(NSHomeDirectory()))
+        let server = ModelFakeServer(identity: identity, catalog: CatalogPage(server: identity, home: home.id, revision: 1, repositories: [home]))
         let model = ModelFixtures.model(dirs, server: server)
         model.start()
         defer { model.connection(.local)?.disconnect() }

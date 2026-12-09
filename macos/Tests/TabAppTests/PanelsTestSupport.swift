@@ -29,7 +29,7 @@ final class StubTransport: NativeTransport, @unchecked Sendable {
 /// A host for every native panel and pane, recording what they asked of the app.
 @MainActor
 final class StubNativeHost: FilesPanelHost, SourceControlHost, EditorHost, DiffHost {
-    var nativeProject = NativeProject(id: ProjectId(), name: "demo", path: "/tmp/demo", serverId: ServerId(), isLocal: true)
+    var nativeRepository = NativeRepository(id: RepositoryId(), name: "demo", path: "/tmp/demo", serverId: ServerId(), isLocal: true)
     var transport: StubTransport? = StubTransport()
     var nativeTransport: NativeTransport? { transport }
     let theme = AppTheme(systemIsDark: true)
@@ -47,7 +47,7 @@ final class StubNativeHost: FilesPanelHost, SourceControlHost, EditorHost, DiffH
         completion(confirmAnswer)
     }
     func openEditor(path: String, line: Int?, column: Int?) { opened.append(path) }
-    func watchProjectFiles() { watches += 1 }
+    func watchRepositoryFiles() { watches += 1 }
     func openDiff(path: String, staged: Bool) { diffs.append((path, staged)) }
     func repositoryDidChange() { repositoryChanges += 1 }
     func editorTitleDidChange(_ title: String, dirty: Bool) { titles.append(title) }

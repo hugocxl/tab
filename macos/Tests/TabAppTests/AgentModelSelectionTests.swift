@@ -12,7 +12,7 @@ final class AgentModelSelectionTests: XCTestCase {
     private let codex = AgentProviderConfig(id: "codex", kind: .codex)
 
     private func pane(_ snapshot: AgentChatSnapshot) -> AgentPaneController {
-        let pane = AgentPaneController(session: snapshot.session, project: snapshot.project, provider: snapshot.provider) { _ in snapshot }
+        let pane = AgentPaneController(session: snapshot.session, repository: snapshot.repository, provider: snapshot.provider) { _ in snapshot }
         let providers = [personal, work, codex]
         pane.loadProviders = { AgentProvidersState(settings: AgentProviderSettings(providers: providers)) }
         pane.loadModelCatalog = { config, _ in
@@ -41,7 +41,7 @@ final class AgentModelSelectionTests: XCTestCase {
     /// The reported bug: a new pane on the server's built-in Claude, which isn't one of the
     /// user's accounts, showed the raw alias "opus" with no efforts, as no catalog was read for it.
     func testANewConversationOnAnUnconfiguredProviderMovesToAConfiguredAccount() async throws {
-        var snapshot = AgentChatSnapshot(session: SessionId(), project: ProjectId(), provider: .claude, status: .idle, revision: 3)
+        var snapshot = AgentChatSnapshot(session: SessionId(), repository: RepositoryId(), provider: .claude, status: .idle, revision: 3)
         snapshot.model = "opus"
         let pane = pane(snapshot)
         defer { pane.dispose() }
@@ -54,7 +54,7 @@ final class AgentModelSelectionTests: XCTestCase {
     }
 
     func testChangingTheModelSelectsItsDefaultEffort() async throws {
-        var snapshot = AgentChatSnapshot(session: SessionId(), project: ProjectId(), provider: .codex, status: .idle, revision: 3)
+        var snapshot = AgentChatSnapshot(session: SessionId(), repository: RepositoryId(), provider: .codex, status: .idle, revision: 3)
         snapshot.model = "gpt-sol"
         let pane = pane(snapshot)
         defer { pane.dispose() }

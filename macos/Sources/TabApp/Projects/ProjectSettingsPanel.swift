@@ -43,35 +43,35 @@ enum ProjectModelRules {
 
     /// The change that picks `choice` for `role`; a new provider returns to its default model.
     static func providerUpdate(_ project: ProjectId, role: ProjectAgentRole,
-                               choice: ProjectProviderChoice) -> CoordinatedProjectUpdate {
+                               choice: ProjectProviderChoice) -> ProjectUpdate {
         switch role {
         case .coordinator:
-            CoordinatedProjectUpdate(project: project, coordinatorProvider: choice.kind, coordinatorProviderID: choice.id,
-                                     clearCoordinatorModel: true)
+            ProjectUpdate(project: project, coordinatorProvider: choice.kind, coordinatorProviderID: choice.id,
+                          clearCoordinatorModel: true)
         case .threads:
-            CoordinatedProjectUpdate(project: project, threadProvider: choice.kind, threadProviderID: choice.id,
-                                     clearThreadModel: true)
+            ProjectUpdate(project: project, threadProvider: choice.kind, threadProviderID: choice.id,
+                          clearThreadModel: true)
         }
     }
 
     /// The change that picks `model`, or returns to the default with nil.
-    static func modelUpdate(_ project: ProjectId, role: ProjectAgentRole, model: String?) -> CoordinatedProjectUpdate {
+    static func modelUpdate(_ project: ProjectId, role: ProjectAgentRole, model: String?) -> ProjectUpdate {
         switch (role, model) {
-        case (.coordinator, let model?): CoordinatedProjectUpdate(project: project, coordinatorModel: model)
-        case (.coordinator, nil): CoordinatedProjectUpdate(project: project, clearCoordinatorModel: true)
-        case (.threads, let model?): CoordinatedProjectUpdate(project: project, threadModel: model)
-        case (.threads, nil): CoordinatedProjectUpdate(project: project, clearThreadModel: true)
+        case (.coordinator, let model?): ProjectUpdate(project: project, coordinatorModel: model)
+        case (.coordinator, nil): ProjectUpdate(project: project, clearCoordinatorModel: true)
+        case (.threads, let model?): ProjectUpdate(project: project, threadModel: model)
+        case (.threads, nil): ProjectUpdate(project: project, clearThreadModel: true)
         }
     }
 
     /// The changes that pick `effort` with `model`. Returning to the default effort clears both
     /// and then sets the model again, since the protocol clears them together.
     static func effortUpdates(_ project: ProjectId, role: ProjectAgentRole, model: String?,
-                              effort: AgentReasoningEffort?) -> [CoordinatedProjectUpdate] {
+                              effort: AgentReasoningEffort?) -> [ProjectUpdate] {
         if let effort {
             switch role {
-            case .coordinator: return [CoordinatedProjectUpdate(project: project, coordinatorEffort: effort)]
-            case .threads: return [CoordinatedProjectUpdate(project: project, threadEffort: effort)]
+            case .coordinator: return [ProjectUpdate(project: project, coordinatorEffort: effort)]
+            case .threads: return [ProjectUpdate(project: project, threadEffort: effort)]
             }
         }
         var updates = [modelUpdate(project, role: role, model: nil)]
@@ -80,7 +80,7 @@ enum ProjectModelRules {
     }
 }
 
-/// The Settings tab of a coordinated project: its name, icon and purpose, the models its
+/// The Settings tab of a project: its name, icon and purpose, the models its
 /// coordinator and threads run, and archiving or deleting it.
 @MainActor
 final class ProjectSettingsPanelContent: RightPanelContent {
@@ -119,7 +119,7 @@ final class ProjectSettingsPanelContent: RightPanelContent {
     private var changes: AnyCancellable?
 
     private(set) var target: ProjectPanelTarget?
-    private(set) var snapshot: CoordinatedProjectSnapshot?
+    private(set) var snapshot: ProjectSnapshot?
     private var providers: AgentProvidersState?
     /// Each provider ID's models, as the server last listed them.
     private var catalogs: [String: [AgentModelDescriptor]] = [:]
@@ -134,7 +134,7 @@ final class ProjectSettingsPanelContent: RightPanelContent {
         self.callbacks = callbacks
         view = card
         build()
-        projectDidChange(model.currentProject)
+        currentRepositoryDidChange(model.currentRepository)
     }
 
     private func build() {
@@ -299,7 +299,7 @@ final class ProjectSettingsPanelContent: RightPanelContent {
 
     // MARK: RightPanelContent
 
-    func projectDidChange(_ project: Project?) {
+    func currentRepositoryDidChange(_ project: Repository?) {
         let next = ProjectPanelTarget(project)
         guard next != target else { return }
         saveName()
@@ -321,8 +321,8 @@ final class ProjectSettingsPanelContent: RightPanelContent {
         visible = true
         changes = model.changes.sink { [weak self] changes in
             guard let self, changes.contains(.state) else { return }
-            if ProjectPanelTarget(self.model.currentProject) != self.target {
-                self.projectDidChange(self.model.currentProject)
+            if ProjectPanelTarget(self.model.currentRepository) != self.target {
+                self.currentRepositoryDidChange(self.model.currentRepository)
             }
         }
         reload()
@@ -376,7 +376,7 @@ final class ProjectSettingsPanelContent: RightPanelContent {
         }
     }
 
-    private func apply(_ next: CoordinatedProjectSnapshot) {
+    private func apply(_ next: ProjectSnapshot) {
         guard let target else { return }
         snapshot = next
         failure = nil
@@ -395,7 +395,7 @@ final class ProjectSettingsPanelContent: RightPanelContent {
               let client = model.sideClient(for: target.id) else { return }
         loadingCatalogs.insert(choice.id)
         Task { @MainActor [weak self] in
-            let request = AgentModelCatalogRequest(project: target.id, provider: choice.kind, providerID: choice.id)
+            let request = AgentModelCatalogRequest(repository: target.id, provider: choice.kind, providerID: choice.id)
             let models = (try? await client.agentModelCatalog(request))?.models ?? []
             guard let self, self.target == target else { return }
             self.loadingCatalogs.remove(choice.id)
@@ -404,7 +404,7 @@ final class ProjectSettingsPanelContent: RightPanelContent {
         }
     }
 
-    private func update(_ updates: [CoordinatedProjectUpdate], failing what: String) {
+    private func update(_ updates: [ProjectUpdate], failing what: String) {
         guard let target, let client = model.sideClient(for: target.id) else {
             toast("Not connected to the project's computer.")
             return
@@ -420,7 +420,7 @@ final class ProjectSettingsPanelContent: RightPanelContent {
         }
         Task { @MainActor [weak self] in
             do {
-                var latest: CoordinatedProjectSnapshot?
+                var latest: ProjectSnapshot?
                 for update in updates {
                     latest = try await client.projectSnapshot(.update(update))
                 }
@@ -492,7 +492,7 @@ final class ProjectSettingsPanelContent: RightPanelContent {
 
     private func updateDescriptionStatus() {
         let count = descriptionBox.string.utf8.count
-        let limit = CoordinatedProjectConfig.maxDescription
+        let limit = ProjectConfig.maxDescription
         descriptionStatus.stringValue = ProjectFormat.count(count, of: limit)
         descriptionStatus.textColor = count > limit ? model.theme.danger : model.theme.fgMuted
         descriptionSave.isHidden = !descriptionDirty
@@ -514,24 +514,24 @@ final class ProjectSettingsPanelContent: RightPanelContent {
             toast("A project needs a name.")
             return
         }
-        update([CoordinatedProjectUpdate(project: target.id, name: name)], failing: "Couldn't rename the project")
+        update([ProjectUpdate(project: target.id, name: name)], failing: "Couldn't rename the project")
     }
 
     private func saveIcon(_ id: String) {
         guard let target, snapshot?.config.icon != id else { return }
-        update([CoordinatedProjectUpdate(project: target.id, icon: id)], failing: "Couldn't change the icon")
+        update([ProjectUpdate(project: target.id, icon: id)], failing: "Couldn't change the icon")
     }
 
     private func saveDescription() {
         guard descriptionDirty, let target, snapshot != nil else { return }
         let text = descriptionBox.string
-        guard text.utf8.count <= CoordinatedProjectConfig.maxDescription else {
+        guard text.utf8.count <= ProjectConfig.maxDescription else {
             toast("The description is too long to save.")
             return
         }
         descriptionDirty = false
         updateDescriptionStatus()
-        update([CoordinatedProjectUpdate(project: target.id, description: text)], failing: "Couldn't save the description")
+        update([ProjectUpdate(project: target.id, description: text)], failing: "Couldn't save the description")
     }
 
     private func chooseProvider(_ choice: ProjectProviderChoice, role: ProjectAgentRole) {
@@ -553,13 +553,13 @@ final class ProjectSettingsPanelContent: RightPanelContent {
 
     @objc private func autoContinueChanged() {
         guard let target else { return }
-        update([CoordinatedProjectUpdate(project: target.id, autoContinueOnReset: autoContinue.state == .on)],
+        update([ProjectUpdate(project: target.id, autoContinueOnReset: autoContinue.state == .on)],
                failing: "Couldn't change auto-continue")
     }
 
     private func toggleArchived() {
         guard let target, let config = snapshot?.config else { return }
-        update([CoordinatedProjectUpdate(project: target.id, archived: !config.archived)],
+        update([ProjectUpdate(project: target.id, archived: !config.archived)],
                failing: config.archived ? "Couldn't unarchive the project" : "Couldn't archive the project")
     }
 }

@@ -45,7 +45,7 @@ final class AgentQueuedEditTests: XCTestCase {
     }
 
     private func sessions(_ root: URL, _ box: QueueRuntimeBox) throws -> AgentSessions {
-        try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, callback in
+        try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in
             let runtime = QueueRuntime(callback)
             box.install(runtime)
             return runtime
@@ -66,9 +66,9 @@ final class AgentQueuedEditTests: XCTestCase {
     }
 
     /// Starts a running turn, then queues `prompt` behind it.
-    private func queue(_ prompt: AgentPrompt, in sessions: AgentSessions, project: ProjectId = ProjectId()) async throws -> SessionId {
+    private func queue(_ prompt: AgentPrompt, in sessions: AgentSessions, repository: RepositoryId = RepositoryId()) async throws -> SessionId {
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: project, provider: .codex))
+        _ = try await sessions.handle(.create(session: id, repository: repository, provider: .codex))
         _ = try await sessions.handle(.submit(session: id, prompt: AgentPrompt(text: "Work", model: nil, effort: nil, provider: .codex, planMode: false)))
         _ = try await wait(sessions, id) { $0.status == .working && $0.queuedPrompts?.isEmpty == true }
         let queued = try await sessions.handle(.submit(session: id, prompt: prompt))

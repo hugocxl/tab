@@ -20,7 +20,7 @@
         <ol>
           <li><a href="https://github.com/hugocxl/tab/releases/latest">Download the latest disk image</a> from GitHub.</li>
           <li>Drag Tab into Applications.</li>
-          <li>Open Tab and open a project folder.</li>
+          <li>Open Tab and open a repository folder.</li>
         </ol>
         <p>Tab keeps itself up to date. <span class="ds-muted">New versions download in the background and install when Tab quits, or while you’re away or Tab is hidden, coming back just as it was. The server moves to the new version while nothing is working, and every terminal reopens where it was, with its output. Restart installs right away, asking first only if a running program would stop. Check for Updates looks right away, and Settings › General › Updates turns each step off.</span></p>
       </section>
@@ -43,7 +43,7 @@
       </section>
       <section class="ds-section" id="tabs-and-panes">
         <h2>Tabs and panes</h2>
-        <p>A tab is one card in the sidebar, and it holds a split layout of panes. <span class="ds-muted">A project or Git worktree is a single tab, and Home holds one tab per card.</span></p>
+        <p>A tab is one card in the sidebar, and it holds a split layout of panes. <span class="ds-muted">A repository or Git worktree is a single tab, and Home holds one tab per card.</span></p>
         <p>A pane is one terminal, agent, browser, simulator, editor or diff inside a tab. <span class="ds-muted">New Tab always adds a card, and New Pane adds a pane beside the one you’re in.</span></p>
       </section>
       <figure class="ds-wide">
@@ -52,7 +52,7 @@
       </figure>
       <section class="ds-section" id="server">
         <h2>Terminals that keep running</h2>
-        <p>Tab’s background server, <code>tabd</code>, owns your terminals, agent conversations, projects, tabs and history. The app and the <code>tab</code> command start it when it isn’t running. <span class="ds-muted">Quit the app and your terminals keep going; open it again and it reconnects.</span></p>
+        <p>Tab’s background server, <code>tabd</code>, owns your terminals, agent conversations, repositories, projects, tabs and history. The app and the <code>tab</code> command start it when it isn’t running. <span class="ds-muted">Quit the app and your terminals keep going; open it again and it reconnects.</span></p>
         <p>The Mac running your workspace needs to stay awake. <span class="ds-muted">Closing a terminal pane ends that terminal.</span></p>
         <p>Restarting the server keeps your layout. <span class="ds-muted">Each terminal reopens in its pane and folder with its output above a new shell, and agents that were working pick up where they left off. <code>tab server restart</code> waits until no program or agent is working; <code>--force</code> stops them.</span></p>
       </section>
@@ -62,7 +62,7 @@
       </figure>
       <section class="ds-section" id="remote-macs">
         <h2>Remote Macs</h2>
-        <p>Connect to another Mac over SSH and its projects, terminals and simulators open in your app. <span class="ds-muted">Processes, files and network belong to that Mac. Browser panes load its pages through the server’s tunnels, so <code>localhost</code> is the remote Mac’s, and its simulators stream to you as video.</span></p>
+        <p>Connect to another Mac over SSH and its repositories, terminals and simulators open in your app. <span class="ds-muted">Processes, files and network belong to that Mac. Browser panes load its pages through the server’s tunnels, so <code>localhost</code> is the remote Mac’s, and its simulators stream to you as video.</span></p>
       </section>
       <section class="ds-section" id="phone">
         <h2>Your iPhone and iPad</h2>
@@ -81,10 +81,11 @@
             <tbody>
               <tr><th scope="row"><code>tab session</code></th><td>Terminals that keep running, with or without the app</td></tr>
               <tr><th scope="row"><code>tab agent</code></th><td>Read, wait for and message Tab’s agent conversations</td></tr>
-              <tr><th scope="row"><code>tab automation</code></th><td>Send a prompt to a new agent in a project on a schedule</td></tr>
+              <tr><th scope="row"><code>tab automation</code></th><td>Send a prompt to a new agent in a repository on a schedule</td></tr>
               <tr><th scope="row"><code>tab mcp</code></th><td>Let assistants outside Tab start and read its agents over MCP</td></tr>
-              <tr><th scope="row"><code>tab project</code></th><td>The folders Tab works in</td></tr>
-              <tr><th scope="row"><code>tab worktree</code></th><td>Git worktrees, each a project of its own</td></tr>
+              <tr><th scope="row"><code>tab thread</code></th><td>Threads of a project, each an agent with one task</td></tr>
+              <tr><th scope="row"><code>tab repo</code></th><td>The folders Tab works in</td></tr>
+              <tr><th scope="row"><code>tab worktree</code></th><td>Git worktrees, each a repository of its own</td></tr>
               <tr><th scope="row"><code>tab simulator</code></th><td>The server’s iOS simulators and Android emulators</td></tr>
               <tr><th scope="row"><code>tab forward</code></th><td>Reach a server’s port from this computer</td></tr>
               <tr><th scope="row"><code>tab pane</code></th><td>Add, list, focus, close, move and resize panes in the app</td></tr>
@@ -92,12 +93,12 @@
             </tbody>
           </table>
         </div>
-        <p>A prompt link such as <code>tab://new?prompt=Fix%20the%20build&amp;project=api</code> opens a new agent pane in that project with the prompt as a draft. <span class="ds-muted">It never sends anything on its own; add <code>provider=codex</code> to start a Codex agent.</span></p>
+        <p>A prompt link such as <code>tab://new?prompt=Fix%20the%20build&amp;repository=api</code> opens a new agent pane in that repository with the prompt as a draft. <span class="ds-muted">It never sends anything on its own; add <code>provider=codex</code> to start a Codex agent.</span></p>
         <p>Add <code>--host</code> to work with another Mac’s server over SSH. <span class="ds-muted"><code>tab help</code> followed by a command explains it in full.</span></p>
       </section>
       <section class="ds-section" id="branch-settings">
         <h2>Branch settings</h2>
-        <p>Every checkout Tab opens is a branch: a project’s own folder is its default branch, and each worktree is another branch. <span class="ds-muted">A <code>settings.json</code> says where worktrees go and what runs when a branch opens or closes in Tab, without asking.</span></p>
+        <p>Every checkout Tab opens is a branch: a repository’s own folder is its default branch, and each worktree is another branch. <span class="ds-muted">A <code>settings.json</code> says where worktrees go and what runs when a branch opens or closes in Tab, without asking.</span></p>
         <div class="ds-code"><pre tabindex="0"><code>{
   "defaultBranch": {
     "name": "main",
@@ -107,12 +108,12 @@
   "worktrees": {
     "location": "../{base-dir}.{branch}",
     "clone": ["node_modules", ".env"],
-    "open": ["npm ci", "cp \"$TAB_PROJECT_PATH/.env\" ."],
+    "open": ["npm ci", "cp \"$TAB_REPOSITORY_PATH/.env\" ."],
     "close": ["docker compose down"]
   }
 }</code></pre><button type="button">Copy</button></div>
-        <p>Put it in <code>~/.config/tab/settings.json</code> for every project, or commit it as <code>.config/tab/settings.json</code> in a project. <span class="ds-muted">The project’s <code>name</code> and <code>location</code> win; commands add up, yours first on open and the project’s first on close. Every key is optional.</span></p>
-        <p>The default branch’s <code>open</code> runs when the project is added and <code>close</code> when it is removed. A worktree’s run after it is created and before it is removed. <span class="ds-muted">A worktree first gets copy-on-write clones of the <code>clone</code> paths from the project’s folder, such as installed dependencies Git ignores, which take no space on APFS until either copy changes. Commands run in the branch’s folder with <code>TAB_PROJECT_PATH</code>, <code>TAB_BRANCH</code> and <code>TAB_BRANCH_PATH</code>, plus <code>TAB_WORKTREE_ID</code> and <code>TAB_WORKTREE_NAME</code> for worktrees.</span></p>
+        <p>Put it in <code>~/.config/tab/settings.json</code> for every repository, or commit it as <code>.config/tab/settings.json</code> in a repository. <span class="ds-muted">The repository’s <code>name</code> and <code>location</code> win; commands add up, yours first on open and the repository’s first on close. Every key is optional.</span></p>
+        <p>The default branch’s <code>open</code> runs when the repository is added and <code>close</code> when it is removed. A worktree’s run after it is created and before it is removed. <span class="ds-muted">A worktree first gets copy-on-write clones of the <code>clone</code> paths from the repository’s folder, such as installed dependencies Git ignores, which take no space on APFS until either copy changes. Commands run in the branch’s folder with <code>TAB_REPOSITORY_PATH</code>, <code>TAB_BRANCH</code> and <code>TAB_BRANCH_PATH</code>, plus <code>TAB_WORKTREE_ID</code> and <code>TAB_WORKTREE_NAME</code> for worktrees.</span></p>
       </section>
       <section class="ds-section" id="agent-integrations">
         <h2>Teach your agents to use Tab</h2>

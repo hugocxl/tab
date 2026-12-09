@@ -159,7 +159,7 @@ final class FoundationTests: XCTestCase {
         XCTAssertEqual(RelativeTime.ago(seconds: 300), "5m ago")
         XCTAssertEqual(RelativeTime.ago(seconds: 3 * 3600), "3h ago")
         XCTAssertEqual(RelativeTime.ago(seconds: 2 * 86400 + 5), "2d ago")
-        let id = try XCTUnwrap(ProjectId("6F9619FF8B86D011B42D00C04FC964FF"))
+        let id = try XCTUnwrap(RepositoryId("6F9619FF8B86D011B42D00C04FC964FF"))
         XCTAssertEqual(id.description, "6f9619ff-8b86-d011-b42d-00c04fc964ff")
         XCTAssertEqual(Array(try roundTrip([id: TabId()]).keys), [id])
         XCTAssertEqual(String(decoding: try JSONEncoder().encode([id: 1]), as: UTF8.self), #"{"6f9619ff-8b86-d011-b42d-00c04fc964ff":1}"#)

@@ -2,8 +2,8 @@ import Foundation
 import TabCore
 
 /// How a backup's `state.json` meets the current one: the backup holds this
-/// computer's projects with their layouts but no sessions. Existing projects
-/// stay; a backed-up project whose folder is already one gets the backup's
+/// computer's repositories with their layouts but no sessions. Existing repositories
+/// stay; a backed-up repository whose folder is already one gets the backup's
 /// panes; the rest are added. The layouts go to this computer's server the
 /// next time the app connects, as tabs kept from before servers kept them.
 enum BackupStateMerge {
@@ -12,66 +12,66 @@ enum BackupStateMerge {
         guard var target = try JSONSerialization.jsonObject(with: current) as? [String: Any],
               let source = try JSONSerialization.jsonObject(with: imported) as? [String: Any]
         else { return current }
-        var projects = target["projects"] as? [[String: Any]] ?? []
-        let incoming = source["projects"] as? [[String: Any]] ?? []
+        var repositories = target["repositories"] as? [[String: Any]] ?? []
+        let incoming = source["repositories"] as? [[String: Any]] ?? []
         let local = ServerId.local.description
-        var projectIds: [String: String] = [:]
+        var repositoryIds: [String: String] = [:]
         var added = Set<String>()
         var fontSizes = target["terminalFontSizes"] as? [String: Double] ?? [:]
         let importedSizes = source["terminalFontSizes"] as? [String: Double] ?? [:]
-        for var project in incoming where (project["serverId"] as? String) == local {
-            project["tabs"] = restoredTabs(project["tabs"] as? [[String: Any]] ?? [], sizes: importedSizes, into: &fontSizes)
-            let directory = project["directory"] as? String
-            if let index = projects.firstIndex(where: {
+        for var repository in incoming where (repository["serverId"] as? String) == local {
+            repository["tabs"] = restoredTabs(repository["tabs"] as? [[String: Any]] ?? [], sizes: importedSizes, into: &fontSizes)
+            let directory = repository["directory"] as? String
+            if let index = repositories.firstIndex(where: {
                 guard ($0["serverId"] as? String) == local else { return false }
-                if (project["home"] as? Bool) == true { return ($0["home"] as? Bool) == true }
+                if (repository["home"] as? Bool) == true { return ($0["home"] as? Bool) == true }
                 return ($0["home"] as? Bool) != true && ($0["directory"] as? String) == directory
             }) {
-                if let old = project["id"] as? String, let matched = projects[index]["id"] as? String {
-                    projectIds[old] = matched
+                if let old = repository["id"] as? String, let matched = repositories[index]["id"] as? String {
+                    repositoryIds[old] = matched
                 }
-                if let imported = project["tabs"] { projects[index]["tabs"] = imported }
+                if let imported = repository["tabs"] { repositories[index]["tabs"] = imported }
                 continue
             }
-            let id = project["id"] as? String
-            guard !projects.contains(where: { ($0["id"] as? String) == id }) else { continue }
-            projects.append(project)
+            let id = repository["id"] as? String
+            guard !repositories.contains(where: { ($0["id"] as? String) == id }) else { continue }
+            repositories.append(repository)
             if let id {
-                projectIds[id] = id
+                repositoryIds[id] = id
                 added.insert(id)
             }
         }
-        for index in projects.indices {
-            guard let id = projects[index]["id"] as? String, projectIds[id] == id,
-                  let parent = projects[index]["parentId"] as? String, let mapped = projectIds[parent] else { continue }
-            projects[index]["parentId"] = mapped
+        for index in repositories.indices {
+            guard let id = repositories[index]["id"] as? String, repositoryIds[id] == id,
+                  let parent = repositories[index]["parentId"] as? String, let mapped = repositoryIds[parent] else { continue }
+            repositories[index]["parentId"] = mapped
         }
         var servers = target["servers"] as? [String: Any] ?? [:]
         var server = servers[local] as? [String: Any] ?? [:]
-        var intents = server["projectIntents"] as? [[String: Any]] ?? []
-        for project in projects where (project["id"] as? String).map(added.contains) == true {
-            let descriptor = try JSONDecoder().decode(ProjectDescriptor.self, from: JSONSerialization.data(withJSONObject: project))
-            let intent = ProjectIntent(mutation: .create(descriptor))
+        var intents = server["repositoryIntents"] as? [[String: Any]] ?? []
+        for repository in repositories where (repository["id"] as? String).map(added.contains) == true {
+            let descriptor = try JSONDecoder().decode(RepositoryDescriptor.self, from: JSONSerialization.data(withJSONObject: repository))
+            let intent = RepositoryIntent(mutation: .create(descriptor))
             let encoded = try JSONEncoder().encode(intent)
             if let value = try JSONSerialization.jsonObject(with: encoded) as? [String: Any] { intents.append(value) }
         }
-        guard intents.count <= AppState.maximumProjectIntents else {
-            throw AppError.invalidState("too many restored projects; reconnect before importing more projects")
+        guard intents.count <= AppState.maximumRepositoryIntents else {
+            throw AppError.invalidState("too many restored repositories; reconnect before importing more repositories")
         }
-        server["projectIntents"] = intents
+        server["repositoryIntents"] = intents
         servers[local] = server
         target["servers"] = servers
-        target["projects"] = projects
+        target["repositories"] = repositories
         target["terminalFontSizes"] = fontSizes
         var workspaces = target["workspaces"] as? [[String: Any]] ?? []
         for var workspace in source["workspaces"] as? [[String: Any]] ?? [] {
-            let members = workspace["projects"] as? [String] ?? []
-            workspace["projects"] = members.compactMap { projectIds[$0] }
+            let members = workspace["repositories"] as? [String] ?? []
+            workspace["repositories"] = members.compactMap { repositoryIds[$0] }
             let id = workspace["id"] as? String
             if let index = workspaces.firstIndex(where: { ($0["id"] as? String) == id }) {
-                let remoteIds = Set(projects.filter { ($0["serverId"] as? String) != local }.compactMap { $0["id"] as? String })
-                let remote = (workspaces[index]["projects"] as? [String] ?? []).filter(remoteIds.contains)
-                workspace["projects"] = (workspace["projects"] as? [String] ?? []) + remote
+                let remoteIds = Set(repositories.filter { ($0["serverId"] as? String) != local }.compactMap { $0["id"] as? String })
+                let remote = (workspaces[index]["repositories"] as? [String] ?? []).filter(remoteIds.contains)
+                workspace["repositories"] = (workspace["repositories"] as? [String] ?? []) + remote
                 workspaces[index] = workspace
             } else {
                 workspaces.append(workspace)
@@ -124,16 +124,16 @@ enum BackupStateMerge {
         return layout
     }
 
-    /// This computer's projects with their layouts and the workspaces, as a
-    /// backup keeps them: no sessions, no remote projects, no pending work.
+    /// This computer's repositories with their layouts and the workspaces, as a
+    /// backup keeps them: no sessions, no remote repositories, no pending work.
     static func backup(_ state: AppState, terminalFontSizes: [String: Double] = [:]) throws -> Data {
         let encoded = try AppStateStore.encode(state)
         guard var root = try JSONSerialization.jsonObject(with: encoded) as? [String: Any] else { return encoded }
         let local = ServerId.local.description
-        var projects = (root["projects"] as? [[String: Any]] ?? []).filter { ($0["serverId"] as? String) == local }
-        for index in projects.indices {
-            guard let id = (projects[index]["id"] as? String).flatMap(ProjectId.init(string:)),
-                  let shown = state.project(id)?.tabs,
+        var repositories = (root["repositories"] as? [[String: Any]] ?? []).filter { ($0["serverId"] as? String) == local }
+        for index in repositories.indices {
+            guard let id = (repositories[index]["id"] as? String).flatMap(RepositoryId.init(string:)),
+                  let shown = state.repository(id)?.tabs,
                   var tabs = try JSONSerialization.jsonObject(with: JSONEncoder().encode(shown)) as? [[String: Any]]
             else { continue }
             for tab in tabs.indices {
@@ -148,26 +148,26 @@ enum BackupStateMerge {
                 }
                 tabs[tab]["panes"] = panes
             }
-            projects[index]["tabs"] = tabs
+            repositories[index]["tabs"] = tabs
         }
-        root["projects"] = projects
-        let panes = Set(projects.flatMap { $0["tabs"] as? [[String: Any]] ?? [] }.flatMap { $0["panes"] as? [[String: Any]] ?? [] }.compactMap { $0["id"] as? String })
+        root["repositories"] = repositories
+        let panes = Set(repositories.flatMap { $0["tabs"] as? [[String: Any]] ?? [] }.flatMap { $0["panes"] as? [[String: Any]] ?? [] }.compactMap { $0["id"] as? String })
         root["terminalFontSizes"] = terminalFontSizes.filter { panes.contains($0.key) }
         root["servers"] = [String: Any]()
         root["paneTitles"] = nil
         var window = root["window"] as? [String: Any] ?? [:]
-        window["currentProject"] = state.home.id.description
+        window["currentRepository"] = state.home.id.description
         window["activePane"] = nil
         window["focusHistory"] = [Any]()
         window["selectedTab"] = [String: Any]()
         window["zoomed"] = [String: Any]()
         window["remoteServers"] = false
         root["window"] = window
-        let ids = Set(projects.compactMap { $0["id"] as? String })
+        let ids = Set(repositories.compactMap { $0["id"] as? String })
         if var workspaces = root["workspaces"] as? [[String: Any]] {
             for index in workspaces.indices {
-                let members = workspaces[index]["projects"] as? [String] ?? []
-                workspaces[index]["projects"] = members.filter(ids.contains)
+                let members = workspaces[index]["repositories"] as? [String] ?? []
+                workspaces[index]["repositories"] = members.filter(ids.contains)
             }
             root["workspaces"] = workspaces
         }

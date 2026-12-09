@@ -58,7 +58,7 @@ public struct TabDirs: Sendable, Equatable {
     public var serverPid: URL { file("server.pid") }
     /// Exists while a server runs; one left behind means it didn't stop cleanly.
     public var serverRunning: URL { file("server.running") }
-    /// Projects, sessions, saved screens and history.
+    /// Repositories, sessions, saved screens and history.
     public var sessions: URL { folder("sessions") }
     /// Mobile access settings and paired phones.
     public var remoteAccess: URL { file("remote.json") }
@@ -72,9 +72,9 @@ public struct TabDirs: Sendable, Equatable {
     public var terminalSettings: URL { file("terminal.json") }
     /// Custom themes in Ghostty's theme format.
     public var themes: URL { folder("themes") }
-    /// Projects, layouts, workspaces and window state.
+    /// Repositories, layouts, workspaces and window state.
     public var state: URL { file("state.json") }
-    /// What the sidebar last showed: Git facts, project icons and favicons,
+    /// What the sidebar last showed: Git facts, repository icons and favicons,
     /// so the next launch draws them before the servers answer.
     public var sidebarCache: URL { file("sidebar-cache.json") }
     /// Proxy settings, excluded from backups.

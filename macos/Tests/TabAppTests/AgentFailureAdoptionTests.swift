@@ -12,12 +12,12 @@ final class AgentFailureAdoptionTests: XCTestCase {
     @MainActor
     private final class Backend {
         let session = SessionId()
-        let project = ProjectId()
+        let repository = RepositoryId()
         var requests: [AgentChatRequest] = []
         var submissions: [AgentPrompt] = []
         var conversation: [AgentConversationRequest] = []
         var stopReply: Error?
-        lazy var snapshot = AgentChatSnapshot(session: session, project: project, provider: .claude, status: .idle, revision: 2)
+        lazy var snapshot = AgentChatSnapshot(session: session, repository: repository, provider: .claude, status: .idle, revision: 2)
 
         func request(_ request: AgentChatRequest) async throws -> AgentChatSnapshot {
             requests.append(request)
@@ -30,7 +30,7 @@ final class AgentFailureAdoptionTests: XCTestCase {
         }
 
         func controller() -> AgentPaneController {
-            let pane = AgentPaneController(session: session, project: project, provider: snapshot.provider) { [self] in try await request($0) }
+            let pane = AgentPaneController(session: session, repository: repository, provider: snapshot.provider) { [self] in try await request($0) }
             pane.serverSupports = { _ in true }
             pane.conversationRequest = { [self] request in
                 // Incremental reads aren't offered, so snapshots come whole.
@@ -311,7 +311,7 @@ final class AgentFailureAdoptionTests: XCTestCase {
 
     func testProvidersThatCantStopOneTaskOfferNoStop() async throws {
         let backend = Backend()
-        backend.snapshot = AgentChatSnapshot(session: backend.session, project: backend.project, provider: .codex, status: .working, revision: 2)
+        backend.snapshot = AgentChatSnapshot(session: backend.session, repository: backend.repository, provider: .codex, status: .working, revision: 2)
         backend.snapshot.subagents = [AgentSubagent(id: "a", description: "Audit")]
         let pane = backend.controller()
         defer { pane.dispose() }

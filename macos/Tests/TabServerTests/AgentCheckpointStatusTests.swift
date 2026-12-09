@@ -11,7 +11,7 @@ final class AgentCheckpointStatusTests: XCTestCase {
     private func sessions(directory: String, store: AgentCheckpointStore = AgentCheckpointStore(),
                           change: @escaping @Sendable (Int) throws -> Void) throws -> AgentSessions {
         let storage = try agentStorage(), counter = ScriptCounter()
-        let sessions = try AgentSessions(root: storage, projectDirectory: { _ in directory }, checkpointStore: store, factory: { _, _, _, callback in
+        let sessions = try AgentSessions(root: storage, repositoryDirectory: { _ in directory }, checkpointStore: store, factory: { _, _, _, callback in
             ScriptedAgentRuntime(callback, counter: counter) { number, _ in
                 try change(number)
                 return .idle
@@ -35,7 +35,7 @@ final class AgentCheckpointStatusTests: XCTestCase {
             try "after\n".write(toFile: directory + "/file.txt", atomically: true, encoding: .utf8)
         }
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .codex))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .codex))
         _ = try await sessions.handle(.send(session: id, text: "Change it", model: nil))
         let snapshot = try await settle(sessions, id) { $0.turns?.first?.checkpointStatus?.state == .untracked }
         let turn = try XCTUnwrap(snapshot.turns?.first)
@@ -59,7 +59,7 @@ final class AgentCheckpointStatusTests: XCTestCase {
             failAfter.value = true // The baseline was taken; the turn's result fails.
         }
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .codex))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .codex))
         _ = try await sessions.handle(.send(session: id, text: "Change it", model: nil))
         let failed = try await settle(sessions, id) { $0.turns?.first?.checkpointStatus?.state == .unavailable }
         let turn = try XCTUnwrap(failed.turns?.first)
@@ -87,7 +87,7 @@ final class AgentCheckpointStatusTests: XCTestCase {
             if number == 1 { fail.value = true }
         }
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .codex))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .codex))
         _ = try await sessions.handle(.send(session: id, text: "One", model: nil))
         _ = try await settle(sessions, id) { $0.turns?.first?.checkpointStatus?.retryable == true }
         _ = try await sessions.handle(.send(session: id, text: "Two", model: nil))
@@ -111,7 +111,7 @@ final class AgentCheckpointStatusTests: XCTestCase {
         }
         defer { gate.release() }
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .codex))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .codex))
         _ = try await sessions.handle(.send(session: id, text: "Look only", model: nil))
         try await waitUntilTrue { gate.reached }
         let pending = try await settle(sessions, id) { $0.status == .idle }
@@ -139,13 +139,13 @@ final class AgentCheckpointStatusTests: XCTestCase {
         var second = AgentChatTurn(userItemID: resumable, startedAt: started.addingTimeInterval(2),
                                    completedAt: started.addingTimeInterval(3), status: .idle)
         second.checkpointStatus = .init(state: .capturing)
-        let snapshot = AgentChatSnapshot(session: id, project: ProjectId(), provider: .codex, turns: [first, second], status: .idle,
+        let snapshot = AgentChatSnapshot(session: id, repository: RepositoryId(), provider: .codex, turns: [first, second], status: .idle,
             items: [.init(id: lost, kind: .user, text: "One"), .init(id: resumable, kind: .user, text: "Two")])
         let snapshotJSON = try JSONSerialization.jsonObject(with: JSONEncoder().encode(snapshot))
         try JSONSerialization.data(withJSONObject: ["snapshot": snapshotJSON, "directory": repo.path])
             .write(to: storage.appendingPathComponent(id.description + ".json"))
         let directory = repo.path
-        let sessions = try AgentSessions(root: storage, projectDirectory: { _ in directory })
+        let sessions = try AgentSessions(root: storage, repositoryDirectory: { _ in directory })
         defer { sessions.shutdown() }
         let recovered = try await settle(sessions, id) { $0.turns?.last?.checkpoint != nil }
         XCTAssertEqual(recovered.turns?.last?.checkpointPhase, .changed, "The persisted pending capture resumed")
@@ -187,7 +187,7 @@ final class AgentCheckpointStatusTests: XCTestCase {
             try FileManager.default.removeItem(atPath: directory + "/gone.txt")
         }
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .codex))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .codex))
         _ = try await sessions.handle(.send(session: id, text: "Change it", model: nil))
         let done = try await settle(sessions, id) { $0.turns?.first?.checkpoint != nil }
         let checkpoint = try XCTUnwrap(done.turns?.first?.checkpoint?.id)

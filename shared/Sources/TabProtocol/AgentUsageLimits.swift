@@ -80,7 +80,7 @@ public struct AgentUsageLimits: Hashable, Codable, Sendable {
     /// The provider configuration the limits belong to, such as `claude-work`, when the
     /// server has several of one kind. Nil from servers that read one per kind.
     public var providerId: String?
-    /// The configuration's own name, such as "Side project", when it has one.
+    /// The configuration's own name, such as "Side repository", when it has one.
     public var providerName: String?
     /// The plan the CLI reports, such as "Team", "Plus" or "SuperGrok Heavy".
     public var plan: String?

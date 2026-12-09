@@ -145,21 +145,21 @@ final class ServerParityEndToEndTests: XCTestCase {
         throw Failure.message("tabd failed to serve (status \(process.isRunning ? -1 : process.terminationStatus)): \(String(describing: lastError)); \(log)")
     }
 
-    private func project(_ client: ServerClient) async throws -> ProjectDescriptor {
+    private func repository(_ client: ServerClient) async throws -> RepositoryDescriptor {
         _ = try git(["init", "-b", "main"])
         _ = try git(["config", "user.name", "Tab Tests"])
         _ = try git(["config", "user.email", "tab@example.invalid"])
         try write("repo/file", "initial\n")
         _ = try git(["add", "file"])
         _ = try git(["commit", "-m", "initial"])
-        let project = ProjectDescriptor(directory: ServerPath(repository.path), name: "Parity")
-        _ = try await client.mutateProject(ProjectIntent(mutation: .create(project)))
-        return project
+        let repository = RepositoryDescriptor(directory: ServerPath(repository.path), name: "Parity")
+        _ = try await client.mutateRepository(RepositoryIntent(mutation: .create(repository)))
+        return repository
     }
 
-    private func action(_ project: ProjectId, _ action: GitAction) throws -> GitReply {
+    private func action(_ repository: RepositoryId, _ action: GitAction) throws -> GitReply {
         let json = String(decoding: try WireJSON.encode(action), as: UTF8.self)
-        return try WireJSON.decode(GitReply.self, from: cli(["git", project.description, json]))
+        return try WireJSON.decode(GitReply.self, from: cli(["git", repository.description, json]))
     }
 
     func testBuildInfoNeedsNoProfileAndMatchesBothExecutables() throws {
@@ -185,11 +185,11 @@ final class ServerParityEndToEndTests: XCTestCase {
         }
     }
 
-    func testUserAndProjectSettingsThroughCLIWithOverriddenHome() async throws {
+    func testUserAndRepositorySettingsThroughCLIWithOverriddenHome() async throws {
         let client = try await start()
-        let parent = try await project(client)
-        try write("home/.config/tab/settings.json", #"{"defaultBranch":{"name":"main"},"worktrees":{"open":["printf user > order"],"close":["printf user >> \"$TAB_PROJECT_PATH/removed\""]}}"#)
-        try write("repo/.config/tab/settings.json", #"{"worktrees":{"location":"../{base-dir}.{branch}","open":["printf project >> order","printf '%s\\n' \"$TAB_PROJECT_PATH\" \"$TAB_BRANCH_PATH\" \"$TAB_WORKTREE_NAME\" \"$TAB_BRANCH\" \"$TAB_WORKTREE_ID\" \"$PWD\" > open-env"],"close":["printf project > \"$TAB_PROJECT_PATH/removed\""]}}"#)
+        let parent = try await repository(client)
+        try write("home/.config/tab/settings.json", #"{"defaultBranch":{"name":"main"},"worktrees":{"open":["printf user > order"],"close":["printf user >> \"$TAB_REPOSITORY_PATH/removed\""]}}"#)
+        try write("repo/.config/tab/settings.json", #"{"worktrees":{"location":"../{base-dir}.{branch}","open":["printf project >> order","printf '%s\\n' \"$TAB_REPOSITORY_PATH\" \"$TAB_BRANCH_PATH\" \"$TAB_WORKTREE_NAME\" \"$TAB_BRANCH\" \"$TAB_WORKTREE_ID\" \"$PWD\" > open-env"],"close":["printf project > \"$TAB_REPOSITORY_PATH/removed\""]}}"#)
         let target = repository.deletingLastPathComponent().appendingPathComponent(repository.lastPathComponent + ".feature")
         let data = try cli(["worktree", "new", parent.id.description, "Friendly", "--branch", "feature", "--json"])
         let object = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
@@ -206,7 +206,7 @@ final class ServerParityEndToEndTests: XCTestCase {
 
     func testExternalWorktreeDiscoveryVisibilityAndPruning() async throws {
         let client = try await start()
-        let parent = try await project(client)
+        let parent = try await repository(client)
         let target = root.appendingPathComponent("external")
         _ = try git(["worktree", "add", "-b", "external", target.path])
         guard case .worktrees(let before) = try action(parent.id, .worktrees) else { return XCTFail("worktrees") }
@@ -219,36 +219,36 @@ final class ServerParityEndToEndTests: XCTestCase {
         XCTAssertNil(external.registered)
         let registered = try cli(["worktree", "register", parent.id.description, external.directory.rawValue, "--json"])
         let object = try XCTUnwrap(try JSONSerialization.jsonObject(with: registered) as? [String: Any])
-        let id = try XCTUnwrap((object["id"] as? String).flatMap(ProjectId.init(string:)))
+        let id = try XCTUnwrap((object["id"] as? String).flatMap(RepositoryId.init(string:)))
         let catalog = try await client.catalog()
-        XCTAssertEqual(catalog.projects.first { $0.id == id }?.parentId, parent.id)
+        XCTAssertEqual(catalog.repositories.first { $0.id == id }?.parentId, parent.id)
         guard case .worktrees(let imported) = try action(parent.id, .worktrees) else { return XCTFail("worktrees") }
         XCTAssertEqual(imported.first { $0.directory == external.directory }?.registered, id)
-        _ = try await client.mutateProject(ProjectIntent(mutation: .pruneWorktree(id)))
+        _ = try await client.mutateRepository(RepositoryIntent(mutation: .pruneWorktree(id)))
         var page = try await client.catalog()
-        XCTAssertTrue(page.projects.contains { $0.id == id }, "existing directories are retained")
+        XCTAssertTrue(page.repositories.contains { $0.id == id }, "existing directories are retained")
         _ = try git(["worktree", "remove", target.path])
         guard case .worktrees(let removed) = try action(parent.id, .worktrees) else { return XCTFail("worktrees") }
         XCTAssertFalse(removed.contains { $0.registered == id || $0.directory == external.directory })
-        _ = try await client.mutateProject(ProjectIntent(mutation: .pruneWorktree(id)))
+        _ = try await client.mutateRepository(RepositoryIntent(mutation: .pruneWorktree(id)))
         page = try await client.catalog()
-        XCTAssertFalse(page.projects.contains { $0.id == id })
+        XCTAssertFalse(page.repositories.contains { $0.id == id })
         guard case .worktrees(let after) = try action(parent.id, .worktrees) else { return XCTFail("worktrees") }
         XCTAssertEqual(after.count, 1)
         let kept = root.appendingPathComponent("kept-history")
         _ = try git(["worktree", "add", "-b", "kept-history", kept.path])
-        guard case .project(let child) = try action(parent.id, .worktree(WorktreeIntent(action: .register(
-            project: ProjectId(), directory: ServerPath(kept.path))))) else { return XCTFail("register") }
-        let session = try await client.createSession(CreateSession(project: child.id, directory: child.directory, size: Size(cols: 80, rows: 24)))
+        guard case .repository(let child) = try action(parent.id, .worktree(WorktreeIntent(action: .register(
+            repository: RepositoryId(), directory: ServerPath(kept.path))))) else { return XCTFail("register") }
+        let session = try await client.createSession(CreateSession(repository: child.id, directory: child.directory, size: Size(cols: 80, rows: 24)))
         try await client.endSession(session.id)
         _ = try git(["worktree", "remove", "--force", kept.path])
-        _ = try await client.mutateProject(ProjectIntent(mutation: .pruneWorktree(child.id)))
+        _ = try await client.mutateRepository(RepositoryIntent(mutation: .pruneWorktree(child.id)))
         page = try await client.catalog()
-        XCTAssertTrue(page.projects.contains { $0.id == child.id }, "saved sessions prevent pruning")
+        XCTAssertTrue(page.repositories.contains { $0.id == child.id }, "saved sessions prevent pruning")
         try await client.discardSession(session.id)
-        _ = try await client.mutateProject(ProjectIntent(mutation: .pruneWorktree(child.id)))
+        _ = try await client.mutateRepository(RepositoryIntent(mutation: .pruneWorktree(child.id)))
         page = try await client.catalog()
-        XCTAssertFalse(page.projects.contains { $0.id == child.id })
+        XCTAssertFalse(page.repositories.contains { $0.id == child.id })
     }
 
 
@@ -269,7 +269,7 @@ final class ServerParityEndToEndTests: XCTestCase {
         """#)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.appendingPathComponent("bin/gh").path)
         let client = try await start()
-        let parent = try await project(client)
+        let parent = try await repository(client)
         let remote = root.appendingPathComponent("remote.git").path
         _ = try git(["init", "--bare", remote])
         _ = try git(["remote", "add", "origin", remote])
@@ -367,7 +367,7 @@ final class ServerParityEndToEndTests: XCTestCase {
     func testChunkedUploadsOrderingLimitsAndCleanupThroughDaemon() async throws {
         let client = try await start()
         let home = try await client.catalogPage().home
-        let session = try await client.createSession(CreateSession(project: home, directory: ServerPath(root.path),
+        let session = try await client.createSession(CreateSession(repository: home, directory: ServerPath(root.path),
                                                                     size: Size(cols: 80, rows: 24)))
         let data = Data((0..<(Limits.maxUploadChunk + 17)).map { UInt8($0 % 251) })
         let path = try await client.upload(session: session.id, name: "../shot.png", bytes: data)
@@ -438,7 +438,7 @@ final class ServerParityEndToEndTests: XCTestCase {
         try await client.writeServerSettings(ServerSettingsDoc(startupCommand: [zsh ? "/bin/zsh" : "/bin/bash"],
                                                                 shellIntegration: zsh))
         let home = try await client.catalogPage().home
-        let session = try await client.createSession(CreateSession(project: home, directory: ServerPath(root.path),
+        let session = try await client.createSession(CreateSession(repository: home, directory: ServerPath(root.path),
                                                                     size: Size(cols: 80, rows: 24)))
         let attachment = try await client.attach(session: session.id, size: Size(cols: 80, rows: 24))
         try await client.syncSessionReferences(sessions: [session.id])
@@ -510,7 +510,7 @@ final class ServerParityEndToEndTests: XCTestCase {
         let replies = try String(contentsOf: root.appendingPathComponent("existing"), encoding: .utf8).lowercased()
         for color in expected { XCTAssertTrue(replies.contains(color), replies.debugDescription) }
         let home = try await client.catalogPage().home
-        let newer = try await client.createSession(CreateSession(project: home, directory: ServerPath(root.path),
+        let newer = try await client.createSession(CreateSession(repository: home, directory: ServerPath(root.path),
                                                                   size: Size(cols: 80, rows: 24)))
         let attachment = try await client.attach(session: newer.id, size: Size(cols: 80, rows: 24))
         XCTAssertEqual(attachment.snapshot.cursor.shape, .bar)

@@ -1,6 +1,6 @@
 import Foundation
 
-// Each server keeps its projects' tabs. A project's `tabs` here are what its
+// Each server keeps its repositories' tabs. A repository's `tabs` here are what its
 // server last sent, the tabs this app kept before servers kept them, and this
 // app's changes still on their way, applied in that order with the reducer
 // the server runs, so they look here as they will there.
@@ -14,7 +14,7 @@ extension AppState {
             throw AppError.invalidState("connect to the server before changing its tabs")
         }
         do {
-            try TabReducer.apply(mutation, to: &board) { project($0)?.serverId == server }
+            try TabReducer.apply(mutation, to: &board) { repository($0)?.serverId == server }
         } catch let error as TabChangeError {
             throw AppError.invalidState(error.description)
         }
@@ -27,8 +27,8 @@ extension AppState {
     /// The tabs shown for `server`, as the reducer sees them.
     private func currentBoard(_ server: ServerId) -> TabBoard? {
         guard let home = serverHome(server)?.id else { return nil }
-        return TabBoard(home: home, projects: projects.filter { $0.serverId == server }
-            .map { ProjectTabs(project: $0.id, tabs: $0.tabs) })
+        return TabBoard(home: home, repositories: repositories.filter { $0.serverId == server }
+            .map { RepositoryTabs(repository: $0.id, tabs: $0.tabs) })
     }
 
     // MARK: Server answers
@@ -82,7 +82,7 @@ extension AppState {
 
     /// The panes `server` has said it keeps.
     public func confirmedPanes(_ server: ServerId) -> Set<PaneId> {
-        Set((servers[server]?.tabs?.projects ?? []).flatMap(\.tabs).flatMap(\.panes).map(\.id))
+        Set((servers[server]?.tabs?.repositories ?? []).flatMap(\.tabs).flatMap(\.panes).map(\.id))
     }
 
     /// Shows the tabs `server` sent, with this app's changes it hasn't
@@ -106,7 +106,7 @@ extension AppState {
     /// The tabs this app kept for `server` before servers kept them, as the
     /// changes that hand them over.
     public func legacyTabIntents(_ server: ServerId) -> [TabMutation] {
-        (servers[server]?.legacyTabs ?? []).map { .adoptTabs(project: $0.project, tabs: $0.tabs) }
+        (servers[server]?.legacyTabs ?? []).map { .adoptTabs(repository: $0.repository, tabs: $0.tabs) }
     }
 
     /// `server` took the tabs this app kept for it.
@@ -123,23 +123,23 @@ extension AppState {
     mutating func materializeTabs(_ server: ServerId, repair: Bool = true) {
         guard let home = serverHome(server)?.id else { return }
         let state = servers[server] ?? ServerState()
-        var board = TabBoard(home: home, projects: state.tabs?.projects ?? [])
-        let isProject: (ProjectId) -> Bool = { [projects] id in projects.contains { $0.id == id && $0.serverId == server } }
+        var board = TabBoard(home: home, repositories: state.tabs?.repositories ?? [])
+        let isKnownRepository: (RepositoryId) -> Bool = { [repositories] id in repositories.contains { $0.id == id && $0.serverId == server } }
         for legacy in state.legacyTabs {
-            _ = try? TabReducer.apply(.adoptTabs(project: legacy.project, tabs: legacy.tabs), to: &board, isProject: isProject)
+            _ = try? TabReducer.apply(.adoptTabs(repository: legacy.repository, tabs: legacy.tabs), to: &board, isKnownRepository: isKnownRepository)
         }
         for intent in state.pendingTabs {
-            _ = try? TabReducer.apply(intent.mutation, to: &board, isProject: isProject)
+            _ = try? TabReducer.apply(intent.mutation, to: &board, isKnownRepository: isKnownRepository)
         }
         show(board, of: server, repair: repair)
     }
 
-    /// Puts `board` in `server`'s projects with this app's titles and zoom.
+    /// Puts `board` in `server`'s repositories with this app's titles and zoom.
     private mutating func show(_ board: TabBoard, of server: ServerId, repair: Bool = true) {
-        var previous: [ProjectId: [Tab]] = [:]
-        for index in projects.indices where projects[index].serverId == server {
-            previous[projects[index].id] = projects[index].tabs
-            projects[index].tabs = board.tabs(projects[index].id).map(decorated)
+        var previous: [RepositoryId: [Tab]] = [:]
+        for index in repositories.indices where repositories[index].serverId == server {
+            previous[repositories[index].id] = repositories[index].tabs
+            repositories[index].tabs = board.tabs(repositories[index].id).map(decorated)
         }
         if repair { repairWindow(previous: previous) }
     }
@@ -156,8 +156,8 @@ extension AppState {
     /// Keeps the window valid after tabs or panes went away: a closed tab's
     /// neighbor is selected, a closed pane's neighbor takes focus, and in
     /// Home the most recently focused pane does.
-    private mutating func repairWindow(previous: [ProjectId: [Tab]]) {
-        let current = projects.flatMap(\.tabs)
+    private mutating func repairWindow(previous: [RepositoryId: [Tab]]) {
+        let current = repositories.flatMap(\.tabs)
         let panes = Set(current.flatMap(\.panes).map(\.id))
         let removed = previous.values.flatMap { $0 }.flatMap(\.panes).map(\.id).filter { !panes.contains($0) }
         for pane in removed {
@@ -166,20 +166,20 @@ extension AppState {
         }
         window.focusHistory.removeAll { !panes.contains($0) }
         window.zoomed = Dictionary(uniqueKeysWithValues: current.compactMap { tab in tab.zoomed.map { (tab.id, $0) } })
-        for (projectId, old) in previous {
-            guard let project = project(projectId) else { continue }
-            if let selected = window.selectedTab[projectId], !project.tabs.contains(where: { $0.id == selected }) {
-                window.selectedTab[projectId] = Self.survivor(of: selected, before: old, now: project.tabs)
+        for (repositoryId, old) in previous {
+            guard let repository = repository(repositoryId) else { continue }
+            if let selected = window.selectedTab[repositoryId], !repository.tabs.contains(where: { $0.id == selected }) {
+                window.selectedTab[repositoryId] = Self.survivor(of: selected, before: old, now: repository.tabs)
             }
-            if window.selectedTab[projectId] == nil { window.selectedTab[projectId] = project.tabs.first?.id }
+            if window.selectedTab[repositoryId] == nil { window.selectedTab[repositoryId] = repository.tabs.first?.id }
         }
         if let active = window.activePane, !panes.contains(active) {
             window.activePane = nil
             refocus(after: active, previous: previous)
         }
-        let selected = window.selectedTab[window.currentProject]
+        let selected = window.selectedTab[window.currentRepository]
         if let active = window.activePane,
-           !currentProject.tabs.contains(where: { $0.id == selected && $0.layout.contains(active) })
+           !currentRepository.tabs.contains(where: { $0.id == selected && $0.layout.contains(active) })
         {
             window.activePane = nil
         }
@@ -187,19 +187,19 @@ extension AppState {
     }
 
     /// Focuses what takes the place of `pane`, which went away.
-    private mutating func refocus(after pane: PaneId, previous: [ProjectId: [Tab]]) {
-        guard let (projectId, old) = previous.lazy.compactMap({ entry in
+    private mutating func refocus(after pane: PaneId, previous: [RepositoryId: [Tab]]) {
+        guard let (repositoryId, old) = previous.lazy.compactMap({ entry in
             entry.value.first { $0.layout.contains(pane) }.map { (entry.key, $0) }
-        }).first, let project = project(projectId) else { return }
-        if let tab = project.tabs.first(where: { $0.id == old.id }) {
+        }).first, let repository = repository(repositoryId) else { return }
+        if let tab = repository.tabs.first(where: { $0.id == old.id }) {
             let neighbor = [Direction.right, .left, .down, .up].lazy
                 .compactMap { old.layout.neighbor(of: pane, $0) }
                 .first { tab.layout.contains($0) }
             window.activate(neighbor ?? tab.layout.leaves.first)
             return
         }
-        if project.home, let recent = window.focusHistory.reversed().first(where: { candidate in
-            projects.contains { $0.status == .available && $0.tabs.contains { $0.layout.contains(candidate) } }
+        if repository.home, let recent = window.focusHistory.reversed().first(where: { candidate in
+            repositories.contains { $0.status == .available && $0.tabs.contains { $0.layout.contains(candidate) } }
         }), (try? focusPane(recent)) != nil {
             return
         }

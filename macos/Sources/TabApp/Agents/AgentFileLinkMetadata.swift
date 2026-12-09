@@ -1,11 +1,11 @@
 import AppKit
 
-/// The tooltip text and missing-file styling of project file links in assistant Markdown.
+/// The tooltip text and missing-file styling of repository file links in assistant Markdown.
 @MainActor
 enum AgentFileLinkTooltip {
     typealias State = AgentLazyRequestCache<AgentConversationLinkServices.FileMetadata>.State
 
-    /// The link's path against the project folder when it is relative.
+    /// The link's path against the repository folder when it is relative.
     static func fullPath(_ path: String, root: String?) -> String {
         if path.hasPrefix("/") { return (path as NSString).standardizingPath }
         if path.hasPrefix("~") { return (path as NSString).expandingTildeInPath }

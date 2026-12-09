@@ -75,12 +75,12 @@ extension ClientConnection {
         case .agentHistory(let request):
             Task { [self] in
                 reply(id, await asyncResult {
-                    let directory = try server.agentDirectory(request.project)
+                    let directory = try server.agentDirectory(request.repository)
                     let open = server.agents.openProviderSessions()
                     let history = server.agentHistory
                     let settings = server.agentProviders.settings
                     var reply = try await runBlocking { history.list(settings, directory: directory, excluding: open) }
-                    reply.conversations = server.agents.savedConversations(project: request.project)
+                    reply.conversations = server.agents.savedConversations(repository: request.repository)
                     return .agentHistory(reply)
                 })
             }
@@ -90,7 +90,7 @@ extension ClientConnection {
             }
             Task { [self] in
                 let settings = server.agentProviders.settings
-                let request = AgentHistoryImport(session: asked.session, project: asked.project, provider: asked.provider,
+                let request = AgentHistoryImport(session: asked.session, repository: asked.repository, provider: asked.provider,
                     providerSession: asked.providerSession,
                     providerID: AgentHistory.source(asked.providerID, kind: asked.provider, settings: settings)?.id)
                 let history = server.agentHistory.of(request.providerID, kind: request.provider, settings: settings)
@@ -102,7 +102,7 @@ extension ClientConnection {
             }
         case .exec(let request):
             do {
-                let root = try server.projectPath(request.project)
+                let root = try server.repositoryPath(request.repository)
                 try jobs.start(request, root: root, agent: agent, disconnected: { [weak self] in self?.isClosed ?? true }) {
                     [weak self] result in
                     self?.reply(id, result.map { ReplyBody.exec($0) })
@@ -125,11 +125,11 @@ extension ClientConnection {
                     reply(id, .error(errorReply(error)))
                 }
             }
-        case .coordinatedProject(let request):
+        case .project(let request):
             let caller = agent
             DispatchQueue.global(qos: .userInitiated).async { [self] in
                 do {
-                    reply(id, .coordinatedProject(try server.coordinatedProject(request, caller: caller)))
+                    reply(id, .project(try server.project(request, caller: caller)))
                 } catch {
                     reply(id, .error(errorReply(error)))
                 }
@@ -290,12 +290,12 @@ extension ClientConnection {
         case .readCatalog(let after, let revision):
             watchCatalog()
             return .catalog(try server.catalog.page(after: after, revision: revision))
-        case .mutateProject(let intent):
-            return .projectMutated(revision: try server.mutateProject(intent))
-        case .listProjectSessions(let project, let after, let revision):
+        case .mutateRepository(let intent):
+            return .repositoryMutated(revision: try server.mutateRepository(intent))
+        case .listRepositorySessions(let repository, let after, let revision):
             watchCatalog()
-            return .projectSessions(try server.projectSessions(project, after: after, revision: revision,
-                                                               requester: self))
+            return .repositorySessions(try server.repositorySessions(repository, after: after, revision: revision,
+                                                                     requester: self))
         case .listFolders(let path):
             return .folders(try Folders.list(path))
 
@@ -369,7 +369,7 @@ extension ClientConnection {
 
         case .hello, .ping, .unknown, .authenticate, .pair, .git, .files, .exec, .cancelExec, .agentChat, .agentConversation, .agentCheckpoint, .agentAttachment,
              .agentComposerContext, .agentModelCatalog, .agentUsageLimits, .checkAgentProviders, .probeAgentProvider, .agentHistory, .importAgentHistory, .openTunnel, .closeTunnel, .listSimulators, .simulatorAction, .attachSimulator,
-             .detachSimulator, .simulatorScreenshot, .simulatorDrive, .automation, .coordinatedProject:
+             .detachSimulator, .simulatorScreenshot, .simulatorDrive, .automation, .project:
             throw ServiceError(.badRequest, "Unexpected request")
         }
     }
@@ -382,7 +382,7 @@ extension ClientConnection {
     }
 }
 
-/// Folder names in a directory, for remote project pickers.
+/// Folder names in a directory, for remote repository pickers.
 enum Folders {
     static func list(_ path: ServerPath) throws -> [ServerPath] {
         guard path.isDirectory else { throw ServiceError(.badPath, "\(path.rawValue) is not a folder") }

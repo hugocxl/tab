@@ -338,15 +338,15 @@ final class TestBrowserHost: BrowserHost {
     func showToast(_ message: String, isError: Bool) {}
     func manageBrowserProfiles() {}
 
-    func openBrowserPane(url: String?, profile: String?, project: String?, beside: SessionId?, newTab: Bool,
+    func openBrowserPane(url: String?, profile: String?, repository: String?, beside: SessionId?, newTab: Bool,
                          edge: Direction?, anchor: String?) throws -> BrowserPaneController {
-        if project == "missing" { throw BrowserScripts.Failure("no project named 'missing'") }
+        if repository == "missing" { throw BrowserScripts.Failure("no project named 'missing'") }
         let pane = BrowserPaneController(tabId: UUID().uuidString, state: BrowserPane(url: url, profile: profile), host: self)
         panes[pane.tabId] = pane
         return pane
     }
 
-    func browserTabs(project: String?, worktree: String?) throws -> [BrowserTab] {
+    func browserTabs(repository: String?, worktree: String?) throws -> [BrowserTab] {
         panes.values.map { BrowserTab(tabId: $0.tabId, state: $0.state, active: true) }
     }
 
@@ -424,7 +424,7 @@ final class BrowserAutomationTests: XCTestCase {
     }
 
     func testClosedTabsCannotUseARetainedController() async throws {
-        let pane = try host.openBrowserPane(url: nil, profile: nil, project: nil, beside: nil, newTab: false)
+        let pane = try host.openBrowserPane(url: nil, profile: nil, repository: nil, beside: nil, newTab: false)
         let id = pane.tabId
         _ = try await call(.close, ["tabId": .string(id)])
         XCTAssertTrue(host.browserProfiles.panes.pane(id) === pane)
@@ -493,7 +493,7 @@ final class BrowserAutomationTests: XCTestCase {
             XCTAssertEqual((error as? BrowserScripts.Failure)?.message, "browser tab not found nope")
         }
         do {
-            _ = try await call(.open, ["project": .string("missing")])
+            _ = try await call(.open, ["repository": .string("missing")])
             XCTFail("an unknown project opened")
         } catch {
             XCTAssertEqual((error as? BrowserScripts.Failure)?.message, "no project named 'missing'")

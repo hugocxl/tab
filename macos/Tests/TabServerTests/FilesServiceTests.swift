@@ -3,12 +3,12 @@ import XCTest
 @testable import TabServer
 import TabProtocol
 
-final class FilesTestProjects: ProjectLocator, @unchecked Sendable {
-    let homeProject = ProjectId()
-    var paths: [ProjectId: String] = [:]
+final class FilesTestRepositories: RepositoryLocator, @unchecked Sendable {
+    let homeRepository = RepositoryId()
+    var paths: [RepositoryId: String] = [:]
 
-    func projectPath(_ id: ProjectId) throws -> String {
-        guard let path = paths[id] else { throw ErrorCode.unknownProject }
+    func repositoryPath(_ id: RepositoryId) throws -> String {
+        guard let path = paths[id] else { throw ErrorCode.unknownRepository }
         return path
     }
 }
@@ -35,12 +35,12 @@ final class FilesTestEvents: ServiceEvents, @unchecked Sendable {
     }
 }
 
-/// A temporary project folder served by a `FilesService`.
+/// A temporary repository folder served by a `FilesService`.
 final class FilesWorkspace {
     let path: String
-    let project = ProjectId()
+    let repository = RepositoryId()
     let client = ClientId()
-    let projects = FilesTestProjects()
+    let repositories = FilesTestRepositories()
     let events = FilesTestEvents()
     let service: FilesService
 
@@ -48,14 +48,14 @@ final class FilesWorkspace {
         let base = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("tab-files-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         path = base.resolvingSymlinksInPath().path
-        projects.paths[project] = path
-        service = FilesService(projects: projects, events: events, lookup: lookup)
+        repositories.paths[repository] = path
+        service = FilesService(repositories: repositories, events: events, lookup: lookup)
     }
 
     deinit { try? FileManager.default.removeItem(atPath: path) }
 
     func files(_ action: FilesAction) async throws -> FilesReply {
-        try await service.handle(FilesRequest(project: project, action: action), client: client)
+        try await service.handle(FilesRequest(repository: repository, action: action), client: client)
     }
 
     @discardableResult
@@ -211,7 +211,7 @@ final class FilesServiceTests: XCTestCase {
         XCTAssertNil(try? FileManager.default.destinationOfSymbolicLink(atPath: workspace.url("alias").path))
     }
 
-    func testTheProjectFolderAndItsAliasesCannotBeChanged() async throws {
+    func testTheRepositoryFolderAndItsAliasesCannotBeChanged() async throws {
         let workspace = try FilesWorkspace()
         try FileManager.default.createDirectory(at: workspace.url("nested"), withIntermediateDirectories: false)
         try FileManager.default.createSymbolicLink(atPath: workspace.url("root-link").path, withDestinationPath: ".")
@@ -294,14 +294,14 @@ final class FilesServiceTests: XCTestCase {
         stop.waitFinished()
     }
 
-    func testRequestsForUnknownProjectsFail() async throws {
+    func testRequestsForUnknownRepositoriesFail() async throws {
         let workspace = try FilesWorkspace()
         do {
-            _ = try await workspace.service.handle(FilesRequest(project: ProjectId(), action: .list("")),
+            _ = try await workspace.service.handle(FilesRequest(repository: RepositoryId(), action: .list("")),
                                                    client: workspace.client)
             XCTFail("listed an unknown project")
         } catch let error as ErrorCode {
-            XCTAssertEqual(error, .unknownProject)
+            XCTAssertEqual(error, .unknownRepository)
         }
     }
 }

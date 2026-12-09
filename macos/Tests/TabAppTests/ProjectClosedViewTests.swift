@@ -9,26 +9,26 @@ import TabProtocol
 @testable import TabGitGraphPlugin
 @testable import TabUsagePlugin
 
-/// A coordinated project shows one coordinator pane and at most one thread
+/// A project shows one coordinator pane and at most one thread
 /// beside it, and its right sidebar offers only its own tabs and AI Usage.
 @MainActor
-final class CoordinatedProjectClosedViewTests: XCTestCase {
+final class ProjectClosedViewTests: XCTestCase {
     private var model: AppModel!
-    private var coordinated: ProjectDescriptor!
-    private var regular: ProjectDescriptor!
+    private var project: RepositoryDescriptor!
+    private var repository: RepositoryDescriptor!
 
     override func setUp() async throws {
-        let root = URL(fileURLWithPath: try ModelFixtures.folder("coordinated")).resolvingSymlinksInPath().path
-        coordinated = ProjectDescriptor(directory: ServerPath(root + "/launch"), name: "Launch", kind: .coordinated)
-        regular = ProjectDescriptor(directory: ServerPath(root + "/repo"), name: "repo")
-        for project in [coordinated, regular] {
-            try FileManager.default.createDirectory(atPath: try XCTUnwrap(project).directory.rawValue,
+        let root = URL(fileURLWithPath: try ModelFixtures.folder("projects")).resolvingSymlinksInPath().path
+        project = RepositoryDescriptor(directory: ServerPath(root + "/launch"), name: "Launch", kind: .project)
+        repository = RepositoryDescriptor(directory: ServerPath(root + "/repo"), name: "repo")
+        for entry in [project, repository] {
+            try FileManager.default.createDirectory(atPath: try XCTUnwrap(entry).directory.rawValue,
                                                     withIntermediateDirectories: true)
         }
         let identity = ServerId()
-        let home = ProjectDescriptor.home(directory: ServerPath(NSHomeDirectory()))
+        let home = RepositoryDescriptor.home(directory: ServerPath(NSHomeDirectory()))
         let server = ModelFakeServer(identity: identity, catalog: CatalogPage(
-            server: identity, home: home.id, revision: 1, projects: [home, try XCTUnwrap(coordinated), try XCTUnwrap(regular)]
+            server: identity, home: home.id, revision: 1, repositories: [home, try XCTUnwrap(project), try XCTUnwrap(repository)]
         ))
         let model = ModelFixtures.model(try ModelFixtures.profile(), server: server)
         model.start()
@@ -42,35 +42,35 @@ final class CoordinatedProjectClosedViewTests: XCTestCase {
         model = nil
     }
 
-    /// Selects the coordinated project and opens its coordinator pane.
+    /// Selects the project and opens its coordinator pane.
     private func openCoordinator() throws -> PaneId {
-        model.selectProject(coordinated.id)
-        let coordinator = try XCTUnwrap(model.newAgent(in: coordinated.id))
-        XCTAssertEqual(model.coordinatorPane(in: coordinated.id), coordinator)
+        model.selectRepository(project.id)
+        let coordinator = try XCTUnwrap(model.newAgent(in: project.id))
+        XCTAssertEqual(model.coordinatorPane(in: project.id), coordinator)
         XCTAssertTrue(model.isCoordinatorPane(coordinator))
         return coordinator
     }
 
     private var projectPanes: [PaneId] {
-        model.state.project(coordinated.id)?.tabs.flatMap(\.panes).map(\.id) ?? []
+        model.state.repository(project.id)?.tabs.flatMap(\.panes).map(\.id) ?? []
     }
 
     func testClosedViewRefusesEveryOtherPane() throws {
         let coordinator = try openCoordinator()
-        XCTAssertTrue(model.isCoordinatedProject(coordinated.id))
-        XCTAssertFalse(model.isCoordinatedProject(regular.id))
+        XCTAssertTrue(model.isProject(project.id))
+        XCTAssertFalse(model.isProject(repository.id))
 
-        model.newTerminal(in: coordinated.id)
+        model.newTerminal(in: project.id)
         model.split(.right)
         model.split(.down)
-        XCTAssertNil(model.newAgent(in: coordinated.id), "the coordinator is the project's only agent pane")
-        XCTAssertNil(model.newPane(.browser, in: coordinated.id))
-        XCTAssertNil(model.newPane(.terminal, in: coordinated.id))
-        XCTAssertNil(model.openEditor(project: coordinated.id, path: "notes.md"))
-        XCTAssertNil(model.openDiff(project: coordinated.id, path: "notes.md", staged: false))
-        XCTAssertNil(model.openBrowser(url: "about:blank", project: coordinated.id))
-        XCTAssertNil(model.openSimulator(project: coordinated.id))
-        XCTAssertNil(model.show(AppPane(kind: .terminal, session: SessionId(), project: coordinated.id)))
+        XCTAssertNil(model.newAgent(in: project.id), "the coordinator is the project's only agent pane")
+        XCTAssertNil(model.newPane(.browser, in: project.id))
+        XCTAssertNil(model.newPane(.terminal, in: project.id))
+        XCTAssertNil(model.openEditor(repository: project.id, path: "notes.md"))
+        XCTAssertNil(model.openDiff(repository: project.id, path: "notes.md", staged: false))
+        XCTAssertNil(model.openBrowser(url: "about:blank", repository: project.id))
+        XCTAssertNil(model.openSimulator(repository: project.id))
+        XCTAssertNil(model.show(AppPane(kind: .terminal, session: SessionId(), repository: project.id)))
         XCTAssertEqual(projectPanes, [coordinator])
     }
 
@@ -78,8 +78,8 @@ final class CoordinatedProjectClosedViewTests: XCTestCase {
         let coordinator = try openCoordinator()
         model.closePane(coordinator)
         model.closeTab()
-        model.close(.project(coordinated.id))
-        if let tab = model.state.project(coordinated.id)?.tabs.first { model.close(.tab(tab.id)) }
+        model.close(.repository(project.id))
+        if let tab = model.state.repository(project.id)?.tabs.first { model.close(.tab(tab.id)) }
         // Closing runs in tasks; give them the chance to run.
         for _ in 0..<5 { await Task.yield() }
         XCTAssertEqual(projectPanes, [coordinator])
@@ -91,36 +91,36 @@ final class CoordinatedProjectClosedViewTests: XCTestCase {
         let first = SessionId()
         let second = SessionId()
 
-        let firstPane = try XCTUnwrap(model.openProjectThread(session: first, provider: .claude, in: coordinated.id))
+        let firstPane = try XCTUnwrap(model.openProjectThread(session: first, provider: .claude, in: project.id))
         XCTAssertEqual(projectPanes, [coordinator, firstPane])
-        XCTAssertEqual(model.activeProjectThread(in: coordinated.id), first)
+        XCTAssertEqual(model.activeProjectThread(in: project.id), first)
         XCTAssertEqual(model.activePane, firstPane)
         XCTAssertFalse(model.isCoordinatorPane(firstPane))
         XCTAssertEqual(model.state.neighbor(of: coordinator, .right), firstPane, "the thread opens right of the coordinator")
 
-        XCTAssertEqual(model.openProjectThread(session: first, provider: .claude, in: coordinated.id), firstPane,
+        XCTAssertEqual(model.openProjectThread(session: first, provider: .claude, in: project.id), firstPane,
                        "an open thread is focused, not opened again")
 
-        let secondPane = try XCTUnwrap(model.openProjectThread(session: second, provider: .codex, in: coordinated.id))
+        let secondPane = try XCTUnwrap(model.openProjectThread(session: second, provider: .codex, in: project.id))
         XCTAssertEqual(projectPanes, [coordinator, secondPane], "never more than one thread beside the coordinator")
-        XCTAssertEqual(model.activeProjectThread(in: coordinated.id), second)
+        XCTAssertEqual(model.activeProjectThread(in: project.id), second)
 
-        model.closeProjectThread(in: coordinated.id)
+        model.closeProjectThread(in: project.id)
         XCTAssertEqual(projectPanes, [coordinator])
-        XCTAssertNil(model.activeProjectThread(in: coordinated.id))
+        XCTAssertNil(model.activeProjectThread(in: project.id))
         XCTAssertEqual(model.activePane, coordinator)
 
         // Closing a thread pane the ordinary way returns to the coordinator too.
-        let third = try XCTUnwrap(model.openProjectThread(session: SessionId(), provider: .claude, in: coordinated.id))
+        let third = try XCTUnwrap(model.openProjectThread(session: SessionId(), provider: .claude, in: project.id))
         model.closePane(third)
         XCTAssertEqual(projectPanes, [coordinator])
     }
 
-    func testCoordinatedProjectOffersOnlyItsOwnTabsAndAIUsage() throws {
+    func testProjectOffersOnlyItsOwnTabsAndAIUsage() throws {
         model.plugins.activate(plugin: ExplorerPlugin())
         model.plugins.activate(plugin: DiffPlugin())
         model.plugins.activate(plugin: GitGraphPlugin())
-        model.selectProject(coordinated.id)
+        model.selectRepository(project.id)
         let ids = model.rightSidebarPanels.map(\.id)
         XCTAssertEqual(ids, [ProjectRightPanelId.threads, ProjectRightPanelId.context, ProjectRightPanelId.settings])
         for excluded in ["files", "sourceControl", "gitGraph"] { XCTAssertFalse(ids.contains(excluded)) }
@@ -132,30 +132,30 @@ final class CoordinatedProjectClosedViewTests: XCTestCase {
         XCTAssertEqual(model.rightSidebarPanels.map(\.order), model.rightSidebarPanels.map(\.order).sorted())
 
         model.selectRightPanel("files")
-        XCTAssertNotEqual(model.rightPanel, "files", "Files isn't a coordinated project's tab")
+        XCTAssertNotEqual(model.rightPanel, "files", "Files isn't a project's tab")
         model.selectRightPanel("usage")
         XCTAssertEqual(model.rightPanel, "usage")
     }
 
-    func testRightSidebarSwitchesBetweenRegularAndCoordinatedTabs() throws {
+    func testRightSidebarSwitchesBetweenRegularAndProjectTabs() throws {
         model.plugins.activate(plugin: ExplorerPlugin())
         model.plugins.activate(plugin: DiffPlugin())
-        model.selectProject(regular.id)
+        model.selectRepository(repository.id)
         model.selectRightPanel("files")
         XCTAssertEqual(model.rightPanel, "files")
 
-        model.selectProject(coordinated.id)
+        model.selectRepository(project.id)
         XCTAssertEqual(model.rightPanel, ProjectRightPanelId.threads)
         model.selectRightPanel(ProjectRightPanelId.context)
         XCTAssertEqual(model.rightPanel, ProjectRightPanelId.context)
-        XCTAssertEqual(model.appearance.lastSidePanel, .files, "the regular tab stays remembered")
+        XCTAssertEqual(model.appearance.lastSidePanel, .files, "the repository tab stays remembered")
 
-        model.selectProject(regular.id)
+        model.selectRepository(repository.id)
         XCTAssertEqual(model.rightPanel, "files")
         XCTAssertFalse(model.rightSidebarPanels.contains { ProjectRightPanelId.all.contains($0.id) })
 
-        model.selectProject(coordinated.id)
-        XCTAssertEqual(model.rightPanel, ProjectRightPanelId.context, "the coordinated project's tab is remembered too")
+        model.selectRepository(project.id)
+        XCTAssertEqual(model.rightPanel, ProjectRightPanelId.context, "the project's tab is remembered too")
 
         model.toggleRightSidebar()
         XCTAssertNil(model.rightPanel)

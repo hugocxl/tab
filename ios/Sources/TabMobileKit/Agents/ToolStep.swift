@@ -62,7 +62,7 @@ public struct ToolStep: Hashable, Sendable {
     }
 
     /// The command's first line, without a leading `cd <folder> &&` or
-    /// `NAME=value;`: agents start most commands in the project folder, and
+    /// `NAME=value;`: agents start most commands in the repository folder, and
     /// the path crowds out what actually runs.
     static func withoutDirectoryChange(_ command: String) -> String {
         let first = command.split(whereSeparator: \.isNewline).first.map(String.init) ?? command

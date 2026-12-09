@@ -4,21 +4,21 @@ import XCTest
 
 final class AgentConversationSessionScopeTests: XCTestCase {
     func testFirstAuthoritativeHomeRemapBindsThenContainerChangesCannotRetargetBodyActions() {
-        let session = SessionId(), serverHome = ProjectId(), movedContainer = ProjectId()
+        let session = SessionId(), serverHome = RepositoryId(), movedContainer = RepositoryId()
         var scope = AgentConversationSessionScope(session: session)
-        XCTAssertTrue(scope.bind(snapshotSession: session, snapshotProject: serverHome, containerProject: serverHome))
-        XCTAssertEqual(scope.project, serverHome)
-        XCTAssertTrue(scope.bind(snapshotSession: session, snapshotProject: serverHome, containerProject: movedContainer))
-        XCTAssertEqual(scope.project, serverHome, "A container move cannot change a saved conversation’s file/server authority")
-        XCTAssertFalse(scope.bind(snapshotSession: session, snapshotProject: movedContainer, containerProject: movedContainer))
-        XCTAssertEqual(scope.project, serverHome)
+        XCTAssertTrue(scope.bind(snapshotSession: session, snapshotRepository: serverHome, containerRepository: serverHome))
+        XCTAssertEqual(scope.repository, serverHome)
+        XCTAssertTrue(scope.bind(snapshotSession: session, snapshotRepository: serverHome, containerRepository: movedContainer))
+        XCTAssertEqual(scope.repository, serverHome, "A container move cannot change a saved conversation’s file/server authority")
+        XCTAssertFalse(scope.bind(snapshotSession: session, snapshotRepository: movedContainer, containerRepository: movedContainer))
+        XCTAssertEqual(scope.repository, serverHome)
     }
 
-    func testWrongSessionOrUnrelatedFirstProjectCannotClaimScope() {
-        let session = SessionId(), project = ProjectId()
+    func testWrongSessionOrUnrelatedFirstRepositoryCannotClaimScope() {
+        let session = SessionId(), repository = RepositoryId()
         var scope = AgentConversationSessionScope(session: session)
-        XCTAssertFalse(scope.bind(snapshotSession: SessionId(), snapshotProject: project, containerProject: project))
-        XCTAssertFalse(scope.bind(snapshotSession: session, snapshotProject: ProjectId(), containerProject: project))
-        XCTAssertNil(scope.project)
+        XCTAssertFalse(scope.bind(snapshotSession: SessionId(), snapshotRepository: repository, containerRepository: repository))
+        XCTAssertFalse(scope.bind(snapshotSession: session, snapshotRepository: RepositoryId(), containerRepository: repository))
+        XCTAssertNil(scope.repository)
     }
 }

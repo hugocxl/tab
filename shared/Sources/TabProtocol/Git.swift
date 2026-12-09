@@ -1,12 +1,12 @@
 import Foundation
 
-/// A Git operation, always resolved through a server project's folder.
+/// A Git operation, always resolved through a server repository's folder.
 public struct GitRequest: Hashable, Codable, Sendable {
-    public var project: ProjectId
+    public var repository: RepositoryId
     public var action: GitAction
 
-    public init(project: ProjectId, action: GitAction) {
-        self.project = project
+    public init(repository: RepositoryId, action: GitAction) {
+        self.repository = repository
         self.action = action
     }
 }
@@ -49,17 +49,17 @@ public enum GitAction: Hashable, Codable, Sendable {
     case createTag(name: String, hash: String)
     case worktrees
     case worktree(WorktreeIntent)
-    /// Inspects the project's worktree before removing it.
+    /// Inspects the repository's worktree before removing it.
     case inspectRemoval
     /// The worktree `open` (or with `teardown`, `close`) commands from
     /// `settings.json`, for clients older than `branchSettings`.
     case worktreeHooks(teardown: Bool)
-    /// The project's branch settings: its `.config/tab/settings.json` over
+    /// The repository's branch settings: its `.config/tab/settings.json` over
     /// the user's `~/.config/tab/settings.json`. Older servers reply
     /// `unsupported`.
     case branchSettings
     case pullRequest(GitPullRequestAction)
-    /// Replaces this connection's working tree watch with the project's.
+    /// Replaces this connection's working tree watch with the repository's.
     case watch
     case unwatch
     /// Switches to a merged pull request's base branch and fast-forwards it.
@@ -263,7 +263,7 @@ public enum GitAction: Hashable, Codable, Sendable {
 }
 
 public struct GitDiffRequest: Hashable, Codable, Sendable {
-    /// Relative to the project; required for a parsed diff.
+    /// Relative to the repository; required for a parsed diff.
     public var path: ServerPath?
     public var staged: Bool
     public var lineLimit: UInt32?
@@ -295,23 +295,23 @@ public struct WorktreeIntent: Hashable, Codable, Sendable {
 public enum WorktreeAction: Hashable, Codable, Sendable {
     /// `base == nil` checks out an existing branch; otherwise creates
     /// `branch` from `base`.
-    case create(project: ProjectId, directory: ServerPath, branch: String, base: String?)
-    /// Adds a worktree made outside Tab as a project.
-    case register(project: ProjectId, directory: ServerPath)
+    case create(repository: RepositoryId, directory: ServerPath, branch: String, base: String?)
+    /// Adds a worktree made outside Tab as a repository.
+    case register(repository: RepositoryId, directory: ServerPath)
     /// Removes the worktree and its files, if it still matches the inspection.
     case remove(expected: WorktreeRemoval)
-    case checkoutPullRequest(project: ProjectId, directory: ServerPath, number: UInt64)
+    case checkoutPullRequest(repository: RepositoryId, directory: ServerPath, number: UInt64)
 
     public init(from decoder: Decoder) throws {
         let c = try TaggedDecoding(decoder)
         switch c.type {
         case "create":
-            self = .create(project: try c("project"), directory: try c("directory"), branch: try c("branch"),
+            self = .create(repository: try c("repository"), directory: try c("directory"), branch: try c("branch"),
                            base: try c("base"))
-        case "register": self = .register(project: try c("project"), directory: try c("directory"))
+        case "register": self = .register(repository: try c("repository"), directory: try c("directory"))
         case "remove": self = .remove(expected: try c("expected"))
         case "checkoutPullRequest":
-            self = .checkoutPullRequest(project: try c("project"), directory: try c("directory"),
+            self = .checkoutPullRequest(repository: try c("repository"), directory: try c("directory"),
                                         number: try c("number"))
         default: throw unknownCase(c.type, decoder)
         }
@@ -319,22 +319,22 @@ public enum WorktreeAction: Hashable, Codable, Sendable {
 
     public func encode(to encoder: Encoder) throws {
         switch self {
-        case .create(let project, let directory, let branch, let base):
+        case .create(let repository, let directory, let branch, let base):
             var c = try TaggedEncoding(encoder, "create")
-            try c(project, "project")
+            try c(repository, "repository")
             try c(directory, "directory")
             try c(branch, "branch")
             try c(base, "base")
-        case .register(let project, let directory):
+        case .register(let repository, let directory):
             var c = try TaggedEncoding(encoder, "register")
-            try c(project, "project")
+            try c(repository, "repository")
             try c(directory, "directory")
         case .remove(let expected):
             var c = try TaggedEncoding(encoder, "remove")
             try c(expected, "expected")
-        case .checkoutPullRequest(let project, let directory, let number):
+        case .checkoutPullRequest(let repository, let directory, let number):
             var c = try TaggedEncoding(encoder, "checkoutPullRequest")
-            try c(project, "project")
+            try c(repository, "repository")
             try c(directory, "directory")
             try c(number, "number")
         }
@@ -342,7 +342,7 @@ public enum WorktreeAction: Hashable, Codable, Sendable {
 }
 
 public struct WorktreeOptions: Hashable, Codable, Sendable {
-    /// The new project's name.
+    /// The new repository's name.
     public var name: String?
     /// Commands an older client asks the server to run; `runCommands`
     /// replaces it.
@@ -368,13 +368,13 @@ public struct WorktreeOptions: Hashable, Codable, Sendable {
 public struct WorktreeHook: Hashable, Codable, Sendable {
     public var command: String
     public var name: String?
-    /// From the project's settings rather than the user's.
-    public var project: Bool
+    /// From the repository's settings rather than the user's.
+    public var repository: Bool
 
-    public init(command: String, name: String? = nil, project: Bool) {
+    public init(command: String, name: String? = nil, repository: Bool) {
         self.command = command
         self.name = name
-        self.project = project
+        self.repository = repository
     }
 }
 
@@ -385,13 +385,13 @@ public struct WorktreeHook: Hashable, Codable, Sendable {
 public struct BranchCommand: Hashable, Codable, Sendable {
     public var command: String
     public var name: String?
-    /// From the project's `.config/tab/settings.json` rather than the user's.
-    public var project: Bool
+    /// From the repository's `.config/tab/settings.json` rather than the user's.
+    public var repository: Bool
 
-    public init(command: String, name: String? = nil, project: Bool) {
+    public init(command: String, name: String? = nil, repository: Bool) {
         self.command = command
         self.name = name
-        self.project = project
+        self.repository = repository
     }
 
     /// What progress and failures call it.
@@ -417,21 +417,21 @@ public struct BranchCommands: Hashable, Codable, Sendable {
     public var isEmpty: Bool { open.isEmpty && close.isEmpty }
 }
 
-/// A project's branch settings, its `.config/tab/settings.json` over the
+/// A repository's branch settings, its `.config/tab/settings.json` over the
 /// user's `~/.config/tab/settings.json`: the default branch is the
-/// project's own folder, and worktrees are every other branch.
+/// repository's own folder, and worktrees are every other branch.
 public struct BranchSettings: Hashable, Codable, Sendable {
     /// The branch new worktrees start from and pull requests target; nil
     /// detects it from the remote.
     public var defaultBranch: String?
-    /// Runs when the project is added to Tab, and when it is removed.
+    /// Runs when the repository is added to Tab, and when it is removed.
     public var defaultBranchCommands: BranchCommands
     /// Where new worktrees go: a path template with `{branch}`, and
-    /// optionally `{project-name}` and `{base-dir}`. Nil is the default.
+    /// optionally `{repository-name}` and `{base-dir}`. Nil is the default.
     public var worktreeLocation: String?
     /// Runs after a worktree is created, and before it is removed.
     public var worktreeCommands: BranchCommands
-    /// Paths in the project's folder a new worktree gets as copy-on-write
+    /// Paths in the repository's folder a new worktree gets as copy-on-write
     /// clones before its commands run. Older servers leave it out.
     public var worktreeClones: [String]
 
@@ -493,12 +493,12 @@ public struct GitWorktree: Hashable, Codable, Sendable {
     public var bare: Bool
     public var detached: Bool
     public var prunable: Bool
-    /// The project that shows this worktree, if any.
-    public var registered: ProjectId?
+    /// The repository that shows this worktree, if any.
+    public var registered: RepositoryId?
 
     public init(directory: ServerPath, head: String? = nil, branch: String? = nil, primary: Bool = false,
                 locked: Bool = false, bare: Bool = false, detached: Bool = false, prunable: Bool = false,
-                registered: ProjectId? = nil) {
+                registered: RepositoryId? = nil) {
         self.directory = directory
         self.head = head
         self.branch = branch
@@ -1097,8 +1097,8 @@ public enum GitReply: Hashable, Codable, Sendable {
     case changes([GitFile])
     case worktrees([GitWorktree])
     case removal(WorktreeRemoval)
-    /// The project a worktree action created or registered.
-    case project(ProjectDescriptor)
+    /// The repository a worktree action created or registered.
+    case repository(RepositoryDescriptor)
     case done
     case status(GitStatus)
     case repoInfo(GitRepoInfo)
@@ -1116,7 +1116,7 @@ public enum GitReply: Hashable, Codable, Sendable {
     case baseSwitch(GitBaseSwitch)
     case worktreeHooks([WorktreeHook])
     /// The worktree was created but its setup failed; it remains available.
-    case worktreeSetupFailed(project: ProjectDescriptor, message: String)
+    case worktreeSetupFailed(repository: RepositoryDescriptor, message: String)
     case branchSettings(BranchSettings)
     /// The action finished, but commands from `settings.json` failed. Only
     /// for requests with `WorktreeOptions.runCommands`.
@@ -1134,7 +1134,7 @@ public enum GitReply: Hashable, Codable, Sendable {
         case "changes": self = .changes(try c("files"))
         case "worktrees": self = .worktrees(try c("worktrees"))
         case "removal": self = .removal(try c("removal"))
-        case "project": self = .project(try c("project"))
+        case "repository": self = .repository(try c("repository"))
         case "done": self = .done
         case "status": self = .status(try c("status"))
         case "repoInfo": self = .repoInfo(try c("info"))
@@ -1150,7 +1150,7 @@ public enum GitReply: Hashable, Codable, Sendable {
         case "changesPreview": self = .changesPreview(try c("preview"))
         case "baseSwitch": self = .baseSwitch(try c("result"))
         case "worktreeHooks": self = .worktreeHooks(try c("hooks"))
-        case "worktreeSetupFailed": self = .worktreeSetupFailed(project: try c("project"), message: try c("message"))
+        case "worktreeSetupFailed": self = .worktreeSetupFailed(repository: try c("repository"), message: try c("message"))
         case "branchSettings": self = .branchSettings(try c("settings"))
         case "commandsFailed": self = .commandsFailed(message: try c("message"))
         default: throw unknownCase(c.type, decoder)
@@ -1174,9 +1174,9 @@ public enum GitReply: Hashable, Codable, Sendable {
         case .removal(let removal):
             var c = try TaggedEncoding(encoder, "removal")
             try c(removal, "removal")
-        case .project(let project):
-            var c = try TaggedEncoding(encoder, "project")
-            try c(project, "project")
+        case .repository(let repository):
+            var c = try TaggedEncoding(encoder, "repository")
+            try c(repository, "repository")
         case .done: try TaggedEncoding(encoder, "done")
         case .draft(let draft):
             var c = try TaggedEncoding(encoder, "draft")
@@ -1223,9 +1223,9 @@ public enum GitReply: Hashable, Codable, Sendable {
         case .worktreeHooks(let hooks):
             var c = try TaggedEncoding(encoder, "worktreeHooks")
             try c(hooks, "hooks")
-        case .worktreeSetupFailed(let project, let message):
+        case .worktreeSetupFailed(let repository, let message):
             var c = try TaggedEncoding(encoder, "worktreeSetupFailed")
-            try c(project, "project")
+            try c(repository, "repository")
             try c(message, "message")
         case .branchSettings(let settings):
             var c = try TaggedEncoding(encoder, "branchSettings")

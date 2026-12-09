@@ -9,10 +9,10 @@ struct SessionRecord: Codable, Equatable {
     var endedAt: UInt64?
 }
 
-/// The outcome of a project mutation, so a retry gets the same answer.
-struct ProjectReceipt: Codable, Equatable {
+/// The outcome of a repository mutation, so a retry gets the same answer.
+struct RepositoryReceipt: Codable, Equatable {
     var operation: OperationId
-    var mutation: ProjectMutation
+    var mutation: RepositoryMutation
     var error: ErrorReply?
     var revision: UInt64
 }
@@ -37,45 +37,45 @@ struct CatalogState: Codable {
 
     var version = 1
     var server: ServerId
-    var home: ProjectId
+    var home: RepositoryId
     var revision: UInt64 = 0
-    var projects: [ProjectId: ProjectDescriptor] = [:]
+    var repositories: [RepositoryId: RepositoryDescriptor] = [:]
     var sessions: [SessionId: SessionRecord] = [:]
-    /// Projects being deleted: their sessions are discarded first.
-    var deleting: Set<ProjectId> = []
+    /// Repositories being deleted: their sessions are discarded first.
+    var deleting: Set<RepositoryId> = []
     /// Sessions whose saved output is being removed.
     var discarding: Set<SessionId> = []
     var cancelled: [OperationId] = []
-    var receipts: [ProjectReceipt] = []
+    var receipts: [RepositoryReceipt] = []
     var creations: [CreationReceipt] = []
     var closes: [CloseReceipt] = []
 
     init(homeDirectory: String) {
-        let home = ProjectDescriptor.home(directory: ServerPath(homeDirectory))
+        let home = RepositoryDescriptor.home(directory: ServerPath(homeDirectory))
         server = ServerId()
         self.home = home.id
-        projects = [home.id: home]
+        repositories = [home.id: home]
     }
 
     private enum CodingKeys: String, CodingKey {
-        case version, server, home, revision, projects, sessions, deleting, discarding, cancelled, receipts,
-             creations, closes
+        case version, server, home, revision, sessions, deleting, discarding, cancelled, receipts, repositories
+        case creations, closes
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
         server = try c.decode(ServerId.self, forKey: .server)
-        home = try c.decode(ProjectId.self, forKey: .home)
+        home = try c.decode(RepositoryId.self, forKey: .home)
         revision = try c.decodeIfPresent(UInt64.self, forKey: .revision) ?? 0
-        let projects = try c.decodeIfPresent([ProjectDescriptor].self, forKey: .projects) ?? []
-        self.projects = Dictionary(projects.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let repositories = try c.decodeIfPresent([RepositoryDescriptor].self, forKey: .repositories) ?? []
+        self.repositories = Dictionary(repositories.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let sessions = try c.decodeIfPresent([SessionRecord].self, forKey: .sessions) ?? []
         self.sessions = Dictionary(sessions.map { ($0.info.id, $0) }, uniquingKeysWith: { first, _ in first })
-        deleting = Set(try c.decodeIfPresent([ProjectId].self, forKey: .deleting) ?? [])
+        deleting = Set(try c.decodeIfPresent([RepositoryId].self, forKey: .deleting) ?? [])
         discarding = Set(try c.decodeIfPresent([SessionId].self, forKey: .discarding) ?? [])
         cancelled = try c.decodeIfPresent([OperationId].self, forKey: .cancelled) ?? []
-        receipts = try c.decodeIfPresent([ProjectReceipt].self, forKey: .receipts) ?? []
+        receipts = try c.decodeIfPresent([RepositoryReceipt].self, forKey: .receipts) ?? []
         creations = try c.decodeIfPresent([CreationReceipt].self, forKey: .creations) ?? []
         closes = try c.decodeIfPresent([CloseReceipt].self, forKey: .closes) ?? []
     }
@@ -86,7 +86,7 @@ struct CatalogState: Codable {
         try c.encode(server, forKey: .server)
         try c.encode(home, forKey: .home)
         try c.encode(revision, forKey: .revision)
-        try c.encode(projects.values.sorted { $0.id < $1.id }, forKey: .projects)
+        try c.encode(repositories.values.sorted { $0.id < $1.id }, forKey: .repositories)
         try c.encode(sessions.values.sorted { $0.info.id < $1.info.id }, forKey: .sessions)
         try c.encode(deleting.sorted(), forKey: .deleting)
         try c.encode(discarding.sorted(), forKey: .discarding)
@@ -96,29 +96,29 @@ struct CatalogState: Codable {
         try c.encode(closes, forKey: .closes)
     }
 
-    /// Home exists exactly once, every project is valid, worktrees have a
-    /// valid parent, and every session belongs to a project.
+    /// Home exists exactly once, every repository is valid, worktrees have a
+    /// valid parent, and every session belongs to a repository.
     func validate() throws {
-        guard version == 1, projects.count <= Limits.maxProjects, projects.values.filter(\.home).count == 1,
-              projects[home]?.home == true, !deleting.contains(home)
-        else { throw ServiceError(.persistenceFailed, "The project catalog is damaged") }
-        for project in projects.values {
+        guard version == 1, repositories.count <= Limits.maxRepositories, repositories.values.filter(\.home).count == 1,
+              repositories[home]?.home == true, !deleting.contains(home)
+        else { throw ServiceError(.persistenceFailed, "The repository catalog is damaged") }
+        for repository in repositories.values {
             do {
-                try project.validate()
-                try validateParent(project)
+                try repository.validate()
+                try validateParent(repository)
             } catch {
-                throw ServiceError(.persistenceFailed, "The project catalog has an invalid project \(project.id)")
+                throw ServiceError(.persistenceFailed, "The repository catalog has an invalid repository \(repository.id)")
             }
         }
-        for record in sessions.values where projects[record.info.project] == nil {
-            throw ServiceError(.persistenceFailed, "Session \(record.info.id) has no project")
+        for record in sessions.values where repositories[record.info.repository] == nil {
+            throw ServiceError(.persistenceFailed, "Session \(record.info.id) has no repository")
         }
     }
 
-    func validateParent(_ project: ProjectDescriptor) throws {
-        guard let parentId = project.parentId else { return }
-        guard let parent = projects[parentId], !parent.home, parent.parentId == nil, parent.kind == nil else {
-            throw ServiceError(.badRequest, "A worktree's parent must be a project that is not Home or a worktree")
+    func validateParent(_ repository: RepositoryDescriptor) throws {
+        guard let parentId = repository.parentId else { return }
+        guard let parent = repositories[parentId], !parent.home, parent.parentId == nil, parent.kind == nil else {
+            throw ServiceError(.badRequest, "A worktree's parent must be a repository that is not Home or a worktree")
         }
     }
 

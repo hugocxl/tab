@@ -179,10 +179,10 @@ final class AntigravitySkillsTests: XCTestCase {
         try write("home/.gemini/config/plugins/kit/plugin.json", "{}")
         let project = root.appendingPathComponent("project")
         let service = AgentComposerContextService(home: root.appendingPathComponent("home"), environment: [:]) { _ in project }
-        let antigravity = try await service.handle(.init(project: ProjectId(), provider: .antigravity))
+        let antigravity = try await service.handle(.init(repository: RepositoryId(), provider: .antigravity))
         XCTAssertEqual(antigravity.skills.map(\.name), ["kit:build"])
         XCTAssertTrue(antigravity.skills.first?.instructions.contains("name: build") == true)
-        let codex = try await service.handle(.init(project: ProjectId(), provider: .codex))
+        let codex = try await service.handle(.init(repository: RepositoryId(), provider: .codex))
         XCTAssertEqual(codex.skills.map(\.name), ["nested"])
     }
 

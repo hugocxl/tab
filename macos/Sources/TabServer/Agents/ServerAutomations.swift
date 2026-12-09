@@ -3,24 +3,24 @@ import TabCore
 import TabProtocol
 
 extension Server {
-    /// Starts one run of `automation`: a new agent conversation in its project,
-    /// shown as a pane beside the project's others (or a new tab in Home), with
+    /// Starts one run of `automation`: a new agent conversation in its repository,
+    /// shown as a pane beside the repository's others (or a new tab in Home), with
     /// the automation's prompt sent.
     func startAutomation(_ automation: AgentAutomation) throws -> SessionId {
-        let project = try catalog.project(automation.project)
-        guard project.directory.isDirectory else { throw ServiceError(.badPath, "\(project.name)'s folder is unavailable") }
+        let repository = try catalog.repository(automation.repository)
+        guard repository.directory.isDirectory else { throw ServiceError(.badPath, "\(repository.name)'s folder is unavailable") }
         let session = SessionId()
         let agents = self.agents
         try Self.wait {
-            _ = try await agents.handle(.create(session: session, project: project.id, provider: automation.provider))
+            _ = try await agents.handle(.create(session: session, repository: repository.id, provider: automation.provider))
         }
         let pane = Pane(title: automation.name, content: .agent(session: session, provider: automation.provider))
-        let existing = tabs.snapshot().projects.first { $0.project == project.id }?.tabs.first
+        let existing = tabs.snapshot().repositories.first { $0.repository == repository.id }?.tabs.first
         let mutation: TabMutation
-        if !project.home, let existing, let anchor = existing.layout.leaves.last {
+        if !repository.home, let existing, let anchor = existing.layout.leaves.last {
             mutation = .insertPane(pane, anchor: anchor, edge: .right)
         } else {
-            mutation = .createTab(project: project.id, tab: Tab(pane: pane), after: nil)
+            mutation = .createTab(repository: repository.id, tab: Tab(pane: pane), after: nil)
         }
         _ = try mutateTabs(TabIntent(mutation: mutation))
         let prompt = automation.prompt

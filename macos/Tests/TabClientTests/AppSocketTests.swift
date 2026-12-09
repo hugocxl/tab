@@ -18,14 +18,14 @@ final class AppSocketTests: XCTestCase {
         XCTAssertEqual(try json(AppReply.failed("No tab with that ID")), #"{"error":"No tab with that ID","ok":false}"#)
         let evaluate = AppRequest.browser(command: "evaluate", args: ["tabId": .string("T"), "script": .string("1")])
         XCTAssertEqual(try json(evaluate), #"{"args":{"script":"1","tabId":"T"},"verb":"browser.eval"}"#)
-        let session = SessionId(), project = ProjectId()
-        let show = AppRequest.show(AppPane(kind: .agent, session: session, project: project, provider: .codex))
-        XCTAssertEqual(try json(show), #"{"pane":{"kind":"agent","placement":"pane","project":"\#(project)","#
-                       + #""provider":"codex","session":"\#(session)"},"type":"show"}"#)
+        let session = SessionId(), repository = RepositoryId()
+        let show = AppRequest.show(AppPane(kind: .agent, session: session, repository: repository, provider: .codex))
+        XCTAssertEqual(try json(show), #"{"pane":{"kind":"agent","placement":"pane","provider":"codex","#
+                       + #""repository":"\#(repository)","session":"\#(session)"},"type":"show"}"#)
         XCTAssertEqual(try JSONDecoder().decode(AppRequest.self, from: AppSocket.encode(show)), show)
-        let older = #"{"pane":{"kind":"terminal","project":"\#(project)","session":"\#(session)"},"type":"show"}"#
+        let older = #"{"pane":{"kind":"terminal","repository":"\#(repository)","session":"\#(session)"},"type":"show"}"#
         XCTAssertEqual(try JSONDecoder().decode(AppRequest.self, from: Data(older.utf8)),
-                       .show(AppPane(kind: .terminal, session: session, project: project)))
+                       .show(AppPane(kind: .terminal, session: session, repository: repository)))
         XCTAssertEqual(BrowserCommand.storageGet.rawValue, "storage.get")
 
         XCTAssertEqual(BrowserCommand.waitForNavigation.rawValue, "waitForNavigation")
@@ -38,10 +38,10 @@ final class AppSocketTests: XCTestCase {
                 "tabId": .string("T"), "expires": .int(1_767_225_600), "secure": .bool(true), "ratio": .double(0.5),
                 "list": .array([.null, .string("x")]), "nested": .object(["a": .int(-1)]),
             ]),
-            .add(AppNewPane(content: .simulator(SimulatorPane(udid: "U", name: "iPhone 17")), project: ProjectId(),
+            .add(AppNewPane(content: .simulator(SimulatorPane(udid: "U", name: "iPhone 17")), repository: RepositoryId(),
                             beside: SessionId())),
-            .add(AppNewPane(content: .editor(path: "/srv/app/a.swift", line: 3), project: ProjectId(), placement: .tab)),
-            .add(AppNewPane(content: .diff(path: "README.md", staged: true), project: ProjectId())),
+            .add(AppNewPane(content: .editor(path: "/srv/app/a.swift", line: 3), repository: RepositoryId(), placement: .tab)),
+            .add(AppNewPane(content: .diff(path: "README.md", staged: true), repository: RepositoryId())),
         ]
         for value in values {
             XCTAssertEqual(try JSONDecoder().decode(AppRequest.self, from: AppSocket.encode(value)), value)
@@ -75,16 +75,16 @@ final class AppSocketTests: XCTestCase {
         XCTAssertEqual(try decode(#"{"type":"pane","control":{"action":"list","later":1}}"#),
                        .pane(AppPaneControl(.list)))
 
-        let session = SessionId(), project = ProjectId()
-        let placed = AppRequest.show(AppPane(kind: .terminal, session: session, project: project, beside: caller,
+        let session = SessionId(), repository = RepositoryId()
+        let placed = AppRequest.show(AppPane(kind: .terminal, session: session, repository: repository, beside: caller,
                                              edge: .down, anchor: "left"))
         XCTAssertEqual(try JSONDecoder().decode(AppRequest.self, from: AppSocket.encode(placed)), placed)
-        let added = AppRequest.add(AppNewPane(content: .diff(path: "a", staged: false), project: project, edge: .up,
+        let added = AppRequest.add(AppNewPane(content: .diff(path: "a", staged: false), repository: repository, edge: .up,
                                               anchor: "9a2e"))
         XCTAssertEqual(try JSONDecoder().decode(AppRequest.self, from: AppSocket.encode(added)), added)
         // An older app reads a placed pane as one beside the caller.
         let older = try JSONDecoder().decode(AppNewPane.self, from: Data(
-            #"{"content":{"diff":{"path":"a","staged":false}},"project":"\#(project)","placement":"pane"}"#.utf8))
+            #"{"content":{"diff":{"path":"a","staged":false}},"repository":"\#(repository)","placement":"pane"}"#.utf8))
         XCTAssertNil(older.edge)
         XCTAssertNil(older.anchor)
     }

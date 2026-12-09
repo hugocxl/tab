@@ -14,16 +14,16 @@ public final class ServerAPITransport: NativeTransport {
     public func files(_ request: FilesRequest) async throws -> FilesReply { try await api.files(request) }
 }
 
-/// A right panel that shows one controller per project, such as Explorer or
-/// Source Control, switching with the current project. Controllers and
-/// their hosts are made once per project and kept.
+/// A right panel that shows one controller per repository, such as Explorer or
+/// Source Control, switching with the current repository. Controllers and
+/// their hosts are made once per repository and kept.
 @MainActor
-public final class ProjectPanelContent<Controller: NSViewController>: RightPanelContent {
-    /// Makes a project's controller and the host it reports to, which the
-    /// panel keeps alive; `nil` shows `placeholder` for that project.
-    public typealias Factory = @MainActor (Project) -> (controller: Controller, host: AnyObject)?
+public final class RepositoryPanelContent<Controller: NSViewController>: RightPanelContent {
+    /// Makes a repository's controller and the host it reports to, which the
+    /// panel keeps alive; `nil` shows `placeholder` for that repository.
+    public typealias Factory = @MainActor (Repository) -> (controller: Controller, host: AnyObject)?
 
-    /// The empty-state card shown for a project the panel has nothing for,
+    /// The empty-state card shown for a repository the panel has nothing for,
     /// such as Source Control in Home.
     public struct Placeholder {
         public let title: String
@@ -41,9 +41,9 @@ public final class ProjectPanelContent<Controller: NSViewController>: RightPanel
     public let view: NSView = FlippedView()
     private let make: Factory
     private let placeholder: Placeholder?
-    /// Made the first time a project has no controller.
+    /// Made the first time a repository has no controller.
     private var placeholderView: NativeMessageView?
-    private var entries: [ProjectId: (controller: Controller, host: AnyObject)] = [:]
+    private var entries: [RepositoryId: (controller: Controller, host: AnyObject)] = [:]
     public private(set) var current: Controller?
     private let onShow: @MainActor (Controller) -> Void
     private let onFocus: @MainActor (Controller) -> Void
@@ -59,21 +59,21 @@ public final class ProjectPanelContent<Controller: NSViewController>: RightPanel
         self.onFocus = onFocus
     }
 
-    /// The controller made for `project`, to route its events.
-    public func controller(for project: ProjectId) -> Controller? { entries[project]?.controller }
+    /// The controller made for `repository`, to route its events.
+    public func controller(for repository: RepositoryId) -> Controller? { entries[repository]?.controller }
 
     /// Every controller made so far.
     public var controllers: [Controller] { entries.values.map(\.controller) }
 
-    public func projectDidChange(_ project: Project?) {
+    public func currentRepositoryDidChange(_ repository: Repository?) {
         current?.view.removeFromSuperview()
         current = nil
-        guard let project, let entry = entries[project.id] ?? make(project) else {
-            showPlaceholder(project != nil)
+        guard let repository, let entry = entries[repository.id] ?? make(repository) else {
+            showPlaceholder(repository != nil)
             return
         }
         showPlaceholder(false)
-        entries[project.id] = entry
+        entries[repository.id] = entry
         current = entry.controller
         view.addSubview(entry.controller.view)
         entry.controller.view.pinEdges(to: view)
@@ -95,9 +95,9 @@ public final class ProjectPanelContent<Controller: NSViewController>: RightPanel
         message.isHidden = false
     }
 
-    /// Forgets projects that no longer exist.
-    public func retain(_ projects: Set<ProjectId>) {
-        for id in entries.keys where !projects.contains(id) {
+    /// Forgets repositories that no longer exist.
+    public func retain(_ repositories: Set<RepositoryId>) {
+        for id in entries.keys where !repositories.contains(id) {
             if entries[id]?.controller === current {
                 current?.view.removeFromSuperview()
                 current = nil

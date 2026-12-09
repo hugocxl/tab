@@ -8,23 +8,23 @@ enum Sessions {
     static func run(_ command: CLISession, client: ServerClient, target: Target, json: Bool) async throws {
         switch command {
         case .new(let selector, let directory, let size, let command):
-            let project = try await project(selector, client: client, target: target)
-            let session = try await start(in: project, directory: directory, size: size, command: command,
+            let repository = try await repository(selector, client: client, target: target)
+            let session = try await start(in: repository, directory: directory, size: size, command: command,
                                           client: client, target: target)
             Output.record(record(session), columns: ["id"], json: json)
         case .list(let selector, let all):
-            let projects = if let selector {
-                [try await Projects.resolve(selector, client: client, target: target)]
+            let repositories = if let selector {
+                [try await Repositories.resolve(selector, client: client, target: target)]
             } else {
-                try await client.catalog().projects
+                try await client.catalog().repositories
             }
             var records: [JSONValue] = []
-            for project in projects {
-                for session in try await client.allProjectSessions(project.id) where all || session.status == .live {
+            for repository in repositories {
+                for session in try await client.allRepositorySessions(repository.id) where all || session.status == .live {
                     records.append(record(session))
                 }
             }
-            Output.list(records, columns: ["id", "projectId", "status", "attached", "directory", "name"], json: json)
+            Output.list(records, columns: ["id", "repositoryId", "status", "attached", "directory", "name"], json: json)
         case .stop(let selector):
             try await client.endSession(try await calling(selector, client: client))
             Output.ok(json: json)
@@ -109,11 +109,11 @@ enum Sessions {
         runs.map(\.text).joined()
     }
 
-    static func record(_ session: ProjectSession) -> JSONValue {
+    static func record(_ session: RepositorySession) -> JSONValue {
         .object([
             "id": .string(session.info.id.description),
             "name": .string(SessionName.of(session.info.id)),
-            "projectId": .string(session.info.project.description),
+            "repositoryId": .string(session.info.repository.description),
             "directory": .string(session.info.directory.rawValue),
             "status": .string(session.status.rawValue),
             "attached": .bool(session.attached),
@@ -131,8 +131,8 @@ enum Sessions {
             let live = try await client.sessions().map(\.id)
             if let id = try? SessionSelector.resolve(selector, among: live) { return id }
             var all: [SessionId] = []
-            for project in try await client.catalog().projects {
-                all += try await client.allProjectSessions(project.id).map(\.info.id)
+            for repository in try await client.catalog().repositories {
+                all += try await client.allRepositorySessions(repository.id).map(\.info.id)
             }
             return try SessionSelector.resolve(selector, among: all)
         }
@@ -150,41 +150,41 @@ enum Sessions {
         return environment["TAB_SESSION_ID"].flatMap(SessionId.init(string:))
     }
 
-    /// The project `selector` names, else the one this command runs in.
-    static func project(_ selector: String?, client: ServerClient, target: Target) async throws -> ProjectDescriptor {
-        if let selector { return try await Projects.resolve(selector, client: client, target: target) }
-        return try await ownProject(client: client)
+    /// The repository `selector` names, else the one this command runs in.
+    static func repository(_ selector: String?, client: ServerClient, target: Target) async throws -> RepositoryDescriptor {
+        if let selector { return try await Repositories.resolve(selector, client: client, target: target) }
+        return try await ownRepository(client: client)
     }
 
-    /// The project of the Tab agent or terminal this command runs in, else Home.
-    static func ownProject(client: ServerClient) async throws -> ProjectDescriptor {
-        let projects = try await client.catalog().projects
+    /// The repository of the Tab agent or terminal this command runs in, else Home.
+    static func ownRepository(client: ServerClient) async throws -> RepositoryDescriptor {
+        let repositories = try await client.catalog().repositories
         if let agent = Agents.hostingAgent(server: client.server.server) {
-            let project = try await client.agentChat(.read(session: agent)).project
-            guard let descriptor = projects.first(where: { $0.id == project }) else {
-                throw CLIError("this agent's project no longer exists")
+            let repository = try await client.agentChat(.read(session: agent)).repository
+            guard let descriptor = repositories.first(where: { $0.id == repository }) else {
+                throw CLIError("this agent's repository no longer exists")
             }
             return descriptor
         }
-        guard let session = hostingSession(server: client.server.server) else { return try home(projects) }
+        guard let session = hostingSession(server: client.server.server) else { return try home(repositories) }
         guard let info = try await client.sessions().first(where: { $0.id == session }) else {
             throw CLIError("this terminal's session is no longer running")
         }
-        guard let project = projects.first(where: { $0.id == info.project }) else {
-            throw CLIError("this terminal's project no longer exists")
+        guard let repository = repositories.first(where: { $0.id == info.repository }) else {
+            throw CLIError("this terminal's repository no longer exists")
         }
-        return project
+        return repository
     }
 
-    static func home(_ projects: [ProjectDescriptor]) throws -> ProjectDescriptor {
-        guard let home = projects.first(where: \.home) else { throw CLIError("the server has no Home project") }
+    static func home(_ repositories: [RepositoryDescriptor]) throws -> RepositoryDescriptor {
+        guard let home = repositories.first(where: \.home) else { throw CLIError("the server has no Home repository") }
         return home
     }
 
-    /// Starts a terminal in `project` and types `command` into it.
-    static func start(in project: ProjectDescriptor, directory: String?, size: Size = Size(cols: 80, rows: 24),
+    /// Starts a terminal in `repository` and types `command` into it.
+    static func start(in repository: RepositoryDescriptor, directory: String?, size: Size = Size(cols: 80, rows: 24),
                       command: String?, client: ServerClient, target: Target) async throws -> SessionInfo {
-        let folder = try directory.map(target.directory) ?? project.directory.rawValue
+        let folder = try directory.map(target.directory) ?? repository.directory.rawValue
         let typed = command.map { Data(($0 + "\r").utf8) }
         if let typed {
             do {
@@ -193,7 +193,7 @@ enum Sessions {
                 throw CLIError("the command is too long")
             }
         }
-        let session = try await client.createSession(CreateSession(project: project.id, directory: ServerPath(folder),
+        let session = try await client.createSession(CreateSession(repository: repository.id, directory: ServerPath(folder),
                                                                    size: size))
         if let typed {
             do {
@@ -209,7 +209,7 @@ enum Sessions {
         .object([
             "id": .string(session.id.description),
             "name": .string(SessionName.of(session.id)),
-            "projectId": .string(session.project.description),
+            "repositoryId": .string(session.repository.description),
             "directory": .string(session.directory.rawValue),
         ])
     }

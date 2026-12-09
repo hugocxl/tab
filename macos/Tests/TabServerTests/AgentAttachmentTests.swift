@@ -118,9 +118,9 @@ final class AgentAttachmentTests: XCTestCase {
     func testSessionPersistsDescriptorsAndStagedFilesAcrossResumeAndRejectsBusySend() async throws {
         let root = try root()
         let runtime = AttachmentSessionRuntime()
-        let store = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, _ in runtime })
-        let id = SessionId(), project = ProjectId()
-        _ = try await store.handle(.create(session: id, project: project, provider: .claude))
+        let store = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, _ in runtime })
+        let id = SessionId(), repository = RepositoryId()
+        _ = try await store.handle(.create(session: id, repository: repository, provider: .claude))
         let file = AgentChatAttachment(name: "remote.txt", mimeType: "text/plain", data: Data("bytes not a local path".utf8))
         let snapshot = try await store.handle(.send(session: id, text: "", model: nil, attachments: [file]))
         XCTAssertEqual(snapshot.items.first?.attachments, [file.descriptor])
@@ -133,7 +133,7 @@ final class AgentAttachmentTests: XCTestCase {
         store.shutdown()
         let saved = try Data(contentsOf: root.appendingPathComponent(id.description + ".json"))
         XCTAssertFalse(String(decoding: saved, as: UTF8.self).contains(file.data.base64EncodedString()))
-        let restored = try AgentSessions(root: root, projectDirectory: { _ in root.path })
+        let restored = try AgentSessions(root: root, repositoryDirectory: { _ in root.path })
         defer { restored.shutdown() }
         let resumed = try await restored.handle(.read(session: id))
         XCTAssertEqual(resumed.items.first?.attachments, [file.descriptor])
@@ -156,10 +156,10 @@ final class AgentAttachmentTests: XCTestCase {
     func testFailedSendRetainsAttachmentMetadataAndAllowsRetry() async throws {
         let root = try root()
         let runtime = AttachmentSessionRuntime(fail: true)
-        let store = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, _ in runtime })
+        let store = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, _ in runtime })
         defer { store.shutdown() }
         let id = SessionId()
-        _ = try await store.handle(.create(session: id, project: ProjectId(), provider: .codex))
+        _ = try await store.handle(.create(session: id, repository: RepositoryId(), provider: .codex))
         let file = AgentChatAttachment(name: "retry.txt", mimeType: "text/plain", data: Data("kept".utf8))
         let first = try await store.handle(.send(session: id, text: "", model: nil, attachments: [file]))
         XCTAssertEqual(first.status, .failed)
@@ -175,10 +175,10 @@ final class AgentAttachmentTests: XCTestCase {
     func testRepeatedAttachmentIDsStayScopedToEachMessage() async throws {
         let root = try root()
         let runtime = AttachmentSessionRuntime(fail: true)
-        let store = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, _ in runtime })
+        let store = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, _ in runtime })
         defer { store.shutdown() }
         let session = SessionId()
-        _ = try await store.handle(.create(session: session, project: ProjectId(), provider: .claude))
+        _ = try await store.handle(.create(session: session, repository: RepositoryId(), provider: .claude))
         let first = AgentChatAttachment(id: "same-id", name: "first.txt", mimeType: "text/plain", data: Data("first".utf8))
         let second = AgentChatAttachment(id: "same-id", name: "second.txt", mimeType: "text/plain", data: Data("second".utf8))
         _ = try await store.handle(.send(session: session, text: "first", model: nil, attachments: [first]))
@@ -210,10 +210,10 @@ final class AgentAttachmentTests: XCTestCase {
     func testUnsupportedAttachmentFailsBeforeTranscriptOrStatusChanges() async throws {
         let root = try root()
         let runtime = AttachmentSessionRuntime()
-        let store = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, _, _ in runtime })
+        let store = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, _ in runtime })
         defer { store.shutdown() }
         let id = SessionId()
-        let initial = try await store.handle(.create(session: id, project: ProjectId(), provider: .claude))
+        let initial = try await store.handle(.create(session: id, repository: RepositoryId(), provider: .claude))
         do {
             _ = try await store.handle(.send(session: id, text: "", model: nil, attachments: [
                 .init(name: "unsupported.svg", mimeType: "image/svg+xml", data: Data("<svg/>".utf8))]))

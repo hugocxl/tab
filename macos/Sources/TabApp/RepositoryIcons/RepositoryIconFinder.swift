@@ -3,10 +3,10 @@ import Foundation
 import TabClient
 import TabProtocol
 
-/// One entry of a project folder listing, relative to the project root.
-public struct ProjectIconEntry: Equatable, Sendable {
+/// One entry of a repository folder listing, relative to the repository root.
+public struct RepositoryIconEntry: Equatable, Sendable {
     public var name: String
-    /// Relative to the project root; the root itself is "".
+    /// Relative to the repository root; the root itself is "".
     public var path: String
     public var isDirectory: Bool
     /// Ignored by Git.
@@ -20,17 +20,17 @@ public struct ProjectIconEntry: Equatable, Sendable {
     }
 }
 
-/// Finds an icon among a project's files, such as an app's `.icns`, a
+/// Finds an icon among a repository's files, such as an app's `.icns`, a
 /// `favicon.ico`, or a `logo.png`, listing artwork folders first so a large
-/// project costs a handful of listings. Git-ignored folders are skipped.
-public enum ProjectIconFinder {
-    /// Directories that commonly hold a project's artwork, searched first.
+/// repository costs a handful of listings. Git-ignored folders are skipped.
+public enum RepositoryIconFinder {
+    /// Directories that commonly hold a repository's artwork, searched first.
     static let artworkFolders: Set<String> = [
         ".github", "app", "art", "artwork", "assets", "brand", "branding", "build", "design", "docs",
         "icon", "icons", "images", "img", "logo", "logos", "mac", "macos", "media", "packaging",
         "public", "res", "resources", "src-tauri", "static", "windows",
     ]
-    /// Directories that never hold a project's own icon.
+    /// Directories that never hold a repository's own icon.
     static let skippedFolders: Set<String> = [
         "__tests__", "coverage", "dist", "e2e", "fixtures", "node_modules", "out", "target", "test", "tests", "vendor",
     ]
@@ -55,9 +55,9 @@ public enum ProjectIconFinder {
         }
     }
 
-    /// The project's icon from `list` (a folder's entries, relative to the
+    /// The repository's icon from `list` (a folder's entries, relative to the
     /// root) and `read` (a file's bytes), or `nil` when it has no readable one.
-    public static func find(list: (String) async -> [ProjectIconEntry], read: (String) async -> Data?) async -> NSImage? {
+    public static func find(list: (String) async -> [RepositoryIconEntry], read: (String) async -> Data?) async -> NSImage? {
         for path in await candidates(list: list).prefix(maxReads) {
             if let data = await read(path), let image = decode(data) { return image }
         }
@@ -66,33 +66,33 @@ public enum ProjectIconFinder {
 
     /// The icon of a folder on this computer. Run it off the main thread.
     public static func findLocal(root: URL) async -> NSImage? {
-        let lister = LocalProjectLister(root: root)
+        let lister = LocalRepositoryLister(root: root)
         return await find(list: { lister.list($0) }, read: { try? Data(contentsOf: root.appendingPathComponent($0)) })
     }
 
-    /// The icon of `project` on a server, listed and read through `client`.
-    public static func findRemote(client: ServerClient, project: ProjectId) async -> NSImage? {
+    /// The icon of `repository` on a server, listed and read through `client`.
+    public static func findRemote(client: ServerClient, repository: RepositoryId) async -> NSImage? {
         await find(
             list: { directory in
-                let reply = try? await client.files(FilesRequest(project: project, action: .list(ServerPath(directory))))
+                let reply = try? await client.files(FilesRequest(repository: repository, action: .list(ServerPath(directory))))
                 guard case .entries(let entries)? = reply else { return [] }
                 return entries.map {
-                    ProjectIconEntry(name: $0.name.rawValue, path: $0.path.rawValue, isDirectory: $0.isDirectory, isIgnored: $0.isIgnored)
+                    RepositoryIconEntry(name: $0.name.rawValue, path: $0.path.rawValue, isDirectory: $0.isDirectory, isIgnored: $0.isIgnored)
                 }
             },
             read: { path in
-                let reply = try? await client.files(FilesRequest(project: project, action: .readBytes(ServerPath(path))))
+                let reply = try? await client.files(FilesRequest(repository: repository, action: .readBytes(ServerPath(path))))
                 guard case .bytes(let file)? = reply else { return nil }
                 return file.bytes
             }
         )
     }
 
-    /// Icon files from the project root, best first. Directories are listed
+    /// Icon files from the repository root, best first. Directories are listed
     /// cheapest first, deepest first among equals, so artwork folders nested
     /// in a monorepo's packages are reached without listing every source
     /// folder.
-    static func candidates(list: (String) async -> [ProjectIconEntry]) async -> [String] {
+    static func candidates(list: (String) async -> [RepositoryIconEntry]) async -> [String] {
         struct Pending { var cost: Int; var depth: Int; var directory: String; var inArtwork: Bool }
         var found: [(Rank, String)] = []
         var queue = [Pending(cost: 0, depth: 0, directory: "", inArtwork: false)]
@@ -168,9 +168,9 @@ public enum ProjectIconFinder {
     }
 }
 
-/// Lists a local project's folders, marking what Git ignores. Asks Git once
+/// Lists a local repository's folders, marking what Git ignores. Asks Git once
 /// per search, on the first listing.
-final class LocalProjectLister {
+final class LocalRepositoryLister {
     let root: URL
     private var ignored: Set<String>?
 
@@ -178,17 +178,17 @@ final class LocalProjectLister {
         self.root = root
     }
 
-    func list(_ directory: String) -> [ProjectIconEntry] {
+    func list(_ directory: String) -> [RepositoryIconEntry] {
         let folder = directory.isEmpty ? root : root.appendingPathComponent(directory)
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return [] }
         let ignored = self.ignored ?? ignoredPaths()
         self.ignored = ignored
-        return names.sorted().map { name -> ProjectIconEntry in
+        return names.sorted().map { name -> RepositoryIconEntry in
             let path = directory.isEmpty ? name : "\(directory)/\(name)"
             var isDirectory: ObjCBool = false
             FileManager.default.fileExists(atPath: folder.appendingPathComponent(name).path, isDirectory: &isDirectory)
             let isIgnored = ignored.contains(isDirectory.boolValue ? path + "/" : path)
-            return ProjectIconEntry(name: name, path: path, isDirectory: isDirectory.boolValue, isIgnored: isIgnored)
+            return RepositoryIconEntry(name: name, path: path, isDirectory: isDirectory.boolValue, isIgnored: isIgnored)
         }
     }
 

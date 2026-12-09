@@ -70,7 +70,7 @@ enum App {
 }
 
 /// `tab <folder>`: opens the folder in the app, starting it if needed. With
-/// no app here, or over SSH, the folder becomes a project on the server and
+/// no app here, or over SSH, the folder becomes a repository on the server and
 /// its ID is printed.
 enum OpenFolder {
     static func run(_ word: String) async throws {
@@ -88,8 +88,8 @@ enum OpenFolder {
         }
         let client = try await LocalServer.profile().connect(kind: .cli)
         defer { client.close() }
-        let project = try await Projects.folderProject(folder, client: client)
-        Output.line(project.id.description)
+        let repository = try await Repositories.folderRepository(folder, client: client)
+        Output.line(repository.id.description)
     }
 }
 
@@ -108,7 +108,7 @@ enum BrowserCommandRunner {
         var invocation = invocation
         if let caller {
             invocation = invocation.arg("caller", .string(caller))
-            if invocation.command == .open, invocation.args["beside"] == nil, invocation.args["project"] == nil,
+            if invocation.command == .open, invocation.args["beside"] == nil, invocation.args["repository"] == nil,
                invocation.args["tab"] != .bool(true) {
                 invocation = invocation.arg("beside", .string(caller))
             }

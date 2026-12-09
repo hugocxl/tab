@@ -73,11 +73,11 @@ extension AppModel: BrowserHost {
 
     @discardableResult
     public func openBrowserPane(url: String, profile: String, from source: BrowserPaneController) -> String? {
-        guard let pane = PaneId(source.tabId), let project = state.paneProject(pane) else {
+        guard let pane = PaneId(source.tabId), let repository = state.paneRepository(pane) else {
             openBrowser(url: url, profile: profile.isEmpty ? BrowserProfiles.defaultName : profile)
             return nil
         }
-        guard state.project(project) != nil else { return nil }
+        guard state.repository(repository) != nil else { return nil }
         let browser: BrowserPane
         do {
             browser = try newBrowserState(url: url, profile: profile)
@@ -95,7 +95,7 @@ extension AppModel: BrowserHost {
 
     public func browserTabs(near session: SessionId) -> [String] {
         guard let caller = state.paneShowing(session),
-              let tab = state.projects.lazy.flatMap(\.tabs).first(where: { $0.layout.contains(caller) }) else { return [] }
+              let tab = state.repositories.lazy.flatMap(\.tabs).first(where: { $0.layout.contains(caller) }) else { return [] }
         var browsers = tab.layout.leaves.filter { state.browser($0) != nil }
         if let shown = state.shownPane(tab), let index = browsers.firstIndex(of: shown) {
             browsers.insert(browsers.remove(at: index), at: 0)
@@ -142,11 +142,11 @@ extension AppModel: BrowserHost {
         showSettingsAction?(.browser)
     }
 
-    public func openBrowserPane(url: String?, profile: String?, project: String?, beside: SessionId?, newTab: Bool,
+    public func openBrowserPane(url: String?, profile: String?, repository: String?, beside: SessionId?, newTab: Bool,
                                 edge: Direction?, anchor named: String?) throws -> BrowserPaneController {
         let browser = try newBrowserState(url: url, profile: profile)
-        let target = newTab ? state.home.id : try project.map { try browserProject(project: $0, worktree: nil) } ?? state.home.id
-        let select = project == nil
+        let target = newTab ? state.home.id : try repository.map { try browserRepository(repository: $0, worktree: nil) } ?? state.home.id
+        let select = repository == nil
         let caller = beside.flatMap(state.paneShowing)
         let anchor: PaneId?
         if newTab {
@@ -154,7 +154,7 @@ extension AppModel: BrowserHost {
         } else if let named {
             anchor = try paneSelector(caller: caller).resolve(named)
         } else {
-            anchor = caller.flatMap { pane in project == nil || state.paneProject(pane) == target ? pane : nil }
+            anchor = caller.flatMap { pane in repository == nil || state.paneRepository(pane) == target ? pane : nil }
         }
         var opened: PaneId?
         guard edit({ state in
@@ -170,21 +170,21 @@ extension AppModel: BrowserHost {
         return controller
     }
 
-    public func browserTabs(project: String?, worktree: String?) throws -> [BrowserTab] {
-        let scope: [Project]
-        if project == nil && worktree == nil {
-            scope = state.projects
+    public func browserTabs(repository: String?, worktree: String?) throws -> [BrowserTab] {
+        let scope: [Repository]
+        if repository == nil && worktree == nil {
+            scope = state.repositories
         } else {
-            let id = try browserProject(project: project, worktree: worktree)
-            scope = state.projects.filter { $0.id == id }
+            let id = try browserRepository(repository: repository, worktree: worktree)
+            scope = state.repositories.filter { $0.id == id }
         }
-        return scope.flatMap { project in
-            project.tabs.flatMap { tab in
+        return scope.flatMap { repository in
+            repository.tabs.flatMap { tab in
                 tab.panes.compactMap { pane -> BrowserTab? in
                     guard case .browser(let browser) = pane.content else { return nil }
                     let live = browserProfiles.panes.pane(pane.id.description)
                     return BrowserTab(tabId: pane.id.description, state: live?.state ?? browser,
-                                      active: shownPane(of: project.id) == pane.id)
+                                      active: shownPane(of: repository.id) == pane.id)
                 }
             }
         }
@@ -211,52 +211,52 @@ extension AppModel: BrowserHost {
         return BrowserPane(url: url ?? settings.browser.homeURL, profile: chosen.id)
     }
 
-    /// The pane a project shows in its selected tab, even in the background.
-    func shownPane(of project: ProjectId) -> PaneId? {
-        if project == currentProject.id { return activePane }
-        guard let selected = state.window.selectedTab[project],
-              let tab = state.project(project)?.tabs.first(where: { $0.id == selected }) else { return nil }
+    /// The pane a repository shows in its selected tab, even in the background.
+    func shownPane(of repository: RepositoryId) -> PaneId? {
+        if repository == currentRepository.id { return activePane }
+        guard let selected = state.window.selectedTab[repository],
+              let tab = state.repository(repository)?.tabs.first(where: { $0.id == selected }) else { return nil }
         return state.shownPane(tab) ?? tab.layout.leaves.first
     }
 
     /// Resolves IDs, names and canonical paths, preferring the current family
     /// before searching all worktrees.
-    func browserProject(project: String?, worktree: String?) throws -> ProjectId {
-        let root = try project.map { name in
-            try uniqueBrowserProject(state.projects.filter { Self.browserNames($0, name) },
-                                     missing: "no project named '\(name)'",
-                                     ambiguous: "project '\(name)' is ambiguous; pass its ID")
+    func browserRepository(repository: String?, worktree: String?) throws -> RepositoryId {
+        let root = try repository.map { name in
+            try uniqueBrowserRepository(state.repositories.filter { Self.browserNames($0, name) },
+                                        missing: "no repository named '\(name)'",
+                                        ambiguous: "repository '\(name)' is ambiguous; pass its ID")
         }
-        guard let name = worktree else { return root ?? currentProject.id }
-        let family = root ?? currentProject.parentId ?? currentProject.id
-        let nearby = state.projects.filter {
+        guard let name = worktree else { return root ?? currentRepository.id }
+        let family = root ?? currentRepository.parentId ?? currentRepository.id
+        let nearby = state.repositories.filter {
             ($0.id == family || $0.parentId == family) && Self.browserNamesWorktree($0, name)
         }
         if nearby.count == 1 || root != nil {
-            return try uniqueBrowserProject(nearby, missing: "no worktree named '\(name)'",
-                                            ambiguous: "worktree '\(name)' is ambiguous; pass its ID")
+            return try uniqueBrowserRepository(nearby, missing: "no worktree named '\(name)'",
+                                               ambiguous: "worktree '\(name)' is ambiguous; pass its ID")
         }
-        return try uniqueBrowserProject(state.projects.filter {
+        return try uniqueBrowserRepository(state.repositories.filter {
             $0.parentId != nil && Self.browserNamesWorktree($0, name)
         }, missing: "no worktree named '\(name)'",
-           ambiguous: "worktree '\(name)' is ambiguous across projects; pass --project to disambiguate")
+           ambiguous: "worktree '\(name)' is ambiguous across repositories; pass --repo to disambiguate")
     }
 
-    private func uniqueBrowserProject(_ candidates: [Project], missing: String, ambiguous: String) throws -> ProjectId {
+    private func uniqueBrowserRepository(_ candidates: [Repository], missing: String, ambiguous: String) throws -> RepositoryId {
         guard let first = candidates.first else { throw ModelError(missing) }
         guard candidates.count == 1 else { throw ModelError(ambiguous) }
         return first.id
     }
 
-    private static func browserNames(_ project: Project, _ text: String) -> Bool {
-        if project.id.description == text || project.name == text { return true }
+    private static func browserNames(_ repository: Repository, _ text: String) -> Bool {
+        if repository.id.description == text || repository.name == text { return true }
         guard text.hasPrefix("/") else { return false }
-        if project.directory.rawValue == text { return true }
+        if repository.directory.rawValue == text { return true }
         guard FileManager.default.fileExists(atPath: text) else { return false }
-        return URL(fileURLWithPath: text).resolvingSymlinksInPath().path == project.directory.rawValue
+        return URL(fileURLWithPath: text).resolvingSymlinksInPath().path == repository.directory.rawValue
     }
 
-    private static func browserNamesWorktree(_ project: Project, _ text: String) -> Bool {
-        browserNames(project, text) || URL(fileURLWithPath: project.directory.rawValue).lastPathComponent == text
+    private static func browserNamesWorktree(_ repository: Repository, _ text: String) -> Bool {
+        browserNames(repository, text) || URL(fileURLWithPath: repository.directory.rawValue).lastPathComponent == text
     }
 }

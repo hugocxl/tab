@@ -20,7 +20,7 @@ final class TabStore: @unchecked Sendable {
     struct State: Codable, Equatable {
         var version = 1
         var revision: UInt64 = 0
-        var projects: [ProjectTabs] = []
+        var repositories: [RepositoryTabs] = []
         var receipts: [Receipt] = []
 
         init() {}
@@ -29,7 +29,7 @@ final class TabStore: @unchecked Sendable {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             version = try container.decode(Int.self, forKey: .version)
             revision = try container.decodeIfPresent(UInt64.self, forKey: .revision) ?? 0
-            projects = try container.decodeIfPresent([ProjectTabs].self, forKey: .projects) ?? []
+            repositories = try container.decodeIfPresent([RepositoryTabs].self, forKey: .repositories) ?? []
             receipts = try container.decodeIfPresent([Receipt].self, forKey: .receipts) ?? []
         }
     }
@@ -38,14 +38,14 @@ final class TabStore: @unchecked Sendable {
     private let lock = NSLock()
     private let writeLock = NSLock()
     private var state: State
-    private let home: ProjectId
+    private let home: RepositoryId
     /// Called with the new revision after each committed change.
     var onChange: (@Sendable (UInt64) -> Void)?
 
-    /// Opens the tabs in `directory`. Tabs of projects `isProject` doesn't
+    /// Opens the tabs in `directory`. Tabs of repositories `isKnownRepository` doesn't
     /// know are dropped, and so are terminal panes whose session isn't
     /// `isLive`: a stopped server's terminals ended with it.
-    init(directory: URL?, home: ProjectId, isProject: (ProjectId) -> Bool, isLive: (SessionId) -> Bool) throws {
+    init(directory: URL?, home: RepositoryId, isKnownRepository: (RepositoryId) -> Bool, isLive: (SessionId) -> Bool) throws {
         url = directory?.appendingPathComponent("tabs.json")
         self.home = home
         var state = State()
@@ -59,8 +59,8 @@ final class TabStore: @unchecked Sendable {
                 throw ServiceError(.persistenceFailed, "\(url.path) was written by a newer Tab")
             }
         }
-        var board = TabBoard(home: home, projects: state.projects)
-        board.retainProjects(isProject)
+        var board = TabBoard(home: home, repositories: state.repositories)
+        board.retainRepositories(isKnownRepository)
         for session in Set(board.allPanes.compactMap(\.content.session)) where !isLive(session) {
             _ = TabReducer.removePanes(showing: session, in: &board)
         }
@@ -69,7 +69,7 @@ final class TabStore: @unchecked Sendable {
         } catch {
             throw ServiceError(.persistenceFailed, "The saved tabs are not valid: \(error)")
         }
-        state.projects = board.projects
+        state.repositories = board.repositories
         self.state = state
         try save(state)
     }
@@ -79,17 +79,17 @@ final class TabStore: @unchecked Sendable {
     func snapshot() -> TabsSnapshot {
         lock.withLock {
             TabsSnapshot(revision: state.revision, applied: state.receipts.suffix(Self.appliedLimit).map(\.operation),
-                         projects: state.projects)
+                         repositories: state.repositories)
         }
     }
 
     func pane(_ id: PaneId) -> Pane? {
-        lock.withLock { TabBoard(home: home, projects: state.projects).allPanes.first { $0.id == id } }
+        lock.withLock { TabBoard(home: home, repositories: state.repositories).allPanes.first { $0.id == id } }
     }
 
     /// Whether a pane shows the terminal `session`.
     func shows(_ session: SessionId) -> Bool {
-        lock.withLock { TabBoard(home: home, projects: state.projects).shows(session: session) }
+        lock.withLock { TabBoard(home: home, repositories: state.repositories).shows(session: session) }
     }
 
     /// Applies a client's change once per operation, returning the revision
@@ -97,7 +97,7 @@ final class TabStore: @unchecked Sendable {
     /// `applying` is the change as the server checked it, such as adopted
     /// tabs without terminals that ended.
     func mutate(_ intent: TabIntent, applying: TabMutation? = nil,
-                isProject: (ProjectId) -> Bool) throws -> (UInt64, TabChangeEffects) {
+                isKnownRepository: (RepositoryId) -> Bool) throws -> (UInt64, TabChangeEffects) {
         let recorded = lock.withLock { state.receipts.first { $0.operation == intent.operation } }
         if let receipt = recorded {
             guard receipt.mutation == intent.mutation else {
@@ -110,7 +110,7 @@ final class TabStore: @unchecked Sendable {
         var failure: ErrorReply?
         let revision = try update { state, board in
             do {
-                effects = try TabReducer.apply(Self.stamped(applying ?? intent.mutation), to: &board, isProject: isProject)
+                effects = try TabReducer.apply(Self.stamped(applying ?? intent.mutation), to: &board, isKnownRepository: isKnownRepository)
             } catch {
                 failure = ErrorReply(code: .badRequest, message: "The tabs changed: \(error)")
             }
@@ -141,12 +141,12 @@ final class TabStore: @unchecked Sendable {
     private static func stamped(_ mutation: TabMutation) -> TabMutation {
         let now = Date()
         switch mutation {
-        case let .createTab(project, tab, after):
+        case let .createTab(repository, tab, after):
             var tab = tab
             tab.createdAt = now
-            return .createTab(project: project, tab: tab, after: after)
-        case let .adoptTabs(project, tabs):
-            return .adoptTabs(project: project, tabs: tabs.map { tab in
+            return .createTab(repository: repository, tab: tab, after: after)
+        case let .adoptTabs(repository, tabs):
+            return .adoptTabs(repository: repository, tabs: tabs.map { tab in
                 var tab = tab
                 tab.createdAt = tab.createdAt ?? now
                 return tab
@@ -162,10 +162,10 @@ final class TabStore: @unchecked Sendable {
     private func update(_ edit: (inout State, inout TabBoard) throws -> Bool) throws -> UInt64 {
         let (revision, changed): (UInt64, Bool) = try writeLock.withLock {
             var next = lock.withLock { state }
-            var board = TabBoard(home: home, projects: next.projects)
+            var board = TabBoard(home: home, repositories: next.repositories)
             guard try edit(&next, &board) else { return (next.revision, false) }
             try board.validate()
-            next.projects = board.projects
+            next.repositories = board.repositories
             next.revision += 1
             try save(next)
             lock.withLock { state = next }

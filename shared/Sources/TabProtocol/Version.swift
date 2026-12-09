@@ -92,16 +92,16 @@ public struct Feature: RawRepresentable, Hashable, Codable, Sendable {
     /// checks change, so clients read them again instead of asking on a timer.
     public static let agentProviderEvents = Feature(rawValue: "agentProviderEvents")
 
-    /// The server keeps coordinated projects (`ProjectKind.coordinated`), answers
-    /// `RequestBody.coordinatedProject` and sends `changed(topic: .coordinatedProjects)`.
-    public static let coordinatedProjects = Feature(rawValue: "coordinatedProjects")
+    /// The server keeps projects (`RepositoryKind.project`), answers
+    /// `RequestBody.project` and sends `changed(topic: .projects)`.
+    public static let projects = Feature(rawValue: "projects")
 
     /// Features this build's server supports.
     public static let all: [Feature] = [.terminalInput, .sessionEnvironment, .fileSearch, .fileByteRanges, .pullRequestPreview,
                                         .fileWriteParents, .agentStateReports, .tunnels, .simulators, .fileRoots,
                                         .panePositioning, .gitGraph, .agentLineage, .restartKeepingTerminals,
                                         .mobilePush, .gitDrafts, .automations, .agentNativePermissionModes, .agentTaskStop,
-                                        .agentProviderEvents, .coordinatedProjects]
+                                        .agentProviderEvents, .projects]
 }
 
 /// What kind of program a client is.
@@ -149,8 +149,8 @@ public enum Limits {
     public static let maxGraphicsBytes = 8 * 1024 * 1024
     public static let maxGraphicsPlacements = 1024
     public static let catalogPageSize = 128
-    public static let maxProjects = 4096
-    /// The most tabs a server keeps, across its projects.
+    public static let maxRepositories = 4096
+    /// The most tabs a server keeps, across its repositories.
     public static let maxTabs = 1024
     public static let maxPanesPerTab = 64
     public static let maxHistoryPage = 500

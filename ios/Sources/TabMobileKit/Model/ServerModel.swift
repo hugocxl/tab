@@ -4,7 +4,7 @@ import TabCommon
 import TabConnection
 import TabProtocol
 
-/// One paired Mac as this app sees it: the connection, its projects, its tabs
+/// One paired Mac as this app sees it: the connection, its repositories, its tabs
 /// with this app's unconfirmed changes on top, and what its agents and
 /// terminals are doing.
 ///
@@ -26,19 +26,19 @@ public final class ServerModel: Identifiable {
     public nonisolated let id: ServerId
     public private(set) var server: PairedServer
     public private(set) var status: Status = .connecting
-    public private(set) var home: ProjectId?
-    /// Projects in catalog order.
-    public private(set) var projects: [ProjectDescriptor] = []
+    public private(set) var home: RepositoryId?
+    /// Repositories in catalog order.
+    public private(set) var repositories: [RepositoryDescriptor] = []
     /// The server's tabs with this app's pending changes applied.
     public private(set) var board: TabBoard?
     public private(set) var activity = ActivitySnapshot(revision: 0)
     public private(set) var metadata: [SessionId: SessionMetadata] = [:]
     public private(set) var progress: [SessionId: SessionProgress] = [:]
-    /// Branch and base of projects with open tabs; nil for a folder that isn't
+    /// Branch and base of repositories with open tabs; nil for a folder that isn't
     /// a repository. Until the server answers, what the cards showed last time.
-    public private(set) var gitSummaries: [ProjectId: GitSummary?] = [:]
-    /// Project icon file bytes, once found; until the server answers, the ones found last time.
-    public private(set) var projectIcons: [ProjectId: Data] = [:]
+    public private(set) var gitSummaries: [RepositoryId: GitSummary?] = [:]
+    /// Repository icon file bytes, once found; until the server answers, the ones found last time.
+    public private(set) var repositoryIcons: [RepositoryId: Data] = [:]
 
     /// The colors this app draws terminals in, so programs that ask for them
     /// get the same answer. The server keeps them per connection.
@@ -86,12 +86,12 @@ public final class ServerModel: Identifiable {
     private var agents: [SessionId: AgentChatController] = [:]
     /// Agent panes' unsent drafts, kept beside `servers.json`.
     @ObservationIgnored private lazy var drafts = AgentDraftStore(directory: store.directory.appendingPathComponent("Drafts"))
-    @ObservationIgnored private var gitRead: [ProjectId: Date] = [:]
-    @ObservationIgnored private var watchedProject: ProjectId?
-    /// Projects whose icon was read from Caches, looked for on the server, and found there, since launch.
-    @ObservationIgnored private var iconsRead: Set<ProjectId> = []
-    @ObservationIgnored private var iconSearches: Set<ProjectId> = []
-    @ObservationIgnored private var iconsAnswered: Set<ProjectId> = []
+    @ObservationIgnored private var gitRead: [RepositoryId: Date] = [:]
+    @ObservationIgnored private var watchedRepository: RepositoryId?
+    /// Repositories whose icon was read from Caches, looked for on the server, and found there, since launch.
+    @ObservationIgnored private var iconsRead: Set<RepositoryId> = []
+    @ObservationIgnored private var iconSearches: Set<RepositoryId> = []
+    @ObservationIgnored private var iconsAnswered: Set<RepositoryId> = []
     @ObservationIgnored private let iconDirectory: URL?
     @ObservationIgnored private let memory: CardMemory
     /// Decides whether found icon bytes decode; set by the app.
@@ -100,7 +100,7 @@ public final class ServerModel: Identifiable {
     @ObservationIgnored var onWorkSettled: (() -> Void)?
 
     struct TerminalStart {
-        var project: ProjectId
+        var repository: RepositoryId
         var size: Size
     }
 
@@ -111,7 +111,7 @@ public final class ServerModel: Identifiable {
         self.server = server
         self.store = store
         self.clientId = clientId
-        iconDirectory = cacheDirectory?.appendingPathComponent("ProjectIcons", isDirectory: true)
+        iconDirectory = cacheDirectory?.appendingPathComponent("RepositoryIcons", isDirectory: true)
         memory = CardMemory(file: cacheDirectory?.appendingPathComponent("Cards", isDirectory: true)
             .appendingPathComponent("\(server.id.description).json"))
         gitSummaries = memory.gitSummaries
@@ -334,7 +334,7 @@ public final class ServerModel: Identifiable {
         connectedAt = Date()
         gitRead = [:]
         refreshGit()
-        if let watchedProject { watchGit(watchedProject) }
+        if let watchedRepository { watchGit(watchedRepository) }
         if let terminalColors { try? await client.setTerminalColors(terminalColors) }
         sendIntents()
         sendPushRegistration()
@@ -351,7 +351,7 @@ public final class ServerModel: Identifiable {
             case .catalog: Task { try? await readCatalog() }
             case .activity: Task { try? await readActivity() }
             case .simulators: listSimulators()
-            case .sessions, .remoteAccess, .agentProviders, .coordinatedProjects, .unknown: break
+            case .sessions, .remoteAccess, .agentProviders, .projects, .unknown: break
             }
         case .agentChatChanged(let session, let revision):
             agents[session]?.changed(revision: revision)
@@ -384,8 +384,8 @@ public final class ServerModel: Identifiable {
             } else {
                 scheduleRetry(reason)
             }
-        case .gitChanged(let project):
-            refreshGit(force: [project])
+        case .gitChanged(let repository):
+            refreshGit(force: [repository])
         case .filesChanged, .branchCommandsFailed:
             break
         }
@@ -397,8 +397,8 @@ public final class ServerModel: Identifiable {
         guard let client else { return }
         let page = try await client.catalog()
         home = page.home
-        projects = page.projects
-        memory.retain(projects: Set(page.projects.map(\.id)))
+        repositories = page.repositories
+        memory.retain(repositories: Set(page.repositories.map(\.id)))
         materialize()
     }
 
@@ -447,8 +447,8 @@ public final class ServerModel: Identifiable {
     /// The board: the server's tabs, then every pending change, through the reducer.
     private func materialize() {
         guard let home else { return }
-        var next = TabBoard(home: home, projects: snapshot?.projects ?? [])
-        let known = Set(projects.map(\.id))
+        var next = TabBoard(home: home, repositories: snapshot?.repositories ?? [])
+        let known = Set(repositories.map(\.id))
         for intent in pending {
             _ = try? TabReducer.apply(intent.mutation, to: &next) { known.contains($0) }
         }
@@ -461,7 +461,7 @@ public final class ServerModel: Identifiable {
     /// Applies `mutation` here at once and queues it for the server.
     public func perform(_ mutation: TabMutation) throws {
         guard var next = board else { throw ConnectError.failed("Not connected to \(server.name) yet.") }
-        let known = Set(projects.map(\.id))
+        let known = Set(repositories.map(\.id))
         try TabReducer.apply(mutation, to: &next) { known.contains($0) }
         pending.append(TabIntent(mutation: mutation))
         board = next
@@ -496,12 +496,12 @@ public final class ServerModel: Identifiable {
 
     // MARK: Tabs and panes
 
-    public func project(_ id: ProjectId) -> ProjectDescriptor? { projects.first { $0.id == id } }
+    public func repository(_ id: RepositoryId) -> RepositoryDescriptor? { repositories.first { $0.id == id } }
 
-    public func tab(_ id: TabId) -> (project: ProjectId, tab: Tab)? {
+    public func tab(_ id: TabId) -> (repository: RepositoryId, tab: Tab)? {
         guard let board else { return nil }
-        for entry in board.projects {
-            if let tab = entry.tabs.first(where: { $0.id == id }) { return (entry.project, tab) }
+        for entry in board.repositories {
+            if let tab = entry.tabs.first(where: { $0.id == id }) { return (entry.repository, tab) }
         }
         return nil
     }
@@ -513,36 +513,36 @@ public final class ServerModel: Identifiable {
         return try newTab(kind, in: home, size: size)
     }
 
-    /// A new tab after `project`'s last one, showing one pane of `kind`. With
+    /// A new tab after `repository`'s last one, showing one pane of `kind`. With
     /// `setup`, a terminal first types it, and an agent opens beside that
     /// terminal, as the desktop opens a new worktree.
     @discardableResult
-    public func newTab(_ kind: MobilePaneKind, in project: ProjectId, setup: String? = nil, size: Size) throws -> TabId {
-        let after = board?.projects.first { $0.project == project }?.tabs.last?.id
+    public func newTab(_ kind: MobilePaneKind, in repository: RepositoryId, setup: String? = nil, size: Size) throws -> TabId {
+        let after = board?.repositories.first { $0.repository == repository }?.tabs.last?.id
         guard let setup else {
-            let tab = Tab(pane: makePane(kind, project: project, size: size))
-            try perform(.createTab(project: project, tab: tab, after: after))
+            let tab = Tab(pane: makePane(kind, repository: repository, size: size))
+            try perform(.createTab(repository: repository, tab: tab, after: after))
             return tab.id
         }
-        let terminal = makePane(.terminal, project: project, size: size, launch: TerminalLaunch(command: setup))
+        let terminal = makePane(.terminal, repository: repository, size: size, launch: TerminalLaunch(command: setup))
         let tab = Tab(pane: terminal)
-        try perform(.createTab(project: project, tab: tab, after: after))
+        try perform(.createTab(repository: repository, tab: tab, after: after))
         if kind != .terminal {
-            try perform(.insertPane(makePane(kind, project: project, size: size), anchor: terminal.id, edge: .right))
+            try perform(.insertPane(makePane(kind, repository: repository, size: size), anchor: terminal.id, edge: .right))
         }
         return tab.id
     }
 
     /// A pane of `kind` below `anchor` in `tab`, or the first tab of a
-    /// project that has none.
+    /// repository that has none.
     @discardableResult
-    public func newPane(_ kind: MobilePaneKind, project: ProjectId, beside anchor: PaneId?, edge: Direction = .down,
+    public func newPane(_ kind: MobilePaneKind, repository: RepositoryId, beside anchor: PaneId?, edge: Direction = .down,
                         size: Size) throws -> PaneId {
-        let pane = makePane(kind, project: project, size: size)
+        let pane = makePane(kind, repository: repository, size: size)
         if let anchor {
             try perform(.insertPane(pane, anchor: anchor, edge: edge))
         } else {
-            try perform(.createTab(project: project, tab: Tab(pane: pane), after: nil))
+            try perform(.createTab(repository: repository, tab: Tab(pane: pane), after: nil))
         }
         return pane.id
     }
@@ -570,11 +570,11 @@ public final class ServerModel: Identifiable {
         try perform(.closeTab(tab, keepSessions: false))
     }
 
-    private func makePane(_ kind: MobilePaneKind, project: ProjectId, size: Size, launch: TerminalLaunch? = nil) -> Pane {
+    private func makePane(_ kind: MobilePaneKind, repository: RepositoryId, size: Size, launch: TerminalLaunch? = nil) -> Pane {
         switch kind {
         case .terminal:
             let pane = Pane(content: .terminal(session: nil), launch: launch)
-            panesToStart[pane.id] = TerminalStart(project: project, size: size)
+            panesToStart[pane.id] = TerminalStart(repository: repository, size: size)
             return pane
         case .agent(let provider):
             return Pane(content: .agent(session: SessionId(), provider: provider))
@@ -586,16 +586,16 @@ public final class ServerModel: Identifiable {
     /// Starts the terminals of panes this app added once the server keeps them.
     private func startConfirmedTerminals() {
         guard let client, let snapshot, !panesToStart.isEmpty else { return }
-        for entry in snapshot.projects {
+        for entry in snapshot.repositories {
             for pane in entry.tabs.flatMap(\.panes) {
                 guard let start = panesToStart[pane.id], !starting.contains(pane.id) else { continue }
                 guard case .terminal(nil) = pane.content else {
                     panesToStart[pane.id] = nil
                     continue
                 }
-                let directory = pane.launch?.directory ?? project(entry.project)?.directory ?? ServerPath("~")
+                let directory = pane.launch?.directory ?? repository(entry.repository)?.directory ?? ServerPath("~")
                 starting.insert(pane.id)
-                let request = CreateSession(project: start.project, operation: pane.id.creationToken,
+                let request = CreateSession(repository: start.repository, operation: pane.id.creationToken,
                                             directory: directory, size: start.size, pane: pane.id,
                                             input: pane.launch?.command)
                 Task {
@@ -618,58 +618,58 @@ public final class ServerModel: Identifiable {
     /// Tells the server which terminals this app shows, so it sends their titles.
     private func syncReferences() {
         guard let client, let board else { return }
-        let sessions = board.projects.flatMap(\.tabs).flatMap(\.panes).compactMap(\.content.session)
+        let sessions = board.repositories.flatMap(\.tabs).flatMap(\.panes).compactMap(\.content.session)
         Task { try? await client.syncSessionReferences(owner: nil, revision: 0, sessions: sessions) }
     }
 
     // MARK: Git and icons
 
-    /// Reads branch and base for projects with open tabs: those not read in
+    /// Reads branch and base for repositories with open tabs: those not read in
     /// the last half minute, and `force`.
-    func refreshGit(force: Set<ProjectId> = []) {
+    func refreshGit(force: Set<RepositoryId> = []) {
         guard let client, let board else { return }
         let now = Date()
-        let open = Set(board.projects.filter { $0.project != home && $0.tabs.contains { !$0.panes.isEmpty } }.map(\.project))
-        for project in open where force.contains(project) || gitRead[project].map({ now.timeIntervalSince($0) > 30 }) ?? true {
-            gitRead[project] = now
+        let open = Set(board.repositories.filter { $0.repository != home && $0.tabs.contains { !$0.panes.isEmpty } }.map(\.repository))
+        for repository in open where force.contains(repository) || gitRead[repository].map({ now.timeIntervalSince($0) > 30 }) ?? true {
+            gitRead[repository] = now
             Task {
-                guard case .summary(let summary)? = try? await client.git(GitRequest(project: project, action: .summary)) else {
+                guard case .summary(let summary)? = try? await client.git(GitRequest(repository: repository, action: .summary)) else {
                     return
                 }
-                memory.setGit(project, summary)
-                if gitSummaries[project] != .some(summary) { gitSummaries[project] = .some(summary) }
+                memory.setGit(repository, summary)
+                if gitSummaries[repository] != .some(summary) { gitSummaries[repository] = .some(summary) }
             }
         }
     }
 
-    /// Follows `project`'s working tree, so its branch updates while its tab shows.
-    public func watchGit(_ project: ProjectId) {
-        watchedProject = project
-        guard let client, project != home else { return }
-        Task { _ = try? await client.git(GitRequest(project: project, action: .watch)) }
-        refreshGit(force: [project])
+    /// Follows `repository`'s working tree, so its branch updates while its tab shows.
+    public func watchGit(_ repository: RepositoryId) {
+        watchedRepository = repository
+        guard let client, repository != home else { return }
+        Task { _ = try? await client.git(GitRequest(repository: repository, action: .watch)) }
+        refreshGit(force: [repository])
     }
 
-    /// The project's icon bytes. On first use, the icon found last time shows
+    /// The repository's icon bytes. On first use, the icon found last time shows
     /// at once, and the server is asked again once connected.
-    public func icon(_ project: ProjectId) -> Data? {
-        let shown = projectIcons[project]
-        guard let target = self.project(project), !target.home else { return shown }
-        let cache = iconDirectory?.appendingPathComponent(project.description)
-        if iconsRead.insert(project).inserted, let cache {
+    public func icon(_ repository: RepositoryId) -> Data? {
+        let shown = repositoryIcons[repository]
+        guard let target = self.repository(repository), !target.home else { return shown }
+        let cache = iconDirectory?.appendingPathComponent(repository.description)
+        if iconsRead.insert(repository).inserted, let cache {
             Task {
                 // Unless the server answered first.
-                guard !iconsAnswered.contains(project), let cached = try? Data(contentsOf: cache), !cached.isEmpty else { return }
-                projectIcons[project] = cached
+                guard !iconsAnswered.contains(repository), let cached = try? Data(contentsOf: cache), !cached.isEmpty else { return }
+                repositoryIcons[repository] = cached
             }
         }
-        guard let client, iconSearches.insert(project).inserted else { return shown }
+        guard let client, iconSearches.insert(repository).inserted else { return shown }
         let isImage = isImage
         Task {
-            let found = await ProjectIconFinder.find(client: client, project: project, isImage: isImage)
+            let found = await RepositoryIconFinder.find(client: client, repository: repository, isImage: isImage)
             guard self.client === client else {
                 // Cut off; ask again on the next connection.
-                iconSearches.remove(project)
+                iconSearches.remove(repository)
                 return
             }
             if let cache {
@@ -677,8 +677,8 @@ public final class ServerModel: Identifiable {
                 // An empty file remembers that there is none.
                 try? (found ?? Data()).write(to: cache)
             }
-            iconsAnswered.insert(project)
-            if projectIcons[project] != found { projectIcons[project] = found }
+            iconsAnswered.insert(repository)
+            if repositoryIcons[repository] != found { repositoryIcons[repository] = found }
         }
         return shown
     }
@@ -717,9 +717,9 @@ public final class ServerModel: Identifiable {
     }
 
     /// The controller for an agent pane's chat.
-    public func agent(_ session: SessionId, project: ProjectId, provider: AgentChatProvider) -> AgentChatController {
+    public func agent(_ session: SessionId, repository: RepositoryId, provider: AgentChatProvider) -> AgentChatController {
         if let existing = agents[session] { return existing }
-        let controller = AgentChatController(session: session, project: project, provider: provider, server: self,
+        let controller = AgentChatController(session: session, repository: repository, provider: provider, server: self,
                                              drafts: drafts)
         agents[session] = controller
         return controller
@@ -766,7 +766,7 @@ public final class ServerModel: Identifiable {
     /// Tells simulator panes what the tabs now say they show.
     private func followSimulatorPanes() {
         guard !simulators.isEmpty, let board else { return }
-        for pane in board.projects.flatMap(\.tabs).flatMap(\.panes) {
+        for pane in board.repositories.flatMap(\.tabs).flatMap(\.panes) {
             guard case .simulator(let choice) = pane.content else { continue }
             simulators[pane.id]?.paneChanged(choice)
         }
@@ -776,7 +776,7 @@ public final class ServerModel: Identifiable {
     /// What closing `panes` would stop: agents at work, and agents they run in
     /// the background. Panes this device hasn't opened count by their activity.
     public func workStopped(byClosing panes: Set<PaneId>) -> (agents: Int, background: Int) {
-        let sessions = (board?.projects ?? []).flatMap(\.tabs).flatMap(\.panes)
+        let sessions = (board?.repositories ?? []).flatMap(\.tabs).flatMap(\.panes)
             .filter { panes.contains($0.id) }.compactMap(\.content.agentSession)
         var agents = 0
         var background = 0
@@ -797,7 +797,7 @@ public final class ServerModel: Identifiable {
     /// Drops controllers of panes no longer on the board.
     public func pruneControllers() {
         guard let board else { return }
-        let contents = board.projects.flatMap(\.tabs).flatMap(\.panes).map(\.content)
+        let contents = board.repositories.flatMap(\.tabs).flatMap(\.panes).map(\.content)
         let liveTerminals = Set(contents.compactMap(\.session))
         let liveAgents = Set(contents.compactMap(\.agentSession))
         for (session, terminal) in terminals where !liveTerminals.contains(session) {
@@ -805,7 +805,7 @@ public final class ServerModel: Identifiable {
             terminals[session] = nil
         }
         for session in agents.keys where !liveAgents.contains(session) { agents[session] = nil }
-        let liveSimulators = Set(board.projects.flatMap(\.tabs).flatMap(\.panes).filter {
+        let liveSimulators = Set(board.repositories.flatMap(\.tabs).flatMap(\.panes).filter {
             if case .simulator = $0.content { return true }
             return false
         }.map(\.id))

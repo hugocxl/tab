@@ -52,7 +52,7 @@ public struct ServerPath: RawRepresentable, Hashable, Comparable, Codable, Senda
         if !isAbsolute || byteCount > Limits.maxPathBytes || containsNul { throw .badPath }
     }
 
-    /// Relative to a project folder (empty is the folder itself), without NUL.
+    /// Relative to a repository folder (empty is the folder itself), without NUL.
     public func validateRelative() throws(ErrorCode) {
         if isAbsolute || byteCount > Limits.maxPathBytes || containsNul { throw .badPath }
     }

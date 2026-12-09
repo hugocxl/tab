@@ -12,21 +12,21 @@ public struct AgentContext: Hashable, Sendable {
         case terminal(session: String, name: String?)
     }
 
-    /// The project the agent works in.
-    public struct Project: Hashable, Sendable {
+    /// The repository the agent works in.
+    public struct Repository: Hashable, Sendable {
         public enum Kind: Hashable, Sendable {
             /// The user's Home, where every card is a tab of its own.
             case home
-            case project
-            /// A Git worktree of the named project.
+            case repository
+            /// A Git worktree of the named repository.
             case worktree(of: String?)
-            /// A coordinated project: a coordinator agent and the threads it starts share its
+            /// A project: a coordinator agent and the threads it starts share its
             /// instructions, memory and files.
-            case coordinated(Coordinated)
+            case project(ProjectInfo)
         }
 
-        /// What every agent in a coordinated project shares, read live from its folder.
-        public struct Coordinated: Hashable, Sendable {
+        /// What every agent in a project shares, read live from its folder.
+        public struct ProjectInfo: Hashable, Sendable {
             /// This agent is the project's coordinator, not one of its threads.
             public var isCoordinator: Bool
             /// The project's goal.
@@ -62,7 +62,7 @@ public struct AgentContext: Hashable, Sendable {
     }
 
     public var place: Place
-    public var project: Project?
+    public var repository: Repository?
     /// The `tab` program, when known.
     public var cli: String?
     /// The user's computers, as their app last described them to this server.
@@ -70,10 +70,10 @@ public struct AgentContext: Hashable, Sendable {
     /// The computer the agent runs on.
     public var machine: MachineInfo?
 
-    public init(place: Place, project: Project? = nil, cli: String? = nil,
+    public init(place: Place, repository: Repository? = nil, cli: String? = nil,
                 infrastructure: Infrastructure? = nil, machine: MachineInfo? = nil) {
         self.place = place
-        self.project = project
+        self.repository = repository
         self.cli = cli
         self.infrastructure = infrastructure
         self.machine = machine
@@ -85,9 +85,9 @@ public struct AgentContext: Hashable, Sendable {
 
     /// The instructions, in Markdown.
     public var text: String {
-        if case .coordinated(let info)? = project?.kind, let project {
-            return ([location, coordinatedRole(info, project: project)] + coordinatedShared(info, project: project)
-                + [computers, coordinatedRules]).compactMap { $0 }.joined(separator: "\n\n")
+        if case .project(let info)? = repository?.kind, let repository {
+            return ([location, projectRole(info, repository: repository)] + projectShared(info, repository: repository)
+                + [computers, projectRules]).compactMap { $0 }.joined(separator: "\n\n")
         }
         return [location, vocabulary, computers, rules].compactMap { $0 }.joined(separator: "\n\n")
     }
@@ -113,15 +113,15 @@ public struct AgentContext: Hashable, Sendable {
             it is busy running you.
             """
         }
-        guard let project else { return "# Tab\n\n" + opening }
-        let folder = "\(project.name) (\(project.directory))"
-        let belongs = switch project.kind {
-        case .home: "You work in Home, the user's home folder (\(project.directory)), where every sidebar card is a tab of its own."
-        case .project: "You work in the project \(folder); it is one tab in the sidebar."
+        guard let repository else { return "# Tab\n\n" + opening }
+        let folder = "\(repository.name) (\(repository.directory))"
+        let belongs = switch repository.kind {
+        case .home: "You work in Home, the user's home folder (\(repository.directory)), where every sidebar card is a tab of its own."
+        case .repository: "You work in the repository \(folder); it is one tab in the sidebar."
         case .worktree(let parent):
             "You work in \(folder), a Git worktree\(parent.map { " of \($0)" } ?? ""); it is one tab in the sidebar."
-        case .coordinated:
-            "You work in the project \(folder), a coordinated project: Tab shows it as one conversation with its " +
+        case .project:
+            "You work in the project \(folder): Tab shows it as one conversation with its " +
                 "threads, not as panes you can split or open."
         }
         return "# Tab\n\n" + opening + " " + belongs
@@ -162,15 +162,15 @@ public struct AgentContext: Hashable, Sendable {
         """
     }
 
-    // MARK: Coordinated projects
+    // MARK: Projects
 
     /// What a coordinator or a thread does in its project.
-    private func coordinatedRole(_ info: Project.Coordinated, project: Project) -> String {
+    private func projectRole(_ info: Repository.ProjectInfo, repository: Repository) -> String {
         guard info.isCoordinator else {
             return """
             ## Your role
 
-            You are a thread of the project \(project.name). Its coordinator gave you one task: focus on it, and \
+            You are a thread of the project \(repository.name). Its coordinator gave you one task: focus on it, and \
             don't start work beyond it. When you finish, fail or need a decision, end your turn with a clear report: \
             what you did, what you found, what changed and where, and anything left open. Tab sends that report to \
             the coordinator, which decides what happens next.
@@ -179,7 +179,7 @@ public struct AgentContext: Hashable, Sendable {
         return """
         ## Your role
 
-        You are the coordinator of the project \(project.name). The user talks to you about the whole project. \
+        You are the coordinator of the project \(repository.name). The user talks to you about the whole project. \
         Do small things yourself; split larger or parallel work into threads, each an agent with one clear task:
 
         - `tab thread new [--title "<title>"] [--provider <id>] [--model <model>] [--effort <effort>] -- "<task>"` \
@@ -191,12 +191,12 @@ public struct AgentContext: Hashable, Sendable {
         instead of waiting on it.
 
         Keep the project's memory current: record decisions, findings and open questions in `MEMORY.md`, and \
-        longer notes as files in `memory/`, both in \(project.directory). Every thread reads them when it starts.
+        longer notes as files in `memory/`, both in \(repository.directory). Every thread reads them when it starts.
         """
     }
 
     /// The goal, instructions, memory and files every agent in the project shares.
-    private func coordinatedShared(_ info: Project.Coordinated, project: Project) -> [String?] {
+    private func projectShared(_ info: Repository.ProjectInfo, repository: Repository) -> [String?] {
         func trimmed(_ text: String) -> String? {
             let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
             return text.isEmpty ? nil : text
@@ -209,17 +209,17 @@ public struct AgentContext: Hashable, Sendable {
             var parts = ["## Project memory"]
             if let memoryText { parts.append("From `MEMORY.md`:\n\n\(memoryText)") }
             if !info.memoryFiles.isEmpty {
-                parts.append("More notes in `memory/` (\(project.directory)/memory), read when relevant:\n\n"
+                parts.append("More notes in `memory/` (\(repository.directory)/memory), read when relevant:\n\n"
                     + info.memoryFiles.map { "- `\($0)`" }.joined(separator: "\n"))
             }
             memory = parts.joined(separator: "\n\n")
         }
-        let files = info.contextFiles.isEmpty ? nil : "## Shared context files\n\nIn `files/` (\(project.directory)/files), " +
+        let files = info.contextFiles.isEmpty ? nil : "## Shared context files\n\nIn `files/` (\(repository.directory)/files), " +
             "read when relevant:\n\n" + info.contextFiles.map { "- `\($0)`" }.joined(separator: "\n")
         return [goal, instructions, memory, files]
     }
 
-    private var coordinatedRules: String {
+    private var projectRules: String {
         """
         Run commands in your own shell; this project has no panes to open. Close or stop only threads and \
         processes you started, unless the user asks. `tab --help` lists every command.
@@ -273,9 +273,9 @@ public struct AgentContext: Hashable, Sendable {
         \(lines.joined(separator: "\n"))
 
         To send work to a Tab server, run it there so it keeps running and shows in Tab: \
-        `tab --host DEST session new --project PROJECT -- COMMAND` starts a terminal (follow it with \
-        `tab --host DEST session read` or `session wait`), and `tab --host DEST exec PROJECT -- PROGRAM` runs a \
-        short program; `tab --host DEST project list` names its projects. On an SSH-only computer, run \
+        `tab --host DEST session new --repo REPO -- COMMAND` starts a terminal (follow it with \
+        `tab --host DEST session read` or `session wait`), and `tab --host DEST exec REPO -- PROGRAM` runs a \
+        short program; `tab --host DEST repo list` names its repositories. On an SSH-only computer, run \
         `ssh DEST 'COMMAND'`, or open a shell the user can watch with `tab pane new terminal -- ssh DEST`. \
         DEST is \(dest). Pick a computer that fits the work: its chip, architecture and memory are listed.
         """

@@ -7,8 +7,8 @@ enum Samples {
         UUID(uuid: (value, 0, 0, 0, 0, 0, 0x40, 0, 0x80, 0, 0, 0, 0, 0, 0, value))
     }
 
-    static let project = ProjectId(uuid: uuid(1))
-    static let parent = ProjectId(uuid: uuid(2))
+    static let repository = RepositoryId(uuid: uuid(1))
+    static let parent = RepositoryId(uuid: uuid(2))
     static let session = SessionId(uuid: uuid(3))
     static let operation = OperationId(uuid: uuid(4))
     static let server = ServerId(uuid: uuid(5))
@@ -61,8 +61,8 @@ enum Samples {
     static let savedScreen = SavedScreen(size: Size(cols: 10, rows: 2), rows: screenRows,
                                          cursor: Cursor(row: 1, col: 2), graphics: nil, reason: .exited(1))
 
-    static let descriptor = ProjectDescriptor(id: project, directory: directory, name: "tab", kind: .worktree,
-                                              parentId: parent)
+    static let descriptor = RepositoryDescriptor(id: repository, directory: directory, name: "tab", kind: .worktree,
+                                                 parentId: parent)
 
     static let summary = GitSummary(branch: "main", head: "abc123", upstream: "origin/main", ahead: 1, behind: 2,
                                     changed: 3, staged: 1, unstaged: 1, untracked: 1, conflicted: 0,
@@ -93,13 +93,13 @@ enum Samples {
         .initRepository, .pull, .push(setUpstream: true), .fetch, .checkout("abc"), .cherryPick("def"),
         .revert("0123"), .createTag(name: "v1", hash: "abc"), .worktrees,
         .worktree(WorktreeIntent(operation: operation,
-                                 action: .create(project: project, directory: "/tmp/w", branch: "b", base: "main"),
+                                 action: .create(repository: repository, directory: "/tmp/w", branch: "b", base: "main"),
                                  options: WorktreeOptions(name: "W", hooks: [WorktreeHook(command: "make", name: "Build",
-                                                                                          project: true)]))),
-        .worktree(WorktreeIntent(operation: operation, action: .register(project: project, directory: "/tmp/w"))),
+                                                                                          repository: true)]))),
+        .worktree(WorktreeIntent(operation: operation, action: .register(repository: repository, directory: "/tmp/w"))),
         .worktree(WorktreeIntent(operation: operation, action: .remove(expected: removal))),
         .worktree(WorktreeIntent(operation: operation,
-                                 action: .checkoutPullRequest(project: project, directory: "/tmp/pr", number: 4))),
+                                 action: .checkoutPullRequest(repository: repository, directory: "/tmp/pr", number: 4))),
         .inspectRemoval, .worktreeHooks(teardown: true), .branchSettings,
         .worktree(WorktreeIntent(operation: operation, action: .remove(expected: removal),
                                  options: WorktreeOptions(runCommands: true))),
@@ -123,8 +123,8 @@ enum Samples {
                                                                isDefault: true)]),
         .changes([file]),
         .worktrees([GitWorktree(directory: directory, head: "abc", branch: "main", primary: true, locked: true,
-                                bare: false, detached: true, prunable: true, registered: project)]),
-        .removal(removal), .project(descriptor), .done,
+                                bare: false, detached: true, prunable: true, registered: repository)]),
+        .removal(removal), .repository(descriptor), .done,
         .status(GitStatus(summary: summary, defaultBranch: "main", branches: [GitBranch(name: "x")],
                           files: [GitFileStatus(file: file, staged: GitLineStat(additions: 1, deletions: 2, binary: false),
                                                 unstaged: GitLineStat(binary: true))],
@@ -148,14 +148,14 @@ enum Samples {
                                           files: [GitPreviewFile(path: "a", added: 1, removed: 2, untracked: true)],
                                           destination: GitPushDestination(remote: "origin", branch: "b"))),
         .baseSwitch(.updated), .baseSwitch(.checkedOutElsewhere(directory)),
-        .worktreeHooks([WorktreeHook(command: "npm i", project: false)]),
-        .worktreeSetupFailed(project: descriptor, message: "hook failed"),
+        .worktreeHooks([WorktreeHook(command: "npm i", repository: false)]),
+        .worktreeSetupFailed(repository: descriptor, message: "hook failed"),
         .branchSettings(BranchSettings(
             defaultBranch: "main",
-            defaultBranchCommands: BranchCommands(open: [BranchCommand(command: "npm ci", project: true)]),
+            defaultBranchCommands: BranchCommands(open: [BranchCommand(command: "npm ci", repository: true)]),
             worktreeLocation: "../{base-dir}.{branch}",
-            worktreeCommands: BranchCommands(open: [BranchCommand(command: "make", name: "Build", project: false)],
-                                             close: [BranchCommand(command: "docker compose down", project: true)]))),
+            worktreeCommands: BranchCommands(open: [BranchCommand(command: "make", name: "Build", repository: false)],
+                                             close: [BranchCommand(command: "docker compose down", repository: true)]))),
         .commandsFailed(message: "“down” failed"),
     ]
 
@@ -204,7 +204,7 @@ enum Samples {
     }()
 
     static let tabMutations: [TabMutation] = [
-        .createTab(project: project, tab: tab, after: TabId(uuid: uuid(43))),
+        .createTab(repository: repository, tab: tab, after: TabId(uuid: uuid(43))),
         .closeTab(tabId, keepSessions: true),
         .insertPane(Pane(id: PaneId(uuid: uuid(44)), content: .agent(session: session, provider: .codex)),
                     anchor: pane, edge: .down),
@@ -217,14 +217,14 @@ enum Samples {
         .equalize(tabId),
         .updatePane(pane, content: .browser(BrowserPane(url: "https://example.com", profile: "work"))),
         .updatePane(pane, content: .simulator(SimulatorPane(udid: "UDID", name: "iPhone", hardwareKeyboard: false))),
-        .adoptTabs(project: project, tabs: [tab]),
+        .adoptTabs(repository: repository, tabs: [tab]),
     ]
 
     static let requests: [RequestBody] = [
         .hello(Hello(versions: [.v1], client: .desktop, clientId: client,
                      build: BuildInfo(version: "1.0.0"))),
         .ping, .listSessions,
-        .createSession(CreateSession(project: project, operation: operation, directory: directory, size: size,
+        .createSession(CreateSession(repository: repository, operation: operation, directory: directory, size: size,
                                      command: "htop", environment: ["http_proxy": "http://p:1"])),
         .attach(session: session, size: size), .attachWithoutResize(session), .detach(channel),
         .endSession(session), .closeSession(session: session, operation: operation), .discardSession(session),
@@ -237,15 +237,15 @@ enum Samples {
         .syncSessionReferences(owner: operation, revision: 3, sessions: [session]),
         .identifyClient(.cli), .cancelCreation(operation), .writeInput(session: session, bytes: Data("ls\r".utf8)),
         .reportAgentState(AgentStateReport(session: session, provider: .claude, state: .blocked)),
-        .readCatalog(after: project, revision: 4), .readCatalog(after: nil, revision: nil),
-        .mutateProject(ProjectIntent(operation: operation, mutation: .create(descriptor))),
-        .mutateProject(ProjectIntent(operation: operation, mutation: .rename(project: project, name: "New"))),
-        .mutateProject(ProjectIntent(operation: operation, mutation: .delete(project))),
-        .mutateProject(ProjectIntent(operation: operation, mutation: .pruneWorktree(project))),
+        .readCatalog(after: repository, revision: 4), .readCatalog(after: nil, revision: nil),
+        .mutateRepository(RepositoryIntent(operation: operation, mutation: .create(descriptor))),
+        .mutateRepository(RepositoryIntent(operation: operation, mutation: .rename(repository: repository, name: "New"))),
+        .mutateRepository(RepositoryIntent(operation: operation, mutation: .delete(repository))),
+        .mutateRepository(RepositoryIntent(operation: operation, mutation: .pruneWorktree(repository))),
         .readTabs,
-        .createSession(CreateSession(project: project, operation: pane.creationToken, directory: directory, size: size,
+        .createSession(CreateSession(repository: repository, operation: pane.creationToken, directory: directory, size: size,
                                      pane: pane, input: "make test")),
-        .listProjectSessions(project: project, after: session, revision: 2), .listFolders("/Users"),
+        .listRepositorySessions(repository: repository, after: session, revision: 2), .listFolders("/Users"),
         .readServerSettings,
         .describeInfrastructure(Infrastructure(computers: [
             .init(id: "seat", name: "MacBook Air", role: .seat, machine: MachineInfo(name: "MacBook Air", chip: "Apple M2")),
@@ -262,9 +262,9 @@ enum Samples {
         .writeServerSettings(ServerSettingsDoc(startupCommand: ["/bin/zsh"], historyBudgetBytes: 1024,
                                                shellIntegration: false)),
         .stopServer(force: true), .stopServerIfIdle, .restartServer, .restartServerKeepingTerminals(onlyWhenIdle: true),
-        .git(GitRequest(project: project, action: .summary)),
-        .files(FilesRequest(project: project, action: .watch)),
-        .exec(ExecRequest(job: 1, project: project, argv: ["git", "status"], cwd: directory, env: ["A": "b"],
+        .git(GitRequest(repository: repository, action: .summary)),
+        .files(FilesRequest(repository: repository, action: .watch)),
+        .exec(ExecRequest(job: 1, repository: repository, argv: ["git", "status"], cwd: directory, env: ["A": "b"],
                           stdin: Data([1]), timeoutMs: 1000)),
         .cancelExec(job: 1),
         .upload(UploadChunk(session: session, upload: operation, name: "shot.png", offset: 0,
@@ -276,7 +276,7 @@ enum Samples {
         .startPairing(hosts: ["mac.local", "192.168.1.2"]), .cancelPairing, .revokeDevice(device),
         .registerPush(PushRegistration(token: Data(repeating: 3, count: 32), topic: "com.hugocorta.tabios", sandbox: true)),
         .registerPush(nil),
-        .automation(.add(AgentAutomation(id: "triage", name: "Weekday triage", project: project, prompt: "Triage new issues",
+        .automation(.add(AgentAutomation(id: "triage", name: "Weekday triage", repository: repository, prompt: "Triage new issues",
                                          provider: .codex, schedule: AgentSchedule(frequency: .weekdays, hour: 9, minute: 0)))),
         .unknown("someFutureRequest"),
     ] + tabMutations.map { .mutateTabs(TabIntent(operation: operation, mutation: $0)) }
@@ -286,10 +286,10 @@ enum Samples {
 
     static let activity = ActivitySnapshot(
         revision: 9,
-        agents: [AgentActivity(session: session, project: project, provider: .claude, state: .blocked)],
-        events: [AgentEvent(id: 1, session: session, project: project, provider: .ohMyPi, timestamp: 1000,
+        agents: [AgentActivity(session: session, repository: repository, provider: .claude, state: .blocked)],
+        events: [AgentEvent(id: 1, session: session, repository: repository, provider: .ohMyPi, timestamp: 1000,
                             kind: .attention, read: false),
-                 AgentEvent(id: 2, session: session, project: project, provider: .unknown("terminal"), timestamp: 1001,
+                 AgentEvent(id: 2, session: session, repository: repository, provider: .unknown("terminal"), timestamp: 1001,
                             kind: .notification, title: "Build", body: "Tests passed")]
     )
 
@@ -299,8 +299,8 @@ enum Samples {
                           features: Feature.all)),
         .versionUnsupported(supported: [.v1]), .pong,
         .error(ErrorReply(code: .unknownSession, message: "gone")),
-        .sessions([SessionInfo(project: project, id: session, directory: directory)]),
-        .sessionCreated(SessionInfo(project: project, id: session, directory: directory)),
+        .sessions([SessionInfo(repository: repository, id: session, directory: directory)]),
+        .sessionCreated(SessionInfo(repository: repository, id: session, directory: directory)),
         .attached(snapshot: snapshot, process: ForegroundProcess(name: "vim", isShell: false)),
         .attached(snapshot: snapshot, process: nil),
         .detached, .sessionEnded, .sessionClosed, .sessionDiscarded, .creationCancelled,
@@ -311,15 +311,15 @@ enum Samples {
                                next: HistoryCursor(3), totalRows: 10, scannedRows: 7)),
         .screenCleared, .terminalColorsSet, .sessionReferencesSynced,
         .clientIdentified(SessionClient(id: client, kind: .mobile)), .inputWritten, .agentStateReported,
-        .catalog(CatalogPage(server: server, home: project,
-                             revision: 1, projects: [ProjectDescriptor(id: project, home: true, directory: "/Users/me",
-                                                                       name: "Home")], next: nil)),
-        .projectMutated(revision: 4),
-        .tabs(TabsSnapshot(revision: 9, applied: [operation], projects: [ProjectTabs(project: project, tabs: [tab])])),
+        .catalog(CatalogPage(server: server, home: repository,
+                             revision: 1, repositories: [RepositoryDescriptor(id: repository, home: true, directory: "/Users/me",
+                                                                              name: "Home")], next: nil)),
+        .repositoryMutated(revision: 4),
+        .tabs(TabsSnapshot(revision: 9, applied: [operation], repositories: [RepositoryTabs(repository: repository, tabs: [tab])])),
         .tabsMutated(revision: 10),
-        .projectSessions(ProjectSessions(revision: 1, sessions: [
-            ProjectSession(info: SessionInfo(project: project, id: session, directory: directory), status: .live,
-                           owner: SessionClient(id: client, kind: .desktop), attached: true),
+        .repositorySessions(RepositorySessions(revision: 1, sessions: [
+            RepositorySession(info: SessionInfo(repository: repository, id: session, directory: directory), status: .live,
+                              owner: SessionClient(id: client, kind: .desktop), attached: true),
         ], next: session)),
         .folders(["Documents", "src"]),
         .serverSettings(ServerSettingsDoc()), .serverSettingsWritten, .infrastructureDescribed,
@@ -329,7 +329,7 @@ enum Samples {
             account: "Claude Team subscription", email: "dev@example.com", checkedAt: Date(timeIntervalSince1970: 1_800_000_000),
             executablePath: "/Users/dev/.local/bin/claude")), .serverStopping, .serverBusy,
         .serverRestarting,
-        .serverWorking(ServerWork(programs: [.init(session: session, project: project, name: "npm")], agents: [session], jobs: 1)),
+        .serverWorking(ServerWork(programs: [.init(session: session, repository: repository, name: "npm")], agents: [session], jobs: 1)),
         .git(.done), .files(.done),
         .exec(ExecResult(stdout: "out", stderr: "err", exitCode: 2, timedOut: true, truncated: true, cancelled: true)),
         .execCancelled, .uploaded("/tmp/tab-uploads/shot.png"), .uploaded(nil),
@@ -355,8 +355,8 @@ enum Samples {
                                                               completed: 2)),
         .sessionEnded(session: session, reason: .signaled(9)), .sessionEnded(session: session, reason: .ended),
         .sessionEnded(session: session, reason: .serverStopped),
-        .gitChanged(project: project), .filesChanged(project: project, changes: FileChanges(paths: ["a"])),
-        .branchCommandsFailed(project: project, message: "“App”: its open commands failed"),
+        .gitChanged(repository: repository), .filesChanged(repository: repository, changes: FileChanges(paths: ["a"])),
+        .branchCommandsFailed(repository: repository, message: "“App”: its open commands failed"),
         .serverRestarting, .fatal(ErrorReply(code: .unauthorized, message: "no")), .unknown("someFutureEvent"),
     ]
 

@@ -206,7 +206,7 @@ final class AgentMarkdownMediaTests: XCTestCase {
         XCTAssertLessThanOrEqual(loader.cachedCost, loader.costLimit)
     }
 
-    func testProjectPathsLoadThroughWorkspaceMedia() async throws {
+    func testRepositoryPathsLoadThroughWorkspaceMedia() async throws {
         let bytes = try png(width: 12, height: 6)
         let loader = AgentMediaLoader()
         var paths: [String] = []

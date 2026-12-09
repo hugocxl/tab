@@ -1,14 +1,14 @@
 import AppKit
 import TabCore
 
-/// `tab://new?prompt=…&project=…&provider=…` links, such as one-click fixes in a pull
+/// `tab://new?prompt=…&repository=…&provider=…` links, such as one-click fixes in a pull
 /// request comment: a new agent pane with the prompt as an unsent draft. A link never
 /// sends anything, nor changes access, branch or worktree.
 extension AppModel {
     struct PromptLink: Equatable {
         var prompt: String
-        /// A project's name or folder; nil is the current project.
-        var project: String?
+        /// A repository's name or folder; nil is the current repository.
+        var repository: String?
         var provider: AgentChatProvider
         /// Characters people can't see were taken out of the prompt.
         var strippedInvisible: Bool
@@ -25,7 +25,7 @@ extension AppModel {
             let (clean, stripped) = Self.visible(raw)
             guard !clean.isEmpty else { return nil }
             prompt = String(clean.prefix(Self.maxPromptCharacters))
-            project = value("project").flatMap { $0.isEmpty ? nil : $0 }
+            repository = value("repository").flatMap { $0.isEmpty ? nil : $0 }
             provider = value("provider")?.lowercased() == "codex" ? .codex : .claude
             strippedInvisible = stripped
         }
@@ -49,12 +49,12 @@ extension AppModel {
     @discardableResult
     func openPromptLink(_ url: URL) -> Bool {
         guard let link = PromptLink(url) else { return false }
-        var target: ProjectId?
-        if let wanted = link.project {
+        var target: RepositoryId?
+        if let wanted = link.repository {
             let expanded = TabDirs.expandHome(wanted)
-            target = state.projects.first { $0.name.caseInsensitiveCompare(wanted) == .orderedSame }?.id
-                ?? state.projects.first { $0.directory.rawValue == expanded }?.id
-            if target == nil { presenter?.showToast("No project named \(wanted); the draft opened in the current project.", style: .info) }
+            target = state.repositories.first { $0.name.caseInsensitiveCompare(wanted) == .orderedSame }?.id
+                ?? state.repositories.first { $0.directory.rawValue == expanded }?.id
+            if target == nil { presenter?.showToast("No repository named \(wanted); the draft opened in the current repository.", style: .info) }
         }
         guard let pane = newAgent(in: target, provider: link.provider) else { return true }
         presenter?.bringToFront()

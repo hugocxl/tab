@@ -1,17 +1,17 @@
 import TabProtocol
 
 /// Bootstrap Home can be remapped before the first authoritative snapshot.
-/// Afterwards body actions remain attached to that session's observed project.
+/// Afterwards body actions remain attached to that session's observed repository.
 struct AgentConversationSessionScope {
     let session: SessionId
-    private(set) var project: ProjectId?
+    private(set) var repository: RepositoryId?
     init(session: SessionId) { self.session = session }
 
-    mutating func bind(snapshotSession: SessionId, snapshotProject: ProjectId, containerProject: ProjectId?) -> Bool {
+    mutating func bind(snapshotSession: SessionId, snapshotRepository: RepositoryId, containerRepository: RepositoryId?) -> Bool {
         guard snapshotSession == session else { return false }
-        if let project { return project == snapshotProject }
-        guard containerProject == snapshotProject else { return false }
-        project = snapshotProject
+        if let repository { return repository == snapshotRepository }
+        guard containerRepository == snapshotRepository else { return false }
+        repository = snapshotRepository
         return true
     }
 }

@@ -199,16 +199,16 @@ extension ServerClient {
 
     // MARK: Catalog
 
-    public func catalogPage(after: ProjectId? = nil, revision: UInt64? = nil) async throws -> CatalogPage {
+    public func catalogPage(after: RepositoryId? = nil, revision: UInt64? = nil) async throws -> CatalogPage {
         let reply = try await request(.readCatalog(after: after, revision: revision))
         guard case .catalog(let page) = reply,
               revision.map({ $0 == page.revision }) ?? true,
-              page.projects.first.map({ first in after.map { first.id > $0 } ?? true }) ?? true
+              page.repositories.first.map({ first in after.map { first.id > $0 } ?? true }) ?? true
         else { throw unexpected(reply) }
         return page
     }
 
-    /// Every project at one catalog revision, retrying a few times when it
+    /// Every repository at one catalog revision, retrying a few times when it
     /// changes between pages.
     public func catalog() async throws -> CatalogPage {
         for _ in 0 ..< 8 {
@@ -228,9 +228,9 @@ extension ServerClient {
             if let next = page.next, next <= after {
                 throw ClientError.protocolViolation("invalid catalog pagination")
             }
-            result.projects += page.projects
-            if result.projects.count > Limits.maxProjects {
-                throw ClientError.protocolViolation("too many projects")
+            result.repositories += page.repositories
+            if result.repositories.count > Limits.maxRepositories {
+                throw ClientError.protocolViolation("too many repositories")
             }
             result.next = page.next
         }
@@ -251,31 +251,31 @@ extension ServerClient {
         return revision
     }
 
-    public func mutateProject(_ intent: ProjectIntent) async throws -> UInt64 {
-        let reply = try await request(.mutateProject(intent))
-        guard case .projectMutated(let revision) = reply else { throw unexpected(reply) }
+    public func mutateRepository(_ intent: RepositoryIntent) async throws -> UInt64 {
+        let reply = try await request(.mutateRepository(intent))
+        guard case .repositoryMutated(let revision) = reply else { throw unexpected(reply) }
         return revision
     }
 
-    public func projectSessions(_ project: ProjectId, after: SessionId? = nil, revision: UInt64? = nil) async throws
-        -> ProjectSessions {
-        let reply = try await request(.listProjectSessions(project: project, after: after, revision: revision))
-        guard case .projectSessions(let page) = reply,
+    public func repositorySessions(_ repository: RepositoryId, after: SessionId? = nil, revision: UInt64? = nil) async throws
+        -> RepositorySessions {
+        let reply = try await request(.listRepositorySessions(repository: repository, after: after, revision: revision))
+        guard case .repositorySessions(let page) = reply,
               revision.map({ $0 == page.revision }) ?? true,
-              page.sessions.allSatisfy({ $0.info.project == project }),
+              page.sessions.allSatisfy({ $0.info.repository == repository }),
               page.sessions.first.map({ first in after.map { first.info.id > $0 } ?? true }) ?? true
         else { throw unexpected(reply) }
         return page
     }
 
-    /// Every session of a project at one revision, retrying when it changes.
-    public func allProjectSessions(_ project: ProjectId) async throws -> [ProjectSession] {
+    /// Every session of a repository at one revision, retrying when it changes.
+    public func allRepositorySessions(_ repository: RepositoryId) async throws -> [RepositorySession] {
         for _ in 0 ..< 8 {
             do {
-                var page = try await projectSessions(project)
+                var page = try await repositorySessions(repository)
                 var sessions = page.sessions
                 while let after = page.next {
-                    page = try await projectSessions(project, after: after, revision: page.revision)
+                    page = try await repositorySessions(repository, after: after, revision: page.revision)
                     if let next = page.next, next <= after {
                         throw ClientError.protocolViolation("invalid session pagination")
                     }
@@ -292,9 +292,9 @@ extension ServerClient {
         throw ClientError.timeout
     }
 
-    /// Sessions of a project that nobody shows: live or starting, not attached.
-    public func availableProjectSessions(_ project: ProjectId) async throws -> [ProjectSession] {
-        try await allProjectSessions(project).filter { session in
+    /// Sessions of a repository that nobody shows: live or starting, not attached.
+    public func availableRepositorySessions(_ repository: RepositoryId) async throws -> [RepositorySession] {
+        try await allRepositorySessions(repository).filter { session in
             !session.attached && (session.status == .live || session.status == .starting)
         }
     }
@@ -471,11 +471,11 @@ extension ServerClient {
         return result
     }
 
-    /// Creates, reads or changes a coordinated project. Servers without
-    /// `Feature.coordinatedProjects` reply `unsupported`.
-    public func coordinatedProject(_ change: CoordinatedProjectRequest) async throws -> CoordinatedProjectReply {
-        let reply = try await request(.coordinatedProject(change))
-        guard case .coordinatedProject(let result) = reply else { throw unexpected(reply) }
+    /// Creates, reads or changes a project. Servers without
+    /// `Feature.projects` reply `unsupported`.
+    public func project(_ change: ProjectRequest) async throws -> ProjectReply {
+        let reply = try await request(.project(change))
+        guard case .project(let result) = reply else { throw unexpected(reply) }
         return result
     }
 

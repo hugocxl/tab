@@ -274,7 +274,7 @@ struct AcpMcpToolIdentity: Equatable {
 
     /// Tab's own MCP server (`tab mcp`) and its tools.
     static let tabServer = "tab"
-    static let tabTools: Set<String> = ["list_projects", "list_agents", "start_agent", "read_agent", "send_agent", "wait_agent", "stop_agent"]
+    static let tabTools: Set<String> = ["list_repositories", "list_agents", "start_agent", "read_agent", "send_agent", "wait_agent", "stop_agent"]
 
     private static func isTabServer(_ name: String) -> Bool {
         name.range(of: #"^tab$"#, options: [.regularExpression, .caseInsensitive]) != nil

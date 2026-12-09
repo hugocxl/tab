@@ -116,7 +116,7 @@ final class EditorPaneTests: XCTestCase {
 
     func testReusesTheOpenEditorForAPath() async {
         let (editor, host, _) = await loadedEditor("a")
-        XCTAssertTrue(EditorPaneController.existing(project: host.nativeProject.id, path: "src/main.swift") === editor)
-        XCTAssertNil(EditorPaneController.existing(project: host.nativeProject.id, path: "other.swift"))
+        XCTAssertTrue(EditorPaneController.existing(repository: host.nativeRepository.id, path: "src/main.swift") === editor)
+        XCTAssertNil(EditorPaneController.existing(repository: host.nativeRepository.id, path: "other.swift"))
     }
 }

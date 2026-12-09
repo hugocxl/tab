@@ -5,25 +5,25 @@ import UIKit
 
 /// The home screen: the desktop sidebar's Open Tabs layout. Every open tab of
 /// every paired Mac, oldest first, each card saying what runs there, where,
-/// and in which project. With more than one Mac, each gets a heading. Grouped
-/// by project, it is the sidebar's Projects layout: Home's tabs, then each
-/// project's under its header.
+/// and in which repository. With more than one Mac, each gets a heading. Grouped
+/// by repository, it is the sidebar's Repositories layout: Home's tabs, then each
+/// repository's under its header.
 final class TabListViewController: UICollectionViewController {
     private let app: AppModel
     private let preferences = Preferences.shared
-    /// A Mac's Home tabs, or with grouping one project's.
+    /// A Mac's Home tabs, or with grouping one repository's.
     private struct Section: Hashable {
         var server: ServerId
-        var project: ProjectId?
+        var repository: RepositoryId?
     }
     private var dataSource: UICollectionViewDiffableDataSource<Section, TabId>!
-    private var groupedProjects: [ProjectId: ProjectDescriptor] = [:]
-    /// Projects whose tabs are hidden under their header, with how many.
-    private var collapsedCounts: [ProjectId: Int] = [:]
+    private var groupedRepositories: [RepositoryId: RepositoryDescriptor] = [:]
+    /// Repositories whose tabs are hidden under their header, with how many.
+    private var collapsedCounts: [RepositoryId: Int] = [:]
     private var grouped = false
     private var cards: [TabId: (server: ServerModel, card: TabCard)] = [:]
-    /// Project icons decoded once, with the bytes they came from.
-    private var icons: [ProjectId: (data: Data, image: UIImage)] = [:]
+    /// Repository icons decoded once, with the bytes they came from.
+    private var icons: [RepositoryId: (data: Data, image: UIImage)] = [:]
     private var filter = ""
     private let statusView = UIContentUnavailableView(configuration: .empty())
     private let settingsButton = UIBarButtonItem()
@@ -206,11 +206,11 @@ final class TabListViewController: UICollectionViewController {
         updateHeaders()
     }
 
-    /// A project's section always has its header; Home's names its Mac when
+    /// A repository's section always has its header; Home's names its Mac when
     /// more than one shows.
     private func showsHeader(section index: Int) -> Bool {
         guard let dataSource, let section = dataSource.sectionIdentifier(for: index) else { return false }
-        return section.project != nil || visibleServers.count > 1
+        return section.repository != nil || visibleServers.count > 1
     }
 
     /// Headers aren't items, so a snapshot never reconfigures them; their Mac's
@@ -230,7 +230,7 @@ final class TabListViewController: UICollectionViewController {
         guard let server = app.server(section.server) else { return }
         var content = UIListContentConfiguration.header()
         content.prefersSideBySideTextAndSecondaryText = true
-        guard let id = section.project, let project = groupedProjects[id] else {
+        guard let id = section.repository, let repository = groupedRepositories[id] else {
             content.text = server.server.name
             content.secondaryText = Self.describe(server.status)
             header.contentConfiguration = content
@@ -238,8 +238,8 @@ final class TabListViewController: UICollectionViewController {
             return
         }
         let hidden = collapsedCounts[id]
-        content.text = project.name
-        // With several Macs, which one the project is on; collapsed, how many tabs it hides.
+        content.text = repository.name
+        // With several Macs, which one the repository is on; collapsed, how many tabs it hides.
         let mac = visibleServers.count > 1 ? server.server.name : nil
         let count = hidden.map { $0 == 1 ? "1 tab" : "\($0) tabs" }
         content.secondaryText = [mac, count].compactMap { $0 }.joined(separator: " · ")
@@ -249,38 +249,38 @@ final class TabListViewController: UICollectionViewController {
         content.imageProperties.maximumSize = CGSize(width: 18, height: 18)
         content.imageProperties.cornerRadius = 4
         header.contentConfiguration = content
-        header.showProject(project.name, collapsed: hidden != nil, menu: projectMenu(project, on: server)) { [weak self] in
+        header.showRepository(repository.name, collapsed: hidden != nil, menu: repositoryMenu(repository, on: server)) { [weak self] in
             guard let self else { return }
             // While searching every group is open, so collapsing waits for the search to end.
             guard filter.isEmpty else { return }
-            if preferences.collapsedProjects.remove(id) == nil { preferences.collapsedProjects.insert(id) }
+            if preferences.collapsedRepositories.remove(id) == nil { preferences.collapsedRepositories.insert(id) }
         }
     }
 
-    /// A project header's menu: new panes and worktrees in the project, as
+    /// A repository header's menu: new panes and worktrees in the repository, as
     /// the desktop header's menu and New Worktree button offer.
-    private func projectMenu(_ project: ProjectDescriptor, on server: ServerModel) -> UIMenu {
+    private func repositoryMenu(_ repository: RepositoryDescriptor, on server: ServerModel) -> UIMenu {
         var children: [UIMenuElement] = [
             UIMenu(title: "New Pane", image: UIImage(systemName: "plus.square.on.square"), children: [
                 UIAction(title: "Terminal", image: AppIcon.terminal.systemImage) { [weak self] _ in
-                    self?.newPane(.terminal, in: project.id, on: server)
+                    self?.newPane(.terminal, in: repository.id, on: server)
                 },
                 UIAction(title: "Agent", image: AppIcon.codeBlock.systemImage) { [weak self] _ in
-                    self?.newPane(.agent(.claude), in: project.id, on: server)
+                    self?.newPane(.agent(.claude), in: repository.id, on: server)
                 },
             ]),
         ]
-        if (server.gitSummaries[project.id] ?? nil) != nil {
+        if (server.gitSummaries[repository.id] ?? nil) != nil {
             children.append(UIAction(title: "New Worktree…", image: AppIcon.gitBranch.systemImage) { [weak self] _ in
-                self?.showNewTab(kind: nil, on: server, location: project.id, checkout: .worktree)
+                self?.showNewTab(kind: nil, on: server, location: repository.id, checkout: .worktree)
             })
         }
         children.append(UIMenu(options: .displayInline, children: [
             UIAction(title: "Copy Path", image: UIImage(systemName: "doc.on.doc")) { _ in
-                UIPasteboard.general.string = project.directory.rawValue
+                UIPasteboard.general.string = repository.directory.rawValue
             },
         ]))
-        return UIMenu(title: project.name, children: children)
+        return UIMenu(title: repository.name, children: children)
     }
 
     static func describe(_ status: ServerModel.Status) -> String {
@@ -314,9 +314,9 @@ final class TabListViewController: UICollectionViewController {
                 self?.setNeedsUpdateProperties()
             }
         }
-        let grouping = UIAction(title: "Group by Project", image: UIImage(systemName: "folder"),
-                                state: preferences.groupsByProject ? .on : .off) { [weak self] _ in
-            self?.preferences.groupsByProject.toggle()
+        let grouping = UIAction(title: "Group by Repository", image: UIImage(systemName: "folder"),
+                                state: preferences.groupsByRepository ? .on : .off) { [weak self] _ in
+            self?.preferences.groupsByRepository.toggle()
         }
         var children: [UIMenuElement] = [UIMenu(options: .displayInline, children: kinds),
                                           UIMenu(options: .displayInline, children: [grouping])]
@@ -341,7 +341,7 @@ final class TabListViewController: UICollectionViewController {
 
     // MARK: New tabs
 
-    /// Opens the New Tab sheet: the desktop's New in Project page as a form.
+    /// Opens the New Tab sheet: the desktop's New in Repository page as a form.
     private func makeNewTabButton() -> UIBarButtonItem {
         let item = UIBarButtonItem(image: UIImage(systemName: "square.and.pencil"))
         item.primaryAction = UIAction(image: UIImage(systemName: "square.and.pencil")) { [weak self, weak item] _ in
@@ -351,15 +351,15 @@ final class TabListViewController: UICollectionViewController {
         return item
     }
 
-    /// The New Tab sheet, on the chosen tab's Mac and in its project, else
+    /// The New Tab sheet, on the chosen tab's Mac and in its repository, else
     /// the first connected Mac's Home. `kind` nil opens the kind used last.
     func showNewTab(kind: MobilePaneKind?, source: UIBarButtonItem? = nil) {
         let current = selected.flatMap { cards[$0] }
         guard let server = current?.server ?? app.servers.first(where: { $0.board != nil }) else { return }
-        showNewTab(kind: kind, on: server, location: current?.card.project.id, source: source)
+        showNewTab(kind: kind, on: server, location: current?.card.repository.id, source: source)
     }
 
-    private func showNewTab(kind: MobilePaneKind?, on server: ServerModel, location: ProjectId?,
+    private func showNewTab(kind: MobilePaneKind?, on server: ServerModel, location: RepositoryId?,
                             checkout: NewTabForm.Checkout? = nil, source: UIBarButtonItem? = nil) {
         let presenter = splitViewController ?? self
         guard presenter.presentedViewController == nil else { return }
@@ -379,12 +379,12 @@ final class TabListViewController: UICollectionViewController {
         open(card, on: server)
     }
 
-    /// A terminal or agent pane in `project` at once, from its header: the
-    /// project's one tab gains it on the right, or it starts that tab.
-    private func newPane(_ kind: MobilePaneKind, in project: ProjectId, on server: ServerModel) {
-        preferences.collapsedProjects.remove(project)
-        guard let tab = try? server.newTab(kind, in: project, size: Size(cols: 80, rows: 24)),
-              let card = server.cards.first(where: { $0.id == tab }) ?? server.cards.first(where: { $0.project.id == project })
+    /// A terminal or agent pane in `repository` at once, from its header: the
+    /// repository's one tab gains it on the right, or it starts that tab.
+    private func newPane(_ kind: MobilePaneKind, in repository: RepositoryId, on server: ServerModel) {
+        preferences.collapsedRepositories.remove(repository)
+        guard let tab = try? server.newTab(kind, in: repository, size: Size(cols: 80, rows: 24)),
+              let card = server.cards.first(where: { $0.id == tab }) ?? server.cards.first(where: { $0.repository.id == repository })
         else { return }
         open(card, on: server)
     }
@@ -420,7 +420,7 @@ final class TabListViewController: UICollectionViewController {
     private func configureDataSource() {
         let cell = UICollectionView.CellRegistration<TabCardCell, TabId> { [weak self] cell, _, id in
             guard let self, let entry = cards[id] else { return }
-            cell.configure(entry.card, icon: icon(entry.card.iconProject, on: entry.server), showsProject: !grouped)
+            cell.configure(entry.card, icon: icon(entry.card.iconRepository, on: entry.server), showsRepository: !grouped)
         }
         let header = UICollectionView.SupplementaryRegistration<TabSectionHeader>(
             elementKind: UICollectionView.elementKindSectionHeader) { [weak self] header, _, path in
@@ -435,51 +435,51 @@ final class TabListViewController: UICollectionViewController {
         }
     }
 
-    /// The project's icon, decoded once per icon the server finds; starts
+    /// The repository's icon, decoded once per icon the server finds; starts
     /// the search on first use.
-    private func icon(_ project: ProjectId?, on server: ServerModel) -> UIImage? {
-        guard let project, let data = server.icon(project) else { return nil }
-        if let icon = icons[project], icon.data == data { return icon.image }
+    private func icon(_ repository: RepositoryId?, on server: ServerModel) -> UIImage? {
+        guard let repository, let data = server.icon(repository) else { return nil }
+        if let icon = icons[repository], icon.data == data { return icon.image }
         guard let image = UIImage(data: data) else { return nil }
         let rendered = UIGraphicsImageRenderer(size: CGSize(width: 32, height: 32)).image { _ in
             image.draw(in: CGRect(x: 0, y: 0, width: 32, height: 32))
         }
-        icons[project] = (data, rendered)
+        icons[repository] = (data, rendered)
         return rendered
     }
 
     private func apply(_ servers: [ServerModel]) {
         var snapshot = NSDiffableDataSourceSnapshot<Section, TabId>()
         var next: [TabId: (ServerModel, TabCard)] = [:]
-        var projects: [ProjectId: ProjectDescriptor] = [:]
-        var collapsed: [ProjectId: Int] = [:]
-        let grouping = preferences.groupsByProject
+        var repositories: [RepositoryId: RepositoryDescriptor] = [:]
+        var collapsed: [RepositoryId: Int] = [:]
+        let grouping = preferences.groupsByRepository
         let query = filter.lowercased()
-        // A search shows what it found in every project.
-        let collapsedProjects = query.isEmpty ? preferences.collapsedProjects : []
+        // A search shows what it found in every repository.
+        let collapsedRepositories = query.isEmpty ? preferences.collapsedRepositories : []
         for server in servers {
             let cards = server.cards.filter { card in
                 guard shown.admits(card) else { return false }
                 guard !query.isEmpty else { return true }
-                let fields = [card.title, card.location, card.branch, card.projectName, server.server.name] + card.rows.map(\.title)
+                let fields = [card.title, card.location, card.branch, card.repositoryName, server.server.name] + card.rows.map(\.title)
                 return fields.compactMap { $0 }.contains { $0.lowercased().contains(query) }
             }
             // Icons that arrived since: touching them registers the dependency.
-            _ = server.projectIcons.count
+            _ = server.repositoryIcons.count
             guard !cards.isEmpty || servers.count > 1 else { continue }
             for card in cards { next[card.id] = (server, card) }
-            let groups = grouping ? server.groups(cards) : [TabGroup(project: nil, cards: cards)]
+            let groups = grouping ? server.groups(cards) : [TabGroup(repository: nil, cards: cards)]
             // With several Macs, each keeps its Home section for its heading.
-            if servers.count > 1, groups.first.map({ $0.project != nil }) ?? true {
+            if servers.count > 1, groups.first.map({ $0.repository != nil }) ?? true {
                 snapshot.appendSections([Section(server: server.id)])
             }
             for group in groups {
-                let section = Section(server: server.id, project: group.project?.id)
+                let section = Section(server: server.id, repository: group.repository?.id)
                 snapshot.appendSections([section])
-                if let project = group.project {
-                    projects[project.id] = project
-                    if collapsedProjects.contains(project.id) {
-                        collapsed[project.id] = group.cards.count
+                if let repository = group.repository {
+                    repositories[repository.id] = repository
+                    if collapsedRepositories.contains(repository.id) {
+                        collapsed[repository.id] = group.cards.count
                         continue
                     }
                 }
@@ -488,15 +488,15 @@ final class TabListViewController: UICollectionViewController {
         }
         let listed = Set(snapshot.itemIdentifiers)
         let changed = listed.filter { id in cards[id].map { $0.card != next[id]?.1 } ?? false }
-        let iconsArrived = servers.contains { server in server.projectIcons.contains { icons[$0.key]?.data != $0.value } }
+        let iconsArrived = servers.contains { server in server.repositoryIcons.contains { icons[$0.key]?.data != $0.value } }
         let regrouped = grouping != grouped
         cards = next.mapValues { (server: $0.0, card: $0.1) }
-        groupedProjects = projects
+        groupedRepositories = repositories
         collapsedCounts = collapsed
         grouped = grouping
         snapshot.reconfigureItems(Array(iconsArrived || regrouped ? listed : changed))
         dataSource.apply(snapshot, animatingDifferences: view.window != nil)
-        // Cards lose or regain their project row, and the headers change.
+        // Cards lose or regain their repository row, and the headers change.
         if regrouped { collectionView.collectionViewLayout.invalidateLayout() }
         if let selected, let path = dataSource.indexPath(for: selected), splitViewController?.isCollapsed == false {
             collectionView.selectItem(at: path, animated: false, scrollPosition: [])
@@ -562,7 +562,7 @@ final class TabListViewController: UICollectionViewController {
                 var value = UIContentUnavailableConfiguration.empty()
                 value.image = UIImage(systemName: "rectangle.stack.badge.plus")
                 value.text = "No Open Tabs"
-                value.secondaryText = "Start a terminal or an agent with +, or open a project."
+                value.secondaryText = "Start a terminal or an agent with +, or open a repository."
                 configuration = value
             } else if empty {
                 configuration = .search()
@@ -623,16 +623,16 @@ final class TabListViewController: UICollectionViewController {
             let size = Size(cols: 80, rows: 24)
             let newPane = UIMenu(title: "New Pane", image: UIImage(systemName: "plus.square.on.square"), children: [
                 UIAction(title: "Terminal", image: AppIcon.terminal.systemImage) { _ in
-                    _ = try? server.newPane(.terminal, project: card.project.id, beside: anchor, size: size)
+                    _ = try? server.newPane(.terminal, repository: card.repository.id, beside: anchor, size: size)
                 },
                 UIAction(title: "Agent", image: AppIcon.codeBlock.systemImage) { _ in
-                    _ = try? server.newPane(.agent(.claude), project: card.project.id, beside: anchor, size: size)
+                    _ = try? server.newPane(.agent(.claude), repository: card.repository.id, beside: anchor, size: size)
                 },
             ])
             var children: [UIMenuElement] = [newPane]
-            if !card.project.home {
+            if !card.repository.home {
                 children.append(UIAction(title: "Copy Path", image: UIImage(systemName: "doc.on.doc")) { _ in
-                    UIPasteboard.general.string = card.project.directory.rawValue
+                    UIPasteboard.general.string = card.repository.directory.rawValue
                 })
             }
             children.append(UIMenu(options: .displayInline, children: [

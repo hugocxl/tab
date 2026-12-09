@@ -9,7 +9,7 @@ final class GitWatchTests: XCTestCase {
         let changed = expectation(description: "gitChanged")
         changed.assertForOverFulfill = false
         repo.events.onSend = { event, client in
-            if event == .gitChanged(project: repo.project), client == repo.client { changed.fulfill() }
+            if event == .gitChanged(repository: repo.repository), client == repo.client { changed.fulfill() }
         }
         XCTAssertEqual(try repo.git(.watch), .done)
         try repo.write("file", "changed\n")

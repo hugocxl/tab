@@ -98,7 +98,7 @@ enum CLICommands {
     }
 
     static let groups: [CLIGroup] = [
-        session, agent, thread, automation, mcp, project, worktree, exec, git, files, activity, settings, mobile, server, simulator, forward,
+        session, agent, thread, automation, mcp, repository, worktree, exec, git, files, activity, settings, mobile, server, simulator, forward,
         pane, tab, browser, integrations, stdio,
     ]
 
@@ -111,22 +111,22 @@ enum CLICommands {
     static let session = CLIGroup(
         name: "session", summary: "Terminals that keep running, with or without the app", section: .server,
         commands: [
-            CLICommandSpec("session new", ["[--project PROJECT] [--directory DIR] [--cols N] [--rows N] [-- COMMAND...]"],
+            CLICommandSpec("session new", ["[--repo REPO] [--directory DIR] [--cols N] [--rows N] [-- COMMAND...]"],
                            "Start a terminal and print its ID; COMMAND is typed into it, then Return",
-                           values: ["--project", "--directory", "--cols", "--rows"], json: true, literal: true) { a in
+                           values: ["--repo", "--directory", "--cols", "--rows"], json: true, literal: true) { a in
                 let command = a.literal?.joined(separator: " ")
                 if let command, command.trimmingCharacters(in: .whitespaces).isEmpty {
                     throw CLIError("missing command after --")
                 }
                 let size = Size(cols: try a.number("--cols", default: 80, 1 ... Limits.maxCols),
                                 rows: try a.number("--rows", default: 24, 1 ... Limits.maxRows))
-                return manage(a, .session(.new(project: a.value("--project"), directory: a.value("--directory"),
+                return manage(a, .session(.new(repository: a.value("--repo"), directory: a.value("--directory"),
                                                size: size, command: command)))
             },
-            CLICommandSpec("session list", ["[--project PROJECT] [--all]"],
-                           "Running terminals; --all adds ended ones", values: ["--project"], flags: ["--all"],
+            CLICommandSpec("session list", ["[--repo REPO] [--all]"],
+                           "Running terminals; --all adds ended ones", values: ["--repo"], flags: ["--all"],
                            json: true) { a in
-                manage(a, .session(.list(project: a.value("--project"), all: a.flag("--all"))))
+                manage(a, .session(.list(repository: a.value("--repo"), all: a.flag("--all"))))
             },
             CLICommandSpec("session send", ["[SESSION] TEXT"], "Type text, without pressing Return",
                            words: 1 ... 2) { a in
@@ -203,7 +203,7 @@ enum CLICommands {
 
         SESSION is an ID, a unique start of one (at least 4 characters), or a name
         such as wispy-cedar. Inside a Tab terminal it defaults to that terminal, and
-        PROJECT to its project; elsewhere PROJECT defaults to Home.
+        REPO to its repository; elsewhere REPO defaults to Home.
 
         The words of COMMAND are joined with spaces, without shell quoting; quote the
         whole command to keep its quotes and pipes. Start it with exec when wait --exit
@@ -216,55 +216,55 @@ enum CLICommands {
         events prints started, ended, agent (working, blocked or idle), attention,
         completed and notification.
         Ended terminals and their output are removed after 7 days.
-        list prints the columns id, projectId, status, attached, directory and name.
+        list prints the columns id, repositoryId, status, attached, directory and name.
         """)
 
-    static let project = CLIGroup(
-        name: "project", summary: "The folders Tab works in", section: .server,
+    static let repository = CLIGroup(
+        name: "repo", summary: "The folders Tab works in", section: .server,
         commands: [
-            CLICommandSpec("project list", [""], "Home first, then each project followed by its worktrees",
+            CLICommandSpec("repo list", [""], "Home first, then each repository followed by its worktrees",
                            json: true) { a in
-                manage(a, .project(.list))
+                manage(a, .repository(.list))
             },
-            CLICommandSpec("project new", ["DIRECTORY [--name NAME] [--create] [--reuse]"],
-                           "Add a folder as a project and print its ID", words: 1 ... 1, values: ["--name"],
+            CLICommandSpec("repo new", ["DIRECTORY [--name NAME] [--create] [--reuse]"],
+                           "Add a folder as a repository and print its ID", words: 1 ... 1, values: ["--name"],
                            flags: ["--create", "--reuse"], json: true) { a in
-                let name = try a.value("--name").map(projectName)
-                return manage(a, .project(.new(directory: a.word(0), name: name, create: a.flag("--create"),
-                                               reuse: a.flag("--reuse"))))
+                let name = try a.value("--name").map(repositoryName)
+                return manage(a, .repository(.new(directory: a.word(0), name: name, create: a.flag("--create"),
+                                                  reuse: a.flag("--reuse"))))
             },
-            CLICommandSpec("project rename", ["PROJECT NAME"], "Rename a project", words: 2 ... 2) { a in
-                manage(a, .project(.rename(project: a.word(0), name: try projectName(a.word(1)))))
+            CLICommandSpec("repo rename", ["REPO NAME"], "Rename a repository", words: 2 ... 2) { a in
+                manage(a, .repository(.rename(repository: a.word(0), name: try repositoryName(a.word(1)))))
             },
-            CLICommandSpec("project remove", ["PROJECT --yes"],
-                           "Remove a project and its worktree projects, ending their terminals", words: 1 ... 1,
+            CLICommandSpec("repo remove", ["REPO --yes"],
+                           "Remove a repository and its worktrees, ending their terminals", words: 1 ... 1,
                            flags: ["--yes"]) { a in
                 try a.confirm()
-                return manage(a, .project(.remove(project: a.word(0))))
+                return manage(a, .repository(.remove(repository: a.word(0))))
             },
         ],
         notes: """
-        A project is named by its ID, its name (ignoring case) when no other has it,
+        A repository is named by its ID, its name (ignoring case) when no other has it,
         or its folder.
-        new adds a second project even when the folder already is one; --reuse prints
+        new adds a second repository even when the folder already is one; --reuse prints
         the existing one instead, and --create makes the folder first.
         remove leaves the files and worktree folders on disk.
         list prints the columns id, name and directory.
         """)
 
     static let worktree = CLIGroup(
-        name: "worktree", summary: "Git worktrees, each a project of its own", section: .server,
+        name: "worktree", summary: "Git worktrees, each a repository of its own", section: .server,
         commands: [
-            CLICommandSpec("worktree list", ["PROJECT"], "The project's Git worktrees", words: 1 ... 1,
+            CLICommandSpec("worktree list", ["REPO"], "The repository's Git worktrees", words: 1 ... 1,
                            json: true) { a in
-                manage(a, .worktree(.list(project: a.word(0))))
+                manage(a, .worktree(.list(repository: a.word(0))))
             },
-            CLICommandSpec("worktree new", ["PROJECT NAME [--branch NAME] [--base REF | --existing] [--directory DIR]",
-                                            "PROJECT --pr NUMBER [NAME] [--directory DIR]"],
-                           "Create a worktree and its project, on a new branch or a pull request's",
+            CLICommandSpec("worktree new", ["REPO NAME [--branch NAME] [--base REF | --existing] [--directory DIR]",
+                                            "REPO --pr NUMBER [NAME] [--directory DIR]"],
+                           "Create a worktree on a new branch or a pull request's, and add it to Tab",
                            words: 1 ... 2, values: ["--branch", "--base", "--directory", "--pr"],
                            flags: ["--existing"], json: true) { a in
-                let name = try a.optional(1).map(projectName)
+                let name = try a.optional(1).map(repositoryName)
                 guard let number = a.value("--pr") else {
                     guard let name else { throw a.usage }
                     if a.flag("--existing"), a.value("--base") != nil {
@@ -272,7 +272,7 @@ enum CLICommands {
                     }
                     let base: CLIWorktreeBase = a.flag("--existing") ? .existing
                         : a.value("--base").map(CLIWorktreeBase.ref) ?? .defaultBranch
-                    return manage(a, .worktree(.new(project: a.word(0), name: name,
+                    return manage(a, .worktree(.new(repository: a.word(0), name: name,
                                                     branch: a.value("--branch") ?? name, base: base,
                                                     directory: a.value("--directory"))))
                 }
@@ -284,21 +284,21 @@ enum CLICommands {
                 guard let parsed = UInt64(digits), parsed > 0 else {
                     throw CLIError("--pr must be a pull request number")
                 }
-                return manage(a, .worktree(.pullRequest(project: a.word(0), number: parsed, name: name,
+                return manage(a, .worktree(.pullRequest(repository: a.word(0), number: parsed, name: name,
                                                         directory: a.value("--directory"))))
             },
-            CLICommandSpec("worktree register", ["PROJECT DIRECTORY"],
-                           "Add a worktree that already exists on disk as a project", words: 2 ... 2,
+            CLICommandSpec("worktree register", ["REPO DIRECTORY"],
+                           "Add a worktree that already exists on disk to Tab", words: 2 ... 2,
                            json: true) { a in
-                manage(a, .worktree(.register(project: a.word(0), directory: a.word(1))))
+                manage(a, .worktree(.register(repository: a.word(0), directory: a.word(1))))
             },
             CLICommandSpec("worktree remove", ["WORKTREE --yes [--force]"],
-                           "Delete the worktree's folder and project, ending its terminals", words: 1 ... 1,
+                           "Delete the worktree's folder and remove it from Tab, ending its terminals", words: 1 ... 1,
                            flags: ["--yes", "--force"]) { a in
                 try a.confirm()
                 return manage(a, .worktree(.remove(worktree: a.word(0), force: a.flag("--force"))))
             },
-            CLICommandSpec("worktree prune", ["PROJECT [--older-than DAYS] [--yes]"],
+            CLICommandSpec("worktree prune", ["REPO [--older-than DAYS] [--yes]"],
                            "Remove worktrees whose work is merged, or untouched for DAYS; lists them without --yes",
                            words: 1 ... 1, values: ["--older-than"], flags: ["--yes"], json: true) { a in
                 var days: Int?
@@ -308,30 +308,30 @@ enum CLICommands {
                     }
                     days = parsed
                 }
-                return manage(a, .worktree(.prune(project: a.word(0), olderThanDays: days, apply: a.flag("--yes"))))
+                return manage(a, .worktree(.prune(repository: a.word(0), olderThanDays: days, apply: a.flag("--yes"))))
             },
         ],
         notes: """
-        new branches from --base, else the default branch the project's settings
+        new branches from --base, else the default branch the repository's settings
         name, else HEAD, under the worktree's name or --branch; --existing checks
         out a branch that exists instead. --pr checks out a pull request, named
         pr-NUMBER unless a name is given. The folder is --directory, else the
-        settings' worktrees.location, else ~/.tab/worktrees/PROJECT/BRANCH.
-        Settings come from the project's .config/tab/settings.json over
+        settings' worktrees.location, else ~/.tab/worktrees/REPO/BRANCH.
+        Settings come from the repository's .config/tab/settings.json over
         ~/.config/tab/settings.json. new runs the worktrees.open commands and
         remove the worktrees.close commands they list.
         remove refuses uncommitted changes unless --force is given.
-        list prints the columns projectId, branch and directory.
+        list prints the columns repositoryId, branch and directory.
         """)
 
     static let exec = CLIGroup(
-        name: "exec", summary: "Run a program in a project's folder", section: .server,
+        name: "exec", summary: "Run a program in a repository's folder", section: .server,
         commands: [
-            CLICommandSpec("exec", ["PROJECT [--timeout SECONDS] -- PROGRAM [ARG...]"],
+            CLICommandSpec("exec", ["REPO [--timeout SECONDS] -- PROGRAM [ARG...]"],
                            "Run a program, without a shell, and print what it prints", words: 1 ... 1,
                            values: ["--timeout"], json: true, literal: true) { a in
                 guard let argv = a.literal, !argv.isEmpty else { throw a.usage }
-                return manage(a, .exec(project: a.word(0), argv: argv,
+                return manage(a, .exec(repository: a.word(0), argv: argv,
                                        timeoutMs: try a.timeout(default: 30, maximum: 300)))
             },
         ],
@@ -344,9 +344,9 @@ enum CLICommands {
     static let git = CLIGroup(
         name: "git", summary: "Run a Git action, given as JSON", section: .server,
         commands: [
-            CLICommandSpec("git", ["PROJECT ACTION-JSON"], "Run the action and print the reply as JSON",
+            CLICommandSpec("git", ["REPO ACTION-JSON"], "Run the action and print the reply as JSON",
                            words: 2 ... 2) { a in
-                manage(a, .git(project: a.word(0), action: a.word(1)))
+                manage(a, .git(repository: a.word(0), action: a.word(1)))
             },
         ],
         notes: """
@@ -357,14 +357,14 @@ enum CLICommands {
     static let files = CLIGroup(
         name: "files", summary: "Run a file action, given as JSON", section: .server,
         commands: [
-            CLICommandSpec("files", ["PROJECT ACTION-JSON"], "Run the action and print the reply as JSON",
+            CLICommandSpec("files", ["REPO ACTION-JSON"], "Run the action and print the reply as JSON",
                            words: 2 ... 2) { a in
-                manage(a, .files(project: a.word(0), action: a.word(1)))
+                manage(a, .files(repository: a.word(0), action: a.word(1)))
             },
         ],
         notes: """
         The action is the protocol's FilesAction, such as '{"type":"list","path":""}'
-        or '{"type":"read","path":"README.md"}'. Paths are relative to the project.
+        or '{"type":"read","path":"README.md"}'. Paths are relative to the repository.
         Actions can write and delete files.
         """)
 
@@ -375,9 +375,9 @@ enum CLICommands {
                 manage(a, .automation(.list))
             },
             CLICommandSpec("automation add",
-                           ["NAME PROMPT --every hourly|daily|weekdays|weekly [--at HH:MM] [--day DAY] [--project PROJECT] [--provider claude|codex] [--disabled]"],
-                           "Send PROMPT to a new agent in the project on a schedule", words: 2 ... 2,
-                           values: ["--every", "--at", "--day", "--project", "--provider"], flags: ["--disabled"], json: true) { a in
+                           ["NAME PROMPT --every hourly|daily|weekdays|weekly [--at HH:MM] [--day DAY] [--repo REPO] [--provider claude|codex] [--disabled]"],
+                           "Send PROMPT to a new agent in the repository on a schedule", words: 2 ... 2,
+                           values: ["--every", "--at", "--day", "--repo", "--provider"], flags: ["--disabled"], json: true) { a in
                 let schedule = try automationSchedule(every: a.value("--every"), at: a.value("--at"), day: a.value("--day"))
                 let provider: AgentChatProvider
                 switch a.value("--provider")?.lowercased() ?? "claude" {
@@ -386,7 +386,7 @@ enum CLICommands {
                 default: throw CLIError("--provider is claude or codex")
                 }
                 return manage(a, .automation(.add(name: a.word(0), prompt: a.word(1), schedule: schedule,
-                                                   project: a.value("--project"), provider: provider,
+                                                   repository: a.value("--repo"), provider: provider,
                                                    enabled: !a.flag("--disabled"))))
             },
             CLICommandSpec("automation remove", ["ID"], "Delete an automation", words: 1 ... 1) { a in
@@ -403,7 +403,7 @@ enum CLICommands {
             },
         ],
         notes: """
-        Each run starts a new agent conversation in the automation's project and
+        Each run starts a new agent conversation in the automation's repository and
         opens it as a pane there, so it shows in the sidebar, in Needs You and on
         a paired phone when it finishes. Times are the server's local time. A run
         missed while the server was stopped is skipped. --day takes mon to sun,
@@ -459,7 +459,7 @@ enum CLICommands {
         notes: """
         Add it to an assistant as a stdio MCP server, such as with
         claude mcp add tab -- tab mcp, or in Claude Desktop's settings. Its tools
-        list projects and agents, start an agent in a new pane of a project, read
+        list repositories and agents, start an agent in a new pane of a repository, read
         it, message it, wait for it and stop it. They act as you do in the app,
         so add it only to assistants you trust with your agents.
         """
@@ -525,7 +525,7 @@ enum CLICommands {
         once the agent is idle; it fails when the agent waits for the user to
         approve something, fails, or closes, or after --timeout seconds: 600 by
         default, at most 3600. send starts a new turn, or joins the running one.
-        --json prints the agent's id, project, provider, status, parent and reply,
+        --json prints the agent's id, repository, provider, status, parent and reply,
         and with read --all its messages.
 
         An agent you start from a Tab agent pane is yours: its parent is you, and
@@ -538,7 +538,7 @@ enum CLICommands {
         stop stops the whole tree below AGENT unless --only, without reports to
         you. Short of Full access, an agent types only into terminals it or its
         agents started.
-        list prints the columns id, name, state, parent, provider, project and
+        list prints the columns id, name, state, parent, provider, repository and
         title.
 
         providers prints one line per provider the server has: id, kind, name,
@@ -553,7 +553,7 @@ enum CLICommands {
         """)
 
     static let thread = CLIGroup(
-        name: "thread", summary: "Threads of a coordinated project, each an agent with one task", section: .server,
+        name: "thread", summary: "Threads of a project, each an agent with one task", section: .server,
         commands: [
             CLICommandSpec("thread new", ["[--project PROJECT] [--title TITLE] [--provider PROVIDER] [--model MODEL] [--effort EFFORT] -- PROMPT..."],
                            "Start a thread in the project and send it PROMPT; prints its ID",
@@ -562,8 +562,8 @@ enum CLICommands {
                 var title: String?
                 if let given = a.value("--title") {
                     let trimmed = given.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !trimmed.isEmpty, trimmed.count <= CoordinatedProjectConfig.maxName else {
-                        throw CLIError("--title needs 1 to \(CoordinatedProjectConfig.maxName) characters")
+                    guard !trimmed.isEmpty, trimmed.count <= ProjectConfig.maxName else {
+                        throw CLIError("--title needs 1 to \(ProjectConfig.maxName) characters")
                     }
                     title = trimmed
                 }
@@ -582,7 +582,7 @@ enum CLICommands {
             },
         ],
         notes: """
-        A coordinated project is one conversation with its coordinator, plus the
+        A project is one conversation with its coordinator, plus the
         threads it starts. Each thread is an agent with one task; it sees only
         that task and the project's instructions, memory and files, so make the
         task self-contained. When a thread finishes, fails or waits, Tab sends
@@ -610,7 +610,7 @@ enum CLICommands {
             },
         ],
         notes: """
-        list prints the columns session, project, provider, state, event and kind;
+        list prints the columns session, repository, provider, state, event and kind;
         --json prints the server's whole activity.
         """)
 
@@ -819,18 +819,18 @@ enum CLICommands {
     static let pane = CLIGroup(
         name: "pane", summary: "Add, list, focus, close, move and resize panes beside yours", section: .app,
         commands: [
-            CLICommandSpec("pane new terminal", ["[SESSION] [--project PROJECT] [--directory DIR] [--edge EDGE] [--beside PANE] [-- COMMAND...]"],
+            CLICommandSpec("pane new terminal", ["[SESSION] [--repo REPO] [--directory DIR] [--edge EDGE] [--beside PANE] [-- COMMAND...]"],
                            "Show SESSION, or start a terminal, in a new pane; prints the session ID",
-                           words: 0 ... 1, values: ["--project", "--directory"] + placementOptions, json: true,
+                           words: 0 ... 1, values: ["--repo", "--directory"] + placementOptions, json: true,
                            literal: true, place: .app) { a in
-                .pane(try placed(a, CLIPane(placement: .pane, project: a.value("--project"), content: try terminal(a))),
+                .pane(try placed(a, CLIPane(placement: .pane, repository: a.value("--repo"), content: try terminal(a))),
                       json: a.json)
             },
-            CLICommandSpec("pane new agent", ["[--project PROJECT] [--worktree NAME] [--provider PROVIDER] [--model MODEL] [--effort EFFORT] [--access ask|auto|full] [--edge EDGE] [--beside PANE] [-- MESSAGE...]",
-                                              "--compare PROVIDER,PROVIDER... --worktree NAME [--project PROJECT] [--access ask|auto|full] -- MESSAGE...",
-                                              "--fork [AGENT] [--project PROJECT] [--worktree NAME] [--access ask|auto|full] [--edge EDGE] [--beside PANE] [-- MESSAGE...]"],
+            CLICommandSpec("pane new agent", ["[--repo REPO] [--worktree NAME] [--provider PROVIDER] [--model MODEL] [--effort EFFORT] [--access ask|auto|full] [--edge EDGE] [--beside PANE] [-- MESSAGE...]",
+                                              "--compare PROVIDER,PROVIDER... --worktree NAME [--repo REPO] [--access ask|auto|full] -- MESSAGE...",
+                                              "--fork [AGENT] [--repo REPO] [--worktree NAME] [--access ask|auto|full] [--edge EDGE] [--beside PANE] [-- MESSAGE...]"],
                            "Start an agent conversation in a new pane, or copy one with --fork; prints its ID",
-                           words: 0 ... 1, values: ["--project", "--provider", "--worktree", "--compare"] + startOptions + placementOptions,
+                           words: 0 ... 1, values: ["--repo", "--provider", "--worktree", "--compare"] + startOptions + placementOptions,
                            flags: ["--fork"], json: true, literal: true, place: .app) { a in
                 let start = try agentStart(a, worktree: true)
                 if let compare = a.value("--compare") {
@@ -847,52 +847,52 @@ enum CLICommands {
                         throw CLIError("--compare chooses each agent's provider; leave out --fork, --provider, --model and --effort")
                     }
                     guard let text = try message(a) else { throw CLIError("--compare needs the message after --") }
-                    var pane = try placed(a, CLIPane(placement: .pane, project: a.value("--project"),
+                    var pane = try placed(a, CLIPane(placement: .pane, repository: a.value("--repo"),
                                                      content: .agent(provider: nil, message: text), start: start))
                     pane.compare = providers
                     return .pane(pane, json: a.json)
                 }
                 guard a.flag("--fork") else {
                     guard a.words.isEmpty else { throw a.usage }
-                    return .pane(try placed(a, CLIPane(placement: .pane, project: a.value("--project"),
+                    return .pane(try placed(a, CLIPane(placement: .pane, repository: a.value("--repo"),
                                                        content: try agent(a), start: start)), json: a.json)
                 }
                 guard a.value("--provider") == nil, a.value("--model") == nil, a.value("--effort") == nil else {
                     throw CLIError("a fork keeps its provider, model and effort; leave out --provider, --model and --effort")
                 }
                 if let agent = a.optional(0), SessionId(string: agent) == nil { throw CLIError("an agent is named by its ID") }
-                return .pane(try placed(a, CLIPane(placement: .pane, project: a.value("--project"),
-                                                   content: .fork(agent: a.optional(0), project: a.value("--project"),
+                return .pane(try placed(a, CLIPane(placement: .pane, repository: a.value("--repo"),
+                                                   content: .fork(agent: a.optional(0), repository: a.value("--repo"),
                                                                   message: try message(a)), start: start)), json: a.json)
             },
-            CLICommandSpec("pane new browser", ["[URL] [--project PROJECT] [--profile PROFILE] [--edge EDGE] [--beside PANE]"],
+            CLICommandSpec("pane new browser", ["[URL] [--repo REPO] [--profile PROFILE] [--edge EDGE] [--beside PANE]"],
                            "Open a page in a new pane; prints the browser's ID", words: 0 ... 1,
-                           values: ["--project", "--profile"] + placementOptions, json: true, place: .app) { a in
-                .pane(try placed(a, CLIPane(placement: .pane, project: a.value("--project"),
+                           values: ["--repo", "--profile"] + placementOptions, json: true, place: .app) { a in
+                .pane(try placed(a, CLIPane(placement: .pane, repository: a.value("--repo"),
                                             content: .browser(url: a.optional(0), profile: a.value("--profile")))),
                       json: a.json)
             },
-            CLICommandSpec("pane new simulator", ["[SIMULATOR] [--project PROJECT] [--edge EDGE] [--beside PANE]"],
+            CLICommandSpec("pane new simulator", ["[SIMULATOR] [--repo REPO] [--edge EDGE] [--beside PANE]"],
                            "Show a simulator or emulator in a new pane", words: 0 ... 1,
-                           values: ["--project"] + placementOptions, place: .app) { a in
-                .pane(try placed(a, CLIPane(placement: .pane, project: a.value("--project"),
+                           values: ["--repo"] + placementOptions, place: .app) { a in
+                .pane(try placed(a, CLIPane(placement: .pane, repository: a.value("--repo"),
                                             content: .simulator(simulator: a.optional(0)))), json: a.json)
             },
-            CLICommandSpec("pane new editor", ["FILE [--line N] [--project PROJECT] [--edge EDGE] [--beside PANE]"],
+            CLICommandSpec("pane new editor", ["FILE [--line N] [--repo REPO] [--edge EDGE] [--beside PANE]"],
                            "Open a file in an editor pane", words: 1 ... 1,
-                           values: ["--line", "--project"] + placementOptions, place: .app) { a in
+                           values: ["--line", "--repo"] + placementOptions, place: .app) { a in
                 let line: Int? = a.value("--line") == nil ? nil : try a.number("--line", default: 1, 1 ... Int(Int32.max))
-                return .pane(try placed(a, CLIPane(placement: .pane, project: a.value("--project"),
+                return .pane(try placed(a, CLIPane(placement: .pane, repository: a.value("--repo"),
                                                    content: .editor(path: a.word(0), line: line))), json: a.json)
             },
-            CLICommandSpec("pane new diff", ["FILE [--staged] [--project PROJECT] [--edge EDGE] [--beside PANE]"],
+            CLICommandSpec("pane new diff", ["FILE [--staged] [--repo REPO] [--edge EDGE] [--beside PANE]"],
                            "Show a file's uncommitted changes in a diff pane", words: 1 ... 1,
-                           values: ["--project"] + placementOptions, flags: ["--staged"], place: .app) { a in
-                .pane(try placed(a, CLIPane(placement: .pane, project: a.value("--project"),
+                           values: ["--repo"] + placementOptions, flags: ["--staged"], place: .app) { a in
+                .pane(try placed(a, CLIPane(placement: .pane, repository: a.value("--repo"),
                                             content: .diff(path: a.word(0), staged: a.flag("--staged")))), json: a.json)
             },
             CLICommandSpec("pane list", ["[--all]"],
-                           "The panes of your tab, or of every tab: id, kind, position, flags, title, session, project",
+                           "The panes of your tab, or of every tab: id, kind, position, flags, title, session, repository",
                            flags: ["--all"], json: true, place: .app) { a in
                 .paneControl(AppPaneControl(.list, all: a.flag("--all")), json: a.json)
             },
@@ -935,12 +935,12 @@ enum CLICommands {
         notes: """
         Panes open in the app on this Mac, which starts if it isn't running. A new
         pane goes beside the Tab terminal or agent this command runs in, working in
-        PROJECT's folder when given. Elsewhere it goes into the tab of PROJECT, by
+        REPO's folder when given. Elsewhere it goes into the tab of REPO, by
         default Home, where it becomes a new tab. To add a tab of its own, use
         tab tab new. EDGE is left, right (the default), up or down: the side of
         your pane, or of the --beside pane, the new one opens on.
 
-        A coordinated project has no panes: there, pane new agent -- MESSAGE
+        A project has no panes: there, pane new agent -- MESSAGE
         starts a thread instead, as tab thread new does, and other panes are
         refused.
 
@@ -956,7 +956,7 @@ enum CLICommands {
         the tab on screen); --all lists every tab. position is where the pane sits
         in its tab, such as left, top right or whole; flags are self, focused,
         zoomed and hidden (its tab isn't on screen). --json adds each pane's tab,
-        project folder and its share of the tab (x, y, width and height, 0 to 100).
+        repository folder and its share of the tab (x, y, width and height, 0 to 100).
 
         pane close asks the user first when a program still runs in the pane, as
         closing it ends the program. A terminal ends unless Settings detaches
@@ -968,13 +968,13 @@ enum CLICommands {
 
         A fork keeps the conversation's transcript, provider, model, effort and
         access, and then goes on by itself; AGENT defaults to the agent this command
-        runs in. It works in its source's folder, or with --project in that
-        project's, such as a worktree, so branches don't change the same files.
+        runs in. It works in its source's folder, or with --repo in that
+        repository's, such as a worktree, so branches don't change the same files.
         MESSAGE is the new agent's first message, such as the part of the work a
         fork takes on; without it, the agent waits for the user. Read its replies
         with tab agent.
 
-        --worktree NAME first makes a Git worktree of the project, on a new branch
+        --worktree NAME first makes a Git worktree of the repository, on a new branch
         NAME from its HEAD, and starts the agent there. --model and --effort choose
         the new agent's model and reasoning effort (low, medium, high, xhigh, max
         or ultra, as its provider offers). --access is ask (ask every time), auto
@@ -983,7 +983,7 @@ enum CLICommands {
 
         SIMULATOR is an ID or a name from tab simulator list; without it, the pane shows
         the only running simulator, else the simulator picker. FILE is absolute or
-        relative to the current folder, and inside the project; --staged shows the
+        relative to the current folder, and inside the repository; --staged shows the
         changes staged for the next commit.
 
         Use the printed browser ID with tab browser.
@@ -995,23 +995,23 @@ enum CLICommands {
             CLICommandSpec("tab new terminal", ["[--directory DIR] [-- COMMAND...]"],
                            "Start a terminal in a new tab; prints the session ID", values: ["--directory"],
                            json: true, literal: true, place: .app) { a in
-                .pane(CLIPane(placement: .tab, project: nil, content: try terminal(a)), json: a.json)
+                .pane(CLIPane(placement: .tab, repository: nil, content: try terminal(a)), json: a.json)
             },
             CLICommandSpec("tab new agent", ["[--provider PROVIDER] [--model MODEL] [--effort EFFORT] [--access ask|auto|full] [-- MESSAGE...]"],
                            "Start an agent conversation in a new tab; prints its ID", values: ["--provider"] + startOptions,
                            json: true, literal: true, place: .app) { a in
-                .pane(CLIPane(placement: .tab, project: nil, content: try agent(a), start: try agentStart(a, worktree: false)),
+                .pane(CLIPane(placement: .tab, repository: nil, content: try agent(a), start: try agentStart(a, worktree: false)),
                       json: a.json)
             },
             CLICommandSpec("tab new browser", ["[URL] [--profile PROFILE]"],
                            "Open a page in a new tab; prints the browser's ID", words: 0 ... 1,
                            values: ["--profile"], json: true, place: .app) { a in
-                .pane(CLIPane(placement: .tab, project: nil,
+                .pane(CLIPane(placement: .tab, repository: nil,
                               content: .browser(url: a.optional(0), profile: a.value("--profile"))), json: a.json)
             },
             CLICommandSpec("tab new simulator", ["[SIMULATOR]"], "Show a simulator or emulator in a new tab",
                            words: 0 ... 1, place: .app) { a in
-                .pane(CLIPane(placement: .tab, project: nil, content: .simulator(simulator: a.optional(0))), json: a.json)
+                .pane(CLIPane(placement: .tab, repository: nil, content: .simulator(simulator: a.optional(0))), json: a.json)
             },
             CLICommandSpec("tab close", ["TAB [--force]"], "Close a tab and its panes, as Close Tab does", words: 1 ... 1,
                            flags: ["--force"], place: .app) { a in
@@ -1060,7 +1060,7 @@ enum CLICommands {
             start.access = try access(name)
         }
         if worktree, let name = a.value("--worktree") {
-            start.worktree = try projectName(name)
+            start.worktree = try repositoryName(name)
         }
         return start
     }
@@ -1097,8 +1097,8 @@ enum CLICommands {
         if let command, command.trimmingCharacters(in: .whitespaces).isEmpty {
             throw CLIError("missing command after --")
         }
-        if session != nil, command != nil || a.value("--directory") != nil || a.value("--project") != nil {
-            throw CLIError("SESSION is already running; leave out --project, --directory and the command")
+        if session != nil, command != nil || a.value("--directory") != nil || a.value("--repo") != nil {
+            throw CLIError("SESSION is already running; leave out --repo, --directory and the command")
         }
         return .terminal(session: session, directory: a.value("--directory"), command: command)
     }
@@ -1225,7 +1225,7 @@ enum CLICommands {
             + "Down, Left, Right, Home, End, PageUp, PageDown or F1 to F12, after any of Ctrl+, Alt+ and Shift+")
     }
 
-    static func projectName(_ name: String) throws -> String {
+    static func repositoryName(_ name: String) throws -> String {
         let trimmed = name.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { throw CLIError("a name can't be empty") }
         return trimmed

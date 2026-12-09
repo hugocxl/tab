@@ -3,27 +3,27 @@ import TabClient
 import TabCore
 import TabProtocol
 
-/// What the native editor and plugin panels/panes of one project need from the app.
+/// What the native editor and plugin panels/panes of one repository need from the app.
 @MainActor
-public final class ProjectHost: FilesPanelHost, SourceControlHost, GitGraphHost, EditorHost, DiffHost {
+public final class RepositoryHost: FilesPanelHost, SourceControlHost, GitGraphHost, EditorHost, DiffHost {
     unowned let model: AppModel
-    public let project: ProjectId
+    public let repository: RepositoryId
 
-    init(model: AppModel, project: ProjectId) {
+    init(model: AppModel, repository: RepositoryId) {
         self.model = model
-        self.project = project
+        self.repository = repository
     }
 
-    public var nativeProject: NativeProject {
-        let found = model.state.project(project)
-        return NativeProject(
-            id: project, name: found.map { model.title(of: $0) } ?? "", path: found?.directory.rawValue ?? "",
+    public var nativeRepository: NativeRepository {
+        let found = model.state.repository(repository)
+        return NativeRepository(
+            id: repository, name: found.map { model.title(of: $0) } ?? "", path: found?.directory.rawValue ?? "",
             serverId: found?.serverId ?? .local, isLocal: found?.serverId.isLocal ?? true
         )
     }
 
     public var nativeTransport: NativeTransport? {
-        model.sideClient(for: project).map { ServerAPITransport($0) }
+        model.sideClient(for: repository).map { ServerAPITransport($0) }
     }
 
     public var theme: AppTheme { model.theme }
@@ -40,13 +40,13 @@ public final class ProjectHost: FilesPanelHost, SourceControlHost, GitGraphHost,
     // MARK: Files
 
     public func openEditor(path: String, line: Int?, column: Int?) {
-        model.openEditor(project: project, path: path, line: line, column: column)
+        model.openEditor(repository: repository, path: path, line: line, column: column)
     }
 
-    public func watchProjectFiles() {
-        guard let side = model.sideClient(for: project) else { return }
-        let project = project
-        Task { _ = try? await side.files(FilesRequest(project: project, action: .watch)) }
+    public func watchRepositoryFiles() {
+        guard let side = model.sideClient(for: repository) else { return }
+        let repository = repository
+        Task { _ = try? await side.files(FilesRequest(repository: repository, action: .watch)) }
     }
 
     // MARK: Source Control
@@ -58,16 +58,16 @@ public final class ProjectHost: FilesPanelHost, SourceControlHost, GitGraphHost,
     }
 
     public func openDiff(path: String, staged: Bool) {
-        model.openDiff(project: project, path: path, staged: staged)
+        model.openDiff(repository: repository, path: path, staged: staged)
     }
 
     public func repositoryDidChange() {
-        model.gitChanged(project)
+        model.gitChanged(repository)
     }
 
     // MARK: Git Graph
 
-    public var supportsGitGraph: Bool { model.sideClient(for: project)?.supports(.gitGraph) ?? false }
+    public var supportsGitGraph: Bool { model.sideClient(for: repository)?.supports(.gitGraph) ?? false }
 
     // MARK: Editor and diff
 
@@ -79,11 +79,11 @@ public final class ProjectHost: FilesPanelHost, SourceControlHost, GitGraphHost,
 }
 
 extension AppModel {
-    /// The host shared by a project's native panels and panes.
-    public func projectHost(_ project: ProjectId) -> ProjectHost {
-        if let existing = projectHosts[project] { return existing }
-        let host = ProjectHost(model: self, project: project)
-        projectHosts[project] = host
+    /// The host shared by a repository's native panels and panes.
+    public func repositoryHost(_ repository: RepositoryId) -> RepositoryHost {
+        if let existing = repositoryHosts[repository] { return existing }
+        let host = RepositoryHost(model: self, repository: repository)
+        repositoryHosts[repository] = host
         return host
     }
 
@@ -93,13 +93,13 @@ extension AppModel {
         panes.register(.editor) { context in
             guard case .editor(let path) = context.pane.content else { return PlaceholderPaneController(context: context) }
             if let copy = RemoteFileCopy.url(for: path) {
-                let host = RemoteCopyHost(model: context.model, project: context.project.id, path: copy.path)
+                let host = RemoteCopyHost(model: context.model, repository: context.repository.id, path: copy.path)
                 let content = EditorPaneContent(host: host, path: copy.path)
                 _ = content.view
                 content.controller.textView.isEditable = false
                 return content
             }
-            let host = context.model.projectHost(context.project.id)
+            let host = context.model.repositoryHost(context.repository.id)
             return EditorPaneContent(host: host, path: path)
         }
         panes.register(.browser) { context in
@@ -109,35 +109,35 @@ extension AppModel {
         panes.register(.simulator) { context in
             guard case .simulator(let state) = context.pane.content else { return PlaceholderPaneController(context: context) }
             return SimulatorPaneController(pane: context.pane.id, state: state, model: context.model,
-                                           server: context.project.serverId)
+                                           server: context.repository.serverId)
         }
     }
 
-    /// Files changed on a project's server: active plugins and editors follow.
-    func filesChanged(_ project: ProjectId, _ changes: FileChanges) {
-        plugins.dispatchFilesChanged(project, changes)
+    /// Files changed on a repository's server: active plugins and editors follow.
+    func filesChanged(_ repository: RepositoryId, _ changes: FileChanges) {
+        plugins.dispatchFilesChanged(repository, changes)
         guard changes.root == nil else { return }
-        for editor in editors(in: project) { editor.controller.filesChanged(changes) }
+        for editor in editors(in: repository) { editor.controller.filesChanged(changes) }
     }
 
     /// Home's Files panel shows the focused terminal's folder, since Home's
-    /// tabs belong to no project.
+    /// tabs belong to no repository.
     func updateFilesRoot() {
-        plugins.dispatchUpdateFilesRoot(currentProject)
+        plugins.dispatchUpdateFilesRoot(currentRepository)
     }
 
     /// The repository changed: active plugins and the cards follow.
-    public func gitChanged(_ project: ProjectId) {
-        plugins.dispatchGitChanged(project)
-        refreshGit(project)
+    public func gitChanged(_ repository: RepositoryId) {
+        plugins.dispatchGitChanged(repository)
+        refreshGit(repository)
     }
 
     /// The side connection is back: native content and plugins list everything again.
     func nativeReconnected(_ server: ServerId) {
         plugins.dispatchReconnected(server)
-        let projects = Set(state.projects.filter { $0.serverId == server }.map(\.id))
-        for project in projects {
-            for editor in editors(in: project) { editor.controller.reconnected() }
+        let repositories = Set(state.repositories.filter { $0.serverId == server }.map(\.id))
+        for repository in repositories {
+            for editor in editors(in: repository) { editor.controller.reconnected() }
         }
         simulatorsChanged(server)
     }
@@ -149,9 +149,9 @@ extension AppModel {
         }
     }
 
-    private func editors(in project: ProjectId) -> [EditorPaneContent] {
+    private func editors(in repository: RepositoryId) -> [EditorPaneContent] {
         panes.all.compactMap { id, controller in
-            state.paneProject(id) == project ? controller as? EditorPaneContent : nil
+            state.paneRepository(id) == repository ? controller as? EditorPaneContent : nil
         }
     }
 

@@ -9,18 +9,18 @@ import TabProtocol
 
 // MARK: - Provided by the server core
 
-/// Resolves projects for services that run Git and file operations.
-public protocol ProjectLocator: AnyObject, Sendable {
-    /// The project's folder. Throws `ErrorCode.unknownProject` for unknown ids.
-    func projectPath(_ id: ProjectId) throws -> String
-    /// This server's Home project.
-    var homeProject: ProjectId { get }
+/// Resolves repositories for services that run Git and file operations.
+public protocol RepositoryLocator: AnyObject, Sendable {
+    /// The repository's folder. Throws `ErrorCode.unknownRepository` for unknown ids.
+    func repositoryPath(_ id: RepositoryId) throws -> String
+    /// This server's Home repository.
+    var homeRepository: RepositoryId { get }
 }
 
 /// Where services report events the connection layer forwards to clients.
 public protocol ServiceEvents: AnyObject, Sendable {
     /// Broadcast an event to every connected client (for example
-    /// `.gitChanged(project:)` or `.filesChanged(project:changes:)`).
+    /// `.gitChanged(repository:)` or `.filesChanged(repository:changes:)`).
     func broadcast(_ event: EventBody)
     /// Send an event only to the client that asked for a watch.
     func send(_ event: EventBody, to client: ClientId)
@@ -40,49 +40,49 @@ public enum ConnectionOrigin: Sendable, Equatable {
 }
 
 /// The catalog operations Git worktree actions need. The core implements it
-/// next to `ProjectLocator`.
-public protocol WorktreeCatalog: ProjectLocator {
-    /// The project's descriptor. Throws `ErrorCode.unknownProject` for unknown ids.
-    func project(_ id: ProjectId) throws -> ProjectDescriptor
-    /// The worktree projects whose `parentId` is `parent`.
-    func children(of parent: ProjectId) -> [ProjectDescriptor]
-    /// Adds a worktree project (`kind == .worktree`, `parentId` set) made or
+/// next to `RepositoryLocator`.
+public protocol WorktreeCatalog: RepositoryLocator {
+    /// The repository's descriptor. Throws `ErrorCode.unknownRepository` for unknown ids.
+    func repository(_ id: RepositoryId) throws -> RepositoryDescriptor
+    /// The worktree repositories whose `parentId` is `parent`.
+    func children(of parent: RepositoryId) -> [RepositoryDescriptor]
+    /// Adds a worktree repository (`kind == .worktree`, `parentId` set) made or
     /// registered by a worktree action, and announces the catalog change.
-    func addWorktreeProject(_ project: ProjectDescriptor) throws
-    /// Ends `project`'s sessions, and any other session whose folder is
+    func addWorktreeRepository(_ repository: RepositoryDescriptor) throws
+    /// Ends `repository`'s sessions, and any other session whose folder is
     /// inside `directory`, before the worktree's files are removed.
-    func endSessions(project: ProjectId, directory: String) throws
-    /// Removes a worktree project after its files were removed, and announces
+    func endSessions(repository: RepositoryId, directory: String) throws
+    /// Removes a worktree repository after its files were removed, and announces
     /// the catalog change.
-    func removeWorktreeProject(_ project: ProjectId) throws
+    func removeWorktreeRepository(_ repository: RepositoryId) throws
 }
 
 // MARK: - Provided by the services
 
 /// Lets the core refuse changes that would race a worktree action in progress.
 public protocol WorktreeOperationGuard: AnyObject, Sendable {
-    /// Throws while a worktree action involves any of `projects`, so the
+    /// Throws while a worktree action involves any of `repositories`, so the
     /// catalog doesn't rename, delete or prune them meanwhile.
-    func checkMutation(of projects: [ProjectId]) throws
+    func checkMutation(of repositories: [RepositoryId]) throws
     /// Throws when `directory` is inside a worktree being removed, so no new
     /// session starts there.
     func checkSession(directory: String) throws
 }
 
-/// Git operations for a project, run with the `git` and `gh` executables.
+/// Git operations for a repository, run with the `git` and `gh` executables.
 public protocol GitServiceProtocol: AnyObject, Sendable {
     /// Handles one request. Throws `ErrorCode` for protocol errors or
     /// `ServiceError` with a message for Git failures.
     func handle(_ request: GitRequest, client: ClientId) async throws -> GitReply
     /// Stops watches held by a client that disconnected.
     func clientDisconnected(_ client: ClientId)
-    /// Runs a project's default-branch `open` commands from `settings.json`
+    /// Runs a repository's default-branch `open` commands from `settings.json`
     /// in the background after it is added, or its `close` commands after it
     /// is removed, broadcasting `branchCommandsFailed` when one fails.
-    func runDefaultBranchCommands(_ project: ProjectDescriptor, closing: Bool)
+    func runDefaultBranchCommands(_ repository: RepositoryDescriptor, closing: Bool)
 }
 
-/// File operations and search for a project.
+/// File operations and search for a repository.
 public protocol FilesServiceProtocol: AnyObject, Sendable {
     func handle(_ request: FilesRequest, client: ClientId) async throws -> FilesReply
     func clientDisconnected(_ client: ClientId)

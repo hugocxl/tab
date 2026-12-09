@@ -52,9 +52,9 @@ final class AgentLiveSmokeTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("tab-acp-models-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let service = AgentModelCatalogService(home: URL(fileURLWithPath: NSHomeDirectory()), projectDirectory: { _ in directory })
+        let service = AgentModelCatalogService(home: URL(fileURLWithPath: NSHomeDirectory()), repositoryDirectory: { _ in directory })
         for kind in kinds {
-            let reply = try await service.handle(.init(project: ProjectId(), provider: kind))
+            let reply = try await service.handle(.init(repository: RepositoryId(), provider: kind))
             XCTAssertFalse(reply.models.isEmpty, "\(kind.name) listed no models")
             XCTAssertEqual(reply.source, "live")
             XCTAssertEqual(reply.models.filter(\.isDefault).count, 1, "the session's current model is the default")

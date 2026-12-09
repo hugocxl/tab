@@ -5,17 +5,17 @@ import XCTest
 
 final class AgentHistoryTests: XCTestCase {
     private var root: URL!
-    private var project: URL!
+    private var repository: URL!
     private var history: AgentHistory!
     private let claudeSession = "3de6746e-518a-4660-9c84-a6a4bd87917c"
     private let codexSession = "01a190d2-3c4e-7890-94e2-b9340531c38d"
 
     override func setUpWithError() throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("agent-history-" + UUID().uuidString)
-        project = root.appendingPathComponent("work/my app", isDirectory: true)
-        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        repository = root.appendingPathComponent("work/my app", isDirectory: true)
+        try FileManager.default.createDirectory(at: repository, withIntermediateDirectories: true)
         history = AgentHistory(claude: root.appendingPathComponent("claude"), codex: root.appendingPathComponent("codex"))
-        let cwd = project.path
+        let cwd = repository.path
 
         let claude = root.appendingPathComponent("claude/projects")
             .appendingPathComponent(AgentHistory.claudeFolderName(cwd))
@@ -87,20 +87,20 @@ final class AgentHistoryTests: XCTestCase {
 
 
     func testSessionTitlesAreTheProvidersLatest() {
-        XCTAssertEqual(history.sessionTitle(provider: .claude, session: claudeSession, directory: project.path), "Safari login",
+        XCTAssertEqual(history.sessionTitle(provider: .claude, session: claudeSession, directory: repository.path), "Safari login",
                        "a custom title wins over the generated one")
-        XCTAssertEqual(history.sessionTitle(provider: .codex, session: codexSession, directory: project.path), "Server header spacing",
+        XCTAssertEqual(history.sessionTitle(provider: .codex, session: codexSession, directory: repository.path), "Server header spacing",
                        "the latest thread name counts")
         XCTAssertNil(history.sessionTitle(provider: .claude, session: claudeSession, directory: root.appendingPathComponent("elsewhere").path))
-        XCTAssertNil(history.sessionTitle(provider: .claude, session: "../escape", directory: project.path))
+        XCTAssertNil(history.sessionTitle(provider: .claude, session: "../escape", directory: repository.path))
     }
     func testListsTheConversationsOfEachAddedAccountAndOnlyThose() throws {
         // A second Claude account keeps its conversations in its own folder.
         let workSession = "7a1c0b2d-0000-4000-8000-000000000003"
         let work = root.appendingPathComponent("claude-work", isDirectory: true)
-        try write(work.appendingPathComponent("projects").appendingPathComponent(AgentHistory.claudeFolderName(project.path))
+        try write(work.appendingPathComponent("projects").appendingPathComponent(AgentHistory.claudeFolderName(repository.path))
             .appendingPathComponent(workSession + ".jsonl"), [
-                ["type": "user", "uuid": "w1", "cwd": project.path, "message": ["role": "user", "content": "Work task"]],
+                ["type": "user", "uuid": "w1", "cwd": repository.path, "message": ["role": "user", "content": "Work task"]],
                 ["type": "ai-title", "aiTitle": "Quarterly report"],
             ])
         let settings = AgentProviderSettings(providers: [
@@ -108,32 +108,32 @@ final class AgentHistoryTests: XCTestCase {
             AgentProviderConfig(id: "claude-work", kind: .claude, name: "Work", home: work.path),
             AgentProviderConfig(id: "claude-again", kind: .claude, name: "Same folder"),
         ])
-        let reply = history.list(settings, directory: project.path, excluding: [])
+        let reply = history.list(settings, directory: repository.path, excluding: [])
         XCTAssertEqual(Set(reply.entries.map(\.providerSession)), [claudeSession, workSession],
                        "Codex isn't added, and a folder two providers share is listed once")
         XCTAssertEqual(reply.entries.first { $0.providerSession == workSession }?.providerID, "claude-work")
         XCTAssertEqual(reply.entries.first { $0.providerSession == claudeSession }?.providerID, "claude")
         XCTAssertEqual(history.of("claude-work", kind: .claude, settings: settings)
-            .sessionTitle(provider: .claude, session: workSession, directory: project.path), "Quarterly report")
+            .sessionTitle(provider: .claude, session: workSession, directory: repository.path), "Quarterly report")
         XCTAssertNoThrow(try history.of("claude-work", kind: .claude, settings: settings)
-            .transcript(provider: .claude, session: workSession, directory: project.path))
-        XCTAssertTrue(history.list(AgentProviderSettings(), directory: project.path, excluding: []).entries.isEmpty,
+            .transcript(provider: .claude, session: workSession, directory: repository.path))
+        XCTAssertTrue(history.list(AgentProviderSettings(), directory: repository.path, excluding: []).entries.isEmpty,
                       "with nothing added there is nothing to continue")
     }
 
     func testListsOnlyThisFoldersConversationsWithTheirTitles() {
-        let reply = history.list(directory: project.path, excluding: [])
+        let reply = history.list(directory: repository.path, excluding: [])
         XCTAssertEqual(Set(reply.entries.map(\.providerSession)), [claudeSession, codexSession])
         XCTAssertEqual(reply.entries.first { $0.provider == .claude }?.title, "Safari login")
         XCTAssertEqual(reply.entries.first { $0.provider == .codex }?.title, "Server header spacing")
         XCTAssertNoThrow(try reply.validate())
 
-        let open = history.list(directory: project.path, excluding: [codexSession])
+        let open = history.list(directory: repository.path, excluding: [codexSession])
         XCTAssertEqual(open.entries.map(\.providerSession), [claudeSession], "Conversations Tab already continues are left out")
     }
 
     func testClaudeTranscriptKeepsWhatWasSaidAndDone() throws {
-        let transcript = try history.transcript(provider: .claude, session: claudeSession, directory: project.path)
+        let transcript = try history.transcript(provider: .claude, session: claudeSession, directory: repository.path)
         // Reasoning comes back as a Thinking row, as it showed while it streamed.
         XCTAssertEqual(transcript.items.map(\.kind), [.user, .tool, .assistant, .tool, .assistant, .user])
         XCTAssertEqual(transcript.items.map(\.text), ["Fix the login bug\nIt fails on Safari", "Thinking", "Looking.", "Bash", "Fixed it.",
@@ -148,7 +148,7 @@ final class AgentHistoryTests: XCTestCase {
     }
 
     func testCodexTranscriptKeepsWhatWasSaidAndDone() throws {
-        let transcript = try history.transcript(provider: .codex, session: codexSession, directory: project.path)
+        let transcript = try history.transcript(provider: .codex, session: codexSession, directory: repository.path)
         XCTAssertEqual(transcript.items.map(\.kind), [.user, .assistant, .tool, .assistant])
         XCTAssertEqual(transcript.items.first?.text, "Tighten the header spacing")
         XCTAssertEqual(transcript.items[2].tool?.output, "Header.swift")
@@ -158,10 +158,10 @@ final class AgentHistoryTests: XCTestCase {
 
     func testRefusesConversationsFromAnotherFolder() {
         XCTAssertThrowsError(try history.transcript(provider: .codex, session: "01a190d2-0000-7000-8000-000000000001",
-                                                    directory: project.path))
+                                                    directory: repository.path))
         XCTAssertThrowsError(try history.transcript(provider: .claude, session: claudeSession,
                                                     directory: root.appendingPathComponent("work").path))
-        XCTAssertThrowsError(try history.transcript(provider: .claude, session: "../" + claudeSession, directory: project.path))
+        XCTAssertThrowsError(try history.transcript(provider: .claude, session: "../" + claudeSession, directory: repository.path))
     }
 
     func testLeavesOutContextTheCLIsAddToPrompts() {

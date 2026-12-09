@@ -78,7 +78,7 @@ final class AgentInteractionTests: XCTestCase {
             .init(id: "extras", title: "Which extras should ship with it?", options: [.init(label: "Price hint"), .init(label: "Trial badge")], multiple: true, required: false),
         ])
         let item = AgentChatItem(id: "q", kind: .approval, text: "Questions for you", isComplete: false, questionnaire: form)
-        var snapshot = AgentChatSnapshot(session: SessionId(), project: ProjectId(), provider: .codex)
+        var snapshot = AgentChatSnapshot(session: SessionId(), repository: RepositoryId(), provider: .codex)
         snapshot.items = [item]; snapshot.planMode = true; snapshot.status = .waiting
         snapshot.queuedPrompts = [.init(prompt: prompt)]
         surface.render(snapshot)

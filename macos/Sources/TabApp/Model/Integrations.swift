@@ -70,7 +70,7 @@ extension AppModel: RemoteServersHost {
         apply(settings: updated)
     }
 
-    public func forgetProjects(on servers: [ServerId]) {
+    public func forgetRepositories(on servers: [ServerId]) {
         edit { state in
             for server in servers { try state.forgetServer(server) }
         }
@@ -91,7 +91,7 @@ extension AppModel: RemoteServersHost {
         newTerminal(in: home.id)
     }
 
-    public func addRemoteProject(on server: ServerId) {
+    public func addRemoteRepository(on server: ServerId) {
         presenter?.showRemoteFolderBrowser(server)
     }
 
@@ -118,9 +118,9 @@ extension AppModel: ProxyHost {
             defer { proxy.forget(pane) }
             guard await controller(for: pane)?.willClose() ?? true else { return }
             guard state.pane(pane)?.content.session != nil,
-                  let projectId = state.paneProject(pane), let project = state.project(projectId) else { return }
-            let directory = (panes.controller(for: pane) as? TerminalPane)?.directory ?? project.directory
-            let launch = Self.launch(in: project, directory: directory)
+                  let repositoryId = state.paneRepository(pane), let repository = state.repository(repositoryId) else { return }
+            let directory = (panes.controller(for: pane) as? TerminalPane)?.directory ?? repository.directory
+            let launch = Self.launch(in: repository, directory: directory)
             var created: PaneId?
             edit { state in
                 created = try state.restartTerminal(pane, launch: launch)

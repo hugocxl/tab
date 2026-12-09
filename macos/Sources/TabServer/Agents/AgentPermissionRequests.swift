@@ -82,15 +82,15 @@ enum AgentPermissionRequests {
                                       workingDirectory: directory)
     }
 
-    /// Whether an edit of `path`, relative to `project` or absolute, touches a path
+    /// Whether an edit of `path`, relative to `repository` or absolute, touches a path
     /// `protected` protects: as named, as standardized, or with its folder's links resolved.
-    static func editsProtectedPath(_ path: String, in project: String, protecting protected: AgentProtectedPaths) -> Bool {
+    static func editsProtectedPath(_ path: String, in repository: String, protecting protected: AgentProtectedPaths) -> Bool {
         guard !path.isEmpty else { return false }
-        let absolute = path.hasPrefix("/") ? path : project + "/" + path
+        let absolute = path.hasPrefix("/") ? path : repository + "/" + path
         let standard = URL(fileURLWithPath: absolute).standardizedFileURL.path
-        if protected.protects(absolute, in: project) || protected.protects(standard, in: project) { return true }
+        if protected.protects(absolute, in: repository) || protected.protects(standard, in: repository) { return true }
         guard !AgentApprovalGrant.hasDotComponent(absolute), let placed = AgentApprovalGrant.placed(absolute) else { return false }
-        return protected.protects(placed, in: URL(fileURLWithPath: project).resolvingSymlinksInPath().path)
+        return protected.protects(placed, in: URL(fileURLWithPath: repository).resolvingSymlinksInPath().path)
     }
 
     /// Whether `request` edits a protected path, so that only the user may allow it.

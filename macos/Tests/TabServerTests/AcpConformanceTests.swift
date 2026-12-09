@@ -717,7 +717,7 @@ final class AgentTitlesRecordTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let history = AgentHistory(claude: root.appendingPathComponent("claude"), codex: root.appendingPathComponent("codex"))
         let titles = AgentTitles(history: history)
-        var snapshot = AgentChatSnapshot(session: SessionId(), project: ProjectId(), provider: .openCode)
+        var snapshot = AgentChatSnapshot(session: SessionId(), repository: RepositoryId(), provider: .openCode)
         titles.record("Untracked", for: snapshot)
         XCTAssertNil(titles.title(for: snapshot, directory: root.path), "a conversation without a provider session has no title")
         snapshot.providerSession = "ses-1"
@@ -736,7 +736,7 @@ final class AgentTitlesRecordTests: XCTestCase {
         let sessions = DispatchQueue(label: "test.agents.sessions")
         let notified = expectation(description: "the title change is announced")
         titles.onChange = { sessions.sync { notified.fulfill() } }
-        var snapshot = AgentChatSnapshot(session: SessionId(), project: ProjectId(), provider: .openCode)
+        var snapshot = AgentChatSnapshot(session: SessionId(), repository: RepositoryId(), provider: .openCode)
         snapshot.providerSession = "ses-1"
         sessions.async { titles.record("Implement user authentication", for: snapshot) }
         wait(for: [notified], timeout: 5)

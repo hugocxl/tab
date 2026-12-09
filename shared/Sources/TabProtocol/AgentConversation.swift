@@ -16,7 +16,7 @@ public enum AgentConversationRequest: Codable, Hashable, Sendable {
     /// Like `AgentChatRequest.fork`, but the new conversation `session` holds only what
     /// `from` said before its user message `at`, and its provider continues from there.
     /// Idempotent. Only providers that can resume at a message support it.
-    case fork(session: SessionId, from: SessionId, project: ProjectId?, at: String)
+    case fork(session: SessionId, from: SessionId, repository: RepositoryId?, at: String)
     /// The whole output of the tool item `item`, when the transcript keeps only part.
     case toolOutput(session: SessionId, item: String)
     /// Items the conversation no longer holds because it grew past its size limit, from

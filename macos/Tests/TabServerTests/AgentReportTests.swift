@@ -15,7 +15,7 @@ final class AgentReportTests: XCTestCase {
     func testHookReportsDriveTheAgentStateAndAFinishedTurnNotifies() throws {
         let server = try CoreTestServer()
         let client = try server.connect()
-        let info = try client.createSession(project: try client.home(), directory: server.root.path)
+        let info = try client.createSession(repository: try client.home(), directory: server.root.path)
         let report = { (state: AgentState?) in
             try client.request(.reportAgentState(AgentStateReport(session: info.id, provider: .claude, state: state)))
         }
@@ -52,7 +52,7 @@ final class AgentReportTests: XCTestCase {
     private func reportTurnEnd(screen: String) throws -> (server: CoreTestServer, client: CoreTestClient, session: SessionId) {
         let server = try CoreTestServer(services: ServerServices(detector: AgentDetector()))
         let client = try server.connect()
-        let info = try client.createSession(project: try client.home(), directory: server.root.path)
+        let info = try client.createSession(repository: try client.home(), directory: server.root.path)
         let channel = try client.attach(info.id).channel
         let screenFile = server.root.appendingPathComponent("screen.txt")
         try Data(screen.utf8).write(to: screenFile)
@@ -81,7 +81,7 @@ final class AgentReportTests: XCTestCase {
     func testAProgramsDesktopNotificationBecomesAnEvent() throws {
         let server = try CoreTestServer()
         let client = try server.connect()
-        let info = try client.createSession(project: try client.home(), directory: server.root.path)
+        let info = try client.createSession(repository: try client.home(), directory: server.root.path)
         let channel = try client.attach(info.id).channel
 
         try client.type("printf '\\033]777;notify;Build;Tests passed\\007'\r", on: channel)

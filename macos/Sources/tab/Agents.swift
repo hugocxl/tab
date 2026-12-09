@@ -28,9 +28,9 @@ enum Agents {
                 }
                 agents = agents.filter { $0.parent == me }
             }
-            let projects = try await client.catalog().projects
-            Output.list(agents.map { listRecord($0, projects: projects) },
-                        columns: ["id", "name", "state", "parent", "provider", "project", "title"], json: json)
+            let repositories = try await client.catalog().repositories
+            Output.list(agents.map { listRecord($0, repositories: repositories) },
+                        columns: ["id", "name", "state", "parent", "provider", "repository", "title"], json: json)
         case .stop(let selector, let only):
             try requireLineage(client)
             let agent = try await resolve(selector, client: client)
@@ -64,12 +64,12 @@ enum Agents {
         let configs = state.settings.providers
         guard !configs.isEmpty else { return [] }
         async let usage = try? await client.agentUsageLimits(.init()).providers
-        let project = try? await Sessions.ownProject(client: client).id
+        let repository = try? await Sessions.ownRepository(client: client).id
         let models = await withTaskGroup(of: (String, [AgentModelDescriptor]?).self) { group in
             for config in configs where config.enabled && state.status(config) != .error {
-                guard let project else { break }
+                guard let repository else { break }
                 group.addTask {
-                    let reply = try? await client.agentModelCatalog(.init(project: project, provider: config.kind,
+                    let reply = try? await client.agentModelCatalog(.init(repository: repository, provider: config.kind,
                                                                           providerID: config.id))
                     return (config.id, reply?.models)
                 }
@@ -173,15 +173,15 @@ enum Agents {
         return try await client.activity().agents.filter { !terminals.contains($0.session) }
     }
 
-    static func listRecord(_ agent: AgentActivity, projects: [ProjectDescriptor]) -> JSONValue {
+    static func listRecord(_ agent: AgentActivity, repositories: [RepositoryDescriptor]) -> JSONValue {
         .object([
             "id": .string(agent.session.description),
             "name": .string(SessionName.of(agent.session)),
             "state": .string(agent.state.rawValue),
             "parent": agent.parent.map { .string($0.description) } ?? .null,
             "provider": .string(agent.provider.rawValue),
-            "projectId": .string(agent.project.description),
-            "project": .string(projects.first { $0.id == agent.project }?.name ?? agent.project.description),
+            "repositoryId": .string(agent.repository.description),
+            "repository": .string(repositories.first { $0.id == agent.repository }?.name ?? agent.repository.description),
             "title": agent.title.map(JSONValue.string) ?? .null,
             "status": agent.note.map(JSONValue.string) ?? .null,
             // Why it wants the user: needsApproval, needsInput, finished or failed; null when it doesn't.
@@ -286,7 +286,7 @@ enum Agents {
         var record: [String: JSONValue] = [
             "id": .string(snapshot.session.description),
             "name": .string(SessionName.of(snapshot.session)),
-            "projectId": .string(snapshot.project.description),
+            "repositoryId": .string(snapshot.repository.description),
             "provider": .string(snapshot.provider.rawValue),
             "status": .string(snapshot.status.rawValue),
             "parent": snapshot.parent.map { .string($0.description) } ?? .null,

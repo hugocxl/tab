@@ -222,7 +222,7 @@ final class AgentTypedCardsTests: XCTestCase {
         var writes: [(String, String, String?)] = []
         row.services.now = { date }
         row.services.cwd = "/workspace"
-        row.services.writeProjectFile = { path, contents, cwd in
+        row.services.writeRepositoryFile = { path, contents, cwd in
             writes.append((path, contents, cwd))
             return path
         }
@@ -248,7 +248,7 @@ final class AgentTypedCardsTests: XCTestCase {
         await row.savePlan()
         XCTAssertEqual(row.feedbackText, "Saving to the workspace is unavailable.")
         XCTAssertEqual(row.feedbackIsFailure, true)
-        row.services.writeProjectFile = { _, _, _ in throw ModelError("Workspace write refused.") }
+        row.services.writeRepositoryFile = { _, _, _ in throw ModelError("Workspace write refused.") }
         await row.savePlan()
         XCTAssertEqual(row.feedbackText, "The plan could not be saved: Workspace write refused.")
         place(row)
@@ -258,11 +258,11 @@ final class AgentTypedCardsTests: XCTestCase {
         XCTAssertGreaterThan(label.frame.width, 100)
     }
 
-    func testDocumentWiresPlanSaveThroughProjectWriter() async throws {
+    func testDocumentWiresPlanSaveThroughRepositoryWriter() async throws {
         let document = AgentTranscriptDocument(frame: .zero)
         var received: (String, String, String?)?
         document.workspaceRoot = "/workspace"
-        document.writeProjectFile = { path, contents, cwd in received = (path, contents, cwd); return path }
+        document.writeRepositoryFile = { path, contents, cwd in received = (path, contents, cwd); return path }
         document.update([plan("# Doc plan")], omittedCount: 0)
         document.reflow(viewportWidth: 700)
         let row = try XCTUnwrap(mounted(AgentPlanCardRow.self, in: document).first)

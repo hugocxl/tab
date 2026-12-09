@@ -191,9 +191,9 @@ final class FakeRemoteHost: RemoteServersHost {
     func disconnectRemoteServer(_ server: ServerId) { disconnects.append(server) }
     func remoteServerAPI(_ server: ServerId) -> ServerAPI? { nil }
     func remoteServerListDidChange(_ servers: [ServerEntry]) { lists.append(servers) }
-    func forgetProjects(on servers: [ServerId]) { forgotten += servers }
+    func forgetRepositories(on servers: [ServerId]) { forgotten += servers }
     func openRemoteHome(on server: ServerId) {}
-    func addRemoteProject(on server: ServerId) {}
+    func addRemoteRepository(on server: ServerId) {}
     func showRemoteServersSettings() {}
     func showRemoteError(_ message: String) {}
 }

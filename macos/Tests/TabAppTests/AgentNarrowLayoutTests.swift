@@ -27,7 +27,7 @@ final class AgentNarrowLayoutTests: XCTestCase {
     func testSuggestionsFloatClearOfTheComposerAndShowOnlyWholeRows() throws {
         for (width, height) in [(CGFloat(300), CGFloat(700)), (300, 260), (760, 700)] {
             let surface = surface(width: width, height: height)
-            surface.render(AgentChatSnapshot(session: SessionId(), project: ProjectId(), provider: .claude,
+            surface.render(AgentChatSnapshot(session: SessionId(), repository: RepositoryId(), provider: .claude,
                                              items: [AgentChatItem(id: "u", kind: .user, text: "Hi")]))
             let items = (0..<20).map { AgentComposerSuggestion(id: "s\($0)", title: "/command\($0)", subtitle: "Does thing \($0)", kind: .providerCommand) }
             surface.suggestions.update(items, theme: surface.theme)
@@ -100,7 +100,7 @@ final class AgentNarrowLayoutTests: XCTestCase {
         let surface = surface(width: 300)
         let approval = AgentChatItem(id: "ap", kind: .approval, text: "Run `make`?", isComplete: false,
                                      approval: .init(decisions: [.init(id: "a", kind: .allowOnce, title: "Allow once")]))
-        let snapshot = AgentChatSnapshot(session: SessionId(), project: ProjectId(), provider: .claude, status: .waiting,
+        let snapshot = AgentChatSnapshot(session: SessionId(), repository: RepositoryId(), provider: .claude, status: .waiting,
                                          items: [AgentChatItem(id: "u", kind: .user, text: "go"), approval])
         surface.render(snapshot)
         surface.setActivity(status: .waiting, submitting: false)
@@ -109,7 +109,7 @@ final class AgentNarrowLayoutTests: XCTestCase {
         XCTAssertFalse(labels.contains("Waiting for approval"), "The card on screen already asks")
         let form = AgentChatItem(id: "q", kind: .approval, text: "Questions", isComplete: false,
                                  questionnaire: .init(questions: [.init(id: "a", title: "Which?", options: [.init(label: "One")])]))
-        surface.render(AgentChatSnapshot(session: snapshot.session, project: snapshot.project, provider: .claude, status: .waiting,
+        surface.render(AgentChatSnapshot(session: snapshot.session, repository: snapshot.repository, provider: .claude, status: .waiting,
                                          items: [AgentChatItem(id: "u", kind: .user, text: "go"), form]))
         surface.setActivity(status: .waiting, submitting: false)
         surface.layoutSubtreeIfNeeded()
@@ -187,7 +187,7 @@ final class AgentNarrowLayoutTests: XCTestCase {
 
     func testNoticeMovesALongRecoveryBelowAReadableMessage() throws {
         let surface = surface(width: 300)
-        surface.render(AgentChatSnapshot(session: SessionId(), project: ProjectId(), provider: .claude,
+        surface.render(AgentChatSnapshot(session: SessionId(), repository: RepositoryId(), provider: .claude,
                                          items: [AgentChatItem(id: "u", kind: .user, text: "Hi")]))
         surface.noticeMessage = "The conversation is too long for this model."
         surface.setRecovery("Compact and Retry")
@@ -211,7 +211,7 @@ final class AgentNarrowLayoutTests: XCTestCase {
     func testFindBarLeavesTheFirstMessageInView() throws {
         let surface = surface(width: 300)
         let items = (0..<12).map { AgentChatItem(id: "m\($0)", kind: $0.isMultiple(of: 2) ? .user : .assistant, text: "Message \($0) with some text to read") }
-        surface.render(AgentChatSnapshot(session: SessionId(), project: ProjectId(), provider: .claude, items: items))
+        surface.render(AgentChatSnapshot(session: SessionId(), repository: RepositoryId(), provider: .claude, items: items))
         surface.layoutSubtreeIfNeeded()
         XCTAssertTrue(surface.performFind(.open))
         surface.layoutSubtreeIfNeeded()

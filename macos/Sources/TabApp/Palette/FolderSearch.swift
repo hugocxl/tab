@@ -1,7 +1,7 @@
 import Foundation
 import TabCore
 
-/// The folders under the Open Project search root, found once in the
+/// The folders under the Open Repository search root, found once in the
 /// background: a few levels deep, skipping hidden folders and the usual
 /// dependency and build folders.
 @MainActor

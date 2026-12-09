@@ -4,7 +4,7 @@ import XCTest
 
 final class AgentComposerContextTests: XCTestCase {
     func testRequestAndReplyRoundTrip() throws {
-        let request = Message.request(RequestId(1), .agentComposerContext(.init(project: ProjectId(), provider: .codex)))
+        let request = Message.request(RequestId(1), .agentComposerContext(.init(repository: RepositoryId(), provider: .codex)))
         let context = AgentComposerContextReply(skills: [.init(id: "/project/.agents/skills/review/SKILL.md",
             name: "review", description: "Review code", path: ServerPath("/project/.agents/skills/review/SKILL.md"),
             instructions: "Review the code carefully.")])

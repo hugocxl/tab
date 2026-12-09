@@ -7,13 +7,13 @@ public struct ServerWork: Hashable, Codable, Sendable {
     /// A terminal running a program other than its shell, such as a build or a server.
     public struct Program: Hashable, Codable, Sendable {
         public var session: SessionId
-        public var project: ProjectId
+        public var repository: RepositoryId
         /// The program's name, such as `npm`.
         public var name: String
 
-        public init(session: SessionId, project: ProjectId, name: String) {
+        public init(session: SessionId, repository: RepositoryId, name: String) {
             self.session = session
-            self.project = project
+            self.repository = repository
             self.name = name
         }
     }

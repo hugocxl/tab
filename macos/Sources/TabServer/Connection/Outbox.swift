@@ -69,12 +69,12 @@ final class Outbox: @unchecked Sendable {
                  (.progress(let session, _), .progress(let newSession, _)) where session == newSession:
                 control[index] = message
                 return true
-            case (.gitChanged(let project), .gitChanged(let newProject)) where project == newProject:
+            case (.gitChanged(let repository), .gitChanged(let newRepository)) where repository == newRepository:
                 return true
-            case (.filesChanged(let project, var changes), .filesChanged(let newProject, let newChanges))
-                where project == newProject && changes.root == newChanges.root:
+            case (.filesChanged(let repository, var changes), .filesChanged(let newRepository, let newChanges))
+                where repository == newRepository && changes.root == newChanges.root:
                 changes.merge(newChanges)
-                control[index] = .event(.filesChanged(project: project, changes: changes))
+                control[index] = .event(.filesChanged(repository: repository, changes: changes))
                 return true
             default:
                 continue

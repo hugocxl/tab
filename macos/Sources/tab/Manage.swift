@@ -3,7 +3,7 @@ import TabClient
 import TabCore
 import TabProtocol
 
-/// The commands that use a server: `session`, `project`, `worktree`, `exec`,
+/// The commands that use a server: `session`, `repository`, `worktree`, `exec`,
 /// `agent`, `git`, `files`, `activity`, `settings`, `mobile`, `server`, `device` and `forward`.
 enum Manage {
     static func run(_ invocation: ManageInvocation, host: SSHTarget?) async throws {
@@ -113,10 +113,10 @@ enum Manage {
                 defer { next.close() }
                 Output.json(serverRecord(next.hello))
             }
-        case .project(let command):
-            try await Projects.run(command, client: client, target: target, json: json)
+        case .repository(let command):
+            try await Repositories.run(command, client: client, target: target, json: json)
         case .worktree(let command):
-            try await Projects.worktree(command, client: client, target: target, json: json)
+            try await Repositories.worktree(command, client: client, target: target, json: json)
         case .session(let command):
             try await Sessions.run(command, client: client, target: target, json: json)
         case .mobile(let command):
@@ -162,13 +162,13 @@ enum Manage {
             if json {
                 try Output.wire(snapshot)
             } else {
-                Output.list(activityRows(snapshot), columns: ["session", "project", "provider", "state", "event", "kind"],
+                Output.list(activityRows(snapshot), columns: ["session", "repository", "provider", "state", "event", "kind"],
                             json: false)
             }
         case .activityAck(let events):
             try await client.acknowledgeActivity(events)
             Output.ok(json: json)
-        case .git(let project, let actionJSON):
+        case .git(let repository, let actionJSON):
             let action: GitAction
             do {
                 action = try WireJSON.decode(GitAction.self, from: Data(actionJSON.utf8))
@@ -176,9 +176,9 @@ enum Manage {
                 throw CLIError("the action isn't a Git action as JSON; run tab git --help")
             }
             if action == .watch || action == .unwatch { throw CLIError("watching needs a client that stays connected") }
-            let id = try await Projects.resolve(project, client: client, target: target).id
-            try Output.wire(try await client.git(GitRequest(project: id, action: action)))
-        case .files(let project, let actionJSON):
+            let id = try await Repositories.resolve(repository, client: client, target: target).id
+            try Output.wire(try await client.git(GitRequest(repository: id, action: action)))
+        case .files(let repository, let actionJSON):
             let action: FilesAction
             do {
                 action = try WireJSON.decode(FilesAction.self, from: Data(actionJSON.utf8))
@@ -186,11 +186,11 @@ enum Manage {
                 throw CLIError("the action isn't a files action as JSON; run tab files --help")
             }
             if action == .watch || action == .unwatch { throw CLIError("watching needs a client that stays connected") }
-            let id = try await Projects.resolve(project, client: client, target: target).id
-            try Output.wire(try await client.files(FilesRequest(project: id, action: action)))
-        case .exec(let project, let argv, let timeoutMs):
-            let id = try await Projects.resolve(project, client: client, target: target).id
-            let result = try await client.exec(ExecRequest(job: 1, project: id, argv: argv, timeoutMs: timeoutMs))
+            let id = try await Repositories.resolve(repository, client: client, target: target).id
+            try Output.wire(try await client.files(FilesRequest(repository: id, action: action)))
+        case .exec(let repository, let argv, let timeoutMs):
+            let id = try await Repositories.resolve(repository, client: client, target: target).id
+            let result = try await client.exec(ExecRequest(job: 1, repository: id, argv: argv, timeoutMs: timeoutMs))
             if json {
                 try Output.wire(result)
             } else {
@@ -218,13 +218,13 @@ enum Manage {
     /// state and the session's latest unread event.
     static func activityRows(_ snapshot: ActivitySnapshot) -> [JSONValue] {
         var rows: [[String: JSONValue]] = snapshot.agents.map { agent in
-            ["session": .string(agent.session.description), "project": .string(agent.project.description),
+            ["session": .string(agent.session.description), "repository": .string(agent.repository.description),
              "provider": .string(agent.provider.rawValue), "state": .string(agent.state.rawValue)]
         }
         for event in snapshot.events where !event.read {
             let session = JSONValue.string(event.session.description)
             let index = rows.firstIndex { $0["session"] == session } ?? {
-                rows.append(["session": session, "project": .string(event.project.description),
+                rows.append(["session": session, "repository": .string(event.repository.description),
                              "provider": .string(event.provider.rawValue)])
                 return rows.count - 1
             }()

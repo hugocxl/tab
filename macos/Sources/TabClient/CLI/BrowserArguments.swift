@@ -37,12 +37,12 @@ public struct BrowserInvocation: Hashable, Sendable {
     }
 
     /// Opens a page in a new pane on the `edge` of the pane `anchor` names, else
-    /// of the pane showing `beside`, else in `project`'s tab, or in a new tab
+    /// of the pane showing `beside`, else in `repository`'s tab, or in a new tab
     /// of Home.
-    public static func open(url: String?, profile: String?, project: String?, beside: SessionId?,
+    public static func open(url: String?, profile: String?, repository: String?, beside: SessionId?,
                             placement: AppPane.Placement, edge: Direction? = nil,
                             anchor: String? = nil) -> BrowserInvocation {
-        BrowserInvocation(.open).optional("url", url).optional("profile", profile).optional("project", project)
+        BrowserInvocation(.open).optional("url", url).optional("profile", profile).optional("repository", repository)
             .optional("beside", beside?.description).arg("tab", placement == .tab)
             .optional("edge", edge?.rawValue).optional("anchor", anchor).output(.id)
     }
@@ -130,9 +130,9 @@ extension CLICommands {
     static let browser = CLIGroup(
         name: "browser", summary: "Drive a browser pane: read, click, type and wait", section: .app,
         commands: [
-            page("list", .list, ["[--project PROJECT]"], "The browsers in the app, one line each", words: 0 ... 0,
-                 values: ["--project"], json: true) { request, a in
-                request.optional("project", a.value("--project")).output(a.json ? .json : .list)
+            page("list", .list, ["[--repo REPO]"], "The browsers in the app, one line each", words: 0 ... 0,
+                 values: ["--repo"], json: true) { request, a in
+                request.optional("repository", a.value("--repo")).output(a.json ? .json : .list)
             },
             page("open", .open, ["BROWSER [URL] [--new] [--profile PROFILE]"],
                  "Load a URL in your browser, or open one beside you; prints its ID",

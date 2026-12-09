@@ -362,7 +362,7 @@ public final class BrowserAutomation {
         let pane = try host.openBrowserPane(
             url: url,
             profile: profileId,
-            project: BrowserScripts.optionalString(args, "project"),
+            repository: BrowserScripts.optionalString(args, "repository"),
             beside: BrowserScripts.optionalString(args, "beside").flatMap(SessionId.init(string:)),
             newTab: BrowserScripts.flag(args, "tab"),
             edge: BrowserScripts.optionalString(args, "edge").flatMap(Direction.init(rawValue:)),
@@ -390,7 +390,7 @@ public final class BrowserAutomation {
             if let caller { current[caller] = id }
             return id
         }
-        let tabs = try host.browserTabs(project: nil, worktree: nil)
+        let tabs = try host.browserTabs(repository: nil, worktree: nil)
         if let caller, let id = current[caller], tabs.contains(where: { $0.tabId == id }) { return id }
         var candidates = caller.flatMap(SessionId.init(string:)).map(host.browserTabs(near:)) ?? []
         if candidates.isEmpty, !mineOnly { candidates = tabs.map(\.tabId) }
@@ -411,7 +411,7 @@ public final class BrowserAutomation {
     }
 
     private func list(_ args: JSONValue, host: BrowserHost) throws -> JSONValue {
-        let tabs = try host.browserTabs(project: BrowserScripts.optionalString(args, "project"),
+        let tabs = try host.browserTabs(repository: BrowserScripts.optionalString(args, "repository"),
                                         worktree: BrowserScripts.optionalString(args, "worktree"))
         let profiles = host.browserProfiles
         let mine = BrowserScripts.optionalString(args, "caller").flatMap { current[$0] }
@@ -434,7 +434,7 @@ public final class BrowserAutomation {
     /// The live page of the tab in `args`, loaded hidden if it was never shown.
     private func page(_ args: JSONValue, host: BrowserHost) throws -> BrowserPaneController {
         let id = try browserId(args, host: host)
-        guard try host.browserTabs(project: nil, worktree: nil).contains(where: { $0.tabId == id }) else {
+        guard try host.browserTabs(repository: nil, worktree: nil).contains(where: { $0.tabId == id }) else {
             throw notFound(id)
         }
         guard let pane = host.browserProfiles.panes.pane(id) ?? host.browserPane(tabId: id) else { throw notFound(id) }
@@ -587,7 +587,7 @@ public final class BrowserAutomation {
 
     private func requireOpen(_ pane: BrowserPaneController) throws {
         guard let host else { throw BrowserScripts.Failure("Tab is closing") }
-        guard try host.browserTabs(project: nil, worktree: nil).contains(where: { $0.tabId == pane.tabId }) else {
+        guard try host.browserTabs(repository: nil, worktree: nil).contains(where: { $0.tabId == pane.tabId }) else {
             throw BrowserScripts.Failure("browser tab closed")
         }
     }

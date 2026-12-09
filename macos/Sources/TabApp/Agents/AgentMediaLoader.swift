@@ -33,7 +33,7 @@ final class AgentMediaLoader {
     typealias Observer = @MainActor (State) -> Void
     /// Fetches an http(s) URL: its bytes and the response MIME type.
     typealias RemoteFetch = @Sendable (URL, Int) async throws -> (data: Data, mimeType: String?)
-    /// Resolves a project file through the conversation's project server.
+    /// Resolves a repository file through the conversation's repository server.
     typealias WorkspaceMedia = @MainActor (String) async throws -> AgentConversationFileActions.Media
 
     nonisolated static let maximumDataURIBytes = 16 * 1024 * 1024
@@ -41,7 +41,7 @@ final class AgentMediaLoader {
     static let previewPixels = 1200
 
     var fetchRemote: RemoteFetch = { url, limit in try await AgentMediaLoader.urlSessionFetch(url, limit: limit) }
-    /// Unset, project files fail to load.
+    /// Unset, repository files fail to load.
     var workspaceMedia: WorkspaceMedia?
     /// The least-recently-used cache bound, in bytes of data and decoded pixels.
     var costLimit = 64 * 1024 * 1024 { didSet { evict() } }
@@ -231,7 +231,7 @@ final class AgentMediaLoader {
             guard fetched.data.count <= maximumMediaBytes else { throw ModelError("This media is larger than 16 MiB.") }
             (data, mimeType) = (fetched.data, fetched.mimeType ?? media.mimeType)
         case .file(let path):
-            guard let workspaceMedia else { throw ModelError("Project files are unavailable in this conversation.") }
+            guard let workspaceMedia else { throw ModelError("Repository files are unavailable in this conversation.") }
             let file = try await workspaceMedia(path)
             data = try await read(file.resource)
             mimeType = file.mimeType

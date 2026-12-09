@@ -334,7 +334,7 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate 
         empty.image = AgentLogo.image(provider, side: 44)
         empty.imageProperties.maximumSize = CGSize(width: 44, height: 44)
         empty.text = "New Agent"
-        empty.secondaryText = "\(provider.name) runs on your Mac, in this project. Choose another agent or model from the menu beside the message."
+        empty.secondaryText = "\(provider.name) runs on your Mac, in this repository. Choose another agent or model from the menu beside the message."
         emptyView.configuration = empty
     }
 

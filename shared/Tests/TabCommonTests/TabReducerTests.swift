@@ -3,12 +3,12 @@ import TabProtocol
 @testable import TabCommon
 
 final class TabReducerTests: XCTestCase {
-    private let home = ProjectId()
-    private let project = ProjectId()
+    private let home = RepositoryId()
+    private let repository = RepositoryId()
 
     @discardableResult
     private func apply(_ mutation: TabMutation, _ board: inout TabBoard) throws -> TabChangeEffects {
-        try TabReducer.apply(mutation, to: &board) { [home, project] in $0 == home || $0 == project }
+        try TabReducer.apply(mutation, to: &board) { [home, repository] in $0 == home || $0 == repository }
     }
 
     private func terminal(_ session: SessionId? = nil) -> Pane { Pane(content: .terminal(session: session)) }
@@ -17,7 +17,7 @@ final class TabReducerTests: XCTestCase {
     private func board(_ panes: [Pane]) throws -> (TabBoard, TabId) {
         var board = TabBoard(home: home)
         let tab = Tab(pane: panes[0])
-        try apply(.createTab(project: home, tab: tab, after: nil), &board)
+        try apply(.createTab(repository: home, tab: tab, after: nil), &board)
         for (anchor, pane) in zip(panes, panes.dropFirst()) {
             try apply(.insertPane(pane, anchor: anchor.id, edge: .right), &board)
         }
@@ -50,7 +50,7 @@ final class TabReducerTests: XCTestCase {
         XCTAssertEqual(stale, board)
         board = before
         XCTAssertThrowsError(try apply(.insertPane(a, anchor: b.id, edge: .right), &board))
-        XCTAssertThrowsError(try apply(.createTab(project: ProjectId(), tab: Tab(pane: terminal()), after: nil), &board))
+        XCTAssertThrowsError(try apply(.createTab(repository: RepositoryId(), tab: Tab(pane: terminal()), after: nil), &board))
         XCTAssertThrowsError(try apply(.updatePane(a.id, content: .browser(BrowserPane())), &board))
         XCTAssertThrowsError(try apply(.closeTab(TabId(), keepSessions: false), &board))
         XCTAssertEqual(board, before)
@@ -86,7 +86,7 @@ final class TabReducerTests: XCTestCase {
         XCTAssertEqual(effects.endedSessions, [shared])
         XCTAssertEqual(effects.cancelledCreations, [waiting.id.creationToken])
         XCTAssertEqual(effects.closedAgents, [agent.content.agentSession])
-        XCTAssertTrue(board.projects.isEmpty)
+        XCTAssertTrue(board.repositories.isEmpty)
     }
 
     func testRestartingATerminalEndsTheOldOne() throws {
@@ -99,14 +99,14 @@ final class TabReducerTests: XCTestCase {
         XCTAssertEqual(board.tab(tab)?.layout.leaves, [new.id, b.id])
     }
 
-    func testTwoAppsOpeningTheFirstTabOfAProjectBothKeepTheirPanes() throws {
+    func testTwoAppsOpeningTheFirstTabOfARepositoryBothKeepTheirPanes() throws {
         var board = TabBoard(home: home)
         let first = Tab(pane: terminal()), second = Tab(pane: terminal())
-        try apply(.createTab(project: project, tab: first, after: nil), &board)
-        try apply(.createTab(project: project, tab: second, after: nil), &board)
-        XCTAssertEqual(board.tabs(project).count, 1)
-        XCTAssertEqual(board.tabs(project).first?.id, first.id)
-        XCTAssertEqual(board.tabs(project).first?.layout.leaves, first.layout.leaves + second.layout.leaves)
+        try apply(.createTab(repository: repository, tab: first, after: nil), &board)
+        try apply(.createTab(repository: repository, tab: second, after: nil), &board)
+        XCTAssertEqual(board.tabs(repository).count, 1)
+        XCTAssertEqual(board.tabs(repository).first?.id, first.id)
+        XCTAssertEqual(board.tabs(repository).first?.layout.leaves, first.layout.leaves + second.layout.leaves)
     }
 
     func testNewHomeTabsGoAfterTheirAnchorAndThePinnedTabs() throws {
@@ -114,12 +114,12 @@ final class TabReducerTests: XCTestCase {
         var pinned = Tab(pane: terminal())
         pinned.pinned = true
         let plain = Tab(pane: terminal())
-        try apply(.createTab(project: home, tab: pinned, after: nil), &board)
-        try apply(.createTab(project: home, tab: plain, after: nil), &board)
+        try apply(.createTab(repository: home, tab: pinned, after: nil), &board)
+        try apply(.createTab(repository: home, tab: plain, after: nil), &board)
         let early = Tab(pane: terminal())
-        try apply(.createTab(project: home, tab: early, after: TabId()), &board)
+        try apply(.createTab(repository: home, tab: early, after: TabId()), &board)
         let next = Tab(pane: terminal())
-        try apply(.createTab(project: home, tab: next, after: pinned.id), &board)
+        try apply(.createTab(repository: home, tab: next, after: pinned.id), &board)
         XCTAssertEqual(board.tabs(home).map(\.id), [pinned.id, next.id, plain.id, early.id])
     }
 
@@ -132,16 +132,16 @@ final class TabReducerTests: XCTestCase {
         kept.layout.split(duplicate.id, new: fresh.id, edge: .right)
         kept.panes.append(fresh)
         let alreadyThere = try XCTUnwrap(board.tabs(home).first)
-        try apply(.adoptTabs(project: home, tabs: [alreadyThere, kept]), &board)
+        try apply(.adoptTabs(repository: home, tabs: [alreadyThere, kept]), &board)
         let once = board
         XCTAssertEqual(board.tabs(home).count, 2)
         XCTAssertEqual(board.tabs(home).last?.panes, [fresh])
-        try apply(.adoptTabs(project: home, tabs: [alreadyThere, kept]), &board)
+        try apply(.adoptTabs(repository: home, tabs: [alreadyThere, kept]), &board)
         XCTAssertEqual(board, once)
         let other = Tab(pane: terminal()), more = Tab(pane: terminal())
-        try apply(.adoptTabs(project: project, tabs: [other, more]), &board)
-        XCTAssertEqual(board.tabs(project).count, 1)
-        XCTAssertEqual(board.tabs(project).first?.panes.count, 2)
+        try apply(.adoptTabs(repository: repository, tabs: [other, more]), &board)
+        XCTAssertEqual(board.tabs(repository).count, 1)
+        XCTAssertEqual(board.tabs(repository).first?.panes.count, 2)
     }
 
     func testOnlyAWaitingTerminalTakesASessionAndAnEndedOneClosesItsPanes() throws {

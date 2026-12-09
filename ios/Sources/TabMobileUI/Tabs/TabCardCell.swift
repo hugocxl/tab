@@ -7,7 +7,7 @@ import UIKit
 /// for the phone: 13pt titles read 17, 12pt rows 15, and 20pt rows 26.
 enum CardStyle {
     /// Every leading icon's box: the panes' kinds, the location's and the
-    /// project's icons, and the statuses at the trailing edge.
+    /// repository's icons, and the statuses at the trailing edge.
     static let iconSide: CGFloat = 18
     /// The title's icon box, as tall as the title's text.
     static let titleIconSide: CGFloat = 23
@@ -27,7 +27,7 @@ enum CardStyle {
 
     /// The card's title: 13pt medium on the desktop.
     static var title: UIFont { font(.body, size: 17, weight: .medium) }
-    /// Pane, location and project rows: 12pt on the desktop.
+    /// Pane, location and repository rows: 12pt on the desktop.
     static var row: UIFont { font(.subheadline, size: 15) }
     /// A pane's running time: 11pt monospaced digits on the desktop.
     static var elapsed: UIFont {
@@ -217,7 +217,7 @@ final class PaneRowView: UIView {
     }
 }
 
-/// The project row on top of a card and the location row below it: an icon
+/// The repository row on top of a card and the location row below it: an icon
 /// in the first column, its text in the second.
 final class CardIconRow: UIView {
     let icon = UIImageView()
@@ -253,7 +253,7 @@ final class CardIconRow: UIView {
 
 /// A tab card, as the desktop sidebar draws one in its Open Tabs layout:
 ///
-///     [icon] project
+///     [icon] repository
 ///     [lead] What the tab is about, on up to two lines        [status]
 ///     [icon] each pane ~/folder                            3m [status]
 ///     [git]  name · branch · ← base ↑3 · primary
@@ -261,7 +261,7 @@ final class CardIconRow: UIView {
 /// The title row is led by the lead pane's icon, and a card's only pane is
 /// its title row instead of a list.
 final class TabCardCell: UICollectionViewListCell {
-    private let project = CardIconRow()
+    private let repository = CardIconRow()
     private let titleLabel = UILabel()
     private let titleRow = PaneRowView()
     private let paneStack = UIStackView()
@@ -284,8 +284,8 @@ final class TabCardCell: UICollectionViewListCell {
         // As tall as a title row.
         titleLabel.setContentHuggingPriority(.defaultLow, for: .vertical)
         paneStack.axis = .vertical
-        project.label.textColor = .label
-        for view in [project, titleLabel, titleRow, paneStack, location] {
+        repository.label.textColor = .label
+        for view in [repository, titleLabel, titleRow, paneStack, location] {
             stack.addArrangedSubview(view)
         }
         stack.axis = .vertical
@@ -304,16 +304,16 @@ final class TabCardCell: UICollectionViewListCell {
     /// Shows `card`. The list applies its snapshots animated, but a card's
     /// rows change at once: a stack view's row hidden and shown again inside
     /// an animation can stay collapsed.
-    /// Under a project's header, `showsProject` is false: the header names it.
-    func configure(_ card: TabCard, icon: UIImage?, showsProject: Bool = true) {
-        UIView.performWithoutAnimation { show(card, icon: icon, showsProject: showsProject) }
+    /// Under a repository's header, `showsRepository` is false: the header names it.
+    func configure(_ card: TabCard, icon: UIImage?, showsRepository: Bool = true) {
+        UIView.performWithoutAnimation { show(card, icon: icon, showsRepository: showsRepository) }
     }
 
-    private func show(_ card: TabCard, icon: UIImage?, showsProject: Bool) {
-        project.setShown(showsProject && card.projectName != nil)
-        project.label.text = card.projectName
-        project.icon.image = icon ?? AppIcon.folder.systemImage
-        project.icon.tintColor = AppIcon.folder.color()
+    private func show(_ card: TabCard, icon: UIImage?, showsRepository: Bool) {
+        repository.setShown(showsRepository && card.repositoryName != nil)
+        repository.label.text = card.repositoryName
+        repository.icon.image = icon ?? AppIcon.folder.systemImage
+        repository.icon.tintColor = AppIcon.folder.color()
 
         let lead = card.lead
         titleLabel.text = card.title
@@ -338,8 +338,8 @@ final class TabCardCell: UICollectionViewListCell {
         }
         paneStack.setShown(!rows.isEmpty)
 
-        // Skip a name the title or the project row already shows.
-        let name = card.location.flatMap { $0 == card.projectName || $0 == card.title ? nil : $0 }
+        // Skip a name the title or the repository row already shows.
+        let name = card.location.flatMap { $0 == card.repositoryName || $0 == card.title ? nil : $0 }
         let parts = locationParts(card, name: name)
         location.setShown(parts.length > 0)
         location.label.attributedText = parts
@@ -360,7 +360,7 @@ final class TabCardCell: UICollectionViewListCell {
 
         updateElapsed()
         let statuses = card.rows.map { "\($0.title) \(Self.describe($0.status))" }
-        accessibilityLabel = ([showsProject ? card.projectName : nil, card.title, name, card.branch, card.primary ? "primary" : nil] + statuses
+        accessibilityLabel = ([showsRepository ? card.repositoryName : nil, card.title, name, card.branch, card.primary ? "primary" : nil] + statuses
             + [card.offline ? "not connected" : nil])
             .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
     }

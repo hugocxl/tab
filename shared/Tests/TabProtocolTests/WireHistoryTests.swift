@@ -30,8 +30,8 @@ final class WireHistoryTests: XCTestCase {
     private static func entries() throws -> [Entry] {
         var messages: [(String, Message)] = []
         messages += Samples.requests.map { ("request", .request(RequestId(1), $0)) }
-        messages += Samples.gitActions.map { ("request", .request(RequestId(1), .git(GitRequest(project: Samples.project, action: $0)))) }
-        messages += Samples.filesActions.map { ("request", .request(RequestId(1), .files(FilesRequest(project: Samples.project, action: $0)))) }
+        messages += Samples.gitActions.map { ("request", .request(RequestId(1), .git(GitRequest(repository: Samples.repository, action: $0)))) }
+        messages += Samples.filesActions.map { ("request", .request(RequestId(1), .files(FilesRequest(repository: Samples.repository, action: $0)))) }
         messages += Samples.replies.map { ("reply", .reply(RequestId(1), $0)) }
         messages += Samples.gitReplies.map { ("reply", .reply(RequestId(1), .git($0))) }
         messages += Samples.filesReplies.map { ("reply", .reply(RequestId(1), .files($0))) }

@@ -88,8 +88,8 @@ final class AgentModelCatalogServiceTests: XCTestCase {
         read -r line
         """.write(to: agent, atomically: true, encoding: .utf8)
         let launch = AgentProcess.Launch(executable: URL(fileURLWithPath: "/bin/sh"), arguments: [agent.path], environment: AgentProcess.environment())
-        let service = AgentModelCatalogService(home: home, environment: [:], launch: launch, projectDirectory: { _ in home })
-        let reply = try await service.handle(.init(project: ProjectId(), provider: .antigravity))
+        let service = AgentModelCatalogService(home: home, environment: [:], launch: launch, repositoryDirectory: { _ in home })
+        let reply = try await service.handle(.init(repository: RepositoryId(), provider: .antigravity))
         XCTAssertEqual(reply.models.map(\.id), ["gemini-4-neon"])
         try await Task.sleep(nanoseconds: 4_000_000_000)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: conversations.path), ["\(kept).db"])
@@ -126,8 +126,8 @@ final class AgentModelCatalogServiceTests: XCTestCase {
         let fixture = try AgentRuntimeFixture("take\nhold")
         defer { fixture.remove() }
         let service = AgentModelCatalogService(home: home, environment: [:], launch: launch(fixture),
-                                              projectDirectory: { _ in home })
-        let reply = try await service.handle(.init(project: ProjectId(), provider: .codex))
+                                              repositoryDirectory: { _ in home })
+        let reply = try await service.handle(.init(repository: RepositoryId(), provider: .codex))
         XCTAssertEqual(reply.models.map(\.id), ["available"])
         XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.log.path))
     }
@@ -146,8 +146,8 @@ final class AgentModelCatalogServiceTests: XCTestCase {
         """)
         defer { fixture.remove() }
         let service = AgentModelCatalogService(home: home, environment: [:], launch: launch(fixture),
-                                              projectDirectory: { _ in home })
-        let request = AgentModelCatalogRequest(project: ProjectId(), provider: .codex)
+                                              repositoryDirectory: { _ in home })
+        let request = AgentModelCatalogRequest(repository: RepositoryId(), provider: .codex)
         let reply = try await service.handle(request)
         XCTAssertEqual(reply.source, "live")
         XCTAssertEqual(reply.models.map(\.id), ["first", "second"])
@@ -171,8 +171,8 @@ final class AgentModelCatalogServiceTests: XCTestCase {
         """)
         defer { fixture.remove() }
         let service = AgentModelCatalogService(home: home, environment: [:], launch: launch(fixture),
-                                              projectDirectory: { _ in home })
-        let reply = try await service.handle(.init(project: ProjectId(), provider: .claude))
+                                              repositoryDirectory: { _ in home })
+        let reply = try await service.handle(.init(repository: RepositoryId(), provider: .claude))
         XCTAssertEqual(reply.models.map(\.id), ["opus", "small"])
         XCTAssertEqual(reply.models[0].resolvedModel, "claude-future")
         XCTAssertTrue(reply.models[0].isDefault)
@@ -198,8 +198,8 @@ final class AgentModelCatalogServiceTests: XCTestCase {
         """)
         defer { fixture.remove() }
         let service = AgentModelCatalogService(home: home, environment: [:], launch: launch(fixture),
-                                              projectDirectory: { _ in home })
-        let reply = try await service.handle(.init(project: ProjectId(), provider: .codex))
+                                              repositoryDirectory: { _ in home })
+        let reply = try await service.handle(.init(repository: RepositoryId(), provider: .codex))
         XCTAssertTrue(reply.models.isEmpty)
         XCTAssertEqual(try fixture.messages().count, 4)
     }
@@ -212,8 +212,8 @@ final class AgentModelCatalogServiceTests: XCTestCase {
         let fixture = try AgentRuntimeFixture("take\nhold")
         defer { fixture.remove() }
         let service = AgentModelCatalogService(home: home, environment: [:], launch: launch(fixture), timeout: 0.2,
-                                              projectDirectory: { _ in home })
-        let request = AgentModelCatalogRequest(project: ProjectId(), provider: .codex)
+                                              repositoryDirectory: { _ in home })
+        let request = AgentModelCatalogRequest(repository: RepositoryId(), provider: .codex)
         let start = Date()
         let reply = try await service.handle(request)
         XCTAssertLessThan(Date().timeIntervalSince(start), 0.2)
@@ -233,9 +233,9 @@ final class AgentModelCatalogServiceTests: XCTestCase {
         """)
         defer { fixture.remove() }
         let service = AgentModelCatalogService(home: home, environment: [:], launch: launch(fixture), timeout: 0.2,
-                                              projectDirectory: { _ in home })
+                                              repositoryDirectory: { _ in home })
         let start = Date()
-        let reply = try await service.handle(.init(project: ProjectId(), provider: .codex))
+        let reply = try await service.handle(.init(repository: RepositoryId(), provider: .codex))
         XCTAssertTrue(reply.models.isEmpty)
         XCTAssertLessThan(Date().timeIntervalSince(start), 2)
         let pid = try XCTUnwrap(Int32(String(contentsOfFile: fixture.log.path + ".pid", encoding: .utf8)))
@@ -253,17 +253,17 @@ final class AgentModelCatalogServiceTests: XCTestCase {
         """)
         defer { fixture.remove() }
         let online = AgentModelCatalogService(home: home, environment: [:], launch: launch(fixture),
-            cacheDirectory: saved, projectDirectory: { _ in home })
-        let request = AgentModelCatalogRequest(project: ProjectId(), provider: .claude)
+            cacheDirectory: saved, repositoryDirectory: { _ in home })
+        let request = AgentModelCatalogRequest(repository: RepositoryId(), provider: .claude)
         let live = try await online.handle(request)
         let offline = AgentModelCatalogService(home: home, environment: ["PATH": ""],
-            cacheDirectory: saved, projectDirectory: { _ in home })
+            cacheDirectory: saved, repositoryDirectory: { _ in home })
         let reply = try await offline.handle(request)
         XCTAssertEqual(reply.models, live.models)
         XCTAssertEqual(reply.source, "saved")
     }
 
-    func testNewProjectStartsFromAnotherProjectsSavedCatalogOfTheSameProvider() async throws {
+    func testNewRepositoryStartsFromAnotherRepositoriesSavedCatalogOfTheSameProvider() async throws {
         let home = try root(), saved = home.appendingPathComponent("saved")
         let fixture = try AgentRuntimeFixture("""
         take
@@ -277,15 +277,15 @@ final class AgentModelCatalogServiceTests: XCTestCase {
             return config
         }
         let online = AgentModelCatalogService(home: home, environment: [:], launch: launch(fixture),
-            cacheDirectory: saved, providers: providers, projectDirectory: { _ in home })
-        let live = try await online.handle(.init(project: ProjectId(), provider: .claude, providerID: "claude-work"))
+            cacheDirectory: saved, providers: providers, repositoryDirectory: { _ in home })
+        let live = try await online.handle(.init(repository: RepositoryId(), provider: .claude, providerID: "claude-work"))
         XCTAssertEqual(live.models.map(\.id), ["opus"])
         let offline = AgentModelCatalogService(home: home, environment: ["PATH": ""],
-            cacheDirectory: saved, providers: providers, projectDirectory: { _ in home })
-        let worktree = try await offline.handle(.init(project: ProjectId(), provider: .claude, providerID: "claude-work"))
+            cacheDirectory: saved, providers: providers, repositoryDirectory: { _ in home })
+        let worktree = try await offline.handle(.init(repository: RepositoryId(), provider: .claude, providerID: "claude-work"))
         XCTAssertEqual(worktree.models, live.models)
         XCTAssertEqual(worktree.source, "saved")
-        let other = try await offline.handle(.init(project: ProjectId(), provider: .claude, providerID: "claude-personal"))
+        let other = try await offline.handle(.init(repository: RepositoryId(), provider: .claude, providerID: "claude-personal"))
         XCTAssertEqual(other.models, [], "Another provider's catalog is never borrowed")
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: saved.path).count, 1)
     }
@@ -304,13 +304,13 @@ final class AgentModelCatalogServiceTests: XCTestCase {
         """)
         defer { fixture.remove() }
         let service = AgentModelCatalogService(home: home, environment: [:], launch: launch(fixture),
-                                              projectDirectory: { _ in home })
-        let project = ProjectId()
-        let old = try await service.handle(.init(project: project, provider: .codex))
+                                              repositoryDirectory: { _ in home })
+        let repository = RepositoryId()
+        let old = try await service.handle(.init(repository: repository, provider: .codex))
         XCTAssertEqual(old.models.map(\.id), ["old"])
-        let normal = try await service.handle(.init(project: project, provider: .codex))
+        let normal = try await service.handle(.init(repository: repository, provider: .codex))
         XCTAssertEqual(normal.models.map(\.id), ["old"])
-        let fresh = try await service.handle(.init(project: project, provider: .codex, forceRefresh: true))
+        let fresh = try await service.handle(.init(repository: repository, provider: .codex, forceRefresh: true))
         XCTAssertEqual(fresh.models.map(\.id), ["new"])
         XCTAssertEqual(try fixture.launches().count, 2)
     }
@@ -321,10 +321,10 @@ final class AgentModelCatalogServiceTests: XCTestCase {
         let fixture = try AgentRuntimeFixture("take\nhold")
         defer { fixture.remove() }
         let service = AgentModelCatalogService(home: home, environment: [:], launch: launch(fixture), timeout: 0.2,
-                                              projectDirectory: { _ in home })
-        let project = ProjectId()
-        let prior = try await service.handle(.init(project: project, provider: .codex))
-        let forced = try await service.handle(.init(project: project, provider: .codex, forceRefresh: true))
+                                              repositoryDirectory: { _ in home })
+        let repository = RepositoryId()
+        let prior = try await service.handle(.init(repository: repository, provider: .codex))
+        let forced = try await service.handle(.init(repository: repository, provider: .codex, forceRefresh: true))
         XCTAssertEqual(forced.models, prior.models)
         XCTAssertEqual(try fixture.messages().count, 1)
     }
@@ -343,31 +343,31 @@ final class AgentModelCatalogServiceTests: XCTestCase {
         defer { fixture.remove() }
         let clock = ModelCatalogTestClock()
         let service = AgentModelCatalogService(home: home, environment: [:], launch: launch(fixture),
-            now: { clock.now }, projectDirectory: { _ in home })
-        let project = ProjectId()
-        let fresh = try await service.handle(.init(project: project, provider: .codex, forceRefresh: true))
+            now: { clock.now }, repositoryDirectory: { _ in home })
+        let repository = RepositoryId()
+        let fresh = try await service.handle(.init(repository: repository, provider: .codex, forceRefresh: true))
         XCTAssertEqual(fresh.models.map(\.id), ["latest-live"])
         // A found catalog holds for ten minutes, so panes don't start the CLI every minute.
         let sent = try fixture.messages().count
         clock.advance(300)
-        let held = try await service.handle(.init(project: project, provider: .codex))
+        let held = try await service.handle(.init(repository: repository, provider: .codex))
         XCTAssertEqual(held.models.map(\.id), ["latest-live"])
         XCTAssertEqual(try fixture.messages().count, sent, "No second discovery within ten minutes")
         clock.advance(301)
-        let expired = try await service.handle(.init(project: project, provider: .codex))
+        let expired = try await service.handle(.init(repository: repository, provider: .codex))
         XCTAssertEqual(expired.models.map(\.id), ["latest-live"])
         XCTAssertEqual(expired.source, "live")
         // Join any background refresh before removing the executable fixture.
-        _ = try await service.handle(.init(project: project, provider: .codex, forceRefresh: true))
+        _ = try await service.handle(.init(repository: repository, provider: .codex, forceRefresh: true))
     }
 
-    func testProjectSpecificClaudeDefaultsAreIsolatedInMemoryAndPersistence() async throws {
+    func testRepositorySpecificClaudeDefaultsAreIsolatedInMemoryAndPersistence() async throws {
         let home = try root(), saved = home.appendingPathComponent("saved")
         let one = home.appendingPathComponent("one"), two = home.appendingPathComponent("two")
         try FileManager.default.createDirectory(at: one, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: two, withIntermediateDirectories: true)
-        let first = ProjectId(), second = ProjectId()
-        let directory: @Sendable (ProjectId) throws -> URL = { $0 == first ? one : two }
+        let first = RepositoryId(), second = RepositoryId()
+        let directory: @Sendable (RepositoryId) throws -> URL = { $0 == first ? one : two }
         let fixture = try AgentRuntimeFixture("""
         take
         name="${PWD##*/}"
@@ -376,18 +376,18 @@ final class AgentModelCatalogServiceTests: XCTestCase {
         """)
         defer { fixture.remove() }
         let service = AgentModelCatalogService(home: home, environment: [:], launch: launch(fixture),
-            cacheDirectory: saved, projectDirectory: directory)
-        async let firstCatalog = service.handle(.init(project: first, provider: .claude))
-        async let secondCatalog = service.handle(.init(project: second, provider: .claude))
+            cacheDirectory: saved, repositoryDirectory: directory)
+        async let firstCatalog = service.handle(.init(repository: first, provider: .claude))
+        async let secondCatalog = service.handle(.init(repository: second, provider: .claude))
         let (firstResult, secondResult) = try await (firstCatalog, secondCatalog)
         XCTAssertEqual(firstResult.models.map(\.id), ["one"])
         XCTAssertEqual(secondResult.models.map(\.id), ["two"])
         XCTAssertTrue(firstResult.models[0].isDefault)
         XCTAssertTrue(secondResult.models[0].isDefault)
         let offline = AgentModelCatalogService(home: home, environment: ["PATH": ""], cacheDirectory: saved,
-                                              projectDirectory: directory)
-        let savedFirst = try await offline.handle(.init(project: first, provider: .claude))
-        let savedSecond = try await offline.handle(.init(project: second, provider: .claude))
+                                              repositoryDirectory: directory)
+        let savedFirst = try await offline.handle(.init(repository: first, provider: .claude))
+        let savedSecond = try await offline.handle(.init(repository: second, provider: .claude))
         XCTAssertEqual(savedFirst.models, firstResult.models)
         XCTAssertEqual(savedSecond.models, secondResult.models)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: saved.path).count, 2)

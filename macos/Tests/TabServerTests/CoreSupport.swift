@@ -174,16 +174,16 @@ final class CoreTestClient: @unchecked Sendable {
 
     // MARK: Sessions
 
-    func home() throws -> ProjectId {
+    func home() throws -> RepositoryId {
         guard case .catalog(let page) = try request(.readCatalog(after: nil, revision: nil)) else {
             throw CoreTestError.unexpected("catalog reply")
         }
         return page.home
     }
 
-    func createSession(project: ProjectId, directory: String, size: Size = Size(cols: 80, rows: 24),
+    func createSession(repository: RepositoryId, directory: String, size: Size = Size(cols: 80, rows: 24),
                        command: String? = nil) throws -> SessionInfo {
-        let reply = try request(.createSession(CreateSession(project: project, directory: ServerPath(directory),
+        let reply = try request(.createSession(CreateSession(repository: repository, directory: ServerPath(directory),
                                                              size: size, command: command)))
         guard case .sessionCreated(let info) = reply else { throw CoreTestError.unexpected("\(reply)") }
         return info

@@ -6,7 +6,7 @@ final class AgentTranscriptTests: XCTestCase {
     private let start = Date(timeIntervalSince1970: 1_000)
 
     private func snapshot(_ items: [AgentChatItem], turns: [AgentChatTurn], status: AgentChatStatus = .idle) -> AgentChatSnapshot {
-        var snapshot = AgentChatSnapshot(session: SessionId(), project: ProjectId(), provider: .claude, status: status,
+        var snapshot = AgentChatSnapshot(session: SessionId(), repository: RepositoryId(), provider: .claude, status: status,
                                          revision: 1, items: items)
         snapshot.turns = turns
         return snapshot

@@ -45,7 +45,7 @@ final class AgentTurnFailureTests: XCTestCase {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: root) }
         let runtimes = Runtimes()
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, factory: { _, _, resume, callback in
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, resume, callback in
             let runtime = ScriptedRuntime(resume: resume, callback)
             configure(runtime)
             runtimes.append(runtime)
@@ -88,7 +88,7 @@ final class AgentTurnFailureTests: XCTestCase {
             }
         }
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .claude, options: nil))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .claude, options: nil))
         try await submit(sessions, id, ["one", "two", "three", "four"])
         // The queue pauses as the second failure arrives, while "two" still shows as delivering
         // until its send returns; it has settled once every prompt left is waiting.
@@ -114,7 +114,7 @@ final class AgentTurnFailureTests: XCTestCase {
             }
         }
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .claude, options: nil))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .claude, options: nil))
         try await submit(sessions, id, ["one", "two", "three"])
         let between = try await settle(sessions, id) { $0.queuePaused == true && $0.status == .idle }
         release.signal()
@@ -137,7 +137,7 @@ final class AgentTurnFailureTests: XCTestCase {
             }
         }
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .claude, options: nil))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .claude, options: nil))
         try await submit(sessions, id, ["one", "two"])
         let done = try await settle(sessions, id) { ($0.queuedPrompts ?? []).isEmpty && $0.turns?.count == 2 && $0.status == .idle }
         XCTAssertEqual(runtimes.last?.texts, ["one", "two"])
@@ -154,7 +154,7 @@ final class AgentTurnFailureTests: XCTestCase {
             }
         }
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .claude, options: nil))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .claude, options: nil))
         try await submit(sessions, id, ["one", "two", "three", "four"])
         let done = try await settle(sessions, id) { ($0.queuedPrompts ?? []).isEmpty && $0.turns?.count == 4 && $0.status == .idle }
         XCTAssertEqual(runtimes.last?.texts, ["one", "two", "three", "four"])
@@ -181,7 +181,7 @@ final class AgentTurnFailureTests: XCTestCase {
         }
         sessions.checkDirectory = { _ in if refuse.value { throw AgentRuntimeError("The folder is being removed.") } }
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .claude, options: nil))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .claude, options: nil))
         _ = try await sessions.handle(.send(session: id, text: "first", model: nil))
         _ = try await settle(sessions, id) { $0.status == .idle && $0.providerSession != nil }
         _ = try await sessions.handle(.close(session: id))
@@ -202,7 +202,7 @@ final class AgentTurnFailureTests: XCTestCase {
             }
         }
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .claude, options: nil))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .claude, options: nil))
         _ = try await sessions.handle(.send(session: id, text: "first", model: nil))
         let failed = try await settle(sessions, id) { $0.status == .idle && $0.turns?.last?.completedAt != nil }
         XCTAssertEqual(failed.turns?.last?.outcome, .failed)
@@ -229,7 +229,7 @@ final class AgentTurnFailureTests: XCTestCase {
             }
         }
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .claude, options: nil))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .claude, options: nil))
         _ = try await sessions.handle(.send(session: id, text: "hello", model: nil))
         let failed = try await settle(sessions, id) { $0.turns?.last?.completedAt != nil }
         XCTAssertEqual(failed.queuePaused, true)
@@ -252,7 +252,7 @@ final class AgentTurnFailureTests: XCTestCase {
             }
         }
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .claude, options: nil))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .claude, options: nil))
         _ = try await sessions.handle(.send(session: id, text: "first", model: nil))
         _ = try await settle(sessions, id) { $0.status == .idle && $0.providerSession != nil }
         // The idle runtime is retired, so the next message resumes the session in a new one.
@@ -281,7 +281,7 @@ final class AgentTurnFailureTests: XCTestCase {
             }
         }
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .claude, options: nil))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .claude, options: nil))
         _ = try await sessions.handle(.send(session: id, text: "start", model: nil))
         _ = try await settle(sessions, id) { $0.subagents?.count == 1 && $0.status == .idle }
         let reply = try await sessions.conversation(.stopTask(session: id, task: "task-1"))
@@ -309,7 +309,7 @@ final class AgentTurnFailureTests: XCTestCase {
             }
         }
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .claude, options: nil))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .claude, options: nil))
         _ = try await sessions.handle(.send(session: id, text: "start", model: nil))
         let waiting = try await settle(sessions, id) { $0.status == .waiting }
         XCTAssertEqual(waiting.attention?.reason, .needsApproval)

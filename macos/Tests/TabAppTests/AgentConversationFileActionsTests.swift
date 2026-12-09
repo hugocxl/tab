@@ -6,13 +6,13 @@ import XCTest
 
 @MainActor
 final class AgentConversationFileActionsTests: XCTestCase {
-    private let scope = AgentConversationFileActions.Scope(project: ProjectId(), session: SessionId(), directory: "/workspace")
+    private let scope = AgentConversationFileActions.Scope(repository: RepositoryId(), session: SessionId(), directory: "/workspace")
 
     func testMetadataAnchorsAbsolutePathsAndPreservesMissingEntries() async throws {
         var paths: [String] = []
         let values = try await AgentConversationFileActions.filesystemMetadata(["/workspace/Sources/main.swift", "/workspace/missing"], scope: scope,
             read: { request in
-                XCTAssertEqual(request.project, self.scope.project)
+                XCTAssertEqual(request.repository, self.scope.repository)
                 guard case .stat(let path) = request.action else { throw ModelError("Unexpected read") }
                 paths.append(path.rawValue)
                 if path.rawValue == "missing" { throw ClientError.server(ErrorReply(code: .badPath, message: "Not found")) }
@@ -27,14 +27,14 @@ final class AgentConversationFileActionsTests: XCTestCase {
         } catch {}
     }
 
-    func testSearchFiltersProjectEntriesAndReportsTruncation() async throws {
+    func testSearchFiltersRepositoryEntriesAndReportsTruncation() async throws {
         let read: AgentConversationFileActions.Read = { request in
             guard case .searchFiles = request.action else { throw ModelError("Unexpected read") }
             return .fileList(FileList(paths: ["Sources/App.swift", "Sources/AppModel.swift", "README.md"], truncated: false))
         }
-        let found = try await AgentConversationFileActions.searchProjectEntries("app", limit: 1, scope: scope, read: read)
+        let found = try await AgentConversationFileActions.searchRepositoryEntries("app", limit: 1, scope: scope, read: read)
         XCTAssertEqual(found, .init(paths: ["Sources/App.swift"], truncated: true))
-        let all = try await AgentConversationFileActions.searchProjectEntries("", limit: 10, scope: scope, read: read)
+        let all = try await AgentConversationFileActions.searchRepositoryEntries("", limit: 10, scope: scope, read: read)
         XCTAssertEqual(all.paths.count, 3)
         XCTAssertFalse(all.truncated)
     }
@@ -105,9 +105,9 @@ final class AgentConversationFileActionsTests: XCTestCase {
     func testProposedPlanSaveUsesExistingScopedWriteAndReturnsRelativePath() async throws {
         let markdown = "# Proposed plan\n\n- Preserve 🐈 exactly.\n"
         var writes = 0
-        let path = try await AgentConversationFileActions.writeProjectFile("plan.md", contents: markdown, cwd: scope.directory, scope: scope, createParents: true,
+        let path = try await AgentConversationFileActions.writeRepositoryFile("plan.md", contents: markdown, cwd: scope.directory, scope: scope, createParents: true,
             read: { request in
-                XCTAssertEqual(request.project, self.scope.project)
+                XCTAssertEqual(request.repository, self.scope.repository)
                 guard case .write(let path, let contents, let createParents) = request.action else { throw ModelError("Unexpected plan request") }
                 writes += 1; XCTAssertEqual(path.rawValue, "plan.md"); XCTAssertEqual(contents, markdown); XCTAssertTrue(createParents)
                 return .path(path)
@@ -116,7 +116,7 @@ final class AgentConversationFileActionsTests: XCTestCase {
         XCTAssertEqual(path, "plan.md")
         for (relative, cwd) in [("../outside.md", scope.directory), ("/workspace/absolute.md", scope.directory), ("plan.md", "/workspace/Sources")] {
             do {
-                _ = try await AgentConversationFileActions.writeProjectFile(relative, contents: markdown, cwd: cwd, scope: scope,
+                _ = try await AgentConversationFileActions.writeRepositoryFile(relative, contents: markdown, cwd: cwd, scope: scope,
                     read: { _ in XCTFail("Unsafe plan paths cannot reach the project server"); throw ModelError("Unexpected write") })
                 XCTFail("Expected path rejection")
             } catch {}

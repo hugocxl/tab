@@ -3,16 +3,16 @@ import Foundation
 import TabCore
 import TabProtocol
 
-/// What the sidebar last showed: each project's Git facts and icon, and
+/// What the sidebar last showed: each repository's Git facts and icon, and
 /// pages' favicons. Saved in the profile so the next launch draws them in
 /// its first frame, before any server answers; live values replace them as
 /// they arrive. Only for display: decisions use live values.
 @MainActor
 final class SidebarMemory {
     struct Contents: Codable, Sendable {
-        /// By project id.
+        /// By repository id.
         var git: [String: RememberedGit] = [:]
-        /// By project icon key: a local folder's path, else the project id.
+        /// By repository icon key: a local folder's path, else the repository id.
         var icons: [String: RememberedImage] = [:]
         /// By page origin, such as `https://github.com`.
         var favicons: [String: RememberedImage] = [:]
@@ -28,7 +28,7 @@ final class SidebarMemory {
     }
 
     struct RememberedGit: Codable, Sendable, Equatable {
-        /// `nil` when the project isn't a repository.
+        /// `nil` when the repository isn't a repository.
         var summary: GitSummary?
         var pullRequest: UInt64?
     }
@@ -63,18 +63,18 @@ final class SidebarMemory {
 
     // MARK: Git
 
-    func git(_ project: ProjectId) -> GitInfo? {
-        contents.git[project.description].map { GitInfo(summary: $0.summary, pullRequest: $0.pullRequest) }
+    func git(_ repository: RepositoryId) -> GitInfo? {
+        contents.git[repository.description].map { GitInfo(summary: $0.summary, pullRequest: $0.pullRequest) }
     }
 
-    func setGit(_ project: ProjectId, _ info: GitInfo) {
+    func setGit(_ repository: RepositoryId, _ info: GitInfo) {
         let remembered = RememberedGit(summary: info.summary, pullRequest: info.pullRequest)
-        guard contents.git[project.description] != remembered else { return }
-        contents.git[project.description] = remembered
+        guard contents.git[repository.description] != remembered else { return }
+        contents.git[repository.description] = remembered
         scheduleSave()
     }
 
-    // MARK: Project icons
+    // MARK: Repository icons
 
     /// The remembered icon's PNG, or `nil` when unknown or there is none.
     func iconPNG(_ key: String) -> Data? {
@@ -150,9 +150,9 @@ final class SidebarMemory {
 
     // MARK: Keeping
 
-    /// Forgets the Git facts of projects not in `projects`.
-    func retain(projects: Set<ProjectId>) {
-        let keys = Set(projects.map(\.description))
+    /// Forgets the Git facts of repositories not in `repositories`.
+    func retain(repositories: Set<RepositoryId>) {
+        let keys = Set(repositories.map(\.description))
         let git = contents.git.filter { keys.contains($0.key) }
         guard git.count != contents.git.count else { return }
         contents.git = git

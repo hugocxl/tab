@@ -78,7 +78,7 @@ final class ArgumentTests: XCTestCase {
              "unknown option --verbose for tab session list; put -- before words that start with a dash"),
             (["session", "send", "--json", "hi"],
              "unknown option --json for tab session send; put -- before words that start with a dash"),
-            (["project", "remove", "App"], "tab project remove ends terminals or deletes data; pass --yes to confirm"),
+            (["repo", "remove", "App"], "tab repo remove ends terminals or deletes data; pass --yes to confirm"),
         ] {
             XCTAssertThrowsError(try parse(words), "\(words)") { error in
                 XCTAssertEqual((error as? CLIError)?.message, message)
@@ -89,18 +89,18 @@ final class ArgumentTests: XCTestCase {
     func testHostComesFirstAndOnlyWithServerCommands() throws {
         let invocation = try parse(["--host", "dev@box", "session", "list"])
         XCTAssertEqual(invocation.host?.destination, "dev@box")
-        XCTAssertEqual(invocation.command, .manage(ManageInvocation(json: false, action: .session(.list(project: nil,
+        XCTAssertEqual(invocation.command, .manage(ManageInvocation(json: false, action: .session(.list(repository: nil,
                                                                                                          all: false)))))
         XCTAssertEqual(try parse(["--host", "ssh://dev@box:2222", "mobile", "status"]).command,
                        .manage(ManageInvocation(json: false, action: .mobile(.status))))
         XCTAssertEqual(try parse(["--host", "box", "server", "status"]).host?.destination, "box")
         for words in [
-            ["--host"], ["--host", "box"], ["--host", "box", "--host", "other", "project", "list"],
+            ["--host"], ["--host", "box"], ["--host", "box", "--host", "other", "repo", "list"],
             ["--host", "box", "browser", "list"], ["--host", "box", "pane", "new", "terminal"],
             ["--host", "box", "tab", "new", "agent"], ["--host", "box", "integrations", "install"],
             ["--host", "box", "stdio"], ["--host", "box", "--help"], ["--host", "box", "/tmp"],
-            ["--host", "-oProxyCommand=evil", "project", "list"], ["--host", "my box", "project", "list"],
-            ["project", "list", "--host", "box"],
+            ["--host", "-oProxyCommand=evil", "repo", "list"], ["--host", "my box", "repo", "list"],
+            ["repo", "list", "--host", "box"],
         ] {
             assertRefused(words)
         }
@@ -110,32 +110,32 @@ final class ArgumentTests: XCTestCase {
     }
 
     func testOptionsGoAnywhereAndJSONOnlyWherePrinted() throws {
-        XCTAssertEqual(try manage(["project", "list", "--json"]), ManageInvocation(json: true, action: .project(.list)))
-        XCTAssertEqual(try manage(["project", "remove", "--yes", "App"]),
-                       ManageInvocation(json: false, action: .project(.remove(project: "App"))))
+        XCTAssertEqual(try manage(["repo", "list", "--json"]), ManageInvocation(json: true, action: .repository(.list)))
+        XCTAssertEqual(try manage(["repo", "remove", "--yes", "App"]),
+                       ManageInvocation(json: false, action: .repository(.remove(repository: "App"))))
         XCTAssertEqual(try manage(["exec", "--json", "App", "--timeout", "1", "--", "ls", "--all"]),
-                       ManageInvocation(json: true, action: .exec(project: "App", argv: ["ls", "--all"], timeoutMs: 1000)))
+                       ManageInvocation(json: true, action: .exec(repository: "App", argv: ["ls", "--all"], timeoutMs: 1000)))
         XCTAssertEqual(try action(["session", "stop", "--yes"]), .session(.stop(session: nil)))
         for words in [
-            ["project", "rename", "App", "Web", "--json"], ["session", "remove"], ["worktree", "remove", "feature"],
+            ["repo", "rename", "App", "Web", "--json"], ["session", "remove"], ["worktree", "remove", "feature"],
             ["server", "stop", "--force"], ["settings", "get", "--json", "--json"],
         ] {
             assertRefused(words)
         }
     }
 
-    func testServerProjectSettingsActivityGitFilesExec() throws {
+    func testServerRepositorySettingsActivityGitFilesExec() throws {
         XCTAssertEqual(try action(["server", "start"]), .server(.start))
         XCTAssertEqual(try action(["server", "status"]), .server(.status))
         XCTAssertEqual(try action(["server", "stop"]), .server(.stop(force: false)))
         XCTAssertEqual(try action(["server", "stop", "--force", "--yes"]), .server(.stop(force: true)))
         XCTAssertEqual(try action(["server", "restart"]), .server(.restart(force: false)))
         XCTAssertEqual(try action(["server", "restart", "--force", "--yes"]), .server(.restart(force: true)))
-        XCTAssertEqual(try action(["project", "new", ".", "--create", "--reuse"]),
-                       .project(.new(directory: ".", name: nil, create: true, reuse: true)))
-        XCTAssertEqual(try action(["project", "new", "/srv/app", "--name", " App "]),
-                       .project(.new(directory: "/srv/app", name: "App", create: false, reuse: false)))
-        XCTAssertEqual(try action(["project", "rename", "App", "Web"]), .project(.rename(project: "App", name: "Web")))
+        XCTAssertEqual(try action(["repo", "new", ".", "--create", "--reuse"]),
+                       .repository(.new(directory: ".", name: nil, create: true, reuse: true)))
+        XCTAssertEqual(try action(["repo", "new", "/srv/app", "--name", " App "]),
+                       .repository(.new(directory: "/srv/app", name: "App", create: false, reuse: false)))
+        XCTAssertEqual(try action(["repo", "rename", "App", "Web"]), .repository(.rename(repository: "App", name: "Web")))
         XCTAssertEqual(try action(["settings", "get"]), .settingsGet)
         XCTAssertEqual(try action(["settings", "set", "shell-integration", "false"]),
                        .settingsSet(key: "shell-integration", value: "false"))
@@ -143,15 +143,15 @@ final class ArgumentTests: XCTestCase {
         XCTAssertEqual(try action(["activity", "ack", "3", "18446744073709551614"]),
                        .activityAck([3, 18_446_744_073_709_551_614]))
         XCTAssertEqual(try action(["git", "Home", ##"{"type":"summary"}"##]),
-                       .git(project: "Home", action: ##"{"type":"summary"}"##))
+                       .git(repository: "Home", action: ##"{"type":"summary"}"##))
         XCTAssertEqual(try action(["files", "App", ##"{"type":"list","path":""}"##]),
-                       .files(project: "App", action: ##"{"type":"list","path":""}"##))
+                       .files(repository: "App", action: ##"{"type":"list","path":""}"##))
         XCTAssertEqual(try action(["exec", "App", "--timeout", "0.5", "--", "ls", "-la"]),
-                       .exec(project: "App", argv: ["ls", "-la"], timeoutMs: 500))
-        XCTAssertEqual(try action(["exec", "App", "--", "true"]), .exec(project: "App", argv: ["true"], timeoutMs: 30000))
+                       .exec(repository: "App", argv: ["ls", "-la"], timeoutMs: 500))
+        XCTAssertEqual(try action(["exec", "App", "--", "true"]), .exec(repository: "App", argv: ["true"], timeoutMs: 30000))
         for words in [
-            ["server", "restart", "now"], ["server", "stop", "now"], ["project", "new", "a", "b"], ["project", "new", ".", "--name"],
-            ["project", "rename", "App", " "], ["settings", "set", "x"], ["activity", "ack", "one"], ["git", "Home"],
+            ["server", "restart", "now"], ["server", "stop", "now"], ["repo", "new", "a", "b"], ["repo", "new", ".", "--name"],
+            ["repo", "rename", "App", " "], ["settings", "set", "x"], ["activity", "ack", "one"], ["git", "Home"],
             ["exec", "App", "ls"], ["exec", "App", "--"], ["exec", "App", "--timeout", "301", "--", "ls"],
         ] {
             assertRefused(words)
@@ -191,13 +191,13 @@ final class ArgumentTests: XCTestCase {
         }
         XCTAssertEqual(try pane(["pane", "new", "agent", "--worktree", "api-cache", "--model", "sonnet", "--effort", "HIGH",
                                  "--access", "auto", "--", "Cache", "the", "query"]),
-                       CLIPane(placement: .pane, project: nil, content: .agent(provider: nil, message: "Cache the query"),
+                       CLIPane(placement: .pane, repository: nil, content: .agent(provider: nil, message: "Cache the query"),
                                start: CLIAgentStart(model: "sonnet", effort: .high, access: .standard, worktree: "api-cache")))
         XCTAssertEqual(try pane(["pane", "new", "agent", "--fork", "--worktree", "try-it", "--access", "ask"]),
-                       CLIPane(placement: .pane, project: nil, content: .fork(agent: nil, project: nil, message: nil),
+                       CLIPane(placement: .pane, repository: nil, content: .fork(agent: nil, repository: nil, message: nil),
                                start: CLIAgentStart(access: .ask, worktree: "try-it")))
         XCTAssertEqual(try pane(["tab", "new", "agent", "--access", "full", "--effort", "low"]),
-                       CLIPane(placement: .tab, project: nil, content: .agent(provider: nil, message: nil),
+                       CLIPane(placement: .tab, repository: nil, content: .agent(provider: nil, message: nil),
                                start: CLIAgentStart(effort: .low, access: .fullAccess)))
         XCTAssertNil(CLIAgentStart(worktree: "only-a-folder").options, "A worktree alone asks the server for nothing new")
         XCTAssertEqual(CLIAgentStart(model: "m", access: .ask).options, AgentStartOptions(model: "m", accessMode: .ask))
@@ -268,20 +268,20 @@ final class ArgumentTests: XCTestCase {
                        .session(.wait(session: nil, until: .text("--done", ignoreCase: false), timeoutMs: 30000)))
         XCTAssertEqual(try action(["session", "wait", "--exit", "--timeout", "2.5"]),
                        .session(.wait(session: nil, until: .exit, timeoutMs: 2500)))
-        XCTAssertEqual(try action(["session", "list", "--all", "--project", "App"]),
-                       .session(.list(project: "App", all: true)))
+        XCTAssertEqual(try action(["session", "list", "--all", "--repo", "App"]),
+                       .session(.list(repository: "App", all: true)))
         XCTAssertEqual(try action(["session", "events", "wispy-cedar"]), .session(.events(session: "wispy-cedar")))
         XCTAssertEqual(try action(["session", "remove", id, "--yes"]), .session(.remove(session: id)))
     }
 
     func testSessionNewTypesTheWordsAfterTheSeparator() throws {
         XCTAssertEqual(try action(["session", "new", "--rows", "30", "--", "npm", "run", "dev --watch"]),
-                       .session(.new(project: nil, directory: nil, size: Size(cols: 80, rows: 30),
+                       .session(.new(repository: nil, directory: nil, size: Size(cols: 80, rows: 30),
                                      command: "npm run dev --watch")))
-        XCTAssertEqual(try action(["session", "new", "--project", "Home"]),
-                       .session(.new(project: "Home", directory: nil, size: Size(cols: 80, rows: 24), command: nil)))
-        XCTAssertEqual(try action(["session", "new", "--project", "App", "--directory", "./api", "--cols", "120"]),
-                       .session(.new(project: "App", directory: "./api", size: Size(cols: 120, rows: 24), command: nil)))
+        XCTAssertEqual(try action(["session", "new", "--repo", "Home"]),
+                       .session(.new(repository: "Home", directory: nil, size: Size(cols: 80, rows: 24), command: nil)))
+        XCTAssertEqual(try action(["session", "new", "--repo", "App", "--directory", "./api", "--cols", "120"]),
+                       .session(.new(repository: "App", directory: "./api", size: Size(cols: 120, rows: 24), command: nil)))
         for words in [
             ["session", "new", "Home"], ["session", "new", "--"], ["session", "new", "--cols", "0"],
             ["session", "new", "--rows", "1025"],
@@ -312,54 +312,54 @@ final class ArgumentTests: XCTestCase {
             return pane
         }
         XCTAssertEqual(try pane(["pane", "new", "terminal", "--", "npm", "run", "dev"]),
-                       CLIPane(placement: .pane, project: nil,
+                       CLIPane(placement: .pane, repository: nil,
                                content: .terminal(session: nil, directory: nil, command: "npm run dev")))
         XCTAssertEqual(try pane(["pane", "new", "terminal", "wispy-cedar"]),
-                       CLIPane(placement: .pane, project: nil,
+                       CLIPane(placement: .pane, repository: nil,
                                content: .terminal(session: "wispy-cedar", directory: nil, command: nil)))
-        XCTAssertEqual(try pane(["pane", "new", "terminal", "--project", "App", "--directory", "api"]),
-                       CLIPane(placement: .pane, project: "App",
+        XCTAssertEqual(try pane(["pane", "new", "terminal", "--repo", "App", "--directory", "api"]),
+                       CLIPane(placement: .pane, repository: "App",
                                content: .terminal(session: nil, directory: "api", command: nil)))
         XCTAssertEqual(try pane(["pane", "new", "agent"]),
-                       CLIPane(placement: .pane, project: nil, content: .agent(provider: nil, message: nil)))
-        XCTAssertEqual(try pane(["pane", "new", "agent", "--project", "App", "--provider", "codex"]),
-                       CLIPane(placement: .pane, project: "App", content: .agent(provider: "codex", message: nil)))
+                       CLIPane(placement: .pane, repository: nil, content: .agent(provider: nil, message: nil)))
+        XCTAssertEqual(try pane(["pane", "new", "agent", "--repo", "App", "--provider", "codex"]),
+                       CLIPane(placement: .pane, repository: "App", content: .agent(provider: "codex", message: nil)))
         XCTAssertEqual(try pane(["pane", "new", "agent", "--fork"]),
-                       CLIPane(placement: .pane, project: nil, content: .fork(agent: nil, project: nil, message: nil)))
+                       CLIPane(placement: .pane, repository: nil, content: .fork(agent: nil, repository: nil, message: nil)))
         XCTAssertEqual(try pane(["pane", "new", "agent", "--fork", id]),
-                       CLIPane(placement: .pane, project: nil, content: .fork(agent: id, project: nil, message: nil)))
+                       CLIPane(placement: .pane, repository: nil, content: .fork(agent: id, repository: nil, message: nil)))
         // Branches start on their own part of the work.
         XCTAssertEqual(try pane(["pane", "new", "agent", "--fork", "--", "Show", "the", "first", "draft"]),
-                       CLIPane(placement: .pane, project: nil, content: .fork(agent: nil, project: nil, message: "Show the first draft")))
+                       CLIPane(placement: .pane, repository: nil, content: .fork(agent: nil, repository: nil, message: "Show the first draft")))
         XCTAssertEqual(try pane(["pane", "new", "agent", "--fork", id, "--", "Go on"]),
-                       CLIPane(placement: .pane, project: nil, content: .fork(agent: id, project: nil, message: "Go on")))
+                       CLIPane(placement: .pane, repository: nil, content: .fork(agent: id, repository: nil, message: "Go on")))
         // A branch that changes files works in a worktree of its own.
-        XCTAssertEqual(try pane(["pane", "new", "agent", "--fork", "--project", "app-login", "--", "Try it"]),
-                       CLIPane(placement: .pane, project: "app-login",
-                               content: .fork(agent: nil, project: "app-login", message: "Try it")))
+        XCTAssertEqual(try pane(["pane", "new", "agent", "--fork", "--repo", "app-login", "--", "Try it"]),
+                       CLIPane(placement: .pane, repository: "app-login",
+                               content: .fork(agent: nil, repository: "app-login", message: "Try it")))
         XCTAssertEqual(try pane(["pane", "new", "simulator", "iPhone 17"]),
-                       CLIPane(placement: .pane, project: nil, content: .simulator(simulator: "iPhone 17")))
+                       CLIPane(placement: .pane, repository: nil, content: .simulator(simulator: "iPhone 17")))
         XCTAssertEqual(try pane(["tab", "new", "simulator"]),
-                       CLIPane(placement: .tab, project: nil, content: .simulator(simulator: nil)))
+                       CLIPane(placement: .tab, repository: nil, content: .simulator(simulator: nil)))
         XCTAssertEqual(try pane(["pane", "new", "editor", "Sources/a.swift", "--line", "42"]),
-                       CLIPane(placement: .pane, project: nil, content: .editor(path: "Sources/a.swift", line: 42)))
-        XCTAssertEqual(try pane(["pane", "new", "diff", "README.md", "--staged", "--project", "App"]),
-                       CLIPane(placement: .pane, project: "App", content: .diff(path: "README.md", staged: true)))
+                       CLIPane(placement: .pane, repository: nil, content: .editor(path: "Sources/a.swift", line: 42)))
+        XCTAssertEqual(try pane(["pane", "new", "diff", "README.md", "--staged", "--repo", "App"]),
+                       CLIPane(placement: .pane, repository: "App", content: .diff(path: "README.md", staged: true)))
         XCTAssertEqual(try pane(["pane", "new", "agent", "--", "Review the PR"]),
-                       CLIPane(placement: .pane, project: nil, content: .agent(provider: nil, message: "Review the PR")))
+                       CLIPane(placement: .pane, repository: nil, content: .agent(provider: nil, message: "Review the PR")))
         XCTAssertEqual(try pane(["tab", "new", "agent", "--", "Plan the release"]),
-                       CLIPane(placement: .tab, project: nil, content: .agent(provider: nil, message: "Plan the release")))
-        XCTAssertEqual(try pane(["pane", "new", "browser", "a.test", "--project", "App", "--profile", "Work"]),
-                       CLIPane(placement: .pane, project: "App", content: .browser(url: "a.test", profile: "Work")))
+                       CLIPane(placement: .tab, repository: nil, content: .agent(provider: nil, message: "Plan the release")))
+        XCTAssertEqual(try pane(["pane", "new", "browser", "a.test", "--repo", "App", "--profile", "Work"]),
+                       CLIPane(placement: .pane, repository: "App", content: .browser(url: "a.test", profile: "Work")))
         XCTAssertEqual(try pane(["tab", "new", "terminal", "--directory", "/tmp"]),
-                       CLIPane(placement: .tab, project: nil, content: .terminal(session: nil, directory: "/tmp",
-                                                                                 command: nil)))
+                       CLIPane(placement: .tab, repository: nil, content: .terminal(session: nil, directory: "/tmp",
+                                                                                    command: nil)))
         XCTAssertEqual(try pane(["tab", "new", "agent", "--provider", "codex"]),
-                       CLIPane(placement: .tab, project: nil, content: .agent(provider: "codex", message: nil)))
+                       CLIPane(placement: .tab, repository: nil, content: .agent(provider: "codex", message: nil)))
         XCTAssertEqual(try pane(["tab", "new", "browser"]),
-                       CLIPane(placement: .tab, project: nil, content: .browser(url: nil, profile: nil)))
+                       CLIPane(placement: .tab, repository: nil, content: .browser(url: nil, profile: nil)))
         XCTAssertEqual(try command(["pane", "new", "agent", "--json"]),
-                       .pane(CLIPane(placement: .pane, project: nil, content: .agent(provider: nil, message: nil)), json: true))
+                       .pane(CLIPane(placement: .pane, repository: nil, content: .agent(provider: nil, message: nil)), json: true))
         for words in [
             ["pane", "new", "agent", "--provider", "work account"], ["pane", "new", "agent", "--provider", ""], ["pane", "new", "agent", "App"],
             ["pane", "new", "agent", "--fork", "wispy-cedar"], ["pane", "new", "agent", "--fork", "--provider", "codex"],
@@ -367,7 +367,7 @@ final class ArgumentTests: XCTestCase {
             ["tab", "new", "editor", "a"], ["pane", "new", "simulator", "a", "b"],
             ["pane", "new", "terminal", "a", "b"], ["pane", "new", "terminal", id, "--", "ls"],
             ["pane", "new", "browser", "a.test", "b.test"], ["tab", "new", "terminal", id],
-            ["tab", "new", "agent", "--fork"], ["tab", "new", "browser", "--project", "App"],
+            ["tab", "new", "agent", "--fork"], ["tab", "new", "browser", "--repo", "App"],
             ["pane", "new", "agent", "--fork", "--", " "], ["pane", "new", "agent", "--"],
         ] {
             assertRefused(words)
@@ -386,10 +386,10 @@ final class ArgumentTests: XCTestCase {
             return control
         }
         XCTAssertEqual(try pane(["pane", "new", "terminal", "--edge", "down", "--", "npm", "test"]),
-                       CLIPane(placement: .pane, project: nil,
+                       CLIPane(placement: .pane, repository: nil,
                                content: .terminal(session: nil, directory: nil, command: "npm test"), edge: .down))
         XCTAssertEqual(try pane(["pane", "new", "browser", "a.test", "--beside", "9a2e", "--edge", "Up"]),
-                       CLIPane(placement: .pane, project: nil, content: .browser(url: "a.test", profile: nil),
+                       CLIPane(placement: .pane, repository: nil, content: .browser(url: "a.test", profile: nil),
                                edge: .up, beside: "9a2e"))
         XCTAssertEqual(try pane(["pane", "new", "agent", "--fork", "--edge", "left", "--", "Try"]).edge, .left)
         XCTAssertEqual(try pane(["pane", "new", "editor", "a.swift", "--beside", "left"]).beside, "left")
@@ -427,21 +427,21 @@ final class ArgumentTests: XCTestCase {
 
     func testWorktreeCommands() throws {
         XCTAssertEqual(try action(["worktree", "new", "App", "login"]),
-                       .worktree(.new(project: "App", name: "login", branch: "login", base: .defaultBranch, directory: nil)))
+                       .worktree(.new(repository: "App", name: "login", branch: "login", base: .defaultBranch, directory: nil)))
         XCTAssertEqual(try action(["worktree", "new", "App", "login", "--base", "main"]),
-                       .worktree(.new(project: "App", name: "login", branch: "login", base: .ref("main"), directory: nil)))
+                       .worktree(.new(repository: "App", name: "login", branch: "login", base: .ref("main"), directory: nil)))
         XCTAssertEqual(try action(["worktree", "new", "App", "fix", "--branch", "fix/x", "--existing",
                                    "--directory", "/tmp/fix"]),
-                       .worktree(.new(project: "App", name: "fix", branch: "fix/x", base: .existing, directory: "/tmp/fix")))
+                       .worktree(.new(repository: "App", name: "fix", branch: "fix/x", base: .existing, directory: "/tmp/fix")))
         XCTAssertEqual(try action(["worktree", "new", "App", "--pr", "#12"]),
-                       .worktree(.pullRequest(project: "App", number: 12, name: nil, directory: nil)))
+                       .worktree(.pullRequest(repository: "App", number: 12, name: nil, directory: nil)))
         XCTAssertEqual(try action(["worktree", "new", "App", "review", "--pr", "12"]),
-                       .worktree(.pullRequest(project: "App", number: 12, name: "review", directory: nil)))
+                       .worktree(.pullRequest(repository: "App", number: 12, name: "review", directory: nil)))
         XCTAssertEqual(try action(["worktree", "remove", "login", "--yes", "--force"]),
                        .worktree(.remove(worktree: "login", force: true)))
-        XCTAssertEqual(try action(["worktree", "list", "App"]), .worktree(.list(project: "App")))
+        XCTAssertEqual(try action(["worktree", "list", "App"]), .worktree(.list(repository: "App")))
         XCTAssertEqual(try action(["worktree", "register", "App", "/srv/w"]),
-                       .worktree(.register(project: "App", directory: "/srv/w")))
+                       .worktree(.register(repository: "App", directory: "/srv/w")))
         for words in [
             ["worktree", "new", "Home", "w", "--branch", "x", "--base", "main", "--existing"],
             ["worktree", "new", "Home", " "], ["worktree", "new", "Home"], ["worktree", "new", "Home", "--pr", "0"],
@@ -523,7 +523,7 @@ final class ArgumentTests: XCTestCase {
         ("wait --load networkidle --selector @e3", .wait, ##"{"load":"networkidle","selector":"@e3"}"##),
         ("navigate T a.test", .navigate, ##"{"tabId":"T","url":"a.test"}"##),
         ("list", .list, "{}"),
-        ("list --project App --json", .list, ##"{"project":"App"}"##),
+        ("list --repo App --json", .list, ##"{"repository":"App"}"##),
         ("read T", .read, ##"{"tabId":"T"}"##),
         ("close T", .close, ##"{"tabId":"T"}"##),
         ("eval T 1+1", .evaluate, ##"{"tabId":"T","script":"1+1"}"##),
@@ -608,11 +608,11 @@ final class ArgumentTests: XCTestCase {
         }
         XCTAssertEqual(Set(browserActions.map(\.1)), Set(BrowserCommand.allCases), "every command is reachable")
         let beside = SessionId()
-        XCTAssertEqual(BrowserInvocation.open(url: "a.test", profile: "Work", project: "App", beside: beside,
+        XCTAssertEqual(BrowserInvocation.open(url: "a.test", profile: "Work", repository: "App", beside: beside,
                                               placement: .pane).args,
-                       ["url": .string("a.test"), "profile": .string("Work"), "project": .string("App"),
+                       ["url": .string("a.test"), "profile": .string("Work"), "repository": .string("App"),
                         "beside": .string(beside.description), "tab": .bool(false)])
-        XCTAssertEqual(BrowserInvocation.open(url: nil, profile: nil, project: nil, beside: nil, placement: .tab).args,
+        XCTAssertEqual(BrowserInvocation.open(url: nil, profile: nil, repository: nil, beside: nil, placement: .tab).args,
                        ["tab": .bool(true)])
     }
 
@@ -802,7 +802,7 @@ final class WorktreePruneTests: XCTestCase {
                                       headOid: "abc", baseBranch: "main", state: "MERGED", draft: false)
         XCTAssertEqual(WorktreePrune.reason(working, pullRequest: squashed, olderThanDays: nil, now: now), "pull request #7 merged")
         XCTAssertEqual(try CLIParser.parse(["worktree", "prune", "api", "--older-than", "30", "--yes"]).command,
-                       .manage(ManageInvocation(json: false, action: .worktree(.prune(project: "api", olderThanDays: 30, apply: true)))))
+                       .manage(ManageInvocation(json: false, action: .worktree(.prune(repository: "api", olderThanDays: 30, apply: true)))))
     }
 }
 

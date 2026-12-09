@@ -23,7 +23,7 @@ public enum AgentSkill {
     public static let text = #"""
     ---
     name: tab-cli
-    description: How to drive Tab from a shell with the `tab` command — open terminal, agent, browser, simulator, editor and diff panes in the app, list the panes on screen and focus, close, zoom, move, swap and resize them, start terminals that keep running, type into them, read and wait on their output, branch your own conversation into agent panes, delegate parts of a task to agents that report back when done, and read their replies, check apps on iOS simulators and Android emulators, and manage projects and Git worktrees. Use this when you are an agent running inside a Tab terminal or Tab agent pane (or any script on the same computer) and the user asks for anything in the app, however loosely — "open a terminal here", "new tab", "split this", "show me the page", "close that pane", "make it bigger", "put the tests below" — asks to branch or fork the conversation, split work into panes, or run agents in parallel, wants work to run in its own terminal instead of blocking yours, or to drive the Tab app's built-in browser or a simulator.
+    description: How to drive Tab from a shell with the `tab` command — open terminal, agent, browser, simulator, editor and diff panes in the app, list the panes on screen and focus, close, zoom, move, swap and resize them, start terminals that keep running, type into them, read and wait on their output, branch your own conversation into agent panes, delegate parts of a task to agents that report back when done, and read their replies, check apps on iOS simulators and Android emulators, and manage repositories and Git worktrees. Use this when you are an agent running inside a Tab terminal or Tab agent pane (or any script on the same computer) and the user asks for anything in the app, however loosely — "open a terminal here", "new tab", "split this", "show me the page", "close that pane", "make it bigger", "put the tests below" — asks to branch or fork the conversation, split work into panes, or run agents in parallel, wants work to run in its own terminal instead of blocking yours, or to drive the Tab app's built-in browser or a simulator.
     ---
 
     # Tab CLI
@@ -31,7 +31,7 @@ public enum AgentSkill {
     Tab keeps terminals and agent conversations in a background server. `tab` has
     two kinds of commands:
 
-    - **On the server**: `session`, `agent`, `project`, `worktree`, `simulator` and
+    - **On the server**: `session`, `agent`, `repo`, `worktree`, `simulator` and
       the like. A session is a terminal that keeps running after your command
       returns, whether or not the app shows it. These never open anything in the app.
     - **In the app**: `pane new` adds a pane beside yours, `pane list` shows the
@@ -86,17 +86,17 @@ public enum AgentSkill {
     ## Where you run
 
     - **In a Tab terminal** (`TAB_SESSION_ID` is set): session commands default to
-      your terminal, a missing project to its project, and new panes open beside it.
+      your terminal, a missing repository to its repository, and new panes open beside it.
       Don't `wait` on your own terminal: it is busy running `tab`.
     - **In a Tab agent pane** (`TAB_AGENT_ID` is set, and `tab` is on `PATH`): you
       have no terminal of your own, so give session commands a session ID. A
-      missing project means your agent's, and new panes open beside yours. Your
+      missing repository means your agent's, and new panes open beside yours. Your
       own subagent or task tools are not panes: Tab doesn't show them.
     - **In a tab of another computer**: `tab` uses that computer's server, so
-      sessions, projects and simulators are its own, and folders are paths there.
+      sessions, repositories and simulators are its own, and folders are paths there.
       `pane`, `tab` and `browser` can't reach the app the user is looking at; tell
       the user what to open instead.
-    - **Anywhere else**: a missing project means Home.
+    - **Anywhere else**: a missing repository means Home.
 
     ## Start a terminal and capture its ID
 
@@ -105,11 +105,11 @@ public enum AgentSkill {
 
     ```bash
     WEB=$(tab session new -- npm run dev)
-    TESTS=$(tab session new --project MyProject --directory ~/code/app/packages/api -- exec npm test)
+    TESTS=$(tab session new --repo MyRepo --directory ~/code/app/packages/api -- exec npm test)
     ```
 
-    `--project` takes an ID, a unique name, or its folder. `--directory` is
-    relative to your current folder, not to the project, so prefer an absolute path.
+    `--repo` takes an ID, a unique name, or its folder. `--directory` is
+    relative to your current folder, not to the repository, so prefer an absolute path.
     New terminals are 80 columns by 24 rows; add `--cols 200 --rows 50` when a
     program's output is wide or you'll wait on lines that would scroll off.
 
@@ -148,9 +148,9 @@ public enum AgentSkill {
     - Inside Tab, a pane opens beside yours, on its right unless `--edge` says
       `left`, `up` or `down`. Leave out `--edge` unless the user names a side:
       side by side is what they expect. `--beside PANE` opens it beside another
-      pane of the same computer's tabs. With `--project` it works in that
-      project's folder, but it still opens beside you.
-    - `editor` and `diff` take a file inside the project, absolute or relative to
+      pane of the same computer's tabs. With `--repo` it works in that
+      repository's folder, but it still opens beside you.
+    - `editor` and `diff` take a file inside the repository, absolute or relative to
       your current folder. A pane already showing that file is focused instead.
     - `simulator` without a name shows the only running simulator, else the picker.
     - Never start `claude` or `codex` in a terminal to give the user another agent:
@@ -160,7 +160,7 @@ public enum AgentSkill {
     ## See and arrange the panes on screen
 
     `pane list` prints the panes of your tab, one per line: id, kind, position,
-    flags, title, session and project. `--all` lists every tab; `--json` adds the
+    flags, title, session and repository. `--all` lists every tab; `--json` adds the
     tab, folders, browser URLs and each pane's share of the tab.
 
     ```bash
@@ -345,35 +345,35 @@ public enum AgentSkill {
     ## Stop terminals you started
 
     ```bash
-    tab session list --project MyProject     # id, projectId, status, attached, directory, name
+    tab session list --repo MyRepo     # id, repositoryId, status, attached, directory, name
     tab session stop "$WEB" --yes
     ```
 
     Only stop terminals you started. A terminal the user is looking at closes in
     their app too. `session remove` also deletes its saved output.
 
-    ## Projects and worktrees
+    ## Repositories and worktrees
 
     ```bash
-    tab project list
-    tab project new ~/code/app --reuse               # prints the existing project if there is one
-    tab ~/code/app                                   # open a folder as a project in the app
-    tab worktree new MyProject login                 # branch "login" from the default branch, default location
-    tab worktree new MyProject fix --branch fix/x --base main
-    tab worktree new MyProject --pr 42               # check out pull request 42
-    tab worktree list MyProject
+    tab repo list
+    tab repo new ~/code/app --reuse            # prints the existing repository if there is one
+    tab ~/code/app                             # open a folder as a repository in the app
+    tab worktree new MyRepo login              # branch "login" from the default branch, default location
+    tab worktree new MyRepo fix --branch fix/x --base main
+    tab worktree new MyRepo --pr 42            # check out pull request 42
+    tab worktree list MyRepo
     tab worktree remove login --yes
     ```
 
-    `worktree new` and `project new` print the project's ID, name and folder,
+    `worktree new` and `repo new` print the repository's ID, name and folder,
     separated by tabs. A worktree starts from the default branch that the
-    project's `.config/tab/settings.json` or `~/.config/tab/settings.json` names,
+    repository's `.config/tab/settings.json` or `~/.config/tab/settings.json` names,
     else HEAD, and goes where their `worktrees.location` says. Creating it runs
     their `worktrees.open` commands and removing it their `worktrees.close`
     commands, on their own. `worktree remove` refuses uncommitted changes unless
     `--force` is given; never pass `--force` without the user's consent.
 
-    `tab exec MyProject -- git status` runs a program in a project's folder on its
+    `tab exec MyRepo -- git status` runs a program in a repository's folder on its
     server, without a terminal, and prints what it prints.
 
     ## Browser
@@ -475,7 +475,7 @@ public enum AgentSkill {
     ## Other computers
 
     From this Mac, put `--host user@computer` before a server command, such as
-    `session`, `agent`, `project`, or `worktree`, to use another computer's server
+    `session`, `agent`, `repo`, or `worktree`, to use another computer's server
     over SSH. Folders are then absolute paths on that computer. `pane`, `tab`,
     `browser` and `integrations` work on this Mac only and don't take `--host`.
     `tab --host user@computer forward 8081` makes that computer's port 8081

@@ -3,7 +3,7 @@ import TabApp
 import TabCore
 import TabProtocol
 
-/// The Source Control panel pinned on the right of a project: branch,
+/// The Source Control panel pinned on the right of a repository: branch,
 /// commit message, Amend and Commit, and the changed files by group.
 @MainActor
 public final class SourceControlController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
@@ -31,7 +31,7 @@ public final class SourceControlController: NSViewController, NSTableViewDataSou
     let messageField = CommitMessageField(placeholder: "Message (⌘↩ to commit)")
     private let amendBox = NSButton(checkboxWithTitle: "Amend", target: nil, action: nil)
     let commitButton = PillButton("Commit")
-    /// Has the project's coding agent write the commit message.
+    /// Has the repository's coding agent write the commit message.
     private lazy var draftButton = ChromeButton(.sparkles, label: "Draft Commit Message with Agent") { [weak self] _ in
         self?.draftCommitMessage()
     }
@@ -54,7 +54,7 @@ public final class SourceControlController: NSViewController, NSTableViewDataSou
         let theme = host?.theme ?? .shared
         card.theme = theme
         view = card
-        footer.title = host?.nativeProject.name ?? "Source Control"
+        footer.title = host?.nativeRepository.name ?? "Source Control"
         viewModeButton = footer.addButton(.viewTree, label: "View as Tree") { [weak self] in
             guard let self else { return }
             self.setViewMode(self.model.viewMode == .list ? .tree : .list)
@@ -192,7 +192,7 @@ public final class SourceControlController: NSViewController, NSTableViewDataSou
             return
         }
         guard let host, let transport = host.nativeTransport else { return }
-        let request = GitRequest(project: host.nativeProject.id, action: .status(local: true))
+        let request = GitRequest(repository: host.nativeRepository.id, action: .status(local: true))
         refreshing = true
         Task { [weak self] in
             var reply: GitReply?
@@ -220,7 +220,7 @@ public final class SourceControlController: NSViewController, NSTableViewDataSou
 
     func received(_ reply: GitReply) {
         guard case .status(let status) = reply else { return }
-        // Showing a project reads its status again; an unchanged answer
+        // Showing a repository reads its status again; an unchanged answer
         // keeps the rows as they are.
         if error == nil, status == model.status { return }
         error = nil
@@ -237,12 +237,12 @@ public final class SourceControlController: NSViewController, NSTableViewDataSou
     private func change(_ action: GitAction, committed: Bool = false) {
         guard let host, !isBusy else { return }
         guard let transport = host.nativeTransport else {
-            host.showToast("The project's server isn't connected.", style: .error)
+            host.showToast("The repository's server isn't connected.", style: .error)
             return
         }
         setBusy(true)
         error = nil
-        let request = GitRequest(project: host.nativeProject.id, action: action)
+        let request = GitRequest(repository: host.nativeRepository.id, action: action)
         Task { [weak self] in
             var failure: String?
             do {
@@ -289,11 +289,11 @@ public final class SourceControlController: NSViewController, NSTableViewDataSou
     func draftCommitMessage() {
         guard let host, !isBusy else { return }
         guard let transport = host.nativeTransport else {
-            host.showToast("The project's server isn't connected.", style: .error)
+            host.showToast("The repository's server isn't connected.", style: .error)
             return
         }
         setBusy(true)
-        let request = GitRequest(project: host.nativeProject.id, action: .draftCommitMessage)
+        let request = GitRequest(repository: host.nativeRepository.id, action: .draftCommitMessage)
         Task { [weak self] in
             let result = await Result { try await transport.git(request) }
             guard let self else { return }
@@ -321,13 +321,13 @@ public final class SourceControlController: NSViewController, NSTableViewDataSou
     func createPullRequest() {
         guard let host, !isBusy else { return }
         guard let transport = host.nativeTransport else {
-            host.showToast("The project's server isn't connected.", style: .error)
+            host.showToast("The repository's server isn't connected.", style: .error)
             return
         }
         setBusy(true)
-        let project = host.nativeProject.id
+        let repository = host.nativeRepository.id
         Task { [weak self] in
-            let result = await Result { try await transport.git(GitRequest(project: project, action: .draftPullRequest(base: nil))) }
+            let result = await Result { try await transport.git(GitRequest(repository: repository, action: .draftPullRequest(base: nil))) }
             guard let self else { return }
             self.setBusy(false)
             guard case .success(.draft(let draft)) = result else {
@@ -342,16 +342,16 @@ public final class SourceControlController: NSViewController, NSTableViewDataSou
             self.host?.confirm(title: "Create Pull Request?", message: "\(draft.title)\n\n\(preview)",
                                confirmTitle: "Create", destructive: false) { [weak self] confirmed in
                 guard confirmed else { return }
-                self?.openPullRequest(draft, transport: transport, project: project)
+                self?.openPullRequest(draft, transport: transport, repository: repository)
             }
         }
     }
 
-    private func openPullRequest(_ draft: GitDraft, transport: NativeTransport, project: ProjectId) {
+    private func openPullRequest(_ draft: GitDraft, transport: NativeTransport, repository: RepositoryId) {
         setBusy(true)
         let action = GitAction.pullRequest(.create(title: draft.title, body: draft.body, baseBranch: nil, draft: false))
         Task { [weak self] in
-            let result = await Result { try await transport.git(GitRequest(project: project, action: action)) }
+            let result = await Result { try await transport.git(GitRequest(repository: repository, action: action)) }
             guard let self else { return }
             self.setBusy(false)
             switch result {
@@ -404,7 +404,7 @@ public final class SourceControlController: NSViewController, NSTableViewDataSou
         if let branch = model.status?.summary.branch, !branch.isEmpty {
             footer.title = branch
         } else {
-            footer.title = host?.nativeProject.name ?? footer.title
+            footer.title = host?.nativeRepository.name ?? footer.title
         }
         if let error {
             message.setError(error, repositoryIcon: .gitBranch)

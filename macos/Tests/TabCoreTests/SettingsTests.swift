@@ -53,7 +53,7 @@ final class SettingsTests: XCTestCase {
         var settings = try Settings.load(path)
         settings.browser.openTerminalLinks = true
         try settings.saveBrowser(to: path)
-        try settings.setProjectSearchRoot("/code", in: path)
+        try settings.setRepositorySearchRoot("/code", in: path)
         let loaded = try Settings.load(path)
         XCTAssertEqual(loaded, settings)
         XCTAssertFalse(loaded.window.confirmRunningProcess)
@@ -85,12 +85,12 @@ final class SettingsTests: XCTestCase {
 
     func testAppearanceSavesOnlyChangesAndKeepsOtherWindowsChanges() throws {
         let directory = try TemporaryDirectory()
-        let path = try directory.write("settings.json", #"{"appearance": {"sidebarProjectOrder": "name"}, "window": {"confirmRunningProcess": false}}"#)
+        let path = try directory.write("settings.json", #"{"appearance": {"sidebarRepositoryOrder": "name"}, "window": {"confirmRunningProcess": false}}"#)
         var appearance = try Appearance.load(path)
-        XCTAssertEqual(appearance.sidebarProjectOrder, .name)
-        for order in ProjectOrder.allCases {
+        XCTAssertEqual(appearance.sidebarRepositoryOrder, .name)
+        for order in RepositoryOrder.allCases {
             let previous = appearance
-            appearance.sidebarProjectOrder = order
+            appearance.sidebarRepositoryOrder = order
             appearance = try appearance.saveChanges(since: previous, to: path)
             let saved = try Settings.load(path)
             XCTAssertEqual(saved.appearance, appearance)

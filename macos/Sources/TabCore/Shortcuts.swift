@@ -49,7 +49,7 @@ public enum ShortcutGroup: String, CaseIterable, Sendable {
     case palette
     case panes
     case files
-    case projects
+    case repositories
     case terminal
     case browser
     case app
@@ -62,7 +62,7 @@ public enum ShortcutGroup: String, CaseIterable, Sendable {
         case .palette: return "Command Palette"
         case .panes: return "Panes"
         case .files: return "Files and Source Control"
-        case .projects: return "Projects and Navigation"
+        case .repositories: return "Repositories and Navigation"
         case .terminal: return "Terminal"
         case .browser: return "Browser"
         case .app: return "App"
@@ -103,8 +103,8 @@ public struct ShortcutDefinition: Sendable {
         let label: String
         switch id {
         case .newTab: label = "new terminal"
-        case .newTabInProject: label = "new terminal in project"
-        case .newAgentInProject: label = "new agent in project"
+        case .newTabInRepository: label = "new terminal in repository"
+        case .newAgentInRepository: label = "new agent in repository"
         case .newAgent: label = "new agent"
         case .newClaudeAgent: label = "new agent — Claude Code"
         case .newCodexAgent: label = "new agent — Codex"
@@ -143,9 +143,9 @@ extension ShortcutId {
         .selectTab6, .selectTab7, .selectTab8, .selectTab9,
     ]
 
-    public static let projects: [ShortcutId] = [
-        .selectProject1, .selectProject2, .selectProject3, .selectProject4, .selectProject5,
-        .selectProject6, .selectProject7, .selectProject8, .selectProject9,
+    public static let repositories: [ShortcutId] = [
+        .selectRepository1, .selectRepository2, .selectRepository3, .selectRepository4, .selectRepository5,
+        .selectRepository6, .selectRepository7, .selectRepository8, .selectRepository9,
     ]
 }
 
@@ -189,17 +189,17 @@ public enum ShortcutCatalog {
     /// Commands a user can rebind in Settings → Keyboard and the keymap.
     public static let keymapActions: [ShortcutId] = [
         .newAgent, .newClaudeAgent, .newCodexAgent,
-        .openSettings, .newHomeTab, .newTabInProject, .newAgentInProject, .newWorktree, .switchWorktree,
+        .openSettings, .newHomeTab, .newTabInRepository, .newAgentInRepository, .newWorktree, .switchWorktree,
         .toggleSidebar, .toggleFiles, .toggleSourceControl, .goToFile, .findInFiles, .toggleFullScreen, .toggleThemePicker,
         .toggleCommandPalette, .navigateBack, .navigateForward, .quit, .hideApp, .hideOthers,
         .minimize, .newTab, .existingTerminals, .detachTerminal, .closeTab, .splitRight,
         .splitDown, .focusPaneLeft, .focusPaneRight, .focusPaneUp, .focusPaneDown,
         .toggleZoomPane, .equalizeSplits, .closePane, .nextTab, .previousTab,
-        .previousProject, .nextProject, .nextNeedsYou, .addProject,
+        .previousRepository, .nextRepository, .nextNeedsYou, .addRepository,
         .selectTab1, .selectTab2, .selectTab3, .selectTab4, .selectTab5,
         .selectTab6, .selectTab7, .selectTab8, .selectTab9,
-        .selectProject1, .selectProject2, .selectProject3, .selectProject4, .selectProject5,
-        .selectProject6, .selectProject7, .selectProject8, .selectProject9,
+        .selectRepository1, .selectRepository2, .selectRepository3, .selectRepository4, .selectRepository5,
+        .selectRepository6, .selectRepository7, .selectRepository8, .selectRepository9,
         .copy, .paste, .find, .findNext, .findPrevious, .scrollToBottom,
         .previousPrompt, .nextPrompt, .selectCommandOutput,
         .agentPromptOutline, .agentPreviousPrompt, .agentNextPrompt, .agentHistory,
@@ -212,15 +212,15 @@ public enum ShortcutCatalog {
     /// so a newer default never takes a key someone bound before it existed.
     public static let yielding: [ShortcutId] = [
         .toggleAgentPlan, .stopAgent, .submitAgentAnswers, .sendAgentPromptNow, .agentPromptOutline, .agentPreviousPrompt, .agentNextPrompt,
-        .openSettings, .newHomeTab, .newTabInProject, .newAgentInProject, .newWorktree, .switchWorktree,
+        .openSettings, .newHomeTab, .newTabInRepository, .newAgentInRepository, .newWorktree, .switchWorktree,
         .toggleSidebar, .toggleFiles, .toggleSourceControl, .goToFile,
         .findInFiles, .toggleFullScreen, .toggleThemePicker, .toggleCommandPalette,
         .navigateBack, .navigateForward, .quit, .hideApp, .hideOthers, .minimize,
         .previousPrompt, .nextPrompt, .find, .findNext, .findPrevious,
-        .previousProject, .nextProject, .nextNeedsYou,
-        .selectProject1, .selectProject2, .selectProject3, .selectProject4, .selectProject5,
-        .selectProject6, .selectProject7, .selectProject8, .selectProject9,
-        .addProject, .closeTab, .splitRight, .splitDown,
+        .previousRepository, .nextRepository, .nextNeedsYou,
+        .selectRepository1, .selectRepository2, .selectRepository3, .selectRepository4, .selectRepository5,
+        .selectRepository6, .selectRepository7, .selectRepository8, .selectRepository9,
+        .addRepository, .closeTab, .splitRight, .splitDown,
         .focusPaneLeft, .focusPaneRight, .focusPaneUp, .focusPaneDown,
         .toggleZoomPane, .equalizeSplits, .closePane, .menuOpenSubmenu, .menuCloseSubmenu,
         .newAgentPane, .newBrowserPane, .newSimulatorPane,
@@ -318,11 +318,11 @@ public enum ShortcutCatalog {
             .shortcut(.newBrowserPane, title: "New Browser Pane"),
             .shortcut(.newSimulatorPane, title: "New Simulator Pane"),
             .shortcut(.newHomeTab, title: "New Home Terminal"),
-            .shortcut(.newTabInProject, title: "New Terminal in Project…"),
-            .shortcut(.newAgentInProject, title: "New Agent in Project…"),
+            .shortcut(.newTabInRepository, title: "New Terminal in Repository…"),
+            .shortcut(.newAgentInRepository, title: "New Agent in Repository…"),
             .shortcut(.newWorktree, title: "New Worktree…"),
             .shortcut(.switchWorktree, title: "Switch Worktree…"),
-            .shortcut(.addProject, title: "Open Project…"),
+            .shortcut(.addRepository, title: "Open Repository…"),
             .separator,
             .shortcut(.closeTab, title: "Close Tab"),
         ]
@@ -358,14 +358,14 @@ public enum ShortcutCatalog {
             .shortcut(.nextTab, title: "Next Tab"),
             .shortcut(.previousTab, title: "Previous Tab"),
             .separator,
-            .shortcut(.previousProject, title: "Previous Project"),
-            .shortcut(.nextProject, title: "Next Project"),
+            .shortcut(.previousRepository, title: "Previous Repository"),
+            .shortcut(.nextRepository, title: "Next Repository"),
             .shortcut(.nextNeedsYou, title: "Next Agent That Needs You"),
             .separator,
         ]
         window += ShortcutId.tabs.enumerated().map { .shortcut($1, title: "Tab \($0 + 1)") }
         window.append(.separator)
-        window += ShortcutId.projects.enumerated().map { .shortcut($1, title: "Project \($0 + 1)") }
+        window += ShortcutId.repositories.enumerated().map { .shortcut($1, title: "Repository \($0 + 1)") }
         return [
             ShortcutMenu(title: appName, items: app),
             ShortcutMenu(title: "Edit", items: edit),
@@ -529,10 +529,10 @@ public enum ShortcutId: String, CaseIterable, Codable, Sendable {
     case closePane = "close_pane"
     case nextTab = "next_tab"
     case previousTab = "previous_tab"
-    case previousProject = "previous_project"
-    case nextProject = "next_project"
+    case previousRepository = "previous_repository"
+    case nextRepository = "next_repository"
     case nextNeedsYou = "next_needs_you"
-    case addProject = "add_project"
+    case addRepository = "add_repository"
     case selectTab1 = "select_tab1"
     case selectTab2 = "select_tab2"
     case selectTab3 = "select_tab3"
@@ -542,15 +542,15 @@ public enum ShortcutId: String, CaseIterable, Codable, Sendable {
     case selectTab7 = "select_tab7"
     case selectTab8 = "select_tab8"
     case selectTab9 = "select_tab9"
-    case selectProject1 = "select_project1"
-    case selectProject2 = "select_project2"
-    case selectProject3 = "select_project3"
-    case selectProject4 = "select_project4"
-    case selectProject5 = "select_project5"
-    case selectProject6 = "select_project6"
-    case selectProject7 = "select_project7"
-    case selectProject8 = "select_project8"
-    case selectProject9 = "select_project9"
+    case selectRepository1 = "select_repository1"
+    case selectRepository2 = "select_repository2"
+    case selectRepository3 = "select_repository3"
+    case selectRepository4 = "select_repository4"
+    case selectRepository5 = "select_repository5"
+    case selectRepository6 = "select_repository6"
+    case selectRepository7 = "select_repository7"
+    case selectRepository8 = "select_repository8"
+    case selectRepository9 = "select_repository9"
     case copy = "copy"
     case paste = "paste"
     case find = "find"
@@ -560,8 +560,8 @@ public enum ShortcutId: String, CaseIterable, Codable, Sendable {
     case increaseFontSize = "increase_font_size"
     case decreaseFontSize = "decrease_font_size"
     case newHomeTab = "new_home_tab"
-    case newTabInProject = "new_tab_in_project"
-    case newAgentInProject = "new_agent_in_project"
+    case newTabInRepository = "new_tab_in_repository"
+    case newAgentInRepository = "new_agent_in_repository"
     case newWorktree = "new_worktree"
     case switchWorktree = "switch_worktree"
     case toggleSidebar = "toggle_sidebar"
@@ -695,10 +695,10 @@ extension ShortcutCatalog {
         ShortcutDefinition(.closePane, keys: ["cmd-w"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .panes),
         ShortcutDefinition(.nextTab, keys: ["cmd-]", "ctrl-tab"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"], ["WorkspaceTabs"]], group: .panes),
         ShortcutDefinition(.previousTab, keys: ["cmd-[", "ctrl-shift-tab"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"], ["WorkspaceTabs"]], group: .panes),
-        ShortcutDefinition(.previousProject, keys: ["ctrl-[", "cmd-alt-["], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"], ["WorkspaceTabs"]], group: .projects),
-        ShortcutDefinition(.nextProject, keys: ["ctrl-]", "cmd-alt-]"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"], ["WorkspaceTabs"]], group: .projects),
+        ShortcutDefinition(.previousRepository, keys: ["ctrl-[", "cmd-alt-["], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"], ["WorkspaceTabs"]], group: .repositories),
+        ShortcutDefinition(.nextRepository, keys: ["ctrl-]", "cmd-alt-]"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"], ["WorkspaceTabs"]], group: .repositories),
         ShortcutDefinition(.nextNeedsYou, keys: ["cmd-shift-u"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .panes),
-        ShortcutDefinition(.addProject, keys: ["cmd-o"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .projects),
+        ShortcutDefinition(.addRepository, keys: ["cmd-o"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .repositories),
         ShortcutDefinition(.selectTab1, keys: ["cmd-1"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .panes),
         ShortcutDefinition(.selectTab2, keys: ["cmd-2"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .panes),
         ShortcutDefinition(.selectTab3, keys: ["cmd-3"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .panes),
@@ -708,15 +708,15 @@ extension ShortcutCatalog {
         ShortcutDefinition(.selectTab7, keys: ["cmd-7"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .panes),
         ShortcutDefinition(.selectTab8, keys: ["cmd-8"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .panes),
         ShortcutDefinition(.selectTab9, keys: ["cmd-9"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .panes),
-        ShortcutDefinition(.selectProject1, keys: ["ctrl-1"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .projects),
-        ShortcutDefinition(.selectProject2, keys: ["ctrl-2"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .projects),
-        ShortcutDefinition(.selectProject3, keys: ["ctrl-3"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .projects),
-        ShortcutDefinition(.selectProject4, keys: ["ctrl-4"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .projects),
-        ShortcutDefinition(.selectProject5, keys: ["ctrl-5"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .projects),
-        ShortcutDefinition(.selectProject6, keys: ["ctrl-6"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .projects),
-        ShortcutDefinition(.selectProject7, keys: ["ctrl-7"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .projects),
-        ShortcutDefinition(.selectProject8, keys: ["ctrl-8"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .projects),
-        ShortcutDefinition(.selectProject9, keys: ["ctrl-9"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .projects),
+        ShortcutDefinition(.selectRepository1, keys: ["ctrl-1"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .repositories),
+        ShortcutDefinition(.selectRepository2, keys: ["ctrl-2"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .repositories),
+        ShortcutDefinition(.selectRepository3, keys: ["ctrl-3"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .repositories),
+        ShortcutDefinition(.selectRepository4, keys: ["ctrl-4"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .repositories),
+        ShortcutDefinition(.selectRepository5, keys: ["ctrl-5"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .repositories),
+        ShortcutDefinition(.selectRepository6, keys: ["ctrl-6"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .repositories),
+        ShortcutDefinition(.selectRepository7, keys: ["ctrl-7"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .repositories),
+        ShortcutDefinition(.selectRepository8, keys: ["ctrl-8"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .repositories),
+        ShortcutDefinition(.selectRepository9, keys: ["ctrl-9"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .repositories),
         ShortcutDefinition(.copy, keys: ["cmd-c"], contexts: [ShortcutContext.workspaceClipboard], keyContexts: [[ShortcutContext.workspaceClipboard]], group: .terminal),
         ShortcutDefinition(.paste, keys: ["cmd-v"], contexts: [ShortcutContext.workspaceClipboard], keyContexts: [[ShortcutContext.workspaceClipboard]], group: .terminal),
         ShortcutDefinition(.find, keys: ["cmd-f"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .terminal),
@@ -726,19 +726,19 @@ extension ShortcutCatalog {
         ShortcutDefinition(.increaseFontSize, keys: ["cmd-+", "cmd-=", "cmd-shift-="], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"], ["WorkspaceTabs"], ["WorkspaceTabs"]], group: .terminal),
         ShortcutDefinition(.decreaseFontSize, keys: ["cmd--"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .terminal),
         ShortcutDefinition(.newHomeTab, keys: ["cmd-n"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .panes),
-        ShortcutDefinition(.newTabInProject, keys: ["cmd-shift-n"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .projects),
-        ShortcutDefinition(.newAgentInProject, keys: ["cmd-shift-o"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .projects),
-        ShortcutDefinition(.newWorktree, keys: ["cmd-alt-n"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .projects),
-        ShortcutDefinition(.switchWorktree, keys: ["cmd-alt-w"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .projects),
-        ShortcutDefinition(.toggleSidebar, keys: ["cmd-b"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .projects),
+        ShortcutDefinition(.newTabInRepository, keys: ["cmd-shift-n"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .repositories),
+        ShortcutDefinition(.newAgentInRepository, keys: ["cmd-shift-o"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .repositories),
+        ShortcutDefinition(.newWorktree, keys: ["cmd-alt-n"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .repositories),
+        ShortcutDefinition(.switchWorktree, keys: ["cmd-alt-w"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .repositories),
+        ShortcutDefinition(.toggleSidebar, keys: ["cmd-b"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .repositories),
         ShortcutDefinition(.toggleFiles, keys: ["cmd-e"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .files),
         ShortcutDefinition(.toggleSourceControl, keys: ["cmd-y"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .files),
         ShortcutDefinition(.goToFile, keys: ["cmd-p"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .files),
         ShortcutDefinition(.findInFiles, keys: ["cmd-shift-f"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .files),
-        ShortcutDefinition(.toggleFullScreen, keys: ["cmd-ctrl-f"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .projects),
-        ShortcutDefinition(.toggleThemePicker, keys: ["cmd-shift-k"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .projects),
-        ShortcutDefinition(.navigateBack, keys: ["cmd-ctrl-left"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .projects),
-        ShortcutDefinition(.navigateForward, keys: ["cmd-ctrl-right"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .projects),
+        ShortcutDefinition(.toggleFullScreen, keys: ["cmd-ctrl-f"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .repositories),
+        ShortcutDefinition(.toggleThemePicker, keys: ["cmd-shift-k"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .repositories),
+        ShortcutDefinition(.navigateBack, keys: ["cmd-ctrl-left"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .repositories),
+        ShortcutDefinition(.navigateForward, keys: ["cmd-ctrl-right"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .repositories),
         ShortcutDefinition(.quit, keys: ["cmd-q"], contexts: [nil], keyContexts: [[nil]], group: .app),
         ShortcutDefinition(.hideApp, keys: ["cmd-h"], contexts: [nil], keyContexts: [[nil]], group: .app),
         ShortcutDefinition(.hideOthers, keys: ["cmd-alt-h"], contexts: [nil], keyContexts: [[nil]], group: .app),

@@ -43,7 +43,7 @@ final class AgentReplayTests: XCTestCase {
     }
 
     func testANativeModeIsKeptApartAndReadByOlderAndNewerBuilds() throws {
-        var snapshot = AgentChatSnapshot(session: SessionId(), project: ProjectId(), provider: .claude)
+        var snapshot = AgentChatSnapshot(session: SessionId(), repository: RepositoryId(), provider: .claude)
         snapshot.nativePermissionMode = .acceptEdits
         let data = try JSONEncoder().encode(snapshot)
         XCTAssertEqual(try JSONDecoder().decode(AgentChatSnapshot.self, from: data).nativePermissionMode, .acceptEdits)

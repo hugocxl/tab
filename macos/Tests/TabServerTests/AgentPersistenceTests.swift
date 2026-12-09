@@ -72,7 +72,7 @@ final class AgentPersistenceTests: XCTestCase {
         let sessions = try open(root, runtimes)
         defer { sessions.shutdown() }
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .claude, options: nil))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .claude, options: nil))
         _ = try await sessions.handle(.submit(session: id, prompt: prompt("first")))
         try await waitUntil { runtimes.latest?.texts == ["first"] }
         let starting = try await waitFor(sessions, id) { $0.status == .working }
@@ -94,7 +94,7 @@ final class AgentPersistenceTests: XCTestCase {
         let sessions = try open(root, runtimes)
         defer { sessions.shutdown() }
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .claude, options: nil))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .claude, options: nil))
         _ = try await sessions.handle(.submit(session: id, prompt: prompt("first")))
         _ = try await waitFor(sessions, id) { $0.activity?.kind == .starting }
         _ = try await sessions.handle(.interrupt(session: id))
@@ -105,8 +105,8 @@ final class AgentPersistenceTests: XCTestCase {
     func testAForkLeavesTheSourceQueueAndAgentsBehindAndStillStopsAfterARestart() async throws {
         let root = try root(), runtimes = HeldRuntimes()
         var sessions: AgentSessions? = try open(root, runtimes)
-        let source = SessionId(), fork = SessionId(), project = ProjectId()
-        _ = try await sessions?.handle(.create(session: source, project: project, provider: .claude, options: nil))
+        let source = SessionId(), fork = SessionId(), repository = RepositoryId()
+        _ = try await sessions?.handle(.create(session: source, repository: repository, provider: .claude, options: nil))
         _ = try await sessions?.handle(.submit(session: source, prompt: prompt("first")))
         try await waitUntil { runtimes.latest?.texts == ["first"] }
         runtimes.latest?.callback(.subagents([AgentSubagent(id: "a1", toolUseID: "t1", description: "Background agent")]))
@@ -141,7 +141,7 @@ final class AgentPersistenceTests: XCTestCase {
         let root = try root(), runtimes = HeldRuntimes(), session = SessionId()
         do {
             let sessions = try open(root, runtimes)
-            _ = try await sessions.handle(.create(session: session, project: ProjectId(), provider: .claude, options: nil))
+            _ = try await sessions.handle(.create(session: session, repository: RepositoryId(), provider: .claude, options: nil))
             sessions.shutdown()
         }
         try editRecord(root, session) { record in
@@ -171,7 +171,7 @@ final class AgentPersistenceTests: XCTestCase {
         let root = try root(), runtimes = HeldRuntimes(), session = SessionId()
         let sessions = try open(root, runtimes)
         defer { sessions.shutdown() }
-        _ = try await sessions.handle(.create(session: session, project: ProjectId(), provider: .claude, options: nil))
+        _ = try await sessions.handle(.create(session: session, repository: RepositoryId(), provider: .claude, options: nil))
         _ = try await sessions.handle(.send(session: session, text: "Work", model: nil))
         // A file where the queue's folder belongs: every save of the queue fails.
         let blocker = root.appendingPathComponent("inbox")
@@ -317,7 +317,7 @@ final class AgentPersistenceTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: kept), garbage)
         XCTAssertEqual(try Data(contentsOf: other), Data("{\"host\": true}".utf8))
 
-        let created = try await sessions.handle(.create(session: session, project: ProjectId(), provider: .claude, options: nil))
+        let created = try await sessions.handle(.create(session: session, repository: RepositoryId(), provider: .claude, options: nil))
         XCTAssertTrue(created.items.contains { $0.kind == .notice && $0.text.contains(kept.lastPathComponent) })
         sessions.writer.sync {}
         XCTAssertEqual(try Data(contentsOf: kept), garbage)
@@ -333,7 +333,7 @@ final class AgentPersistenceTests: XCTestCase {
         let sessions = try open(root, runtimes)
         defer { sessions.shutdown() }
         do {
-            _ = try await sessions.handle(.create(session: session, project: ProjectId(), provider: .claude, options: nil))
+            _ = try await sessions.handle(.create(session: session, repository: RepositoryId(), provider: .claude, options: nil))
             XCTFail("An unreadable record must not be replaced")
         } catch {
             XCTAssertTrue(String(describing: error).contains(record.path), error.localizedDescription)
@@ -350,7 +350,7 @@ final class AgentPersistenceTests: XCTestCase {
         let root = try root(), runtimes = HeldRuntimes(), session = SessionId()
         let sessions = try open(root, runtimes)
         defer { sessions.shutdown() }
-        _ = try await sessions.handle(.create(session: session, project: ProjectId(), provider: .claude, options: nil))
+        _ = try await sessions.handle(.create(session: session, repository: RepositoryId(), provider: .claude, options: nil))
         sessions.writer.sync {}
         // A folder with something in it where the record belongs: no save can replace it.
         let record = root.appendingPathComponent("\(session).json")
@@ -376,7 +376,7 @@ final class AgentPersistenceTests: XCTestCase {
         let root = try root(), runtimes = HeldRuntimes(), session = SessionId()
         let sessions = try open(root, runtimes), writer = sessions.writer
         defer { sessions.shutdown() }
-        _ = try await sessions.handle(.create(session: session, project: ProjectId(), provider: .claude, options: nil))
+        _ = try await sessions.handle(.create(session: session, repository: RepositoryId(), provider: .claude, options: nil))
         writer.sync {}
         let record = root.appendingPathComponent("\(session).json")
         let held = DispatchSemaphore(value: 0)
@@ -423,7 +423,7 @@ final class AgentPersistenceTests: XCTestCase {
                           "\(version) reads without repairs")
             let runtimes = HeldRuntimes(), sessions = try open(root, runtimes)
             let loaded = try await sessions.handle(.read(session: session))
-            XCTAssertEqual(loaded.project, ProjectId(string: "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d"), version)
+            XCTAssertEqual(loaded.repository, RepositoryId(string: "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d"), version)
             XCTAssertEqual(loaded.provider, .claude, version)
             XCTAssertEqual(loaded.providerSession, "0f6a3c1e-claude-session", version)
             XCTAssertEqual(loaded.status, .idle, version)
@@ -466,7 +466,7 @@ final class AgentPersistenceTests: XCTestCase {
         let sessions = try open(root, runtimes)
         defer { sessions.shutdown() }
         do {
-            _ = try await sessions.handle(.create(session: session, project: ProjectId(), provider: .claude, options: nil))
+            _ = try await sessions.handle(.create(session: session, repository: RepositoryId(), provider: .claude, options: nil))
             XCTFail("A conversation must not replace the record")
         } catch {
             XCTAssertTrue(String(describing: error).contains("newer version"), error.localizedDescription)
@@ -505,7 +505,7 @@ final class AgentPersistenceTests: XCTestCase {
     func testAProviderTitleIsKeptWithTheConversation() async throws {
         let root = try root(), runtimes = HeldRuntimes(), session = SessionId()
         var sessions: AgentSessions? = try open(root, runtimes)
-        _ = try await sessions?.handle(.create(session: session, project: ProjectId(), provider: .openCode))
+        _ = try await sessions?.handle(.create(session: session, repository: RepositoryId(), provider: .openCode))
         _ = try await sessions?.handle(.send(session: session, text: "Fix the build", model: nil))
         try await waitUntil { runtimes.latest != nil }
         runtimes.latest?.callback(.sessionTitle("Repair the CI build"))
@@ -526,10 +526,10 @@ final class AgentPersistenceTests: XCTestCase {
     /// server, isn't retired, since that would end them; it is once they have ended.
     func testAnIdleProviderRunningOtherProcessesIsRetiredOnlyOnceTheyEnd() async throws {
         let root = try root(), runtimes = HeldRuntimes(), session = SessionId()
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path }, idleRuntimeTimeout: 0.1,
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, idleRuntimeTimeout: 0.1,
                                          factory: { _, _, _, callback in runtimes.make(callback) })
         defer { sessions.shutdown() }
-        _ = try await sessions.handle(.create(session: session, project: ProjectId(), provider: .claude, options: nil))
+        _ = try await sessions.handle(.create(session: session, repository: RepositoryId(), provider: .claude, options: nil))
         _ = try await sessions.handle(.send(session: session, text: "Start the dev server", model: nil))
         try await waitUntil { runtimes.latest != nil }
         let runtime = try XCTUnwrap(runtimes.latest)
@@ -557,14 +557,14 @@ final class AgentPersistenceTests: XCTestCase {
     }
 
     private func open(_ root: URL, _ runtimes: HeldRuntimes) throws -> AgentSessions {
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path },
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path },
                                          factory: { _, _, _, callback in runtimes.make(callback) })
         return sessions
     }
 
     private func makeConversation(_ root: URL, _ runtimes: HeldRuntimes, _ session: SessionId) async throws {
         let sessions = try open(root, runtimes)
-        _ = try await sessions.handle(.create(session: session, project: ProjectId(), provider: .claude, options: nil))
+        _ = try await sessions.handle(.create(session: session, repository: RepositoryId(), provider: .claude, options: nil))
         sessions.shutdown()
     }
 

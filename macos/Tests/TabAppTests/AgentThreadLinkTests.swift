@@ -7,7 +7,7 @@ import XCTest
 final class AgentThreadLinkTests: XCTestCase {
     private let theme = AppTheme(systemIsDark: false)
     private let session = SessionId()
-    private let project = ProjectId()
+    private let repository = RepositoryId()
 
     private func chips(in text: NSAttributedString) -> [(range: NSRange, session: String)] {
         var result: [(NSRange, String)] = []
@@ -19,24 +19,24 @@ final class AgentThreadLinkTests: XCTestCase {
 
     // MARK: Format
 
-    func testParsesProjectScopedAndSameProjectForms() throws {
-        let scoped = try XCTUnwrap(AgentThreadLink("tab-thread://\(project)/\(session)"))
-        XCTAssertEqual(scoped, AgentThreadLink(session: session, project: project))
+    func testParsesRepositoryScopedAndSameRepositoryForms() throws {
+        let scoped = try XCTUnwrap(AgentThreadLink("tab-thread://\(repository)/\(session)"))
+        XCTAssertEqual(scoped, AgentThreadLink(session: session, repository: repository))
         let same = try XCTUnwrap(AgentThreadLink(" tab-thread://\(session.description.uppercased()) "))
         XCTAssertEqual(same, AgentThreadLink(session: session))
         XCTAssertEqual(AgentThreadLink(scoped.href), scoped)
-        XCTAssertEqual(scoped.href, "tab-thread://\(project)/\(session)")
+        XCTAssertEqual(scoped.href, "tab-thread://\(repository)/\(session)")
     }
 
     func testRejectsOtherShapes() {
-        for raw in ["tab-thread://not-a-uuid", "tab-thread://\(project)/\(session)/extra", "tab-thread://\(session)?x=1",
-                    "tab-thread://\(session)#frag", "https://\(session)", "tab-thread://", "tab-thread://\(project)/nope"] {
+        for raw in ["tab-thread://not-a-uuid", "tab-thread://\(repository)/\(session)/extra", "tab-thread://\(session)?x=1",
+                    "tab-thread://\(session)#frag", "https://\(session)", "tab-thread://", "tab-thread://\(repository)/nope"] {
             XCTAssertNil(AgentThreadLink(raw), raw)
         }
     }
 
     func testMarkdownEscapesTheTitleAndChipTitlesFallBack() {
-        let link = AgentThreadLink(session: session, project: project)
+        let link = AgentThreadLink(session: session, repository: repository)
         XCTAssertEqual(link.markdown(title: "Fix [parser]\n  *now*"), "[@Fix [parser] \\*now\\*](\(link.href))")
         XCTAssertEqual(link.markdown(title: "a] b["), "[@a) b(](\(link.href))")
         XCTAssertEqual(link.chipTitle(label: "@Reader review", knownTitle: nil), "Reader review")
@@ -48,7 +48,7 @@ final class AgentThreadLinkTests: XCTestCase {
     // MARK: Rendering
 
     func testThreadLinksRenderAsOneLinkedChipWithIcon() throws {
-        let link = AgentThreadLink(session: session, project: project)
+        let link = AgentThreadLink(session: session, repository: repository)
         let rendered = AgentMarkdown.render(AgentResponseParser.parse("See [@Fix **the** parser](\(link.href)) next."), theme: theme, fileLinks: true)
         let found = chips(in: rendered)
         XCTAssertEqual(found.count, 1)
@@ -83,7 +83,7 @@ final class AgentThreadLinkTests: XCTestCase {
 
     func testComposerMentionSendsALinkThatRendersAChipAndOpensTheThread() async throws {
         let surface = AgentPaneView(frame: NSRect(x: 0, y: 0, width: 700, height: 700))
-        surface.render(.init(session: SessionId(), project: project, provider: .codex, status: .idle, revision: 1, items: []))
+        surface.render(.init(session: SessionId(), repository: repository, provider: .codex, status: .idle, revision: 1, items: []))
         let coordinator = AgentComposerCoordinator(surface: surface)
         coordinator.loadFiles = { [] }
         let target = session
@@ -98,7 +98,7 @@ final class AgentThreadLinkTests: XCTestCase {
         XCTAssertEqual(surface.composer.string, "Compare @Reader [review] with this")
 
         let sent = AgentComposerCitation.prompt(from: surface.composer.attributedString())
-        let link = AgentThreadLink(session: session, project: project)
+        let link = AgentThreadLink(session: session, repository: repository)
         XCTAssertEqual(sent, "Compare [@Reader [review]](\(link.href)) with this")
 
         let response = AgentResponseView(frame: NSRect(x: 0, y: 0, width: 400, height: 10))
@@ -126,13 +126,13 @@ final class AgentThreadLinkTests: XCTestCase {
         XCTAssertEqual(AgentComposerCitation.prompt(from: surface.composer.attributedString()), "@PXlan ")
     }
 
-    func testOpeningAThreadWithoutItsProjectReportsTheFailure() async throws {
+    func testOpeningAThreadWithoutItsRepositoryReportsTheFailure() async throws {
         let surface = AgentPaneView(frame: NSRect(x: 0, y: 0, width: 600, height: 600))
         var errors: [String] = []
         surface.onActionError = { errors.append($0) }
-        surface.openThread(AgentThreadLink(session: session, project: project))
+        surface.openThread(AgentThreadLink(session: session, repository: repository))
         let deadline = Date().addingTimeInterval(2)
         while errors.isEmpty, Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertEqual(errors, ["The project server is offline."])
+        XCTAssertEqual(errors, ["The repository’s server is offline."])
     }
 }

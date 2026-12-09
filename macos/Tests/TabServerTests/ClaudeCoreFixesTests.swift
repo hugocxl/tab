@@ -106,9 +106,9 @@ final class ClaudeCoreFixesTests: XCTestCase {
         defer { fixture.remove() }
         let launch = AgentProcess.Launch(executable: URL(fileURLWithPath: "/bin/sh"), arguments: [fixture.script.path, fixture.log.path],
                                          environment: AgentProcess.environment())
-        let service = AgentModelCatalogService(home: home, environment: [:], launch: launch, projectDirectory: { _ in home })
+        let service = AgentModelCatalogService(home: home, environment: [:], launch: launch, repositoryDirectory: { _ in home })
         let started = Date()
-        let reply = try await service.handle(.init(project: ProjectId(), provider: .claude))
+        let reply = try await service.handle(.init(repository: RepositoryId(), provider: .claude))
         XCTAssertLessThan(Date().timeIntervalSince(started), 3, "an answered get_settings doesn't wait for its timeout")
         XCTAssertEqual(reply.models.first?.reasoningEfforts, [.low, .medium, .high])
         XCTAssertEqual(reply.models.first?.defaultReasoningEffort, .high)

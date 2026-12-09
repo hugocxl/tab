@@ -40,8 +40,8 @@ public struct RightPanelDescriptor: Equatable, Identifiable, Sendable {
 public protocol RightPanelContent: AnyObject {
     var panelId: String { get }
     var view: NSView { get }
-    /// The current project changed while the panel shows.
-    func projectDidChange(_ project: Project?)
+    /// The current repository changed while the panel shows.
+    func currentRepositoryDidChange(_ repository: Repository?)
     func didShow()
     func didHide()
     func focusContent()
@@ -51,11 +51,11 @@ public protocol RightPanelContent: AnyObject {
 public typealias RightPanelFactory = @MainActor (String, AppModel) -> RightPanelContent?
 
 extension AppModel {
-    /// The right sidebar's tabs for the project shown now: a coordinated
-    /// project's Threads, Context and Settings with AI Usage, else every
+    /// The right sidebar's tabs for the repository shown now: a project's
+    /// Threads, Context and Settings with AI Usage, else every
     /// active plugin's, in order.
     public var rightSidebarPanels: [RightPanelDescriptor] {
-        guard currentProject.isCoordinated else { return plugins.sidebarPanels }
+        guard currentRepository.isProject else { return plugins.sidebarPanels }
         let own = [
             RightPanelDescriptor(id: ProjectRightPanelId.threads, pluginId: ProjectRightPanelId.pluginId, title: "Threads",
                                  icon: .conversation, order: 10),
@@ -73,18 +73,18 @@ extension AppModel {
         plugins.sidebarFooterItems
     }
 
-    /// The panel open on the right, if the project shown now offers it.
+    /// The panel open on the right, if the repository shown now offers it.
     public var rightPanel: String? {
         guard activeTab?.zoomed == nil, let id = appearance.sidePanel.panelId else { return nil }
         return shownRightPanel(for: id)
     }
 
-    /// What the right sidebar shows for the stored `id` in the project shown
-    /// now. A coordinated project shows its own tab in place of Files or
-    /// Source Control, and another project its last regular one in place of
-    /// a coordinated project's, so each kind keeps the tab it last showed.
+    /// What the right sidebar shows for the stored `id` in the repository shown
+    /// now. A project shows its own tab in place of Files or
+    /// Source Control, and another repository its last regular one in place of
+    /// a project's, so each kind keeps the tab it last showed.
     private func shownRightPanel(for id: String) -> String? {
-        if currentProject.isCoordinated {
+        if currentRepository.isProject {
             let offered = Set(rightSidebarPanels.map(\.id))
             if offered.contains(id) { return id }
             if let last = lastProjectSidePanel, offered.contains(last) { return last }
@@ -98,9 +98,9 @@ extension AppModel {
         return offersRightPanel(id) ? id : nil
     }
 
-    /// Whether the project shown now has `panelId` as a right-sidebar tab.
+    /// Whether the repository shown now has `panelId` as a right-sidebar tab.
     private func offersRightPanel(_ panelId: String) -> Bool {
-        if currentProject.isCoordinated { return rightSidebarPanels.contains { $0.id == panelId } }
+        if currentRepository.isProject { return rightSidebarPanels.contains { $0.id == panelId } }
         if ProjectRightPanelId.all.contains(panelId) { return false }
         return plugins.sidebarPanel(panelId) != nil || rightPanelFactory != nil
     }
@@ -124,18 +124,18 @@ extension AppModel {
     }
 
     /// Shows `panelId` in the right sidebar, opening it when it is closed. A
-    /// coordinated project's choice is remembered apart, leaving the tab
-    /// other projects reopen on as it was.
+    /// project's choice is remembered apart, leaving the tab
+    /// other repositories reopen on as it was.
     public func selectRightPanel(_ panelId: String) {
         guard offersRightPanel(panelId) else { return }
         guard rightPanel != panelId else { return }
         if activeTab?.zoomed != nil { toggleZoom() }
         rightSidebarShowingEmpty = false
-        let coordinated = currentProject.isCoordinated
-        if coordinated { lastProjectSidePanel = panelId }
+        let isProject = currentRepository.isProject
+        if isProject { lastProjectSidePanel = panelId }
         updateAppearance { appearance in
             appearance.sidePanel = .panel(panelId)
-            if !coordinated { appearance.lastSidePanel = .panel(panelId) }
+            if !isProject { appearance.lastSidePanel = .panel(panelId) }
         }
         rightPanelAwaitingFocus = panelId
         notify(.panel)
@@ -163,7 +163,7 @@ extension AppModel {
             notify(.panel)
             return
         }
-        let last = currentProject.isCoordinated ? lastProjectSidePanel : appearance.lastSidePanel.panelId
+        let last = currentRepository.isProject ? lastProjectSidePanel : appearance.lastSidePanel.panelId
         if let last, offersRightPanel(last) {
             selectRightPanel(last)
         } else if let first = available.first {
@@ -197,20 +197,20 @@ extension AppModel {
     /// Connects the built-in project right-sidebar panels to this model.
     private var defaultProjectPanelCallbacks: ProjectPanelCallbacks {
         ProjectPanelCallbacks(
-            openThread: { [weak self] thread, project in
-                self?.openProjectThread(session: thread.id, provider: thread.provider, in: project)
+            openThread: { [weak self] thread, repository in
+                self?.openProjectThread(session: thread.id, provider: thread.provider, in: repository)
             },
-            activeThread: { [weak self] project in
-                self?.activeProjectThread(in: project)
+            activeThread: { [weak self] repository in
+                self?.activeProjectThread(in: repository)
             },
-            onSnapshotUpdated: { [weak self] project, snapshot in
+            onSnapshotUpdated: { [weak self] repository, snapshot in
                 guard let self else { return }
-                self.coordinatedProjects[project] = snapshot
+                self.projects[repository] = snapshot
                 self.notify(.state)
                 self.notify(.activity)
             },
-            onRequestDeleteProject: { [weak self] project in
-                self?.confirmDeleteCoordinatedProject(project)
+            onRequestDeleteProject: { [weak self] repository in
+                self?.confirmDeleteProject(repository)
             },
             onOpenSettingsPanel: { [weak self] in
                 self?.selectRightPanel(ProjectRightPanelId.settings)

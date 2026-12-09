@@ -27,10 +27,10 @@ enum FilesFailure {
     }
 }
 
-/// A project folder opened once, through which every path is resolved one
+/// A repository folder opened once, through which every path is resolved one
 /// component at a time with `openat` and `O_NOFOLLOW`, so neither `..` nor a
 /// symbolic link (even one swapped in during the operation) reaches outside it.
-final class ProjectRoot: @unchecked Sendable {
+final class RepositoryRoot: @unchecked Sendable {
     /// The folder with symbolic links resolved.
     let path: String
     /// The folder as the catalog names it.
@@ -42,7 +42,7 @@ final class ProjectRoot: @unchecked Sendable {
         var parent: Descriptor
         /// `.` when the target is `parent` itself.
         var name: String
-        /// Components relative to the project folder.
+        /// Components relative to the repository folder.
         var components: [String]
 
         var relative: String { components.joined(separator: "/") }
@@ -78,11 +78,11 @@ final class ProjectRoot: @unchecked Sendable {
         directory = Descriptor(fd)
     }
 
-    /// Resolves a path relative to the project, following links only while
+    /// Resolves a path relative to the repository, following links only while
     /// they stay inside it. The last component may not exist yet.
     func resolve(_ path: String, createParents: Bool = false) throws -> Target {
         if path.hasPrefix("/") || path.utf8.contains(0) {
-            throw FilesFailure.path("Expected a path relative to the project")
+            throw FilesFailure.path("Expected a path relative to the repository")
         }
         var components = Self.components(path)
         if createParents {
@@ -90,7 +90,7 @@ final class ProjectRoot: @unchecked Sendable {
             for name in components {
                 if name == "." { continue }
                 if name == ".." {
-                    guard normalized.popLast() != nil else { throw FilesFailure.path("Path escapes the project folder") }
+                    guard normalized.popLast() != nil else { throw FilesFailure.path("Path escapes the repository folder") }
                 } else { normalized.append(name) }
             }
             components = normalized
@@ -103,11 +103,11 @@ final class ProjectRoot: @unchecked Sendable {
             pending = pending.dropFirst()
             if name == "." { continue }
             if name == ".." {
-                guard names.popLast() != nil else { throw FilesFailure.path("Path escapes the project folder") }
+                guard names.popLast() != nil else { throw FilesFailure.path("Path escapes the repository folder") }
                 parents.removeLast()
                 continue
             }
-            guard let parent = parents.last else { throw FilesFailure.path("Missing project folder") }
+            guard let parent = parents.last else { throw FilesFailure.path("Missing repository folder") }
             var info = Darwin.stat()
             let found = fstatat(parent.fd, name, &info, AT_SYMLINK_NOFOLLOW) == 0
             let code = errno
@@ -118,7 +118,7 @@ final class ProjectRoot: @unchecked Sendable {
                 var target: [String]
                 if value.hasPrefix("/") {
                     guard let inside = relativeInside(value) else {
-                        throw FilesFailure.path("Path escapes the project folder")
+                        throw FilesFailure.path("Path escapes the repository folder")
                     }
                     names.removeAll()
                     parents.removeSubrange(1...)
@@ -145,14 +145,14 @@ final class ProjectRoot: @unchecked Sendable {
             names.append(name)
             parents.append(Descriptor(child))
         }
-        guard let last = parents.last else { throw FilesFailure.path("Missing project folder") }
+        guard let last = parents.last else { throw FilesFailure.path("Missing repository folder") }
         return Target(parent: last, name: ".", components: names)
     }
 
-    /// A target that may be changed: never the project folder itself.
+    /// A target that may be changed: never the repository folder itself.
     func mutation(_ path: String, createParents: Bool = false) throws -> Target {
         let target = try resolve(path, createParents: createParents)
-        if target.components.isEmpty { throw FilesFailure.path("The project folder itself can't be changed") }
+        if target.components.isEmpty { throw FilesFailure.path("The repository folder itself can't be changed") }
         if target.name == "." { return try resolve(target.relative) }
         return target
     }
@@ -172,7 +172,7 @@ final class ProjectRoot: @unchecked Sendable {
         return String(decoding: buffer[0 ..< count].map { UInt8(bitPattern: $0) }, as: UTF8.self)
     }
 
-    /// The components of an absolute link target inside the project, if it is.
+    /// The components of an absolute link target inside the repository, if it is.
     private func relativeInside(_ value: String) -> [String]? {
         let target = Self.components(value)
         for root in [path, logical] {

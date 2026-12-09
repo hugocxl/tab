@@ -79,7 +79,7 @@ final class EndToEndTests: XCTestCase {
         }
     }
 
-    private func home(_ client: ServerClient) async throws -> ProjectId {
+    private func home(_ client: ServerClient) async throws -> RepositoryId {
         do {
             return try await client.catalogPage().home
         } catch {
@@ -92,7 +92,7 @@ final class EndToEndTests: XCTestCase {
         let home = try await home(client)
         let info: SessionInfo
         do {
-            info = try await client.createSession(CreateSession(project: home, directory: ServerPath(root.path),
+            info = try await client.createSession(CreateSession(repository: home, directory: ServerPath(root.path),
                                                                 size: Size(cols: 80, rows: 24)))
         } catch {
             throw XCTSkip("tabd can't create sessions yet: \(error)")
@@ -141,7 +141,7 @@ final class EndToEndTests: XCTestCase {
         let client = try await startServer()
         let home = try await home(client)
         try await client.writeServerSettings(ServerSettingsDoc(startupCommand: ["/bin/zsh"]))
-        let info = try await client.createSession(CreateSession(project: home, directory: ServerPath(root.path),
+        let info = try await client.createSession(CreateSession(repository: home, directory: ServerPath(root.path),
                                                                 size: Size(cols: 80, rows: 24)))
         let attachment = try await client.attach(session: info.id, size: Size(cols: 80, rows: 24))
         let reached = Steps()
@@ -206,7 +206,7 @@ final class EndToEndTests: XCTestCase {
             process.waitUntilExit()
             return (process.terminationStatus, String(decoding: data, as: UTF8.self))
         }
-        let (status, created) = try run(["session", "new", "--project", "Home", "--", "echo", "from-cli"])
+        let (status, created) = try run(["session", "new", "--repo", "Home", "--", "echo", "from-cli"])
         guard status == 0 else { throw XCTSkip("tab session new failed: \(created)") }
         let session = created.trimmingCharacters(in: .whitespacesAndNewlines)
         XCTAssertNotNil(SessionId(string: session), created)

@@ -56,7 +56,7 @@ enum WorktreeClosingAlert {
         present(alert, from: presenter)
     }
 
-    private static func ask(about worktree: ProjectDescriptor, on server: ServerModel, from presenter: UIViewController,
+    private static func ask(about worktree: RepositoryDescriptor, on server: ServerModel, from presenter: UIViewController,
                             close: @escaping () -> Void) {
         Task {
             let closing: WorktreeClosing

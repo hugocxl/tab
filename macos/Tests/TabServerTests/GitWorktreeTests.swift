@@ -5,17 +5,17 @@ import TabProtocol
 
 final class GitWorktreeTests: XCTestCase {
     private func create(_ repo: GitTestRepo, directory: String? = nil, branch: String = "feature",
-                        base: String? = "main") throws -> (ProjectId, String, GitAction) {
-        let id = ProjectId()
+                        base: String? = "main") throws -> (RepositoryId, String, GitAction) {
+        let id = RepositoryId()
         let directory = directory ?? repo.path + "/checkout"
-        let action = GitAction.worktree(WorktreeIntent(action: .create(project: id, directory: ServerPath(directory),
+        let action = GitAction.worktree(WorktreeIntent(action: .create(repository: id, directory: ServerPath(directory),
                                                                        branch: branch, base: base)))
         _ = try repo.git(action)
         return (id, directory, action)
     }
 
-    private func inspect(_ repo: GitTestRepo, _ project: ProjectId) throws -> WorktreeRemoval {
-        guard case .removal(let removal) = try repo.git(.inspectRemoval, project: project) else {
+    private func inspect(_ repo: GitTestRepo, _ repository: RepositoryId) throws -> WorktreeRemoval {
+        guard case .removal(let removal) = try repo.git(.inspectRemoval, repository: repository) else {
             throw GitTestError.failed("removal")
         }
         return removal
@@ -28,22 +28,22 @@ final class GitWorktreeTests: XCTestCase {
         var isDirectory: ObjCBool = true
         XCTAssertTrue(FileManager.default.fileExists(atPath: directory + "/.git", isDirectory: &isDirectory))
         XCTAssertFalse(isDirectory.boolValue)
-        let project = try repo.catalog.project(id)
-        XCTAssertEqual(project.kind, .worktree)
-        XCTAssertEqual(project.parentId, repo.project)
-        XCTAssertEqual(project.name, "feature")
+        let repository = try repo.catalog.repository(id)
+        XCTAssertEqual(repository.kind, .worktree)
+        XCTAssertEqual(repository.parentId, repo.repository)
+        XCTAssertEqual(repository.name, "feature")
         guard case .worktrees(let entries) = try repo.git(.worktrees) else { return XCTFail("worktrees") }
         XCTAssertEqual(entries.count, 2)
         XCTAssertTrue(entries[0].primary)
         XCTAssertTrue(entries.contains { $0.registered == id && $0.branch == "feature" })
-        XCTAssertEqual(try repo.git(.summary, project: id), .summary(try repo.summary(at: directory)))
+        XCTAssertEqual(try repo.git(.summary, repository: id), .summary(try repo.summary(at: directory)))
 
         let expected = try inspect(repo, id)
         XCTAssertFalse(expected.dirty)
         XCTAssertEqual(expected.branch, "feature")
         let remove = GitAction.worktree(WorktreeIntent(action: .remove(expected: expected)))
-        XCTAssertEqual(try repo.git(remove, project: id), .done)
-        XCTAssertEqual(try repo.git(remove, project: id), .done)
+        XCTAssertEqual(try repo.git(remove, repository: id), .done)
+        XCTAssertEqual(try repo.git(remove, repository: id), .done)
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory))
         XCTAssertFalse(repo.catalog.contains(id))
         XCTAssertTrue(repo.exists(".git"))
@@ -59,7 +59,7 @@ final class GitWorktreeTests: XCTestCase {
         XCTAssertTrue(dirty.dirty)
         XCTAssertFalse(dirty.status.isEmpty)
         let message = repo.errorMessage {
-            try repo.git(.worktree(WorktreeIntent(action: .remove(expected: clean))), project: id)
+            try repo.git(.worktree(WorktreeIntent(action: .remove(expected: clean))), repository: id)
         }
         XCTAssertTrue(message.contains("inspect and confirm removal again"), message)
         XCTAssertTrue(FileManager.default.fileExists(atPath: directory + "/new"))
@@ -102,30 +102,30 @@ final class GitWorktreeTests: XCTestCase {
         try repo.run("reset", "--hard", "HEAD~1")
         try repo.run("update-ref", "-d", "refs/remotes/origin/main")
 
-        let id = ProjectId()
+        let id = RepositoryId()
         let directory = repo.path + "/checkout"
         _ = try repo.git(.worktree(WorktreeIntent(
-            action: .create(project: id, directory: ServerPath(directory), branch: "feature", base: "main"),
+            action: .create(repository: id, directory: ServerPath(directory), branch: "feature", base: "main"),
             options: WorktreeOptions(fetchBase: true))))
 
         XCTAssertEqual(try GitTestRepo.git(directory, "rev-parse", "HEAD").trimmingCharacters(in: .whitespacesAndNewlines), remoteHead)
         XCTAssertEqual(try repo.run("config", "--get", "branch.feature.tabBase").trimmingCharacters(in: .whitespacesAndNewlines),
                        "origin/main")
         XCTAssertThrowsError(try repo.run("config", "--get", "branch.feature.remote"), "the new branch must not push to the base")
-        guard case .summary(let fresh?) = try repo.git(.summary, project: id) else { return XCTFail("summary") }
+        guard case .summary(let fresh?) = try repo.git(.summary, repository: id) else { return XCTFail("summary") }
         XCTAssertEqual(fresh.base, "origin/main")
         XCTAssertEqual(fresh.baseAhead, 0)
         XCTAssertEqual(fresh.baseBehind, 0)
         try GitTestRepo.git(directory, "commit", "--allow-empty", "-m", "work")
-        guard case .summary(let ahead?) = try repo.git(.summary, project: id) else { return XCTFail("summary") }
+        guard case .summary(let ahead?) = try repo.git(.summary, repository: id) else { return XCTFail("summary") }
         XCTAssertEqual(ahead.baseAhead, 1)
     }
 
     func testFetchedBaseFallsBackToTheLocalBranchWithoutARemote() throws {
         let repo = try GitTestRepo(commit: true)
-        let id = ProjectId()
+        let id = RepositoryId()
         _ = try repo.git(.worktree(WorktreeIntent(
-            action: .create(project: id, directory: ServerPath(repo.path + "/checkout"), branch: "feature", base: "main"),
+            action: .create(repository: id, directory: ServerPath(repo.path + "/checkout"), branch: "feature", base: "main"),
             options: WorktreeOptions(fetchBase: true))))
         XCTAssertEqual(try repo.run("config", "--get", "branch.feature.tabBase").trimmingCharacters(in: .whitespacesAndNewlines), "main")
     }
@@ -139,7 +139,7 @@ final class GitWorktreeTests: XCTestCase {
         try repo.run("update-ref", "refs/remotes/origin/main", stale)
         let directory = repo.path + "/checkout"
         _ = try repo.git(.worktree(WorktreeIntent(
-            action: .create(project: ProjectId(), directory: ServerPath(directory), branch: "feature", base: "main"),
+            action: .create(repository: RepositoryId(), directory: ServerPath(directory), branch: "feature", base: "main"),
             options: WorktreeOptions(fetchBase: true))))
         XCTAssertEqual(try GitTestRepo.git(directory, "rev-parse", "HEAD"), try repo.run("rev-parse", "main"))
         XCTAssertEqual(try repo.run("config", "--get", "branch.feature.tabBase").trimmingCharacters(in: .whitespacesAndNewlines), "main")
@@ -158,7 +158,7 @@ final class GitWorktreeTests: XCTestCase {
         XCTAssertEqual(Set(expected.ignoredPaths ?? []), [".env", "node_modules/"])
 
         try Data("written by a dev server".utf8).write(to: URL(fileURLWithPath: directory + "/server.log"))
-        XCTAssertEqual(try repo.git(.worktree(WorktreeIntent(action: .remove(expected: expected))), project: id), .done)
+        XCTAssertEqual(try repo.git(.worktree(WorktreeIntent(action: .remove(expected: expected))), repository: id), .done)
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory))
     }
 
@@ -170,7 +170,7 @@ final class GitWorktreeTests: XCTestCase {
         try FileManager.default.createDirectory(atPath: directory + "/.build/debug", withIntermediateDirectories: true)
         try Data("x".utf8).write(to: URL(fileURLWithPath: directory + "/.build/debug/product"))
         let expected = try inspect(repo, id)
-        XCTAssertEqual(try repo.git(.worktree(WorktreeIntent(action: .remove(expected: expected))), project: id), .done)
+        XCTAssertEqual(try repo.git(.worktree(WorktreeIntent(action: .remove(expected: expected))), repository: id), .done)
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory))
         guard case .worktrees(let entries) = try repo.git(.worktrees) else { return XCTFail("worktrees") }
         XCTAssertEqual(entries.count, 1)
@@ -213,7 +213,7 @@ final class GitWorktreeTests: XCTestCase {
         let (id, directory, action) = try create(repo)
         XCTAssertTrue(repo.catalog.contains(id))
         XCTAssertTrue(FileManager.default.fileExists(atPath: directory + "/.git"))
-        guard case .project = try repo.git(action) else { return XCTFail("project") }
+        guard case .repository = try repo.git(action) else { return XCTFail("project") }
     }
 
     func testRegisterAddsAnExistingWorktreeAndRefusesThePrimary() throws {
@@ -225,22 +225,22 @@ final class GitWorktreeTests: XCTestCase {
         XCTAssertEqual(discovered.branch, "made-outside")
         XCTAssertNil(discovered.registered)
         XCTAssertFalse(discovered.primary || discovered.bare || discovered.prunable)
-        let id = ProjectId()
-        guard case .project(let project) = try repo.git(.worktree(WorktreeIntent(action: .register(
-            project: id, directory: discovered.directory)))) else { return XCTFail("project") }
-        XCTAssertEqual(project.name, "made-outside")
-        XCTAssertEqual(project.kind, .worktree)
+        let id = RepositoryId()
+        guard case .repository(let repository) = try repo.git(.worktree(WorktreeIntent(action: .register(
+            repository: id, directory: discovered.directory)))) else { return XCTFail("project") }
+        XCTAssertEqual(repository.name, "made-outside")
+        XCTAssertEqual(repository.kind, .worktree)
         XCTAssertTrue(repo.catalog.contains(id))
         guard case .worktrees(let imported) = try repo.git(.worktrees) else { return XCTFail("worktrees") }
         XCTAssertEqual(imported.first { $0.directory == discovered.directory }?.registered, id)
         XCTAssertTrue(repo.errorMessage {
-            try repo.git(.worktree(WorktreeIntent(action: .register(project: ProjectId(), directory: ServerPath(outside)))))
+            try repo.git(.worktree(WorktreeIntent(action: .register(repository: RepositoryId(), directory: ServerPath(outside)))))
         }.contains("already registered"))
         XCTAssertTrue(repo.errorMessage {
-            try repo.git(.worktree(WorktreeIntent(action: .register(project: ProjectId(), directory: ServerPath(repo.path)))))
-        }.contains("already the parent project"))
+            try repo.git(.worktree(WorktreeIntent(action: .register(repository: RepositoryId(), directory: ServerPath(repo.path)))))
+        }.contains("already the parent repository"))
         XCTAssertThrowsError(try repo.git(.worktree(WorktreeIntent(action: .register(
-            project: ProjectId(), directory: ServerPath(repo.path + "/missing"))))))
+            repository: RepositoryId(), directory: ServerPath(repo.path + "/missing"))))))
     }
 
     func testRemovalStopsProcessesStillRunningInTheWorktree() throws {
@@ -253,7 +253,7 @@ final class GitWorktreeTests: XCTestCase {
         try process.run()
         defer { if process.isRunning { process.terminate() } }
         let expected = try inspect(repo, id)
-        XCTAssertEqual(try repo.git(.worktree(WorktreeIntent(action: .remove(expected: expected))), project: id), .done)
+        XCTAssertEqual(try repo.git(.worktree(WorktreeIntent(action: .remove(expected: expected))), repository: id), .done)
         process.waitUntilExit()
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory))
     }
@@ -262,24 +262,24 @@ final class GitWorktreeTests: XCTestCase {
         let repo = try GitTestRepo(commit: true)
         let operation = OperationId()
         _ = try repo.git(.worktree(WorktreeIntent(operation: operation, action: .create(
-            project: ProjectId(), directory: ServerPath(repo.path + "/one"), branch: "one", base: "main"))))
+            repository: RepositoryId(), directory: ServerPath(repo.path + "/one"), branch: "one", base: "main"))))
         let message = repo.errorMessage {
             try repo.git(.worktree(WorktreeIntent(operation: operation, action: .create(
-                project: ProjectId(), directory: ServerPath(repo.path + "/two"), branch: "two", base: "main"))))
+                repository: RepositoryId(), directory: ServerPath(repo.path + "/two"), branch: "two", base: "main"))))
         }
         XCTAssertTrue(message.contains("reused"), message)
     }
 
     func testActiveOperationsBlockCatalogChangesAndSessionsInRemovedFolders() throws {
         let operations = WorktreeOperations()
-        let project = ProjectId()
-        try operations.reserve([project], removal: "/tmp/tree") {
-            XCTAssertThrowsError(try operations.checkMutation(of: [project]))
-            XCTAssertThrowsError(try operations.reserve([project], removal: nil) {})
+        let repository = RepositoryId()
+        try operations.reserve([repository], removal: "/tmp/tree") {
+            XCTAssertThrowsError(try operations.checkMutation(of: [repository]))
+            XCTAssertThrowsError(try operations.reserve([repository], removal: nil) {})
             XCTAssertThrowsError(try operations.checkSession(directory: "/tmp/tree/sub"))
             XCTAssertNoThrow(try operations.checkSession(directory: "/tmp/treehouse"))
         }
-        XCTAssertNoThrow(try operations.checkMutation(of: [project]))
+        XCTAssertNoThrow(try operations.checkMutation(of: [repository]))
     }
 
     func testRepositoryReadsOverlapAndMutationsWaitForReaders() throws {

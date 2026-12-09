@@ -245,7 +245,7 @@ public final class AppTheme: ObservableObject {
     /// HUD vibrancy sampling the desktop, under a plate that desaturates it
     /// toward the raised color in dark themes or whitens it with the canvas
     /// in light ones. Panes sample this, so the desktop's colors still
-    /// project through their glass.
+    /// repository through their glass.
     public func windowBackdrop(isKey: Bool) -> GlassRecipe {
         let canvas = palette.bg.nsColor
         if isLight {
@@ -269,7 +269,7 @@ public final class AppTheme: ObservableObject {
     }
 
     /// A pane's glass when glass panes are on: glass with a faint canvas
-    /// tint and no border, so the desktop's colors project through it and
+    /// tint and no border, so the desktop's colors repository through it and
     /// its edges catch the light. The active pane in a light theme sits on
     /// a raised plate; other panes sit under a darker or lighter veil.
     public func paneGlass(isKey: Bool, isActive: Bool) -> GlassRecipe {

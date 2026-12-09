@@ -4,7 +4,7 @@ import XCTest
 
 final class AgentModelCatalogTests: XCTestCase {
     func testCatalogMessagesRoundTrip() throws {
-        let request = Message.request(RequestId(1), .agentModelCatalog(.init(project: ProjectId(), provider: .codex, forceRefresh: true)))
+        let request = Message.request(RequestId(1), .agentModelCatalog(.init(repository: RepositoryId(), provider: .codex, forceRefresh: true)))
         let catalog = AgentModelCatalogReply(models: [.init(id: "future-model", title: "Future model",
             reasoningEfforts: [.max, .ultra, .init(rawValue: "future-effort")],
             defaultReasoningEffort: .ultra, resolvedModel: "future-model-v2", isDefault: true)], source: "live")
@@ -39,10 +39,10 @@ final class AgentModelCatalogTests: XCTestCase {
     }
 
     func testLegacyRequestDefaultsToNonForcedRefresh() throws {
-        let project = ProjectId()
-        let data = try JSONSerialization.data(withJSONObject: ["project": project.description, "provider": "claude"])
+        let repository = RepositoryId()
+        let data = try JSONSerialization.data(withJSONObject: ["repository": repository.description, "provider": "claude"])
         let request = try WireJSON.decode(AgentModelCatalogRequest.self, from: data)
-        XCTAssertEqual(request.project, project)
+        XCTAssertEqual(request.repository, repository)
         XCTAssertFalse(request.forceRefresh)
     }
 }

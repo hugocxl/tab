@@ -215,15 +215,15 @@ final class AgentProviderStoreTests: XCTestCase {
         let unused = AgentProcess.Launch(executable: URL(fileURLWithPath: "/usr/bin/false"), arguments: [], environment: [:])
         let service = AgentModelCatalogService(home: home, environment: [:], launch: unused,
                                               providers: { id, kind in settings.provider(id, kind: kind) },
-                                              projectDirectory: { _ in home })
-        let project = ProjectId()
-        let builtIn = try await service.handle(.init(project: project, provider: .codex))
+                                              repositoryDirectory: { _ in home })
+        let repository = RepositoryId()
+        let builtIn = try await service.handle(.init(repository: repository, provider: .codex))
         XCTAssertEqual(builtIn.models.map(\.id), ["personal"])
-        let menu = try await service.handle(.init(project: project, provider: .codex, providerID: "codex-2"))
+        let menu = try await service.handle(.init(repository: repository, provider: .codex, providerID: "codex-2"))
         XCTAssertEqual(menu.models.map(\.id), ["gamma", "beta", "next"])
-        let all = try await service.handle(.init(project: project, provider: .codex, providerID: "codex-2", includeHidden: true))
+        let all = try await service.handle(.init(repository: repository, provider: .codex, providerID: "codex-2", includeHidden: true))
         XCTAssertEqual(all.models.map(\.id), ["gamma", "alpha", "beta", "next"])
-        let off = try await service.handle(.init(project: project, provider: .codex, providerID: "off"))
+        let off = try await service.handle(.init(repository: repository, provider: .codex, providerID: "off"))
         XCTAssertTrue(off.models.isEmpty)
     }
 

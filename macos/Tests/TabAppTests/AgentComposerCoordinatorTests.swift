@@ -73,12 +73,12 @@ final class AgentComposerCoordinatorTests: XCTestCase {
     /// Claude reports its commands in the snapshot; they must survive the wire and reach the `/` menu.
     func testClaudeCommandsFromTheServerReachTheSlashMenu() async throws {
         _ = NSApplication.shared
-        let session = SessionId(), project = ProjectId()
-        var sent = AgentChatSnapshot(session: session, project: project, provider: .claude, providerSession: "claude-1",
+        let session = SessionId(), repository = RepositoryId()
+        var sent = AgentChatSnapshot(session: session, repository: repository, provider: .claude, providerSession: "claude-1",
                                      status: .idle, revision: 2)
         sent.commands = ["review-pr", "heapdump", "__internal"]
         let decoded = try WireJSON.decode(AgentChatSnapshot.self, from: WireJSON.encode(sent))
-        let controller = AgentPaneController(session: session, project: project, provider: .claude) { _ in decoded }
+        let controller = AgentPaneController(session: session, repository: repository, provider: .claude) { _ in decoded }
         defer { controller.dispose() }
         controller.refresh()
         let deadline = Date().addingTimeInterval(5)
@@ -95,12 +95,12 @@ final class AgentComposerCoordinatorTests: XCTestCase {
 
     func testRefreshedMetadataReplacesOldCommandNamesAndKeepsDescriptions() async throws {
         _ = NSApplication.shared
-        let session = SessionId(), project = ProjectId()
-        var snapshot = AgentChatSnapshot(session: session, project: project, provider: .claude, status: .idle, revision: 2)
+        let session = SessionId(), repository = RepositoryId()
+        var snapshot = AgentChatSnapshot(session: session, repository: repository, provider: .claude, status: .idle, revision: 2)
         snapshot.commands = ["removed-skill"]
         snapshot.commandDescriptors = [.init(name: "new-skill", description: "Updated provider skill", argumentHint: "<request>", isSkill: true)]
         let current = snapshot
-        let controller = AgentPaneController(session: session, project: project, provider: .claude) { _ in current }
+        let controller = AgentPaneController(session: session, repository: repository, provider: .claude) { _ in current }
         defer { controller.dispose() }
         controller.refresh()
         let deadline = Date().addingTimeInterval(5)

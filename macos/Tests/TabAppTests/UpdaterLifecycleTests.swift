@@ -280,7 +280,7 @@ final class UpdaterLifecycleTests: XCTestCase {
     // MARK: Keeping terminals through restarts
 
     private static let incompatible = BuildInfo(version: "1.0.0", protocolVersions: [ProtocolVersion(2)])
-    private static let npm = ServerWork(programs: [.init(session: SessionId(), project: ProjectId(), name: "npm")])
+    private static let npm = ServerWork(programs: [.init(session: SessionId(), repository: RepositoryId(), name: "npm")])
 
     func testAnIncompatibleUpdateRestartsAServerThatKeepsTerminalsWithoutAsking() async throws {
         let (controller, host, log, _) = try fixture()
@@ -414,7 +414,7 @@ final class UpdaterLifecycleTests: XCTestCase {
         let (controller, host, log, _) = try fixture(includePrepared: false, appVersion: "1.0.0")
         host.localServerBuild = BuildInfo(version: "0.0.1", protocolVersions: [ProtocolVersion(1)])
         host.localServerKeepsTerminals = true
-        host.serverWork = ServerWork(programs: [.init(session: SessionId(), project: ProjectId(), name: "cargo")], agents: [SessionId()])
+        host.serverWork = ServerWork(programs: [.init(session: SessionId(), repository: RepositoryId(), name: "cargo")], agents: [SessionId()])
         controller.handle(.restartServer)
         for _ in 0..<100 where controller.chip?.button?.action != .restartServerStoppingWork {
             try await Task.sleep(for: .milliseconds(10))

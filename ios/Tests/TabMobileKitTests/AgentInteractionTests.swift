@@ -7,12 +7,12 @@ final class AgentInteractionTests: XCTestCase {
     private let session = SessionId()
 
     private func controller(drafts: AgentDraftStore? = nil) -> AgentChatController {
-        AgentChatController(session: session, project: ProjectId(), provider: .claude, server: nil, drafts: drafts)
+        AgentChatController(session: session, repository: RepositoryId(), provider: .claude, server: nil, drafts: drafts)
     }
 
     private func snapshot(items: [AgentChatItem] = [], queued: [AgentQueuedPrompt]? = nil,
                           status: AgentChatStatus = .idle, revision: UInt64 = 1) -> AgentChatSnapshot {
-        var snapshot = AgentChatSnapshot(session: session, project: ProjectId(), provider: .claude, status: status,
+        var snapshot = AgentChatSnapshot(session: session, repository: RepositoryId(), provider: .claude, status: status,
                                          revision: revision, items: items)
         snapshot.queuedPrompts = queued
         return snapshot
@@ -102,7 +102,7 @@ final class AgentInteractionTests: XCTestCase {
     /// Older servers send none of the new fields, and the phone reads them as empty.
     func testSnapshotsFromOlderServersHaveNoQueueOrPlan() throws {
         let json = """
-        {"session":"\(session)","project":"\(ProjectId())","provider":"claude","status":"idle","revision":3,"items":[]}
+        {"session":"\(session)","repository":"\(RepositoryId())","provider":"claude","status":"idle","revision":3,"items":[]}
         """
         let decoded = try JSONDecoder().decode(AgentChatSnapshot.self, from: Data(json.utf8))
         let chat = controller()

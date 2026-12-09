@@ -17,12 +17,12 @@ final class AgentRestartConfirmationTests: XCTestCase {
 
     private func pane(provider: AgentChatProvider, effort: AgentReasoningEffort? = nil) async throws -> AgentPaneController {
         _ = NSApplication.shared
-        let session = SessionId(), project = ProjectId()
-        var snapshot = AgentChatSnapshot(session: session, project: project, provider: provider, providerSession: "thread",
+        let session = SessionId(), repository = RepositoryId()
+        var snapshot = AgentChatSnapshot(session: session, repository: repository, provider: provider, providerSession: "thread",
                                          reasoningEffort: effort, status: .idle, revision: 2,
                                          items: [AgentChatItem(kind: .user, text: "Audit the fixtures")])
         snapshot.subagents = [AgentSubagent(id: "task", description: "Audit fixtures", background: true)]
-        let pane = AgentPaneController(session: session, project: project, provider: provider) { [snapshot] _ in snapshot }
+        let pane = AgentPaneController(session: session, repository: repository, provider: provider) { [snapshot] _ in snapshot }
         pane.refresh()
         try await wait { pane.snapshot != nil }
         return pane

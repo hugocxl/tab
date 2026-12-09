@@ -22,7 +22,7 @@ extension AppModel {
             presenter?.bringToFront()
         case .close:
             let pane = try selector.resolve(request.pane)
-            if let project = coordinatedProject(of: pane) {
+            if let project = project(of: pane) {
                 guard !isCoordinatorPane(pane) else {
                     throw ModelError("it's the coordinator of the project \(project.name), which stays open")
                 }
@@ -41,14 +41,14 @@ extension AppModel {
             remove(pane)
             focusActiveContent()
         case .closeTab:
-            let (project, tab) = try resolveTab(request.pane, selector: selector)
-            guard !project.isCoordinated else {
-                throw ModelError("the project \(project.name) keeps its coordinator's tab open")
+            let (repository, tab) = try resolveTab(request.pane, selector: selector)
+            guard !repository.isProject else {
+                throw ModelError("the project \(repository.name) keeps its coordinator's tab open")
             }
             let panes = tab.panes.map(\.id)
             let own = caller.map(panes.contains) ?? false
-            if project.kind == .worktree {
-                try await closeWorktreeOnRequest(project.id, approved: Set([caller].compactMap { $0 }),
+            if repository.kind == .worktree {
+                try await closeWorktreeOnRequest(repository.id, approved: Set([caller].compactMap { $0 }),
                                                  force: request.force ?? false)
                 return .bool(true)
             }
@@ -95,7 +95,7 @@ extension AppModel {
 
     /// Names panes against `caller`, the pane the command runs in.
     func paneSelector(caller: PaneId?) -> PaneSelector {
-        let candidates = state.projects.flatMap(\.tabs).flatMap(\.panes).map { pane in
+        let candidates = state.repositories.flatMap(\.tabs).flatMap(\.panes).map { pane in
             PaneSelector.Candidate(id: pane.id, session: pane.content.activitySession, title: pane.title)
         }
         return PaneSelector(candidates: candidates, caller: caller, focused: state.window.activePane,
@@ -103,9 +103,9 @@ extension AppModel {
     }
 
     /// The tab `name` gives by its ID or a unique start of one, else the tab
-    /// holding the pane it names, with its project.
-    func resolveTab(_ name: String?, selector: PaneSelector) throws -> (Project, Tab) {
-        let tabs = state.projects.flatMap { project in project.tabs.map { (project, $0) } }
+    /// holding the pane it names, with its repository.
+    func resolveTab(_ name: String?, selector: PaneSelector) throws -> (Repository, Tab) {
+        let tabs = state.repositories.flatMap { repository in repository.tabs.map { (repository, $0) } }
         let word = name?.trimmingCharacters(in: .whitespaces).lowercased() ?? ""
         if let uuid = UUID(uuidString: word), let found = tabs.first(where: { $0.1.id.uuid == uuid }) { return found }
         if PaneSelector.isPrefix(word) {
@@ -120,7 +120,7 @@ extension AppModel {
 
     /// The tab holding `pane`.
     func tab(holding pane: PaneId) -> Tab? {
-        state.projects.lazy.flatMap(\.tabs).first { $0.layout.contains(pane) }
+        state.repositories.lazy.flatMap(\.tabs).first { $0.layout.contains(pane) }
     }
 
     private func requireSameTab(_ pane: PaneId, _ other: PaneId, doing action: String) throws {
@@ -145,18 +145,18 @@ extension AppModel {
     /// The tab holding `caller`, else the tab on screen, or with `all` every
     /// tab, each with its panes: `{"tabs":[{…,"panes":[{…}]}]}`.
     func paneList(all: Bool, caller: PaneId?) -> JSONValue {
-        var tabs = state.projects.flatMap { project in project.tabs.map { (project, $0) } }
+        var tabs = state.repositories.flatMap { repository in repository.tabs.map { (repository, $0) } }
         if !all {
             let shown = activeTab?.id
             let own = caller.flatMap { pane in tabs.first { $0.1.layout.contains(pane) } }
             tabs = (own ?? tabs.first { $0.1.id == shown }).map { [$0] } ?? []
         }
-        return .object(["tabs": .array(tabs.map { project, tab in record(tab, of: project, caller: caller) })])
+        return .object(["tabs": .array(tabs.map { repository, tab in record(tab, of: repository, caller: caller) })])
     }
 
-    private func record(_ tab: Tab, of project: Project, caller: PaneId?) -> JSONValue {
-        let onScreen = project.id == currentProject.id && activeTab?.id == tab.id
-        let titled = tab.customTitle ?? (project.home ? tab.panes.first.map(\.title) ?? project.name : project.name)
+    private func record(_ tab: Tab, of repository: Repository, caller: PaneId?) -> JSONValue {
+        let onScreen = repository.id == currentRepository.id && activeTab?.id == tab.id
+        let titled = tab.customTitle ?? (repository.home ? tab.panes.first.map(\.title) ?? repository.name : repository.name)
         let panes = tab.layout.rects.compactMap { id, rect -> JSONValue? in
             guard let pane = tab.pane(id) else { return nil }
             var flags: [String] = []
@@ -170,7 +170,7 @@ extension AppModel {
                 "position": .string(PaneSelector.position(rect)),
                 "flags": .string(flags.joined(separator: ",")),
                 "title": .string(pane.title),
-                "project": .string(project.name),
+                "repository": .string(repository.name),
                 "tab": .string(tab.id.description),
                 "x": .int(Int64((rect.x * 100).rounded())),
                 "y": .int(Int64((rect.y * 100).rounded())),
@@ -202,10 +202,11 @@ extension AppModel {
         return .object([
             "id": .string(tab.id.description),
             "title": .string(titled),
-            "project": .string(project.name),
-            "projectId": .string(project.id.description),
-            "directory": .string(project.directory.rawValue),
-            "kind": .string(project.home ? "home" : project.kind == .worktree ? "worktree" : "project"),
+            "repository": .string(repository.name),
+            "repositoryId": .string(repository.id.description),
+            "directory": .string(repository.directory.rawValue),
+            "kind": .string(repository.home ? "home" : repository.kind == .worktree ? "worktree"
+                : repository.isProject ? "project" : "repository"),
             "shown": .bool(onScreen),
             "panes": .array(panes),
         ])

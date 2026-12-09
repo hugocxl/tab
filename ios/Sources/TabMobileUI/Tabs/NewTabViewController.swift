@@ -2,8 +2,8 @@ import TabMobileKit
 import TabProtocol
 import UIKit
 
-/// The New Tab sheet: the desktop's New Terminal and New Agent in Project
-/// pages as a short form. Pick what opens and where, and for a Git project
+/// The New Tab sheet: the desktop's New Terminal and New Agent in Repository
+/// pages as a short form. Pick what opens and where, and for a Git repository
 /// whether it opens in the checkout or a new worktree; the choices come back
 /// the next time.
 final class NewTabViewController: UICollectionViewController {
@@ -24,13 +24,13 @@ final class NewTabViewController: UICollectionViewController {
     var onCreated: ((ServerModel, TabId) -> Void)?
 
     private enum Item: Hashable {
-        case kinds, provider, mac, location, checkout, repository, branch, base, remote
+        case kinds, provider, mac, location, checkout, gitState, branch, base, remote
     }
 
     /// Opens the sheet over `presenter`, from `source` when it's a bar button.
     /// `kind` and `checkout` nil start from the ones used last.
     static func present(over presenter: UIViewController, app: AppModel, server: ServerModel, kind: MobilePaneKind?,
-                        location: ProjectId?, checkout: NewTabForm.Checkout? = nil, source: UIBarButtonItem?,
+                        location: RepositoryId?, checkout: NewTabForm.Checkout? = nil, source: UIBarButtonItem?,
                         onCreated: @escaping (ServerModel, TabId) -> Void) {
         let remembered = Remembered.load()
         guard let form = NewTabForm(server: server, kind: kind ?? remembered.kind(on: server), location: location,
@@ -181,15 +181,15 @@ final class NewTabViewController: UICollectionViewController {
         snapshot.appendItems(form.kind == .terminal || form.kind == .simulator ? [.kinds] : [.kinds, .provider])
         if app.servers.count > 1 { snapshot.appendItems([.mac]) }
         snapshot.appendItems([.location])
-        switch form.repository {
+        switch form.gitState {
         case .none: break
-        case .loading, .failed: snapshot.appendItems([.checkout, .repository])
+        case .loading, .failed: snapshot.appendItems([.checkout, .gitState])
         case .loaded:
             snapshot.appendItems([.checkout])
             if form.checkout == .worktree {
                 snapshot.appendItems([.branch])
                 if form.choosesBase { snapshot.appendItems([.base]) }
-                if form.choosesBase, case .loaded(_, _, _?) = form.repository { snapshot.appendItems([.remote]) }
+                if form.choosesBase, case .loaded(_, _, _?) = form.gitState { snapshot.appendItems([.remote]) }
             }
         }
         let next = Dictionary(uniqueKeysWithValues: snapshot.itemIdentifiers.map { ($0, signature($0)) })
@@ -248,10 +248,10 @@ final class NewTabViewController: UICollectionViewController {
         switch item {
         case .provider: ["\(form.kind)"]
         case .mac: [form.server.id.description, TabListViewController.describe(form.server.status)]
-        case .location: [form.location.description, form.locationProject?.name ?? ""]
-        case .repository: ["\(form.repository)"]
+        case .location: [form.location.description, form.locationRepository?.name ?? ""]
+        case .gitState: ["\(form.gitState)"]
         case .base: [form.effectiveBase ?? ""] + form.branches.map(\.name)
-        case .remote: ["\(form.repository)"]
+        case .remote: ["\(form.gitState)"]
         case .kinds, .checkout, .branch: []
         }
     }
@@ -280,16 +280,16 @@ final class NewTabViewController: UICollectionViewController {
             }))]
         case .location:
             content = .subtitleCell()
-            let project = form.locationProject
-            content.image = UIImage(systemName: Self.symbol(project))
-            content.text = project?.home == false ? project?.name : "Home"
-            content.secondaryText = project.map { ServerModel.abbreviate($0.directory) }
+            let repository = form.locationRepository
+            content.image = UIImage(systemName: Self.symbol(repository))
+            content.text = repository?.home == false ? repository?.name : "Home"
+            content.secondaryText = repository.map { ServerModel.abbreviate($0.directory) }
             content.secondaryTextProperties.color = .secondaryLabel
             cell.accessories = [.disclosureIndicator()]
-        case .repository:
-            if case .failed(let message) = form.repository {
+        case .gitState:
+            if case .failed(let message) = form.gitState {
                 content = .cell()
-                content.text = "Couldn't read the project's Git state"
+                content.text = "Couldn't read the repository's Git state"
                 content.secondaryText = message
                 content.secondaryTextProperties.color = .secondaryLabel
             } else {
@@ -311,7 +311,7 @@ final class NewTabViewController: UICollectionViewController {
                 }
             }))]
         case .remote:
-            guard case .loaded(_, _, let remote?) = form.repository else { return }
+            guard case .loaded(_, _, let remote?) = form.gitState else { return }
             content = .cell()
             content.text = "Fetch from \(remote) First"
             cell.accessories = [.customView(configuration: .init(customView: remoteSwitch, placement: .trailing()))]
@@ -321,9 +321,9 @@ final class NewTabViewController: UICollectionViewController {
         cell.contentConfiguration = content
     }
 
-    static func symbol(_ project: ProjectDescriptor?) -> String {
-        guard let project, !project.home else { return "house" }
-        return project.parentId != nil ? "arrow.triangle.branch" : "folder"
+    static func symbol(_ repository: RepositoryDescriptor?) -> String {
+        guard let repository, !repository.home else { return "house" }
+        return repository.parentId != nil ? "arrow.triangle.branch" : "folder"
     }
 
     override func collectionView(_ collectionView: UICollectionView, shouldSelectItemAt indexPath: IndexPath) -> Bool {
@@ -369,10 +369,10 @@ final class NewTabViewController: UICollectionViewController {
     /// does, and remembers the answer until they change.
     private func approve(_ hooks: [WorktreeHook]) async -> Bool {
         let commands = hooks.map(\.command)
-        guard case .loaded(let repository, _, _) = form.repository else { return false }
+        guard case .loaded(let repository, _, _) = form.gitState else { return false }
         let key = "newTab.approvedSetup.\(repository)"
         if UserDefaults.standard.stringArray(forKey: key) == commands { return true }
-        let list = hooks.map { "[\($0.project ? "Project" : "Per-machine")] \($0.command)" }.joined(separator: "\n")
+        let list = hooks.map { "[\($0.repository ? "Repository" : "Per-machine")] \($0.command)" }.joined(separator: "\n")
         let run = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
             let alert = UIAlertController(
                 title: "Run Setup Commands?",
@@ -409,7 +409,7 @@ final class NewTabViewController: UICollectionViewController {
                 self.provider = provider
             case .simulator: kind = "simulator"
             }
-            if case .loaded = form.repository { checkout = form.checkout.rawValue }
+            if case .loaded = form.gitState { checkout = form.checkout.rawValue }
         }
 
         static func load() -> Remembered {
@@ -455,11 +455,11 @@ private final class ControlCell: UICollectionViewListCell {
     }
 }
 
-/// Every project and worktree of the form's Mac, then Home, to search and pick
+/// Every repository and worktree of the form's Mac, then Home, to search and pick
 /// where the new tab opens.
 private final class LocationPickerViewController: UICollectionViewController, UISearchResultsUpdating {
     private let form: NewTabForm
-    private var dataSource: UICollectionViewDiffableDataSource<Int, ProjectId>!
+    private var dataSource: UICollectionViewDiffableDataSource<Int, RepositoryId>!
     private var query = ""
 
     init(form: NewTabForm) {
@@ -481,21 +481,21 @@ private final class LocationPickerViewController: UICollectionViewController, UI
         let search = UISearchController()
         search.searchResultsUpdater = self
         search.obscuresBackgroundDuringPresentation = false
-        search.searchBar.placeholder = "Search projects and worktrees"
+        search.searchBar.placeholder = "Search repositories and worktrees"
         navigationItem.searchController = search
         navigationItem.hidesSearchBarWhenScrolling = false
         navigationItem.preferredSearchBarPlacement = .stacked
 
-        let cell = UICollectionView.CellRegistration<UICollectionViewListCell, ProjectId> { [weak self] cell, _, id in
-            guard let self, let project = form.server.project(id) else { return }
+        let cell = UICollectionView.CellRegistration<UICollectionViewListCell, RepositoryId> { [weak self] cell, _, id in
+            guard let self, let repository = form.server.repository(id) else { return }
             var content = UIListContentConfiguration.subtitleCell()
-            content.image = UIImage(systemName: NewTabViewController.symbol(project))
-            content.text = project.home ? "Home" : project.name
-            content.secondaryText = ServerModel.abbreviate(project.directory)
+            content.image = UIImage(systemName: NewTabViewController.symbol(repository))
+            content.text = repository.home ? "Home" : repository.name
+            content.secondaryText = ServerModel.abbreviate(repository.directory)
             content.secondaryTextProperties.color = .secondaryLabel
             cell.contentConfiguration = content
             // Worktrees sit under their repository, unless a search lists them alone.
-            cell.indentationLevel = project.parentId != nil && query.isEmpty ? 1 : 0
+            cell.indentationLevel = repository.parentId != nil && query.isEmpty ? 1 : 0
             cell.accessories = id == form.location ? [.checkmark()] : []
         }
         dataSource = UICollectionViewDiffableDataSource(collectionView: collectionView) { view, path, id in
@@ -506,11 +506,11 @@ private final class LocationPickerViewController: UICollectionViewController, UI
     override func updateProperties() {
         super.updateProperties()
         let needle = query.trimmingCharacters(in: .whitespaces).lowercased()
-        let shown = form.locations.filter { project in
-            needle.isEmpty || [project.home ? "Home" : project.name, project.directory.rawValue]
+        let shown = form.locations.filter { repository in
+            needle.isEmpty || [repository.home ? "Home" : repository.name, repository.directory.rawValue]
                 .contains { $0.lowercased().contains(needle) }
         }
-        var snapshot = NSDiffableDataSourceSnapshot<Int, ProjectId>()
+        var snapshot = NSDiffableDataSourceSnapshot<Int, RepositoryId>()
         snapshot.appendSections([0])
         snapshot.appendItems(shown.map(\.id))
         snapshot.reconfigureItems(snapshot.itemIdentifiers)

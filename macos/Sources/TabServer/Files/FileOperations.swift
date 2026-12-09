@@ -2,7 +2,7 @@ import Darwin
 import Foundation
 import TabProtocol
 
-extension ProjectRoot {
+extension RepositoryRoot {
     func list(_ path: String, ignored: (String, [String]) -> Set<String>) throws -> [FileEntry] {
         let target = try resolve(path)
         let directory = try target.openDirectory()
@@ -190,7 +190,7 @@ extension ProjectRoot {
         return moved
     }
 
-    /// Deletes files and folders recursively. A link inside the project is
+    /// Deletes files and folders recursively. A link inside the repository is
     /// removed itself, not what it points to.
     func delete(_ paths: [ServerPath]) throws {
         let sources = try selected(paths).enumerated().map { index, target in

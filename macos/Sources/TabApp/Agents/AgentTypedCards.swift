@@ -7,8 +7,8 @@ import TabCore
 /// workspace is unavailable, which the card reports when Save is pressed.
 @MainActor
 struct AgentPlanCardServices {
-    /// `(relativePath, contents, cwd)`; returns the path the project server confirmed.
-    var writeProjectFile: ((String, String, String?) async throws -> String)?
+    /// `(relativePath, contents, cwd)`; returns the path the repository’s server confirmed.
+    var writeRepositoryFile: ((String, String, String?) async throws -> String)?
     /// Asks where to save a download; nil when the person cancels.
     var chooseDownloadURL: (String) async -> URL? = { await AgentPlanCardServices.presentSavePanel(suggestedName: $0) }
     var pasteboard: NSPasteboard = .general
@@ -265,7 +265,7 @@ final class AgentPlanCardRow: AgentCardRow {
     func savePlan() async {
         let contents = markdown
         let path = AgentPlanExport.workspacePath(contents, date: services.now())
-        guard let write = services.writeProjectFile else {
+        guard let write = services.writeRepositoryFile else {
             show("Saving to the workspace is unavailable.", failure: true)
             return
         }

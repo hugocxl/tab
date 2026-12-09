@@ -2,7 +2,7 @@ import Foundation
 import TabCore
 import TabProtocol
 
-/// Reads a project's branch settings, its `.config/tab/settings.json` over
+/// Reads a repository's branch settings, its `.config/tab/settings.json` over
 /// the user's `~/.config/tab/settings.json` (see `TabConfig`), and runs their
 /// `open` and `close` commands. Commands run without asking: being in a
 /// settings file is the user's say-so.
@@ -17,20 +17,20 @@ struct BranchCommandRunner: Sendable {
         self.userFile = userFile
     }
 
-    /// The settings of the project whose folder is `directory`.
-    func settings(projectDirectory directory: String) throws -> BranchSettings {
+    /// The settings of the repository whose folder is `directory`.
+    func settings(repositoryDirectory directory: String) throws -> BranchSettings {
         do {
-            return try TabConfig.branchSettings(projectDirectory: directory, userFile: userFile)
+            return try TabConfig.branchSettings(repositoryDirectory: directory, userFile: userFile)
         } catch let error as SettingsError {
             throw gitError("Invalid \(error.description)")
         }
     }
 
-    /// The variables every command gets. `project` is the project's own
+    /// The variables every command gets. `repository` is the repository's own
     /// folder; `directory` the branch's folder, where commands run.
-    static func variables(project: String, directory: String, branch: String,
-                          worktree: ProjectDescriptor? = nil) -> [String: String] {
-        var variables = ["TAB_PROJECT_PATH": project, "TAB_BRANCH": branch, "TAB_BRANCH_PATH": directory]
+    static func variables(repository: String, directory: String, branch: String,
+                          worktree: RepositoryDescriptor? = nil) -> [String: String] {
+        var variables = ["TAB_REPOSITORY_PATH": repository, "TAB_BRANCH": branch, "TAB_BRANCH_PATH": directory]
         if let worktree {
             variables["TAB_WORKTREE_ID"] = worktree.id.description
             variables["TAB_WORKTREE_NAME"] = worktree.name

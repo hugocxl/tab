@@ -1,24 +1,24 @@
 import Foundation
 
-/// Runs a program in a project folder on the server, without a terminal.
+/// Runs a program in a repository folder on the server, without a terminal.
 /// Exactly one of `argv` (run directly) and `shell` (a command line for the
 /// user's shell) is set.
 public struct ExecRequest: Hashable, Codable, Sendable {
     /// Client-chosen, non-zero; `cancelExec` names it.
     public var job: UInt64
-    public var project: ProjectId
+    public var repository: RepositoryId
     public var argv: [String]
     public var shell: String?
-    /// Defaults to the project folder.
+    /// Defaults to the repository folder.
     public var cwd: ServerPath?
     public var env: [String: String]
     public var stdin: Data
     public var timeoutMs: UInt32
 
-    public init(job: UInt64, project: ProjectId, argv: [String] = [], shell: String? = nil, cwd: ServerPath? = nil,
+    public init(job: UInt64, repository: RepositoryId, argv: [String] = [], shell: String? = nil, cwd: ServerPath? = nil,
                 env: [String: String] = [:], stdin: Data = Data(), timeoutMs: UInt32 = 60_000) {
         self.job = job
-        self.project = project
+        self.repository = repository
         self.argv = argv
         self.shell = shell
         self.cwd = cwd

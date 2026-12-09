@@ -10,13 +10,13 @@ enum Automations {
         switch command {
         case .list:
             try await list(try await client.automation(.list), client: client, json: json)
-        case .add(let name, let prompt, let schedule, let project, let provider, let enabled):
-            let descriptor = if let project {
-                try await Projects.resolve(project, client: client, target: target)
+        case .add(let name, let prompt, let schedule, let repository, let provider, let enabled):
+            let descriptor = if let repository {
+                try await Repositories.resolve(repository, client: client, target: target)
             } else {
-                try await Sessions.ownProject(client: client)
+                try await Sessions.ownRepository(client: client)
             }
-            let automation = AgentAutomation(id: identifier(name), name: name, project: descriptor.id, prompt: prompt,
+            let automation = AgentAutomation(id: identifier(name), name: name, repository: descriptor.id, prompt: prompt,
                                              provider: provider, schedule: schedule, enabled: enabled)
             guard case .automations(let all) = try await client.automation(.add(automation)) else { return }
             try await list(all.filter { $0.id == automation.id }, client: client, json: json)
@@ -49,7 +49,7 @@ enum Automations {
     }
 
     private static func list(_ automations: [AgentAutomation], client: ServerClient, json: Bool) async throws {
-        let projects = try await client.catalog().projects
+        let repositories = try await client.catalog().repositories
         let formatter = ISO8601DateFormatter()
         let rows: [JSONValue] = automations.map { automation in
             .object([
@@ -58,13 +58,13 @@ enum Automations {
                 "schedule": .string(automation.schedule.summary),
                 "enabled": .bool(automation.enabled),
                 "next": automation.nextRun.map { .string(formatter.string(from: $0)) } ?? .null,
-                "project": .string(projects.first { $0.id == automation.project }?.name ?? automation.project.description),
+                "repository": .string(repositories.first { $0.id == automation.repository }?.name ?? automation.repository.description),
                 "provider": .string(automation.provider.rawValue),
                 "lastRun": automation.lastRun.map { .string(formatter.string(from: $0)) } ?? .null,
                 "lastAgent": automation.lastSession.map { .string($0.description) } ?? .null,
                 "prompt": .string(automation.prompt),
             ])
         }
-        Output.list(rows, columns: ["id", "schedule", "enabled", "next", "project", "provider", "name"], json: json)
+        Output.list(rows, columns: ["id", "schedule", "enabled", "next", "repository", "provider", "name"], json: json)
     }
 }

@@ -2,7 +2,7 @@ import AppKit
 import TabCore
 import TabProtocol
 
-/// The icons a coordinated project can show beside its name.
+/// The icons a project can show beside its name.
 public enum ProjectIconCatalog {
     public static let choices: [(id: String, icon: AppIcon, label: String)] = [
         (AppIcon.layers.rawValue, .layers, "Layers"),
@@ -28,24 +28,24 @@ public enum ProjectIconCatalog {
     }
 }
 
-/// What the coordinated project panels ask of the window.
+/// What the project panels ask of the window.
 @MainActor
 public struct ProjectPanelCallbacks {
     /// Opens a thread's agent pane.
-    public var openThread: @MainActor (CoordinatedProjectThread, ProjectId) -> Void
+    public var openThread: @MainActor (ProjectThread, RepositoryId) -> Void
     /// The thread whose pane is in front for the project, if any.
-    public var activeThread: @MainActor (ProjectId) -> SessionId?
+    public var activeThread: @MainActor (RepositoryId) -> SessionId?
     /// A panel read or changed the project.
-    public var onSnapshotUpdated: @MainActor (ProjectId, CoordinatedProjectSnapshot) -> Void
+    public var onSnapshotUpdated: @MainActor (RepositoryId, ProjectSnapshot) -> Void
     /// Asks to delete the project, with the window's confirmation.
-    public var onRequestDeleteProject: @MainActor (ProjectId) -> Void
+    public var onRequestDeleteProject: @MainActor (RepositoryId) -> Void
     /// Brings the project's settings panel to the front.
     public var onOpenSettingsPanel: @MainActor () -> Void
 
-    public init(openThread: @escaping @MainActor (CoordinatedProjectThread, ProjectId) -> Void = { _, _ in },
-                activeThread: @escaping @MainActor (ProjectId) -> SessionId? = { _ in nil },
-                onSnapshotUpdated: @escaping @MainActor (ProjectId, CoordinatedProjectSnapshot) -> Void = { _, _ in },
-                onRequestDeleteProject: @escaping @MainActor (ProjectId) -> Void = { _ in },
+    public init(openThread: @escaping @MainActor (ProjectThread, RepositoryId) -> Void = { _, _ in },
+                activeThread: @escaping @MainActor (RepositoryId) -> SessionId? = { _ in nil },
+                onSnapshotUpdated: @escaping @MainActor (RepositoryId, ProjectSnapshot) -> Void = { _, _ in },
+                onRequestDeleteProject: @escaping @MainActor (RepositoryId) -> Void = { _ in },
                 onOpenSettingsPanel: @escaping @MainActor () -> Void = {}) {
         self.openThread = openThread
         self.activeThread = activeThread
@@ -55,7 +55,7 @@ public struct ProjectPanelCallbacks {
     }
 }
 
-/// Makes the right-sidebar panels of a coordinated project.
+/// Makes the right-sidebar panels of a project.
 public enum ProjectPanelRegistry {
     public static let threadsId = "project-threads"
     public static let contextId = "project-context"

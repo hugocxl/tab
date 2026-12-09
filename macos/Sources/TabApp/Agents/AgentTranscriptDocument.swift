@@ -198,8 +198,8 @@ final class AgentTranscriptDocument: ThemedView {
             layoutHeader()
         }
     }
-    /// Saves a plan through the conversation's project actions: `(relativePath, contents, cwd)`.
-    var writeProjectFile: ((String, String, String?) async throws -> String)?
+    /// Saves a plan through the conversation's repository actions: `(relativePath, contents, cwd)`.
+    var writeRepositoryFile: ((String, String, String?) async throws -> String)?
     var pasteboard: NSPasteboard = .general
     var provider: AgentChatProvider? {
         didSet {
@@ -908,7 +908,7 @@ final class AgentTranscriptDocument: ThemedView {
             cached.needsLayout = true
         }
         if let plan = row as? AgentPlanCardRow {
-            plan.services.writeProjectFile = writeProjectFile
+            plan.services.writeRepositoryFile = writeRepositoryFile
             plan.services.pasteboard = pasteboard
             plan.services.cwd = workspaceRoot
         }

@@ -1,8 +1,8 @@
 import UIKit
 
-/// A section's header in the tab list: a Mac's name, or a project's, which
+/// A section's header in the tab list: a Mac's name, or a repository's, which
 /// collapses its tabs when tapped and opens new tabs there from its menu, as
-/// the desktop sidebar's project header does.
+/// the desktop sidebar's repository header does.
 final class TabSectionHeader: UICollectionViewListCell, UIGestureRecognizerDelegate {
     private let menuButton = UIButton(configuration: .plain())
     private let disclosureButton = UIButton(configuration: .plain())
@@ -31,9 +31,9 @@ final class TabSectionHeader: UICollectionViewListCell, UIGestureRecognizerDeleg
         accessories = []
     }
 
-    /// A project's header: its tabs `collapsed` or shown, `menu` behind the
+    /// A repository's header: its tabs `collapsed` or shown, `menu` behind the
     /// ellipsis, and `onToggle` for a tap anywhere else.
-    func showProject(_ name: String, collapsed: Bool, menu: UIMenu, onToggle: @escaping () -> Void) {
+    func showRepository(_ name: String, collapsed: Bool, menu: UIMenu, onToggle: @escaping () -> Void) {
         self.onToggle = onToggle
         menuButton.menu = menu
         menuButton.accessibilityLabel = "\(name) Actions"

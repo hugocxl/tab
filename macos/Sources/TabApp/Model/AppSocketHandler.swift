@@ -42,12 +42,12 @@ public final class AppSocketHandler {
             }
         case .show(let pane):
             defer { model.presenter?.bringToFront() }
-            if let failure = anchorFailure(pane.anchor, beside: pane.beside, project: pane.project) { return failure }
+            if let failure = anchorFailure(pane.anchor, beside: pane.beside, repository: pane.repository) { return failure }
             guard let shown = model.show(pane) else { return .failed("Could not show \(pane.session)") }
             return .ok(.string(shown.description))
         case .add(let pane):
             defer { model.presenter?.bringToFront() }
-            if let failure = anchorFailure(pane.anchor, beside: pane.beside, project: pane.project) { return failure }
+            if let failure = anchorFailure(pane.anchor, beside: pane.beside, repository: pane.repository) { return failure }
             guard model.add(pane) != nil else { return .failed("Could not open the pane") }
             return .ok(.bool(true))
         case .pane(let control):
@@ -63,8 +63,8 @@ public final class AppSocketHandler {
 
     /// Why a new pane can't open beside the pane `anchor` names; `nil` when
     /// it can, or when no pane is named.
-    private func anchorFailure(_ anchor: String?, beside: SessionId?, project: ProjectId) -> AppReply? {
-        guard anchor != nil, let target = model.state.project(project) else { return nil }
+    private func anchorFailure(_ anchor: String?, beside: SessionId?, repository: RepositoryId) -> AppReply? {
+        guard anchor != nil, let target = model.state.repository(repository) else { return nil }
         do {
             _ = try model.newPaneAnchor(anchor, beside: beside, in: target)
             return nil
@@ -73,7 +73,7 @@ public final class AppSocketHandler {
         }
     }
 
-    /// Selects the folder's project, adding it first when it isn't one, and
+    /// Selects the folder's repository, adding it first when it isn't one, and
     /// brings the window forward. An empty path only brings the window.
     func open(_ path: String) -> AppReply {
         defer { model.presenter?.bringToFront() }
@@ -83,7 +83,7 @@ public final class AppSocketHandler {
         guard FileManager.default.fileExists(atPath: resolved, isDirectory: &isDirectory), isDirectory.boolValue else {
             return .failed("\(path) is not a folder")
         }
-        guard model.addProject(resolved) != nil else { return .failed("Could not open \(path)") }
+        guard model.addRepository(resolved) != nil else { return .failed("Could not open \(path)") }
         return .ok(.bool(true))
     }
 }

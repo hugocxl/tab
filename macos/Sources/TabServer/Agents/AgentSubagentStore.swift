@@ -5,7 +5,7 @@ import TabProtocol
 /// readable after its provider process ends or the server restarts.
 ///
 /// Each agent is scoped to its parent conversation, the tool call that started it and the
-/// conversation's project, and lives in this server's store, under
+/// conversation's repository, and lives in this server's store, under
 /// `subagents/<conversation>/`: a record of its newest steps (the window the provider
 /// keeps) and an archive of older steps that rolled out of that window, one JSON line
 /// each. The archive stops at `maxArchivedSteps` or `maxArchiveBytes`; later roll-outs are
@@ -19,7 +19,7 @@ import TabProtocol
 final class AgentSubagentStore: @unchecked Sendable {
     struct Record: Codable {
         var parent: SessionId
-        var project: ProjectId
+        var repository: RepositoryId
         var toolUseID: String
         var agentID: String?
         var description: String?
@@ -80,7 +80,7 @@ final class AgentSubagentStore: @unchecked Sendable {
     /// Saves an agent's newest steps, read on the sessions queue. Steps in `previous` that
     /// are no longer in `items` rolled out of the provider's window and go to the archive.
     /// Returns the new content revision, `revision`, or nil when nothing changed.
-    func record(session: SessionId, project: ProjectId, toolUseID: String, agent: AgentSubagent?,
+    func record(session: SessionId, repository: RepositoryId, toolUseID: String, agent: AgentSubagent?,
                 previous: [AgentChatItem]?, items: [AgentChatItem], revision: UInt64) -> UInt64? {
         guard previous != items else { return nil }
         let key = Key(session: session, toolUseID: toolUseID)
@@ -100,7 +100,7 @@ final class AgentSubagentStore: @unchecked Sendable {
             return data
         }
         writer.async { [self] in
-            var record = load(key) ?? Record(parent: session, project: project, toolUseID: toolUseID, revision: revision,
+            var record = load(key) ?? Record(parent: session, repository: repository, toolUseID: toolUseID, revision: revision,
                                              items: [], archivedSteps: 0, omittedSteps: 0)
             record.items = items
             record.revision = revision
@@ -247,13 +247,13 @@ final class AgentSubagentStore: @unchecked Sendable {
     // MARK: Reading, on a blocking worker
 
     /// The saved steps of the agent `toolUseID` in `session`, if any were saved for it in
-    /// `project`. `live` are the steps its provider still holds, newer than the record; a
+    /// `repository`. `live` are the steps its provider still holds, newer than the record; a
     /// `listed` agent without any yet just hasn't taken a step.
-    func steps(session: SessionId, project: ProjectId, toolUseID: String, live: [AgentChatItem]?,
+    func steps(session: SessionId, repository: RepositoryId, toolUseID: String, live: [AgentChatItem]?,
                listed: Bool = false) -> AgentSubagentSteps {
         let key = Key(session: session, toolUseID: toolUseID)
         let record: Record? = writer.sync { load(key) }
-        guard let record, record.project == project else {
+        guard let record, record.repository == repository else {
             return AgentSubagentSteps(toolUseID: toolUseID, items: live ?? [], unavailable: live == nil && !listed ? true : nil)
         }
         var items = live ?? record.items
@@ -263,11 +263,11 @@ final class AgentSubagentStore: @unchecked Sendable {
     }
 
     /// Archived steps before position `before`, newest last.
-    func earlier(session: SessionId, project: ProjectId, toolUseID: String, before: Int?, limit: Int) -> AgentEarlierItems {
+    func earlier(session: SessionId, repository: RepositoryId, toolUseID: String, before: Int?, limit: Int) -> AgentEarlierItems {
         let key = Key(session: session, toolUseID: toolUseID)
         let file = archiveFile(key)
         let record: Record? = writer.sync { load(key) }
-        guard let record, record.project == project, let data = try? Data(contentsOf: file) else {
+        guard let record, record.repository == repository, let data = try? Data(contentsOf: file) else {
             return AgentEarlierItems(items: [], start: 0, total: 0)
         }
         let lines = Array(data.split(separator: 0x0A, omittingEmptySubsequences: true).prefix(record.archivedSteps))

@@ -19,13 +19,13 @@ final class AgentStatusNoteTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: storage) }
         let directory = NSTemporaryDirectory()
         let factory: AgentSessions.Factory = { _, _, _, _ in IdleRuntime() }
-        let sessions = try AgentSessions(root: storage, projectDirectory: { _ in directory }, factory: factory)
+        let sessions = try AgentSessions(root: storage, repositoryDirectory: { _ in directory }, factory: factory)
         defer { sessions.shutdown() }
         let activity = Activity()
         sessions.activityChanged = { snapshot, _ in activity.updateChat(snapshot) }
-        let project = ProjectId(), agent = SessionId(), stranger = SessionId()
-        _ = try await sessions.handle(.create(session: agent, project: project, provider: .claude))
-        _ = try await sessions.handle(.create(session: stranger, project: project, provider: .claude))
+        let repository = RepositoryId(), agent = SessionId(), stranger = SessionId()
+        _ = try await sessions.handle(.create(session: agent, repository: repository, provider: .claude))
+        _ = try await sessions.handle(.create(session: stranger, repository: repository, provider: .claude))
 
         guard case .conversation(let posted) = try await sessions.conversation(
             .setStatus(session: agent, text: "  tests pass; opening the PR \nsecond line"), caller: agent) else { return XCTFail() }

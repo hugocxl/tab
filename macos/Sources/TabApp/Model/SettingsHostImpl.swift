@@ -117,7 +117,7 @@ public final class SettingsHostImpl: SettingsHost {
     public func agentModels(_ provider: AgentProviderConfig, refresh: Bool, on server: ServerId) async throws -> [AgentModelDescriptor] {
         let home = server.isLocal ? model.state.home.id : model.state.serverHome(server)?.id
         guard let home else { throw ModelError("\(model.serverName(server) ?? "This server")'s Home isn't loaded yet.") }
-        return try await client(server).agentModelCatalog(.init(project: home, provider: provider.kind, forceRefresh: refresh,
+        return try await client(server).agentModelCatalog(.init(repository: home, provider: provider.kind, forceRefresh: refresh,
                                                                 providerID: provider.id, includeHidden: true)).models
     }
     public func writeServerSettings(_ settings: ServerSettingsDoc) async throws { try await local().writeServerSettings(settings) }

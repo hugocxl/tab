@@ -1,23 +1,23 @@
 import AppKit
 import Foundation
 
-/// What a project icon lookup found.
-public enum ProjectIconLookup: Sendable {
+/// What a repository icon lookup found.
+public enum RepositoryIconLookup: Sendable {
     case found(NSImage)
-    /// The project has no icon.
+    /// The repository has no icon.
     case none
-    /// The project couldn't be searched now, such as while its server is
+    /// The repository couldn't be searched now, such as while its server is
     /// away; the icon shown stays.
     case unavailable
 }
 
-/// Project icons, looked up once per project off the main thread and kept
-/// as small thumbnails until the project is no longer shown. The icon
+/// Repository icons, looked up once per repository off the main thread and kept
+/// as small thumbnails until the repository is no longer shown. The icon
 /// remembered from the last launch shows at once while the lookup checks it.
 @MainActor
-public final class ProjectIconCache {
-    /// Finds the icon for a project key, such as a local folder's path.
-    public typealias Lookup = @Sendable (String) async -> ProjectIconLookup
+public final class RepositoryIconCache {
+    /// Finds the icon for a repository key, such as a local folder's path.
+    public typealias Lookup = @Sendable (String) async -> RepositoryIconLookup
 
     private enum Entry {
         case loading(Task<Void, Never>)
@@ -30,7 +30,7 @@ public final class ProjectIconCache {
     private var images: [String: NSImage] = [:]
     private var sized: [SizedKey: NSImage] = [:]
     private let lookup: Lookup
-    /// Called with a project's key when its icon changes, to redraw its row.
+    /// Called with a repository's key when its icon changes, to redraw its row.
     public var onChange: ((String) -> Void)?
     /// The thumbnail remembered from the last launch, if any.
     var remembered: ((String) -> Data?)?
@@ -45,13 +45,13 @@ public final class ProjectIconCache {
 
     /// - Parameter lookup: how to find a key's icon; local folders by default.
     public init(lookup: @escaping Lookup = { path in
-        await ProjectIconFinder.findLocal(root: URL(fileURLWithPath: path)).map { .found($0) } ?? .none
+        await RepositoryIconFinder.findLocal(root: URL(fileURLWithPath: path)).map { .found($0) } ?? .none
     }) {
         self.lookup = lookup
     }
 
     /// The icon for `key` at `points` (16 or 32 in the sidebar), or `nil`
-    /// while it loads or when the project has none. The first call starts the
+    /// while it loads or when the repository has none. The first call starts the
     /// lookup; `onChange` reports a changed icon.
     public func icon(for key: String, points: CGFloat = 16) -> NSImage? {
         if entries[key] == nil { load(key) }
@@ -78,7 +78,7 @@ public final class ProjectIconCache {
         entries[key] = nil
     }
 
-    /// Drops the icons of projects not in `keys`.
+    /// Drops the icons of repositories not in `keys`.
     public func retain(_ keys: Set<String>) {
         for key in Set(entries.keys).union(thumbnails.keys) where !keys.contains(key) {
             invalidate(key)
@@ -109,7 +109,7 @@ public final class ProjectIconCache {
                 }
             }.value
             guard !Task.isCancelled, let self else { return }
-            // An unavailable project waits for `invalidate`, such as on reconnecting.
+            // An unavailable repository waits for `invalidate`, such as on reconnecting.
             self.entries[key] = .loaded
             guard found.1 else { return }
             let png = found.0

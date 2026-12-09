@@ -901,7 +901,7 @@ final class AcpRegistryAndQuirksTests: XCTestCase {
         // Hermes, Kimi and GLM.
         XCTAssertEqual(identity(["rawInput": ["server": "notion", "tool": "search"], "_meta": ["is_mcp_tool_call": true]]), "notion/search")
         XCTAssertEqual(identity(["title": "mcp__editor_tab_0a1b2c3d__stop_agent"]), "tab/stop_agent")
-        XCTAssertEqual(identity(["title": #"list_projects: {"all""#]), "tab/list_projects")
+        XCTAssertEqual(identity(["title": #"list_repositories: {"all""#]), "tab/list_repositories")
         XCTAssertEqual(identity(["title": "list_agents"]), "tab/list_agents")
         // pi-acp's command line.
         let pi = AcpMcpToolIdentity.extract(["title": #"acp-mcp-call read_agent '{"id":"a2"}'"#])
@@ -1154,8 +1154,8 @@ final class AcpRegistryAndQuirksTests: XCTestCase {
                                          environment: AgentProcess.environment())
         let config = AgentProviderConfig(id: "demo", kind: .acp, executable: "demo-agent")
         let service = AgentModelCatalogService(home: home, environment: [:], launch: launch, cacheDirectory: cache,
-                                               providers: { _, _ in config }, projectDirectory: { _ in home })
-        let reply = try await service.handle(.init(project: ProjectId(), provider: .acp))
+                                               providers: { _, _ in config }, repositoryDirectory: { _ in home })
+        let reply = try await service.handle(.init(repository: RepositoryId(), provider: .acp))
         XCTAssertEqual(reply.models.map(\.id), ["m1", "m2", "m3"])
         XCTAssertEqual(reply.models.map { $0.reasoningEfforts.map(\.rawValue) }, [["low", "high"], ["max"], ["medium"]])
         let sent = try fixture.messages()

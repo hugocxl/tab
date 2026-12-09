@@ -36,7 +36,7 @@ final class AgentConversationNavigationTests: XCTestCase {
     }
 
     private func snapshot(_ items: [AgentChatItem], status: AgentChatStatus) -> AgentChatSnapshot {
-        AgentChatSnapshot(session: SessionId(), project: ProjectId(), provider: .claude, status: status, revision: 1, items: items)
+        AgentChatSnapshot(session: SessionId(), repository: RepositoryId(), provider: .claude, status: status, revision: 1, items: items)
     }
 
     func testTaskProgressFollowsTheLatestUnfinishedList() {

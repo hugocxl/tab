@@ -177,7 +177,7 @@ public protocol SettingsHost: AnyObject {
 
     // MARK: Backup
 
-    /// The local projects with their layouts and workspaces, as the backup
+    /// The local repositories with their layouts and workspaces, as the backup
     /// stores them (`state.json`'s configuration).
     func backupState() throws -> Data
 }

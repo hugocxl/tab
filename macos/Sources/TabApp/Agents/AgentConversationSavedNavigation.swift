@@ -1,15 +1,15 @@
 import Foundation
 import TabProtocol
 
-/// In-message links may expose only the session/project the server actually read.
+/// In-message links may expose only the session/repository the server actually read.
 @MainActor
 enum AgentConversationSavedNavigation {
-    static func read(session: SessionId, project: ProjectId,
+    static func read(session: SessionId, repository: RepositoryId,
                      request: (AgentChatRequest) async throws -> AgentChatSnapshot) async throws -> AgentChatSnapshot {
         let snapshot = try await request(.read(session: session))
         try Task.checkCancellation()
-        guard snapshot.session == session, snapshot.project == project else {
-            throw ModelError("The cited conversation does not belong to this project.")
+        guard snapshot.session == session, snapshot.repository == repository else {
+            throw ModelError("The cited conversation does not belong to this repository.")
         }
         return snapshot
     }
@@ -24,8 +24,8 @@ enum AgentConversationSavedNavigation {
             guard controller.session == snapshot.session else {
                 throw ModelError("The cited conversation changed while it was opening.")
             }
-            if let current = controller.snapshot, current.project != snapshot.project {
-                throw ModelError("The cited conversation changed projects while it was opening.")
+            if let current = controller.snapshot, current.repository != snapshot.repository {
+                throw ModelError("The cited conversation changed repositories while it was opening.")
             }
             if let current = controller.snapshot, current.session == snapshot.session,
                current.revision >= snapshot.revision { return }

@@ -54,11 +54,11 @@ final class AppStateTests: XCTestCase {
         let valid = try state.legacyJSON()
         func mutateTab(_ change: (inout [String: Any]) -> Void) throws -> [String: Any] {
             var object = valid
-            var projects = try XCTUnwrap(object["projects"] as? [[String: Any]])
-            var tabs = try XCTUnwrap(projects[0]["tabs"] as? [[String: Any]])
+            var repositories = try XCTUnwrap(object["repositories"] as? [[String: Any]])
+            var tabs = try XCTUnwrap(repositories[0]["tabs"] as? [[String: Any]])
             change(&tabs[0])
-            projects[0]["tabs"] = tabs
-            object["projects"] = projects
+            repositories[0]["tabs"] = tabs
+            object["repositories"] = repositories
             return object
         }
         let stray = PaneId().description
@@ -101,7 +101,7 @@ final class AppStateTests: XCTestCase {
         try state.focusPane(middle)
         try state.closePane(first)
         XCTAssertEqual(state.activePane, middle)
-        let other = try state.addProject(server: .local, directory: currentDirectory)
+        let other = try state.addRepository(server: .local, directory: currentDirectory)
         try state.openTerminalTab(other)
         let otherPane = state.activePane
         try state.closePane(right)
@@ -114,8 +114,8 @@ final class AppStateTests: XCTestCase {
     func testPaneMovesNeverChangePaneIdentityOrContent() throws {
         var state = try AppState.bootstrap()
         try state.openTerminalTab(state.home.id)
-        let project = try state.addProject(server: .local, directory: currentDirectory)
-        try state.openTerminalTab(project)
+        let repository = try state.addRepository(server: .local, directory: currentDirectory)
+        try state.openTerminalTab(repository)
         try state.selectTab(state.home.id, state.home.tabs[0].id)
         let first = try active(state)
         let second = try state.splitPane(first, edge: .right)
@@ -130,7 +130,7 @@ final class AppStateTests: XCTestCase {
         }
         let unchanged = state
         XCTAssertThrowsError(try state.movePane(first, onto: first, edge: nil))
-        XCTAssertThrowsError(try state.movePane(first, onto: state.projects[1].tabs[0].panes[0].id, edge: .left))
+        XCTAssertThrowsError(try state.movePane(first, onto: state.repositories[1].tabs[0].panes[0].id, edge: .left))
         XCTAssertEqual(state, unchanged)
     }
 
@@ -186,25 +186,25 @@ final class AppStateTests: XCTestCase {
         XCTAssertFalse(try AppStateStore.decode(saved).home.tabs[0].panes[0].proxy)
     }
 
-    // MARK: Single tab per project
+    // MARK: Single tab per repository
 
     func testTerminalCreationSplitsTheFocusedLeaf() throws {
         var state = try AppState.bootstrap()
-        let project = try state.addProject(server: .local, directory: currentDirectory)
-        try state.selectProject(project)
-        let tab = try state.openTerminalTab(project)
+        let repository = try state.addRepository(server: .local, directory: currentDirectory)
+        try state.selectRepository(repository)
+        let tab = try state.openTerminalTab(repository)
         let first = try active(state)
-        XCTAssertEqual(try state.openTerminalTab(project), tab)
+        XCTAssertEqual(try state.openTerminalTab(repository), tab)
         let second = try active(state)
         XCTAssertNotEqual(first, second)
         try state.focusPane(first)
         var expected = [first]
         for _ in 0..<2 {
-            XCTAssertEqual(try state.openTerminalTab(project), tab)
+            XCTAssertEqual(try state.openTerminalTab(repository), tab)
             expected.append(try active(state))
         }
         expected.append(second)
-        let container = try XCTUnwrap(state.project(project)).tabs
+        let container = try XCTUnwrap(state.repository(repository)).tabs
         XCTAssertEqual(container.count, 1)
         XCTAssertEqual(container[0].layout.leaves, expected)
         for ((pane, rect), (expectedPane, x)) in zip(container[0].layout.rects, zip(expected, [0, 0.25, 0.5, 0.75])) {
@@ -216,31 +216,31 @@ final class AppStateTests: XCTestCase {
 
     func testBrowserBackgroundOpensPreserveFocusAndForegroundOpensFocusTheNewPane() throws {
         var state = try AppState.bootstrap()
-        let project = try state.addProject(server: .local, directory: currentDirectory)
-        try state.selectProject(project)
-        let tab = try state.openTerminalTab(project)
+        let repository = try state.addRepository(server: .local, directory: currentDirectory)
+        try state.selectRepository(repository)
+        let tab = try state.openTerminalTab(repository)
         let first = try active(state)
-        let (backgroundTab, background) = try state.openBrowser(project, BrowserPane(), select: false)
+        let (backgroundTab, background) = try state.openBrowser(repository, BrowserPane(), select: false)
         XCTAssertEqual(backgroundTab, tab)
         XCTAssertEqual(try active(state), first)
-        let (foregroundTab, foreground) = try state.openBrowser(project, BrowserPane(), select: true)
+        let (foregroundTab, foreground) = try state.openBrowser(repository, BrowserPane(), select: true)
         XCTAssertEqual(foregroundTab, tab)
         XCTAssertEqual(try active(state), foreground)
         XCTAssertNotEqual(background, foreground)
-        let other = try state.addProject(server: .local, directory: currentDirectory)
+        let other = try state.addRepository(server: .local, directory: currentDirectory)
         try state.openTerminalTab(other)
         let window = state.window
-        try state.openBrowser(project, BrowserPane(), select: false)
+        try state.openBrowser(repository, BrowserPane(), select: false)
         XCTAssertEqual(state.window, window)
-        XCTAssertEqual(state.project(project)?.tabs.count, 1)
+        XCTAssertEqual(state.repository(repository)?.tabs.count, 1)
     }
 
     func testSimulatorPanesSaveTheirSimulatorAndTitleAcrossRestarts() throws {
         var state = try AppState.bootstrap()
-        let project = try state.addProject(server: .local, directory: currentDirectory)
-        try state.selectProject(project)
-        try state.openTerminalTab(project)
-        let (_, picker) = try state.openSimulator(project, SimulatorPane(), select: true)
+        let repository = try state.addRepository(server: .local, directory: currentDirectory)
+        try state.selectRepository(repository)
+        try state.openTerminalTab(repository)
+        let (_, picker) = try state.openSimulator(repository, SimulatorPane(), select: true)
         XCTAssertEqual(try active(state), picker)
         XCTAssertEqual(state.pane(picker)?.title, "Simulator")
         let chosen = SimulatorPane(udid: "523622D8-52CD-4648-843C-A2CB04007365", name: "iPhone 18 Pro")
@@ -254,16 +254,16 @@ final class AppStateTests: XCTestCase {
         typingOnScreen.hardwareKeyboard = false
         XCTAssertTrue(try state.setSimulator(picker, typingOnScreen))
         XCTAssertEqual(try roundTrip(state).simulator(picker)?.simulatesHardwareKeyboard, false)
-        let terminal = try XCTUnwrap(state.project(project)?.tabs[0].panes.first { $0.content.isTerminal }?.id)
+        let terminal = try XCTUnwrap(state.repository(repository)?.tabs[0].panes.first { $0.content.isTerminal }?.id)
         XCTAssertThrowsError(try state.setSimulator(terminal, chosen))
     }
 
     func testLoadMergesSubtreesPreservingSessionsOrderAndSelectedPane() throws {
         var state = try AppState.bootstrap()
-        let project = try state.addProject(server: .local, directory: currentDirectory)
-        try state.selectProject(project)
-        let first = try state.openTerminalTab(project)
-        let template = try XCTUnwrap(state.project(project)).tabs[0]
+        let repository = try state.addRepository(server: .local, directory: currentDirectory)
+        try state.selectRepository(repository)
+        let first = try state.openTerminalTab(repository)
+        let template = try XCTUnwrap(state.repository(repository)).tabs[0]
         func newTab() -> Tab { Tab(pane: Pane(title: "Terminal", content: .terminal(session: nil))) }
         var tabs = [template, newTab(), newTab()]
         let extra = Pane(title: "nested", content: .terminal(session: SessionId()))
@@ -274,18 +274,18 @@ final class AppStateTests: XCTestCase {
         tabs[2].zoomed = focused
         let subtrees = tabs.map(\.layout)
         var stored = try state.legacyJSON()
-        var projects = try XCTUnwrap(stored["projects"] as? [[String: Any]])
-        projects[1]["tabs"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(tabs))
-        stored["projects"] = projects
+        var repositories = try XCTUnwrap(stored["repositories"] as? [[String: Any]])
+        repositories[1]["tabs"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(tabs))
+        stored["repositories"] = repositories
         var window = try XCTUnwrap(stored["window"] as? [String: Any])
         var selected = try XCTUnwrap(window["selectedTab"] as? [String: Any])
-        selected[project.description] = tabs[2].id.description
+        selected[repository.description] = tabs[2].id.description
         window["selectedTab"] = selected
         window["activePane"] = focused.description
         stored["window"] = window
         let loaded = try decodeState(stored)
-        let tab = try XCTUnwrap(loaded.project(project)?.tabs.first)
-        XCTAssertEqual(loaded.project(project)?.tabs.count, 1)
+        let tab = try XCTUnwrap(loaded.repository(repository)?.tabs.first)
+        XCTAssertEqual(loaded.repository(repository)?.tabs.count, 1)
         XCTAssertEqual(tab.id, first)
         XCTAssertEqual(tab.panes, expected)
         XCTAssertEqual(tab.layout.leaves, expected.map(\.id))
@@ -295,43 +295,43 @@ final class AppStateTests: XCTestCase {
             first: .split(axis: .horizontal, ratio: 0.5, first: subtrees[0], second: subtrees[1]),
             second: subtrees[2]
         ))
-        XCTAssertEqual(loaded.window.selectedTab[project], first)
+        XCTAssertEqual(loaded.window.selectedTab[repository], first)
         XCTAssertEqual(loaded.activePane, focused)
         XCTAssertNil(tab.zoomed)
         var confirmed = loaded
         try confirmed.confirmTabs()
-        XCTAssertEqual(confirmed.project(project)?.tabs, loaded.project(project)?.tabs)
+        XCTAssertEqual(confirmed.repository(repository)?.tabs, loaded.repository(repository)?.tabs)
         XCTAssertTrue(confirmed.legacyTabIntents(.local).isEmpty)
     }
 
-    func testClosingLastPaneLeavesAnEmptyProjectAndANewTerminalRecreatesIt() throws {
+    func testClosingLastPaneLeavesAnEmptyRepositoryAndANewTerminalRecreatesIt() throws {
         var state = try AppState.bootstrap()
-        let project = try state.addProject(server: .local, directory: currentDirectory)
-        try state.selectProject(project)
-        let old = try state.openTerminalTab(project)
+        let repository = try state.addRepository(server: .local, directory: currentDirectory)
+        try state.selectRepository(repository)
+        let old = try state.openTerminalTab(repository)
         let first = try active(state)
-        try state.openTerminalTab(project)
+        try state.openTerminalTab(repository)
         try state.closePane(first)
         try state.closePane(active(state))
-        XCTAssertEqual(state.project(project)?.tabs.isEmpty, true)
+        XCTAssertEqual(state.repository(repository)?.tabs.isEmpty, true)
         XCTAssertNil(state.activePane)
-        let new = try state.openTerminalTab(project)
+        let new = try state.openTerminalTab(repository)
         XCTAssertNotEqual(old, new)
-        XCTAssertEqual(state.project(project)?.tabs.first?.panes.count, 1)
+        XCTAssertEqual(state.repository(repository)?.tabs.first?.panes.count, 1)
     }
 
     func testLoadingRetiredServersPanePreservesOtherPanesAndRepairsFocus() throws {
         for mixed in [false, true] {
             var state = try AppState.bootstrap()
-            let project = state.home.id
-            _ = try state.openTerminalTab(project)
+            let repository = state.home.id
+            _ = try state.openTerminalTab(repository)
             let retired = try active(state)
             let survivor = mixed ? try state.splitPane(retired, edge: .right) : nil
             try state.focusPane(retired)
             var json = try state.legacyJSON()
-            var projects = try XCTUnwrap(json["projects"] as? [[String: Any]])
-            for p in projects.indices {
-                var tabs = try XCTUnwrap(projects[p]["tabs"] as? [[String: Any]])
+            var repositories = try XCTUnwrap(json["repositories"] as? [[String: Any]])
+            for p in repositories.indices {
+                var tabs = try XCTUnwrap(repositories[p]["tabs"] as? [[String: Any]])
                 for t in tabs.indices {
                     var panes = try XCTUnwrap(tabs[t]["panes"] as? [[String: Any]])
                     for i in panes.indices where panes[i]["id"] as? String == retired.description {
@@ -340,9 +340,9 @@ final class AppStateTests: XCTestCase {
                     tabs[t]["panes"] = panes
                     tabs[t]["zoomed"] = retired.description
                 }
-                projects[p]["tabs"] = tabs
+                repositories[p]["tabs"] = tabs
             }
-            json["projects"] = projects
+            json["repositories"] = repositories
             let restored = try JSONDecoder().decode(AppState.self, from: JSONSerialization.data(withJSONObject: json))
             XCTAssertNil(restored.pane(retired))
             if let survivor {
@@ -360,35 +360,35 @@ final class AppStateTests: XCTestCase {
 
     func testEditorAndDiffPanesReuseAnExistingPane() throws {
         var state = try AppState.bootstrap()
-        let project = try state.addProject(server: .local, directory: currentDirectory)
-        try state.openTerminalTab(project)
-        let editor = try state.openEditorPane(project, path: "./Sources/main.swift")
+        let repository = try state.addRepository(server: .local, directory: currentDirectory)
+        try state.openTerminalTab(repository)
+        let editor = try state.openEditorPane(repository, path: "./Sources/main.swift")
         XCTAssertEqual(state.pane(editor)?.title, "main.swift")
-        let diff = try state.openDiffPane(project, path: "Sources/main.swift", staged: true)
+        let diff = try state.openDiffPane(repository, path: "Sources/main.swift", staged: true)
         XCTAssertEqual(state.pane(diff)?.title, "main.swift (staged)")
-        try state.focusPane(state.project(project)!.tabs[0].panes[0].id)
-        XCTAssertEqual(try state.openEditorPane(project, path: "Sources/main.swift/"), editor)
+        try state.focusPane(state.repository(repository)!.tabs[0].panes[0].id)
+        XCTAssertEqual(try state.openEditorPane(repository, path: "Sources/main.swift/"), editor)
         XCTAssertEqual(try active(state), editor)
-        XCTAssertEqual(state.project(project)?.tabs.first?.panes.count, 3)
-        XCTAssertThrowsError(try state.openEditorPane(project, path: "../outside"))
-        XCTAssertThrowsError(try state.openEditorPane(project, path: "/etc/passwd"))
+        XCTAssertEqual(state.repository(repository)?.tabs.first?.panes.count, 3)
+        XCTAssertThrowsError(try state.openEditorPane(repository, path: "../outside"))
+        XCTAssertThrowsError(try state.openEditorPane(repository, path: "/etc/passwd"))
     }
 
-    func testWorktreeProjectsObeyTheSamePolicy() throws {
+    func testWorktreeRepositoriesObeyTheSamePolicy() throws {
         var state = try AppState.bootstrap()
-        let parent = try state.addProject(server: .local, directory: currentDirectory)
-        let child = try state.addProject(server: .local, directory: currentDirectory + "/Sources")
+        let parent = try state.addRepository(server: .local, directory: currentDirectory)
+        let child = try state.addRepository(server: .local, directory: currentDirectory + "/Sources")
         var stored = try jsonObject(state)
-        var projects = try XCTUnwrap(stored["projects"] as? [[String: Any]])
-        projects[2]["parentId"] = parent.description
-        stored["projects"] = projects
+        var repositories = try XCTUnwrap(stored["repositories"] as? [[String: Any]])
+        repositories[2]["parentId"] = parent.description
+        stored["repositories"] = repositories
         state = try decodeState(stored)
         let tab = try state.openTerminalTab(child)
         XCTAssertEqual(try state.openTerminalTab(child), tab)
-        XCTAssertEqual(state.project(child)?.parentId, parent)
-        XCTAssertEqual(state.project(child)?.tabs.count, 1)
-        XCTAssertEqual(state.project(child)?.tabs.first?.panes.count, 2)
-        XCTAssertEqual(state.project(parent)?.tabs.isEmpty, true)
+        XCTAssertEqual(state.repository(child)?.parentId, parent)
+        XCTAssertEqual(state.repository(child)?.tabs.count, 1)
+        XCTAssertEqual(state.repository(child)?.tabs.first?.panes.count, 2)
+        XCTAssertEqual(state.repository(parent)?.tabs.isEmpty, true)
     }
 
     func testHomeTabsKeepTheirLayoutsSessionsAndSelectionThroughSaveAndLoad() throws {
@@ -410,136 +410,136 @@ final class AppStateTests: XCTestCase {
         XCTAssertEqual(loaded.activePane, focused)
     }
 
-    func testClosingAStandaloneTerminalReturnsToTheRecentProjectAndKeepsHome() throws {
+    func testClosingAStandaloneTerminalReturnsToTheRecentRepositoryAndKeepsHome() throws {
         var state = try AppState.bootstrap()
         let home = state.home.id
         let first = try state.openTerminalTab(home)
-        let project = try state.addProject(server: .local, directory: currentDirectory)
-        let projectTab = try state.openTerminalTab(project)
+        let repository = try state.addRepository(server: .local, directory: currentDirectory)
+        let repositoryTab = try state.openTerminalTab(repository)
         let recent = try active(state)
         let last = try state.openTerminalTab(home)
         try state.closePane(active(state))
-        XCTAssertEqual(state.window.currentProject, project)
+        XCTAssertEqual(state.window.currentRepository, repository)
         XCTAssertEqual(try active(state), recent)
-        XCTAssertEqual(state.window.selectedTab[project], projectTab)
+        XCTAssertEqual(state.window.selectedTab[repository], repositoryTab)
         XCTAssertEqual(state.home.tabs.count, 1)
         XCTAssertFalse(state.home.tabs.contains { $0.id == last })
         try state.selectTab(home, first)
         try state.closePane(active(state))
         XCTAssertTrue(state.home.tabs.isEmpty)
-        XCTAssertEqual(state.window.currentProject, project)
+        XCTAssertEqual(state.window.currentRepository, repository)
     }
 
-    // MARK: Projects
+    // MARK: Repositories
 
-    func testMissingProjectsPreserveTabsAndOnlyAllowRemoval() throws {
+    func testMissingRepositoriesPreserveTabsAndOnlyAllowRemoval() throws {
         let directory = try TemporaryDirectory()
         let folder = directory.file("project")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         var state = try AppState.bootstrap()
         let home = state.home.id
-        let project = try state.addProject(server: .local, directory: folder.path)
-        let tab = try state.openTerminalTab(project)
+        let repository = try state.addRepository(server: .local, directory: folder.path)
+        let tab = try state.openTerminalTab(repository)
         let session = SessionId()
-        try state.setPaneSession(state.currentProject.tabs[0].panes[0].id, session)
+        try state.setPaneSession(state.currentRepository.tabs[0].panes[0].id, session)
         try FileManager.default.moveItem(at: folder, to: directory.file("moved"))
-        state.refreshProjectStatuses()
-        XCTAssertEqual(state.currentProject.status, .missing)
-        XCTAssertThrowsError(try state.openTerminalTab(project))
-        XCTAssertThrowsError(try state.selectProject(project))
-        XCTAssertThrowsError(try state.selectTab(project, tab))
-        XCTAssertThrowsError(try state.renameProject(project, to: "Gone"))
-        XCTAssertThrowsError(try state.moveProject(project, to: 1))
+        state.refreshRepositoryStatuses()
+        XCTAssertEqual(state.currentRepository.status, .missing)
+        XCTAssertThrowsError(try state.openTerminalTab(repository))
+        XCTAssertThrowsError(try state.selectRepository(repository))
+        XCTAssertThrowsError(try state.selectTab(repository, tab))
+        XCTAssertThrowsError(try state.renameRepository(repository, to: "Gone"))
+        XCTAssertThrowsError(try state.moveRepository(repository, to: 1))
         let json = try jsonObject(state)
-        XCTAssertNil((json["projects"] as? [[String: Any]])?[1]["status"])
+        XCTAssertNil((json["repositories"] as? [[String: Any]])?[1]["status"])
         var loaded = try decodeState(json)
-        XCTAssertEqual(loaded.currentProject.status, .missing)
-        XCTAssertEqual(try loaded.removeProject(project), [session])
-        XCTAssertEqual(loaded.currentProject.id, home)
-        XCTAssertNil(loaded.window.selectedTab[project])
+        XCTAssertEqual(loaded.currentRepository.status, .missing)
+        XCTAssertEqual(try loaded.removeRepository(repository), [session])
+        XCTAssertEqual(loaded.currentRepository.id, home)
+        XCTAssertNil(loaded.window.selectedTab[repository])
     }
 
-    func testClosingTabsInAMissingProjectKeepsSavedStateLoadable() throws {
+    func testClosingTabsInAMissingRepositoryKeepsSavedStateLoadable() throws {
         let directory = try TemporaryDirectory()
         let folder = directory.file("project")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         var state = try AppState.bootstrap()
-        let project = try state.addProject(server: .local, directory: folder.path)
-        let container = try state.openTerminalTab(project)
-        XCTAssertEqual(try state.openTerminalTab(project), container)
+        let repository = try state.addRepository(server: .local, directory: folder.path)
+        let container = try state.openTerminalTab(repository)
+        XCTAssertEqual(try state.openTerminalTab(repository), container)
         try FileManager.default.removeItem(at: folder)
-        state.refreshProjectStatuses()
-        try state.closeTab(project, container)
+        state.refreshRepositoryStatuses()
+        try state.closeTab(repository, container)
         XCTAssertEqual(try roundTrip(state), state)
-        XCTAssertEqual(state.project(project)?.tabs.isEmpty, true)
+        XCTAssertEqual(state.repository(repository)?.tabs.isEmpty, true)
         XCTAssertNil(state.activePane)
     }
 
-    func testProjectsKeepHomeFirstAndQueueEditsForTheirServer() throws {
+    func testRepositoriesKeepHomeFirstAndQueueEditsForTheirServer() throws {
         var state = try AppState.bootstrap()
-        let first = try state.addProject(server: .local, directory: currentDirectory)
-        let second = try state.addProject(server: .local, directory: currentDirectory)
-        XCTAssertThrowsError(try state.moveProject(first, to: 0))
-        XCTAssertThrowsError(try state.moveProject(state.home.id, to: 2))
-        try state.moveProject(second, to: 1)
-        XCTAssertEqual(state.projects.map(\.id), [state.home.id, second, first])
-        try state.renameProject(first, to: "  Renamed  ")
-        XCTAssertEqual(state.project(first)?.name, "Renamed")
-        XCTAssertThrowsError(try state.renameProject(first, to: "   "))
-        XCTAssertThrowsError(try state.removeProject(state.home.id))
-        XCTAssertThrowsError(try state.addProject(server: .local, directory: "relative"))
-        XCTAssertThrowsError(try state.addProject(server: ServerId(), directory: "/srv/app"))
-        let intents = state.projectIntents(.local)
+        let first = try state.addRepository(server: .local, directory: currentDirectory)
+        let second = try state.addRepository(server: .local, directory: currentDirectory)
+        XCTAssertThrowsError(try state.moveRepository(first, to: 0))
+        XCTAssertThrowsError(try state.moveRepository(state.home.id, to: 2))
+        try state.moveRepository(second, to: 1)
+        XCTAssertEqual(state.repositories.map(\.id), [state.home.id, second, first])
+        try state.renameRepository(first, to: "  Renamed  ")
+        XCTAssertEqual(state.repository(first)?.name, "Renamed")
+        XCTAssertThrowsError(try state.renameRepository(first, to: "   "))
+        XCTAssertThrowsError(try state.removeRepository(state.home.id))
+        XCTAssertThrowsError(try state.addRepository(server: .local, directory: "relative"))
+        XCTAssertThrowsError(try state.addRepository(server: ServerId(), directory: "/srv/app"))
+        let intents = state.repositoryIntents(.local)
         XCTAssertEqual(intents.count, 3)
-        XCTAssertTrue(state.projectCreationPending(first))
-        XCTAssertThrowsError(try state.completeProjectIntent(.local, intents[1].operation))
-        try state.completeProjectIntent(.local, intents[0].operation)
-        XCTAssertEqual(state.projectIntents(.local).count, 2)
+        XCTAssertTrue(state.repositoryCreationPending(first))
+        XCTAssertThrowsError(try state.completeRepositoryIntent(.local, intents[1].operation))
+        try state.completeRepositoryIntent(.local, intents[0].operation)
+        XCTAssertEqual(state.repositoryIntents(.local).count, 2)
     }
 
     // MARK: Servers and catalogs
 
-    private func remoteCatalog(home: ProjectId, identity: ServerId, projects: [(ProjectId, String)]) -> CatalogPage {
+    private func remoteCatalog(home: RepositoryId, identity: ServerId, repositories: [(RepositoryId, String)]) -> CatalogPage {
         CatalogPage(
             server: identity,
             home: home,
             revision: 1,
-            projects: [ProjectDescriptor(id: home, home: true, directory: "/home/dev", name: "Home")]
-                + projects.map { ProjectDescriptor(id: $0.0, directory: ServerPath($0.1), name: ($0.1 as NSString).lastPathComponent) }
+            repositories: [RepositoryDescriptor(id: home, home: true, directory: "/home/dev", name: "Home")]
+                + repositories.map { RepositoryDescriptor(id: $0.0, directory: ServerPath($0.1), name: ($0.1 as NSString).lastPathComponent) }
         )
     }
 
-    func testCatalogsFromTwoServersKeepEachOthersProjectsAndHomes() throws {
+    func testCatalogsFromTwoServersKeepEachOthersRepositoriesAndHomes() throws {
         var state = try AppState.bootstrap()
-        let local = try state.addProject(server: .local, directory: currentDirectory)
+        let local = try state.addRepository(server: .local, directory: currentDirectory)
         let server = ServerId()
-        let home = ProjectId()
-        let api = ProjectId()
-        try state.applyCatalog(server, remoteCatalog(home: home, identity: ServerId(), projects: [(api, "/srv/api")]))
-        XCTAssertEqual(state.projects.map(\.id), [state.home.id, local, home, api])
-        XCTAssertTrue(state.project(home)?.isRemoteHome ?? false)
-        XCTAssertEqual(state.project(api)?.serverId, server)
+        let home = RepositoryId()
+        let api = RepositoryId()
+        try state.applyCatalog(server, remoteCatalog(home: home, identity: ServerId(), repositories: [(api, "/srv/api")]))
+        XCTAssertEqual(state.repositories.map(\.id), [state.home.id, local, home, api])
+        XCTAssertTrue(state.repository(home)?.isRemoteHome ?? false)
+        XCTAssertEqual(state.repository(api)?.serverId, server)
         XCTAssertEqual(state.serverHome(server)?.id, home)
         let other = ServerId()
-        let otherHome = ProjectId()
-        try state.applyCatalog(other, remoteCatalog(home: otherHome, identity: ServerId(), projects: []))
-        XCTAssertNotNil(state.project(api))
-        try state.applyCatalog(server, remoteCatalog(home: home, identity: state.serverIdentity(server)!, projects: []))
-        XCTAssertNil(state.project(api))
-        XCTAssertNotNil(state.project(local))
-        XCTAssertNotNil(state.project(otherHome))
+        let otherHome = RepositoryId()
+        try state.applyCatalog(other, remoteCatalog(home: otherHome, identity: ServerId(), repositories: []))
+        XCTAssertNotNil(state.repository(api))
+        try state.applyCatalog(server, remoteCatalog(home: home, identity: state.serverIdentity(server)!, repositories: []))
+        XCTAssertNil(state.repository(api))
+        XCTAssertNotNil(state.repository(local))
+        XCTAssertNotNil(state.repository(otherHome))
     }
 
     func testAChangedOrDuplicateIdentityIsRefusedWithoutChangingState() throws {
         var state = try AppState.bootstrap()
         let server = ServerId()
         let identity = ServerId()
-        try state.applyCatalog(server, remoteCatalog(home: ProjectId(), identity: identity, projects: []))
+        try state.applyCatalog(server, remoteCatalog(home: RepositoryId(), identity: identity, repositories: []))
         let before = state
-        XCTAssertThrowsError(try state.applyCatalog(server, remoteCatalog(home: ProjectId(), identity: ServerId(), projects: []))) { error in
+        XCTAssertThrowsError(try state.applyCatalog(server, remoteCatalog(home: RepositoryId(), identity: ServerId(), repositories: []))) { error in
             guard case AppError.serverChanged(server) = error else { return XCTFail("\(error)") }
         }
-        XCTAssertThrowsError(try state.applyCatalog(ServerId(), remoteCatalog(home: ProjectId(), identity: identity, projects: []))) { error in
+        XCTAssertThrowsError(try state.applyCatalog(ServerId(), remoteCatalog(home: RepositoryId(), identity: identity, repositories: []))) { error in
             guard case AppError.duplicateServer = error else { return XCTFail("\(error)") }
         }
         XCTAssertEqual(state, before)
@@ -549,55 +549,55 @@ final class AppStateTests: XCTestCase {
         var state = try AppState.bootstrap()
         let server = ServerId()
         let identity = ServerId()
-        let home = ProjectId()
-        let api = ProjectId()
-        try state.applyCatalog(server, remoteCatalog(home: home, identity: identity, projects: [(api, "/srv/api")]))
-        try state.renameProject(api, to: "Backend")
+        let home = RepositoryId()
+        let api = RepositoryId()
+        try state.applyCatalog(server, remoteCatalog(home: home, identity: identity, repositories: [(api, "/srv/api")]))
+        try state.renameRepository(api, to: "Backend")
         let tab = try state.openTerminalTab(home)
-        let newHome = ProjectId()
-        try state.applyCatalog(server, remoteCatalog(home: newHome, identity: identity, projects: [(api, "/srv/api")]))
-        XCTAssertEqual(state.project(api)?.name, "Backend")
-        XCTAssertNil(state.project(home))
-        XCTAssertEqual(state.project(newHome)?.tabs.map(\.id), [tab])
-        XCTAssertEqual(state.window.currentProject, newHome)
+        let newHome = RepositoryId()
+        try state.applyCatalog(server, remoteCatalog(home: newHome, identity: identity, repositories: [(api, "/srv/api")]))
+        XCTAssertEqual(state.repository(api)?.name, "Backend")
+        XCTAssertNil(state.repository(home))
+        XCTAssertEqual(state.repository(newHome)?.tabs.map(\.id), [tab])
+        XCTAssertEqual(state.window.currentRepository, newHome)
     }
 
     func testForgettingAServerRemovesOnlyWhatBelongsToIt() throws {
         var state = try AppState.bootstrap()
-        let local = try state.addProject(server: .local, directory: currentDirectory)
+        let local = try state.addRepository(server: .local, directory: currentDirectory)
         let workspace = try state.createWorkspace("Work")
-        try state.setWorkspaceMember(workspace, project: local, member: true)
+        try state.setWorkspaceMember(workspace, repository: local, member: true)
         let server = ServerId()
-        let home = ProjectId()
-        let api = ProjectId()
-        try state.applyCatalog(server, remoteCatalog(home: home, identity: ServerId(), projects: [(api, "/srv/api")]))
-        try state.setWorkspaceMember(workspace, project: api, member: true)
+        let home = RepositoryId()
+        let api = RepositoryId()
+        try state.applyCatalog(server, remoteCatalog(home: home, identity: ServerId(), repositories: [(api, "/srv/api")]))
+        try state.setWorkspaceMember(workspace, repository: api, member: true)
         try state.openTerminalTab(api)
         state.selectRemoteServers()
         XCTAssertTrue(state.remoteServersSelected)
-        XCTAssertTrue(state.isListed(state.project(home)!))
-        XCTAssertFalse(state.isListed(state.project(local)!))
+        XCTAssertTrue(state.isListed(state.repository(home)!))
+        XCTAssertFalse(state.isListed(state.repository(local)!))
         XCTAssertThrowsError(try state.forgetServer(.local))
         try state.forgetServer(server)
-        XCTAssertNil(state.project(api))
-        XCTAssertNil(state.project(home))
-        XCTAssertEqual(state.workspace(workspace)?.projects, [local])
-        XCTAssertEqual(state.window.currentProject, state.home.id)
+        XCTAssertNil(state.repository(api))
+        XCTAssertNil(state.repository(home))
+        XCTAssertEqual(state.workspace(workspace)?.repositories, [local])
+        XCTAssertEqual(state.window.currentRepository, state.home.id)
         XCTAssertFalse(state.remoteServersSelected)
         XCTAssertNil(state.serverIdentity(server))
     }
 
     func testRemoteHomeTerminalKeepsTheSidebarFilter() throws {
         var state = try AppState.bootstrap()
-        let local = try state.addProject(server: .local, directory: currentDirectory)
+        let local = try state.addRepository(server: .local, directory: currentDirectory)
         let workspace = try state.createWorkspace("Work")
-        try state.setWorkspaceMember(workspace, project: local, member: true)
+        try state.setWorkspaceMember(workspace, repository: local, member: true)
         try state.selectWorkspace(workspace)
-        let home = ProjectId()
-        try state.applyCatalog(ServerId(), remoteCatalog(home: home, identity: ServerId(), projects: []))
+        let home = RepositoryId()
+        try state.applyCatalog(ServerId(), remoteCatalog(home: home, identity: ServerId(), repositories: []))
         try state.openTerminalTab(home)
-        state.revealCurrentProject()
-        XCTAssertEqual(state.window.currentProject, home)
+        state.revealCurrentRepository()
+        XCTAssertEqual(state.window.currentRepository, home)
         XCTAssertEqual(state.window.workspace, workspace)
         XCTAssertFalse(state.remoteServersSelected)
     }
@@ -605,8 +605,8 @@ final class AppStateTests: XCTestCase {
     func testEqualSessionIdsOnTwoServersNeverMix() throws {
         var state = try AppState.bootstrap()
         let server = ServerId()
-        let home = ProjectId()
-        try state.applyCatalog(server, remoteCatalog(home: home, identity: ServerId(), projects: []))
+        let home = RepositoryId()
+        try state.applyCatalog(server, remoteCatalog(home: home, identity: ServerId(), repositories: []))
         let session = SessionId()
         try state.openTerminalTab(state.home.id)
         try state.setPaneSession(try active(state), session)
@@ -619,42 +619,42 @@ final class AppStateTests: XCTestCase {
         XCTAssertEqual(state.nextTabIntent(server)?.mutation, .removePane(remote, keepSession: false))
         XCTAssertNil(state.nextTabIntent(.local))
         XCTAssertEqual(state.sessionReferences(.local), [session])
-        let plan = RestorePlan.plan(state, server: .local, sessions: [LiveSession(project: state.home.id, session: session)])
+        let plan = RestorePlan.plan(state, server: .local, sessions: [LiveSession(repository: state.home.id, session: session)])
         XCTAssertEqual(plan.attach.map(\.session), [session])
     }
 
-    func testRemoteProjectsNeverTouchThisComputersDisk() throws {
+    func testRemoteRepositoriesNeverTouchThisComputersDisk() throws {
         var state = try AppState.bootstrap()
         let server = ServerId()
-        let home = ProjectId()
-        let api = ProjectId()
-        try state.applyCatalog(server, remoteCatalog(home: home, identity: ServerId(), projects: [(api, "/definitely/not/here")]))
-        XCTAssertEqual(state.project(api)?.status, .available)
-        try state.setRemoteProjectStatus(api, .missing)
-        XCTAssertEqual(state.project(api)?.status, .missing)
-        state.refreshProjectStatuses()
-        XCTAssertEqual(state.project(api)?.status, .missing)
+        let home = RepositoryId()
+        let api = RepositoryId()
+        try state.applyCatalog(server, remoteCatalog(home: home, identity: ServerId(), repositories: [(api, "/definitely/not/here")]))
+        XCTAssertEqual(state.repository(api)?.status, .available)
+        try state.setRemoteRepositoryStatus(api, .missing)
+        XCTAssertEqual(state.repository(api)?.status, .missing)
+        state.refreshRepositoryStatuses()
+        XCTAssertEqual(state.repository(api)?.status, .missing)
         state.forgetRemoteStatuses(server)
-        XCTAssertEqual(state.project(api)?.status, .available)
-        XCTAssertThrowsError(try state.setRemoteProjectStatus(state.home.id, .missing))
+        XCTAssertEqual(state.repository(api)?.status, .available)
+        XCTAssertThrowsError(try state.setRemoteRepositoryStatus(state.home.id, .missing))
     }
 
     func testPruningAWorktreeWaitsForItsPanesAndPendingEdits() throws {
         var state = try AppState.bootstrap()
         let server = ServerId()
-        let home = ProjectId()
-        let parent = ProjectId()
-        let worktree = ProjectId()
-        var catalog = remoteCatalog(home: home, identity: ServerId(), projects: [(parent, "/srv/app")])
-        catalog.projects.append(ProjectDescriptor(id: worktree, directory: "/srv/app-feature", name: "feature", kind: .worktree, parentId: parent))
+        let home = RepositoryId()
+        let parent = RepositoryId()
+        let worktree = RepositoryId()
+        var catalog = remoteCatalog(home: home, identity: ServerId(), repositories: [(parent, "/srv/app")])
+        catalog.repositories.append(RepositoryDescriptor(id: worktree, directory: "/srv/app-feature", name: "feature", kind: .worktree, parentId: parent))
         try state.applyCatalog(server, catalog)
         try state.openTerminalTab(worktree)
         try state.pruneWorktree(worktree)
-        XCTAssertNotNil(state.project(worktree))
-        try state.closeTab(worktree, state.project(worktree)!.tabs[0].id)
+        XCTAssertNotNil(state.repository(worktree))
+        try state.closeTab(worktree, state.repository(worktree)!.tabs[0].id)
         try state.pruneWorktree(worktree)
-        XCTAssertNil(state.project(worktree))
-        XCTAssertEqual(state.projectIntents(server).last?.mutation, .pruneWorktree(worktree))
+        XCTAssertNil(state.repository(worktree))
+        XCTAssertEqual(state.repositoryIntents(server).last?.mutation, .pruneWorktree(worktree))
     }
 
     // MARK: Restore, discards and store
@@ -671,7 +671,7 @@ final class AppStateTests: XCTestCase {
         try state.setPaneSession(second, ended)
         try state.toggleZoom(third)
         let before = state
-        let plan = RestorePlan.plan(state, server: .local, sessions: [LiveSession(project: state.home.id, session: live)])
+        let plan = RestorePlan.plan(state, server: .local, sessions: [LiveSession(repository: state.home.id, session: live)])
         XCTAssertEqual(plan.attach, [PaneSession(first, live)])
         XCTAssertEqual(plan.create, [third])
         XCTAssertEqual(state, before)
@@ -738,8 +738,8 @@ final class AppStateTests: XCTestCase {
     func testAnOfflineServersTabsAreReadOnly() throws {
         var state = try AppState.bootstrap()
         let server = ServerId()
-        let home = ProjectId()
-        try state.applyCatalog(server, remoteCatalog(home: home, identity: ServerId(), projects: []))
+        let home = RepositoryId()
+        try state.applyCatalog(server, remoteCatalog(home: home, identity: ServerId(), repositories: []))
         let tab = try state.openTerminalTab(home)
         state.setTabsReadOnly(server, true)
         let before = state
@@ -749,13 +749,13 @@ final class AppStateTests: XCTestCase {
         try state.openTerminalTab(state.home.id)
         state.setTabsReadOnly(server, false)
         try state.closeTab(home, tab)
-        XCTAssertEqual(state.project(home)?.tabs.isEmpty, true)
+        XCTAssertEqual(state.repository(home)?.tabs.isEmpty, true)
     }
 
     func testMissingFileBootstrapsAndCorruptOrInvalidFilesAreErrorsLeftInPlace() throws {
         let directory = try TemporaryDirectory()
         let path = directory.file("state.json")
-        XCTAssertEqual(try AppStateStore.load(path).projects.count, 1)
+        XCTAssertEqual(try AppStateStore.load(path).repositories.count, 1)
         try Data("{ broken json".utf8).write(to: path)
         XCTAssertThrowsError(try AppStateStore.load(path)) { error in
             guard case AppError.json(let errorPath, _) = error else { return XCTFail("\(error)") }
@@ -785,16 +785,16 @@ final class AppStateTests: XCTestCase {
         XCTAssertEqual(try decodeState(foreignFocus).activePane, state.home.tabs[0].panes[0].id,
                        "focus on a pane the server no longer keeps moves to the selected tab")
         var mismatchedTab = try state.legacyJSON()
-        var projects = mismatchedTab["projects"] as? [[String: Any]] ?? []
-        var tabs = projects[0]["tabs"] as? [[String: Any]] ?? []
+        var repositories = mismatchedTab["repositories"] as? [[String: Any]] ?? []
+        var tabs = repositories[0]["tabs"] as? [[String: Any]] ?? []
         tabs[0]["layout"] = ["leaf": PaneId().description]
-        projects[0]["tabs"] = tabs
-        mismatchedTab["projects"] = projects
+        repositories[0]["tabs"] = tabs
+        mismatchedTab["repositories"] = repositories
         invalid.append(mismatchedTab)
         var badId = valid
-        projects = valid["projects"] as? [[String: Any]] ?? []
-        projects[0]["id"] = "invalid"
-        badId["projects"] = projects
+        repositories = valid["repositories"] as? [[String: Any]] ?? []
+        repositories[0]["id"] = "invalid"
+        badId["repositories"] = repositories
         invalid.append(badId)
         for object in invalid {
             let data = try JSONSerialization.data(withJSONObject: object)
@@ -830,24 +830,24 @@ final class AppStateTests: XCTestCase {
         var state = try AppState.bootstrap()
         let untouched = try jsonObject(state)
         XCTAssertNil(untouched["workspaces"])
-        let project = try state.addProject(server: .local, directory: NSTemporaryDirectory())
+        let repository = try state.addRepository(server: .local, directory: NSTemporaryDirectory())
         let work = try state.createWorkspace("Work")
         XCTAssertThrowsError(try state.createWorkspace("   "))
-        XCTAssertThrowsError(try state.setWorkspaceMember(work, project: state.home.id, member: true))
-        try state.setWorkspaceMember(work, project: project, member: true)
+        XCTAssertThrowsError(try state.setWorkspaceMember(work, repository: state.home.id, member: true))
+        try state.setWorkspaceMember(work, repository: repository, member: true)
         try state.selectWorkspace(work)
         try AppStateStore.save(state, to: path)
         XCTAssertEqual(try AppStateStore.load(path), state)
 
         var dangling = try jsonObject(state)
         var workspaces = try XCTUnwrap(dangling["workspaces"] as? [[String: Any]])
-        workspaces[0]["projects"] = [project.description, state.home.id.description, ProjectId().description]
+        workspaces[0]["repositories"] = [repository.description, state.home.id.description, RepositoryId().description]
         dangling["workspaces"] = workspaces
         var window = try XCTUnwrap(dangling["window"] as? [String: Any])
         window["workspace"] = WorkspaceId().description
         dangling["window"] = window
         let loaded = try decodeState(dangling)
-        XCTAssertEqual(loaded.workspaces[0].projects, [project])
+        XCTAssertEqual(loaded.workspaces[0].repositories, [repository])
         XCTAssertNil(loaded.activeWorkspace)
     }
 

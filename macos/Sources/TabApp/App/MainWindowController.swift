@@ -144,11 +144,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, A
             window?.standardWindowButton(.documentIconButton)?.isHidden = true
             return
         }
-        let project = model.currentProject
-        let title = project.home ? (model.activeTab?.title(active: model.activePane) ?? Release.appName) : model.title(of: project)
+        let repository = model.currentRepository
+        let title = repository.home ? (model.activeTab?.title(active: model.activePane) ?? Release.appName) : model.title(of: repository)
         if window?.title != title { window?.title = title }
         // Setting it looks up the folder's icon, so only when it changes.
-        let url = project.serverId.isLocal ? URL(fileURLWithPath: project.directory.rawValue) : nil
+        let url = repository.serverId.isLocal ? URL(fileURLWithPath: repository.directory.rawValue) : nil
         if window?.representedURL != url { window?.representedURL = url }
         window?.standardWindowButton(.documentIconButton)?.isHidden = true
     }
@@ -259,7 +259,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, A
         let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 480, height: 420), styleMask: [.titled], backing: .buffered, defer: true)
         panel.appearance = model.theme.nsAppearance
         guard let browser = model.remoteController.makeFolderBrowser(server: server, start: start, choose: { [weak self] path in
-            self?.model.addProject(path.rawValue, server: server)
+            self?.model.addRepository(path.rawValue, server: server)
         }) else { return }
         browser.dismiss = { [weak window, weak panel] in
             guard let panel else { return }
@@ -278,35 +278,35 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, A
         palette.toggle(page)
     }
 
-    public func newWorktree(parent: ProjectId) {
+    public func newWorktree(parent: RepositoryId) {
         NewWorktreeDialog.present(model: model, parent: parent, on: window)
     }
 
-    public func newCoordinatedProject(anchor: NSView?) {
-        NewCoordinatedProjectDialog.present(model: model, on: window)
+    public func newProject(anchor: NSView?) {
+        NewProjectDialog.present(model: model, on: window)
     }
 
-    public func rename(project: ProjectId, anchor: NSView?) {
-        guard let target = model.state.project(project) else { return }
-        let title = target.parentId == nil ? "Rename Project" : "Rename Worktree"
+    public func rename(repository: RepositoryId, anchor: NSView?) {
+        guard let target = model.state.repository(repository) else { return }
+        let title = target.parentId == nil ? "Rename Repository" : "Rename Worktree"
         TextPrompt.show(title: title, value: target.name, confirm: "Rename", anchor: anchor, in: window) { [weak self] name in
             guard let self else { return nil }
             guard !name.isEmpty else { return "Enter a name." }
-            if target.isCoordinated {
-                self.model.renameCoordinatedProject(project, to: name)
+            if target.isProject {
+                self.model.renameProject(repository, to: name)
             } else {
-                self.model.renameProject(project, to: name)
+                self.model.renameRepository(repository, to: name)
             }
             return nil
         }
     }
 
-    public func newWorkspace(adding project: ProjectId?, anchor: NSView?) {
+    public func newWorkspace(adding repository: RepositoryId?, anchor: NSView?) {
         TextPrompt.show(title: "New Workspace", value: "", confirm: "Create", anchor: anchor, in: window) { [weak self] name in
             guard let self else { return nil }
             guard !name.isEmpty else { return "Enter a name." }
-            let created = self.model.createWorkspace(name, adding: project)
-            if project == nil, let created { self.model.selectWorkspace(created) }
+            let created = self.model.createWorkspace(name, adding: repository)
+            if repository == nil, let created { self.model.selectWorkspace(created) }
             return nil
         }
     }
@@ -320,22 +320,22 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, A
         }
     }
 
-    public func addProject(anchor: NSView?) {
+    public func addRepository(anchor: NSView?) {
         let tabServers = model.settings.servers.filter(\.isTabServer)
         guard !tabServers.isEmpty, let anchor else {
-            openPalette(.addProject(.local))
+            openPalette(.addRepository(.local))
             return
         }
         var remote: [NSMenuItem] = serversByGroup(tabServers, entry: { $0 }).flatMap { group, servers in
             let items: [NSMenuItem] = servers.map { server in
-                ClosureMenuItem(server.name) { [weak self] in self?.openPalette(.addProject(server.id)) }
+                ClosureMenuItem(server.name) { [weak self] in self?.openPalette(.addRepository(server.id)) }
             }
             return group.map { [NSMenuItem.submenu($0, items)] } ?? items
         }
         remote.append(.separator())
         remote.append(ClosureMenuItem("Manage Remote Servers…") { [weak self] in self?.model.showRemoteServersSettings() })
         let menu = NSMenu.make([
-            ClosureMenuItem("Local") { [weak self] in self?.openPalette(.addProject(.local)) },
+            ClosureMenuItem("Local") { [weak self] in self?.openPalette(.addRepository(.local)) },
             .submenu("Remote", remote),
         ])
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: anchor.bounds.height), in: anchor)

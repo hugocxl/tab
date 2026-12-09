@@ -1,25 +1,25 @@
 import Foundation
 
-/// A file operation inside a server project. Paths are relative to the
-/// project folder, or to `root` when given; the empty path is the folder itself.
+/// A file operation inside a server repository. Paths are relative to the
+/// repository folder, or to `root` when given; the empty path is the folder itself.
 public struct FilesRequest: Hashable, Codable, Sendable {
-    /// The project whose folder the paths are relative to.
-    public var project: ProjectId
-    /// An absolute folder that stands in for the project's, such as one the host opened
-    /// outside any project. Servers that predate it ignore it.
+    /// The repository whose folder the paths are relative to.
+    public var repository: RepositoryId
+    /// An absolute folder that stands in for the repository's, such as one the host opened
+    /// outside any repository. Servers that predate it ignore it.
     public var root: ServerPath?
     /// What to do with the files.
     public var action: FilesAction
 
-    /// A request to perform `action` in `project`, or in `root` when given.
-    public init(project: ProjectId, root: ServerPath? = nil, action: FilesAction) {
-        self.project = project
+    /// A request to perform `action` in `repository`, or in `root` when given.
+    public init(repository: RepositoryId, root: ServerPath? = nil, action: FilesAction) {
+        self.repository = repository
         self.root = root
         self.action = action
     }
 }
 
-/// What a `FilesRequest` asks of a project's files.
+/// What a `FilesRequest` asks of a repository's files.
 public enum FilesAction: Hashable, Codable, Sendable {
     /// Lists a folder's entries.
     case list(ServerPath)
@@ -43,11 +43,11 @@ public enum FilesAction: Hashable, Codable, Sendable {
     case move(paths: [ServerPath], into: ServerPath)
     /// Deletes files and folders.
     case delete([ServerPath])
-    /// Replaces this connection's file watch with the project's folder.
+    /// Replaces this connection's file watch with the repository's folder.
     case watch
     /// Ends this connection's file watch.
     case unwatch
-    /// Every file in the project (`rg --files`, else `git ls-files`), for Go to File.
+    /// Every file in the repository (`rg --files`, else `git ls-files`), for Go to File.
     case searchFiles(limit: UInt32)
     /// Find in Files with `rg`.
     case searchContent(ContentSearchQuery)
@@ -155,7 +155,7 @@ public struct FileEntry: Hashable, Codable, Sendable {
 public struct FileInfo: Hashable, Codable, Sendable {
     /// The file's own name, one path component.
     public var name: ServerPath
-    /// Its path, relative to the project's folder or the request's root.
+    /// Its path, relative to the repository's folder or the request's root.
     public var path: ServerPath
     /// Whether it is a folder.
     public var isDirectory: Bool
@@ -227,7 +227,7 @@ public struct FileByteRange: Hashable, Codable, Sendable {
     }
 }
 
-/// A search of a project's files' contents.
+/// A search of a repository's files' contents.
 public struct ContentSearchQuery: Hashable, Codable, Sendable {
     /// The text, or pattern when `regex` is set, to find.
     public var query: String
@@ -248,9 +248,9 @@ public struct ContentSearchQuery: Hashable, Codable, Sendable {
     }
 }
 
-/// The project's files, relative to its folder.
+/// The repository's files, relative to its folder.
 public struct FileList: Hashable, Codable, Sendable {
-    /// The files' paths, relative to the project's folder.
+    /// The files' paths, relative to the repository's folder.
     public var paths: [String]
     /// More files exist than the limit allowed.
     public var truncated: Bool
@@ -298,7 +298,7 @@ public struct MatchRange: Hashable, Codable, Sendable {
 
 /// A file's matches in a content search.
 public struct FileMatches: Hashable, Codable, Sendable {
-    /// The file, relative to the project's folder.
+    /// The file, relative to the repository's folder.
     public var path: String
     /// The lines that matched in it, in order.
     public var matches: [ContentMatch]
@@ -342,7 +342,7 @@ public enum FilesReply: Hashable, Codable, Sendable {
     case paths([ServerPath])
     /// The action was performed and has nothing to report.
     case done
-    /// The project's files, answering `searchFiles`.
+    /// The repository's files, answering `searchFiles`.
     case fileList(FileList)
     /// The matches, answering `searchContent`.
     case searchResults(ContentSearchResult)
@@ -400,14 +400,14 @@ public enum FilesReply: Hashable, Codable, Sendable {
     }
 }
 
-/// Paths that changed in a watched project, relative to its folder.
+/// Paths that changed in a watched repository, relative to its folder.
 public struct FileChanges: Hashable, Codable, Sendable {
     /// The changed paths, empty when `rescan` is set.
     public var paths: [ServerPath]
     /// Too much changed to list; read everything again.
     public var rescan: Bool
     /// The watch's `FilesRequest.root`, which `paths` are relative to;
-    /// `nil` for the project's folder.
+    /// `nil` for the repository's folder.
     public var root: ServerPath?
 
     /// Changes to `paths`, or a request to read everything again when `rescan`.

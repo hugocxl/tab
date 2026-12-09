@@ -2,11 +2,11 @@ import Foundation
 import TabConnection
 import TabProtocol
 
-/// Finds a project's icon among its files on the server, as the desktop
+/// Finds a repository's icon among its files on the server, as the desktop
 /// sidebar does: an app's `.icns`, a `favicon.ico` or a `logo.png`, listing
-/// artwork folders first so a large project costs a handful of listings.
+/// artwork folders first so a large repository costs a handful of listings.
 /// Git-ignored folders are skipped. Returns the file's bytes; the app decodes them.
-enum ProjectIconFinder {
+enum RepositoryIconFinder {
     static let artworkFolders: Set<String> = [
         ".github", "app", "art", "artwork", "assets", "brand", "branding", "build", "design", "docs",
         "icon", "icons", "images", "img", "logo", "logos", "mac", "macos", "media", "packaging",
@@ -33,14 +33,14 @@ enum ProjectIconFinder {
     }
 
     /// The best icon file's bytes that `isImage` accepts, or nil.
-    static func find(client: ServerClient, project: ProjectId, isImage: (Data) -> Bool) async -> Data? {
+    static func find(client: ServerClient, repository: RepositoryId, isImage: (Data) -> Bool) async -> Data? {
         let paths = await candidates { directory in
-            let reply = try? await client.files(FilesRequest(project: project, action: .list(ServerPath(directory))))
+            let reply = try? await client.files(FilesRequest(repository: repository, action: .list(ServerPath(directory))))
             guard case .entries(let entries)? = reply else { return [] }
             return entries.map { ($0.name.rawValue, $0.path.rawValue, $0.isDirectory, $0.isIgnored) }
         }
         for path in paths.prefix(maxReads) {
-            let reply = try? await client.files(FilesRequest(project: project, action: .readBytes(ServerPath(path))))
+            let reply = try? await client.files(FilesRequest(repository: repository, action: .readBytes(ServerPath(path))))
             if case .bytes(let file)? = reply, isImage(file.bytes) { return file.bytes }
         }
         return nil
@@ -48,7 +48,7 @@ enum ProjectIconFinder {
 
     typealias Entry = (name: String, path: String, isDirectory: Bool, isIgnored: Bool)
 
-    /// Icon files from the project root, best first. Directories are listed
+    /// Icon files from the repository root, best first. Directories are listed
     /// cheapest first, deepest first among equals.
     static func candidates(list: (String) async -> [Entry]) async -> [String] {
         struct Pending { var cost: Int; var depth: Int; var directory: String; var inArtwork: Bool }

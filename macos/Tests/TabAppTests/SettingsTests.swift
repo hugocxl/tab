@@ -215,9 +215,9 @@ final class SettingsTests: XCTestCase {
         try Data(#"{"shell":"/bin/zsh"}"#.utf8).write(to: dirs.serverSettings)
         try Data(#"{"secret":true}"#.utf8).write(to: dirs.proxy)
         var state = try AppState.bootstrap()
-        let project = root.appendingPathComponent("project", isDirectory: true)
-        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
-        _ = try state.addProject(server: .local, directory: project.path)
+        let repository = root.appendingPathComponent("project", isDirectory: true)
+        try FileManager.default.createDirectory(at: repository, withIntermediateDirectories: true)
+        _ = try state.addRepository(server: .local, directory: repository.path)
         host.state = try AppStateStore.encode(state)
 
         let file = root.appendingPathComponent("export.tab")
@@ -228,7 +228,7 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(archive.files["themes/Mine"].map { String(decoding: $0, as: UTF8.self) }, "background = #000000\nforeground = #ffffff\n")
         XCTAssertNil(archive.files["proxy.json"], "proxy settings are never backed up")
         XCTAssertNil(archive.files["remote.json"], "paired devices are never backed up")
-        XCTAssertEqual(archive.projectCount, 2)
+        XCTAssertEqual(archive.repositoryCount, 2)
         XCTAssertEqual(try BackupArchive(data: archive.encoded()), archive)
 
         // Change things, then restore the backup at the next launch.

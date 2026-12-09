@@ -25,7 +25,7 @@ private actor ImportGate {
 @MainActor
 private final class QueueBackend {
     let session = SessionId()
-    let project = ProjectId()
+    let repository = RepositoryId()
     var requests: [AgentChatRequest] = []
     var payloads: [String: AgentPrompt] = [:]
     /// Applies the next request, then loses its reply.
@@ -38,7 +38,7 @@ private final class QueueBackend {
     var completeDeliveries = true
     var readGate: CheckedContinuation<Void, Never>?
     var gateNextRead = false
-    lazy var snapshot = AgentChatSnapshot(session: session, project: project, provider: .claude, accessMode: .fullAccess)
+    lazy var snapshot = AgentChatSnapshot(session: session, repository: repository, provider: .claude, accessMode: .fullAccess)
 
     var submissions: [AgentPrompt] { requests.compactMap { if case .submit(_, let prompt) = $0 { return prompt }; return nil } }
     var deliveries: Int { requests.filter { if case .deliverQueued = $0 { return true }; return false }.count }
@@ -131,7 +131,7 @@ private final class QueueBackend {
     }
 
     func controller() -> AgentPaneController {
-        AgentPaneController(session: session, project: project, provider: .claude) { [self] in try await request($0) }
+        AgentPaneController(session: session, repository: repository, provider: .claude) { [self] in try await request($0) }
     }
 }
 

@@ -167,7 +167,7 @@ enum AgentProviderRequests {
                 case "special":
                     let special = path["value"] as? [String: Any]
                     let kind = special?["kind"] as? String ?? "special"
-                    target = [kind == "project_roots" ? "project folders" : kind == "tmpdir" ? "the temporary folder"
+                    target = [kind == "project_roots" ? "repository folders" : kind == "tmpdir" ? "the temporary folder"
                               : kind == "slash_tmp" ? "/tmp" : kind == "root" ? "the whole disk" : kind,
                               special?["subpath"] as? String ?? special?["path"] as? String].compactMap { $0 }.joined(separator: " ")
                 default: target = "a path"

@@ -13,8 +13,8 @@ final class SidebarListingTests: XCTestCase {
     override func setUp() async throws {
         dirs = try ModelFixtures.profile()
         let identity = ServerId()
-        let home = ProjectDescriptor.home(directory: ServerPath(NSHomeDirectory()))
-        server = ModelFakeServer(identity: identity, catalog: CatalogPage(server: identity, home: home.id, revision: 1, projects: [home]))
+        let home = RepositoryDescriptor.home(directory: ServerPath(NSHomeDirectory()))
+        server = ModelFakeServer(identity: identity, catalog: CatalogPage(server: identity, home: home.id, revision: 1, repositories: [home]))
         model = ModelFixtures.model(dirs, server: server)
         model.start()
         _ = await ModelFixtures.wait { self.model.state.serverIdentity(.local) != nil }
@@ -25,30 +25,30 @@ final class SidebarListingTests: XCTestCase {
     }
 
     /// Adds `parent` with a worktree child `child` the server knows about.
-    private func repository(_ parent: String, worktree child: String) async throws -> (ProjectId, ProjectId) {
-        let parentId = try XCTUnwrap(model.addProject(try ModelFixtures.folder(parent)))
-        _ = await ModelFixtures.wait { self.model.state.projectIntents(.local).isEmpty }
+    private func repository(_ parent: String, worktree child: String) async throws -> (RepositoryId, RepositoryId) {
+        let parentId = try XCTUnwrap(model.addRepository(try ModelFixtures.folder(parent)))
+        _ = await ModelFixtures.wait { self.model.state.repositoryIntents(.local).isEmpty }
         let folder = try ModelFixtures.folder(child)
         try Data("gitdir: /tmp/x".utf8).write(to: URL(fileURLWithPath: folder + "/.git"))
-        let worktree = ProjectDescriptor(directory: ServerPath(folder), name: child, kind: .worktree, parentId: parentId)
+        let worktree = RepositoryDescriptor(directory: ServerPath(folder), name: child, kind: .worktree, parentId: parentId)
         var page = server.catalogPage
-        page.projects.append(worktree)
+        page.repositories.append(worktree)
         page.revision += 1
         server.catalogPage = page
         model.applyCatalog(.local, page)
         return (parentId, worktree.id)
     }
 
-    func testNewWorktreeAsksForAFreshProjectNotItsParent() async throws {
-        let parent = try XCTUnwrap(model.addProject(try ModelFixtures.folder("app")))
-        _ = await ModelFixtures.wait { self.model.state.projectIntents(.local).isEmpty }
+    func testNewWorktreeAsksForAFreshRepositoryNotItsParent() async throws {
+        let parent = try XCTUnwrap(model.addRepository(try ModelFixtures.folder("app")))
+        _ = await ModelFixtures.wait { self.model.state.repositoryIntents(.local).isEmpty }
         _ = await model.createWorktree(parent: parent, name: "feature", branch: "feature", base: "main",
                                        directory: "/tmp/worktrees/feature")
         let request = try XCTUnwrap(server.gitRequests.last)
         guard case .worktree(let intent) = request.action,
-              case .create(let project, _, _, _) = intent.action else { return XCTFail("Expected a worktree creation") }
-        XCTAssertEqual(request.project, parent)
-        XCTAssertNotEqual(project, parent)
+              case .create(let repository, _, _, _) = intent.action else { return XCTFail("Expected a worktree creation") }
+        XCTAssertEqual(request.repository, parent)
+        XCTAssertNotEqual(repository, parent)
         XCTAssertEqual(intent.options?.runCommands, true, "the server runs the open commands of a dialog's worktree")
     }
 
@@ -56,14 +56,14 @@ final class SidebarListingTests: XCTestCase {
     /// commands to its first terminal instead of the server.
     func testQuickWorktreeGoesWhereTheSettingsSayAndRunsTheirCommandsInItsTerminal() async throws {
         let folder = try ModelFixtures.folder("app")
-        let parent = try XCTUnwrap(model.addProject(folder))
-        _ = await ModelFixtures.wait { self.model.state.projectIntents(.local).isEmpty }
+        let parent = try XCTUnwrap(model.addRepository(folder))
+        _ = await ModelFixtures.wait { self.model.state.repositoryIntents(.local).isEmpty }
         server.gitReply = { request in
             switch request.action {
             case .branchSettings:
                 return .branchSettings(BranchSettings(
                     worktreeLocation: "../{base-dir}.{branch}",
-                    worktreeCommands: BranchCommands(open: [BranchCommand(command: "npm ci", project: true)])))
+                    worktreeCommands: BranchCommands(open: [BranchCommand(command: "npm ci", repository: true)])))
             case .branches:
                 return .branches([GitBranch(name: "main", current: true, checkedOut: true, isDefault: true)])
             default:
@@ -88,10 +88,10 @@ final class SidebarListingTests: XCTestCase {
     }
 
     func testQuickWorktreeNavigatesImmediatelyAndClearsSelectionWhenSwitchingAway() async throws {
-        let parent = try XCTUnwrap(model.addProject(try ModelFixtures.folder("app")))
-        _ = await ModelFixtures.wait { self.model.state.projectIntents(.local).isEmpty }
+        let parent = try XCTUnwrap(model.addRepository(try ModelFixtures.folder("app")))
+        _ = await ModelFixtures.wait { self.model.state.repositoryIntents(.local).isEmpty }
         model.newTerminal(in: parent)
-        XCTAssertEqual(model.currentProject.id, parent)
+        XCTAssertEqual(model.currentRepository.id, parent)
 
         model.quickWorktree(parent: parent, name: "feature-login", base: "main", opening: .terminal)
 
@@ -104,13 +104,13 @@ final class SidebarListingTests: XCTestCase {
 
         // Sidebar snapshot marks the creating card selected and unselects regular cards.
         let snapshot = SidebarSnapshot(model: model)
-        let group = try XCTUnwrap(snapshot.hosts.first?.groups.first(where: { $0.project == parent }))
+        let group = try XCTUnwrap(snapshot.hosts.first?.groups.first(where: { $0.repository == parent }))
         XCTAssertEqual(group.creating.count, 1)
         XCTAssertEqual(group.creating.first?.selected, true)
         XCTAssertTrue(group.cards.allSatisfy { !$0.data.selected })
 
-        // Switching back to the parent clears the pending selection even though currentProject didn't change.
-        model.selectProject(parent)
+        // Switching back to the parent clears the pending selection even though currentRepository didn't change.
+        model.selectRepository(parent)
         XCTAssertNil(model.activeWorktreeCreation)
         XCTAssertFalse(model.visiblePanes.isEmpty)
 
@@ -123,108 +123,108 @@ final class SidebarListingTests: XCTestCase {
         XCTAssertNil(model.activeWorktreeCreation)
     }
 
-    /// The Open Tabs layout drops projects with nothing open and orders the
+    /// The Open Tabs layout drops repositories with nothing open and orders the
     /// rest by when their tab opened; Cmd-1–9 must select what it shows.
     func testOpenTabsListsOpenTabsOldestFirstAndTheNumberKeysFollow() async throws {
         let (app, feature) = try await repository("app", worktree: "feature")
-        _ = try XCTUnwrap(model.addProject(try ModelFixtures.folder("lib")))
+        _ = try XCTUnwrap(model.addRepository(try ModelFixtures.folder("lib")))
         model.newTerminal(in: feature)
         model.newHomeTerminal()
         model.newTerminal(in: app)
         model.updateAppearance { $0.sidebarLayout = .tabs }
         let home = try XCTUnwrap(model.state.home.tabs.first?.id)
 
-        XCTAssertEqual(model.sidebarListing.targets, [.project(feature), .tab(home), .project(app)])
+        XCTAssertEqual(model.sidebarListing.targets, [.repository(feature), .tab(home), .repository(app)])
         model.selectCard(0)
-        XCTAssertEqual(model.currentProject.id, feature)
+        XCTAssertEqual(model.currentRepository.id, feature)
         model.selectCard(2)
-        XCTAssertEqual(model.currentProject.id, app)
+        XCTAssertEqual(model.currentRepository.id, app)
 
-        model.updateAppearance { $0.sidebarLayout = .projects }
+        model.updateAppearance { $0.sidebarLayout = .repositories }
         XCTAssertEqual(model.sidebarListing.targets.first, .tab(home))
     }
 
-    /// Grouping by project shows the same open tabs as Open Tabs, under
-    /// their projects: no empty checkout or worktree, and no project
+    /// Grouping by repository shows the same open tabs as Open Tabs, under
+    /// their repositories: no empty checkout or worktree, and no repository
     /// without a tab. Cmd-1–9 must select what it shows.
-    func testProjectsLayoutShowsOnlyOpenTabsUnderTheirProjects() async throws {
+    func testRepositoriesLayoutShowsOnlyOpenTabsUnderTheirRepositories() async throws {
         let (app, feature) = try await repository("app", worktree: "feature")
-        let lib = try XCTUnwrap(model.addProject(try ModelFixtures.folder("lib")))
+        let lib = try XCTUnwrap(model.addRepository(try ModelFixtures.folder("lib")))
         model.newTerminal(in: feature)
         model.newHomeTerminal()
         model.newTerminal(in: app)
         let home = try XCTUnwrap(model.state.home.tabs.first?.id)
 
         let listing = model.sidebarListing
-        XCTAssertEqual(listing.projects, [app, lib], "project shortcuts still know every project")
-        XCTAssertEqual(listing.targets, [.tab(home), .project(feature), .project(app)])
+        XCTAssertEqual(listing.repositories, [app, lib], "project shortcuts still know every project")
+        XCTAssertEqual(listing.targets, [.tab(home), .repository(feature), .repository(app)])
         model.selectCard(1)
-        XCTAssertEqual(model.currentProject.id, feature)
+        XCTAssertEqual(model.currentRepository.id, feature)
 
         let snapshot = SidebarSnapshot(model: model)
-        XCTAssertEqual(snapshot.hosts.first?.groups.map(\.project), [app])
-        XCTAssertEqual(snapshot.hosts.first?.groups.first?.cards.map(\.target), [.project(feature), .project(app)])
+        XCTAssertEqual(snapshot.hosts.first?.groups.map(\.repository), [app])
+        XCTAssertEqual(snapshot.hosts.first?.groups.first?.cards.map(\.target), [.repository(feature), .repository(app)])
 
         model.newTerminal(in: lib)
-        XCTAssertEqual(SidebarSnapshot(model: model).hosts.first?.groups.map(\.project), [app, lib])
+        XCTAssertEqual(SidebarSnapshot(model: model).hosts.first?.groups.map(\.repository), [app, lib])
     }
 
-    func testProjectsListInOrderWithTheirWorktreesAndHomeTerminalsFirst() async throws {
+    func testRepositoriesListInOrderWithTheirWorktreesAndHomeTerminalsFirst() async throws {
         let (app, feature) = try await repository("app", worktree: "feature")
-        let lib = try XCTUnwrap(model.addProject(try ModelFixtures.folder("lib")))
+        let lib = try XCTUnwrap(model.addRepository(try ModelFixtures.folder("lib")))
         model.newHomeTerminal()
         let listing = model.sidebarListing
         XCTAssertEqual(listing.terminals.count, 1)
-        XCTAssertEqual(listing.projects, [app, lib])
-        XCTAssertEqual(listing.groups[0].cards.map(\.project), [app, feature], "worktrees are always expanded")
+        XCTAssertEqual(listing.repositories, [app, lib])
+        XCTAssertEqual(listing.groups[0].cards.map(\.repository), [app, feature], "worktrees are always expanded")
         XCTAssertEqual(listing.targets.first, .tab(listing.terminals[0].tab), "Home terminals come first")
-        model.moveProject(lib, before: app)
-        XCTAssertEqual(model.sidebarListing.projects, [lib, app], "manual order follows dragging")
+        model.moveRepository(lib, before: app)
+        XCTAssertEqual(model.sidebarListing.repositories, [lib, app], "manual order follows dragging")
     }
 
     /// The name filter keeps a worktree's parent header and only matching
     /// rows; Escape (an empty filter) shows everything again.
     func testNameFilterKeepsParentsOfMatchingWorktrees() async throws {
         let (app, feature) = try await repository("app", worktree: "login-fix")
-        _ = model.addProject(try ModelFixtures.folder("docs"))
+        _ = model.addRepository(try ModelFixtures.folder("docs"))
         model.nameFilter = "login"
         var listing = model.sidebarListing
-        XCTAssertEqual(listing.projects, [app])
-        XCTAssertEqual(listing.groups[0].cards.map(\.project), [feature])
+        XCTAssertEqual(listing.repositories, [app])
+        XCTAssertEqual(listing.groups[0].cards.map(\.repository), [feature])
         model.nameFilter = "APP"
         listing = model.sidebarListing
-        XCTAssertEqual(listing.groups[0].cards.map(\.project), [app, feature], "a matching parent shows all its rows")
+        XCTAssertEqual(listing.groups[0].cards.map(\.repository), [app, feature], "a matching parent shows all its rows")
         model.nameFilter = ""
-        XCTAssertEqual(model.sidebarListing.projects.count, 2)
+        XCTAssertEqual(model.sidebarListing.repositories.count, 2)
     }
 
     func testWorkspaceFilterListsWorktrees() async throws {
         let (app, _) = try await repository("app", worktree: "feature")
-        let lib = try XCTUnwrap(model.addProject(try ModelFixtures.folder("lib")))
+        let lib = try XCTUnwrap(model.addRepository(try ModelFixtures.folder("lib")))
         let workspace = try XCTUnwrap(model.createWorkspace("Work", adding: lib))
         model.selectWorkspace(workspace)
-        XCTAssertEqual(model.sidebarListing.projects, [lib])
+        XCTAssertEqual(model.sidebarListing.repositories, [lib])
         model.selectWorkspace(nil)
-        XCTAssertEqual(model.sidebarListing.groups.first { $0.project == app }?.cards.count, 2)
+        XCTAssertEqual(model.sidebarListing.groups.first { $0.repository == app }?.cards.count, 2)
     }
 
-    func testCyclingFromHomeStartsAtTheFirstProjectInEitherDirection() async throws {
-        let first = try XCTUnwrap(model.addProject(try ModelFixtures.folder("first")))
-        _ = model.addProject(try ModelFixtures.folder("second"))
-        let last = try XCTUnwrap(model.addProject(try ModelFixtures.folder("last")))
+    func testCyclingFromHomeStartsAtTheFirstRepositoryInEitherDirection() async throws {
+        let first = try XCTUnwrap(model.addRepository(try ModelFixtures.folder("first")))
+        _ = model.addRepository(try ModelFixtures.folder("second"))
+        let last = try XCTUnwrap(model.addRepository(try ModelFixtures.folder("last")))
         model.newTerminal(in: first)
         model.newTerminal(in: last)
-        model.selectProject(model.state.home.id)
-        model.cycleProject(forward: false)
-        XCTAssertEqual(model.currentProject.id, first)
-        model.cycleProject(forward: false)
-        XCTAssertEqual(model.currentProject.id, last, "previous wraps after reaching a listed project")
-        model.selectProject(model.state.home.id)
-        model.cycleProject(forward: true)
-        XCTAssertEqual(model.currentProject.id, first)
-        model.selectProject(model.state.home.id)
+        model.selectRepository(model.state.home.id)
+        model.cycleRepository(forward: false)
+        XCTAssertEqual(model.currentRepository.id, first)
+        model.cycleRepository(forward: false)
+        XCTAssertEqual(model.currentRepository.id, last, "previous wraps after reaching a listed project")
+        model.selectRepository(model.state.home.id)
+        model.cycleRepository(forward: true)
+        XCTAssertEqual(model.currentRepository.id, first)
+        model.selectRepository(model.state.home.id)
         model.cycleCard(forward: false)
-        XCTAssertEqual(model.currentProject.id, last, "previous card starts at the end when Home has no terminal")
+        XCTAssertEqual(model.currentRepository.id, last, "previous card starts at the end when Home has no terminal")
     }
 
     func testCardHeadlinesReadTerminalTitles() {
@@ -280,7 +280,7 @@ final class SidebarListingTests: XCTestCase {
         }
 
         let connection = try XCTUnwrap(model.connection(.local))
-        connection.activity.agents = [AgentActivity(session: session.session, project: model.state.home.id,
+        connection.activity.agents = [AgentActivity(session: session.session, repository: model.state.home.id,
                                                    provider: .claude, state: .idle)]
         session.handle(.metadata(.foregroundProcess(ForegroundProcess(name: "node", isShell: false))))
         let agent = try card()
@@ -308,7 +308,7 @@ final class SidebarListingTests: XCTestCase {
         XCTAssertEqual(try row("zsh", isShell: true).status, .idle)
         XCTAssertEqual(try row("nvim").status, .idle, "an editor waits for typing")
 
-        connection.activity.agents = [AgentActivity(session: session, project: model.state.home.id, provider: .claude, state: .idle)]
+        connection.activity.agents = [AgentActivity(session: session, repository: model.state.home.id, provider: .claude, state: .idle)]
         XCTAssertEqual(try row("node").status, .idle, "an idle agent isn't a running command")
     }
 
@@ -346,8 +346,8 @@ final class SidebarListingTests: XCTestCase {
         XCTAssertEqual(ActivityCardData.title(rows: [row(.folder("repos")), row(.command("htop"))], customTitle: nil, branch: nil), "htop")
     }
 
-    func testHostGroupsKeepTerminalsProjectsAndShortcutsTogether() async throws {
-        let local = try XCTUnwrap(model.addProject(try ModelFixtures.folder("local")))
+    func testHostGroupsKeepTerminalsRepositoriesAndShortcutsTogether() async throws {
+        let local = try XCTUnwrap(model.addRepository(try ModelFixtures.folder("local")))
         model.newTerminal(in: local)
         model.newHomeTerminal()
         XCTAssertFalse(SidebarSnapshot(model: model).showsHostHeaders)
@@ -357,25 +357,25 @@ final class SidebarListingTests: XCTestCase {
         var settings = model.settings
         settings.servers = [first, second]
         model.apply(settings: settings)
-        var remoteProjects: [ProjectId] = []
+        var remoteRepositories: [RepositoryId] = []
         var remoteTabs: [TabId] = []
         // Catalogs arrive out of order; headings still follow the server list.
         for entry in [second, first] {
             let identity = ServerId()
-            let home = ProjectDescriptor.home(directory: "/remote/home")
-            let project = ProjectDescriptor(directory: "/remote/repo", name: "repo")
-            model.applyCatalog(entry.id, CatalogPage(server: identity, home: home.id, revision: 1, projects: [home, project]))
+            let home = RepositoryDescriptor.home(directory: "/remote/home")
+            let repository = RepositoryDescriptor(directory: "/remote/repo", name: "repo")
+            model.applyCatalog(entry.id, CatalogPage(server: identity, home: home.id, revision: 1, repositories: [home, repository]))
             model.edit { state in remoteTabs.append(try state.openTerminalTab(home.id)) }
-            remoteProjects.append(project.id)
+            remoteRepositories.append(repository.id)
         }
 
         let listing = model.sidebarListing
         XCTAssertEqual(listing.hosts.map(\.server), [.local, first.id, second.id])
-        XCTAssertEqual(listing.hosts[0].groups.map(\.project), [local])
-        XCTAssertEqual(listing.hosts[1].groups.last?.project, remoteProjects[1])
-        XCTAssertEqual(listing.hosts[2].groups.last?.project, remoteProjects[0])
+        XCTAssertEqual(listing.hosts[0].groups.map(\.repository), [local])
+        XCTAssertEqual(listing.hosts[1].groups.last?.repository, remoteRepositories[1])
+        XCTAssertEqual(listing.hosts[2].groups.last?.repository, remoteRepositories[0])
         XCTAssertEqual(listing.targets, listing.hosts.flatMap(\.targets))
-        XCTAssertLessThan(try XCTUnwrap(listing.targets.firstIndex(of: .project(local))),
+        XCTAssertLessThan(try XCTUnwrap(listing.targets.firstIndex(of: .repository(local))),
                           try XCTUnwrap(listing.targets.firstIndex(of: .tab(remoteTabs[1]))))
 
         let snapshot = SidebarSnapshot(model: model)
@@ -386,22 +386,22 @@ final class SidebarListingTests: XCTestCase {
         model.nameFilter = "dev"
         let named = model.sidebarListing.hosts
         XCTAssertEqual(named.map(\.server), [second.id], "a filter naming a host keeps all of its rows")
-        XCTAssertEqual(named.first?.groups.last?.project, remoteProjects[0])
+        XCTAssertEqual(named.first?.groups.last?.repository, remoteRepositories[0])
         XCTAssertEqual(named.first?.terminals.map(\.tab), [remoteTabs[0]])
     }
 
-    /// Open Tabs hides a computer whose projects have no tab open, and its
+    /// Open Tabs hides a computer whose repositories have no tab open, and its
     /// heading with it, so one computer's tabs show without headings.
     func testOpenTabsHeadingsCountOnlyComputersWithOpenTabs() async throws {
-        let local = try XCTUnwrap(model.addProject(try ModelFixtures.folder("local")))
+        let local = try XCTUnwrap(model.addRepository(try ModelFixtures.folder("local")))
         let remote = ServerEntry(name: "Mac Mini", ssh: "mini")
         var settings = model.settings
         settings.servers = [remote]
         model.apply(settings: settings)
-        let home = ProjectDescriptor.home(directory: "/remote/home")
-        let project = ProjectDescriptor(directory: "/remote/repo", name: "repo")
-        model.applyCatalog(remote.id, CatalogPage(server: ServerId(), home: home.id, revision: 1, projects: [home, project]))
-        model.newTerminal(in: project.id)
+        let home = RepositoryDescriptor.home(directory: "/remote/home")
+        let repository = RepositoryDescriptor(directory: "/remote/repo", name: "repo")
+        model.applyCatalog(remote.id, CatalogPage(server: ServerId(), home: home.id, revision: 1, repositories: [home, repository]))
+        model.newTerminal(in: repository.id)
         model.updateAppearance { $0.sidebarLayout = .tabs }
 
         let single = SidebarSnapshot(model: model)

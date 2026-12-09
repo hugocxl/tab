@@ -395,7 +395,7 @@ final class AgentLineageTests: XCTestCase {
     func testAReportOwedWhenTheServerStoppedIsQueuedAfterRestart() async throws {
         let root = try temporaryRoot()
         let runtimes = LineageRuntimes()
-        let first = try AgentSessions(root: root, projectDirectory: { _ in root.path },
+        let first = try AgentSessions(root: root, repositoryDirectory: { _ in root.path },
                                       factory: { _, _, _, callback in runtimes.make(callback) })
         let parent = try await create(first)
         let child = try await create(first, caller: parent)
@@ -403,7 +403,7 @@ final class AgentLineageTests: XCTestCase {
         _ = try await first.handle(.send(session: child, text: "Long job", model: nil), caller: parent)
         first.shutdown()
 
-        let second = try AgentSessions(root: root, projectDirectory: { _ in root.path },
+        let second = try AgentSessions(root: root, repositoryDirectory: { _ in root.path },
                                        factory: { _, _, _, callback in runtimes.make(callback) })
         defer { second.shutdown() }
         let loaded = try await second.handle(.read(session: parent))
@@ -493,7 +493,7 @@ final class AgentLineageTests: XCTestCase {
     private func make() throws -> (AgentSessions, LineageRuntimes) {
         let root = try temporaryRoot()
         let runtimes = LineageRuntimes()
-        let sessions = try AgentSessions(root: root, projectDirectory: { _ in root.path },
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path },
                                          factory: { _, _, _, callback in runtimes.make(callback) })
         addTeardownBlock { sessions.shutdown() }
         return (sessions, runtimes)
@@ -502,7 +502,7 @@ final class AgentLineageTests: XCTestCase {
     private func create(_ sessions: AgentSessions, caller: SessionId? = nil,
                         options: AgentStartOptions? = nil) async throws -> SessionId {
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .claude, options: options),
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .claude, options: options),
                                       caller: caller)
         return id
     }

@@ -36,15 +36,15 @@ public protocol ServerAPI: AnyObject, Sendable {
     func cancelCreation(_ operation: OperationId) async throws
     func writeInput(session: SessionId, bytes: Data) async throws
     func syncSessionReferences(owner: OperationId?, revision: UInt64, sessions: [SessionId]) async throws
-    func availableProjectSessions(_ project: ProjectId) async throws -> [ProjectSession]
+    func availableRepositorySessions(_ repository: RepositoryId) async throws -> [RepositorySession]
 
     func catalog() async throws -> CatalogPage
-    func mutateProject(_ intent: ProjectIntent) async throws -> UInt64
+    func mutateRepository(_ intent: RepositoryIntent) async throws -> UInt64
     func tabs() async throws -> TabsSnapshot
     func mutateTabs(_ intent: TabIntent) async throws -> UInt64
     func listFolders(_ path: ServerPath) async throws -> [ServerPath]
-    /// Creates, reads or changes a coordinated project; see `Feature.coordinatedProjects`.
-    func coordinatedProject(_ request: CoordinatedProjectRequest) async throws -> CoordinatedProjectReply
+    /// Creates, reads or changes a project; see `Feature.projects`.
+    func project(_ request: ProjectRequest) async throws -> ProjectReply
     /// Sends `bytes` as a file kept with `session` on the server, and returns its path there.
     func upload(session: SessionId, name: String, bytes: Data) async throws -> ServerPath
 
@@ -148,7 +148,7 @@ extension ServerAPI {
         throw ModelError("Past conversations are unsupported by this server.")
     }
 
-    public func coordinatedProject(_ request: CoordinatedProjectRequest) async throws -> CoordinatedProjectReply {
+    public func project(_ request: ProjectRequest) async throws -> ProjectReply {
         throw ClientError.server(ErrorReply(code: .unsupported, message: "This server predates projects."))
     }
 
@@ -180,47 +180,47 @@ extension ServerAPI {
     public func ack(channel: ChannelId, seq: UInt64) throws {}
 
     /// Fetches one bounded revision-checked chunk for conversation audio/video.
-    public func readFileRange(_ project: ProjectId, path: ServerPath, offset: UInt64, length: UInt32,
+    public func readFileRange(_ repository: RepositoryId, path: ServerPath, offset: UInt64, length: UInt32,
                               expectedRevision: String? = nil) async throws -> FileByteRange {
-        let reply = try await files(FilesRequest(project: project, action: .readRange(path: path, offset: offset, length: length, expectedRevision: expectedRevision)))
+        let reply = try await files(FilesRequest(repository: repository, action: .readRange(path: path, offset: offset, length: length, expectedRevision: expectedRevision)))
         guard case .byteRange(let range) = reply else { throw ModelError("The server returned an invalid media byte range.") }
         return range
     }
 
-    /// Every file of `project`, for Go to File and the root search.
-    public func searchFiles(_ project: ProjectId, limit: UInt32 = 50_000) async throws -> FileList {
-        let reply = try await files(FilesRequest(project: project, action: .searchFiles(limit: limit)))
+    /// Every file of `repository`, for Go to File and the root search.
+    public func searchFiles(_ repository: RepositoryId, limit: UInt32 = 50_000) async throws -> FileList {
+        let reply = try await files(FilesRequest(repository: repository, action: .searchFiles(limit: limit)))
         guard case .fileList(let list) = reply else { throw ClientError.unexpectedReply("files") }
         return list
     }
 
     /// Find in Files.
-    public func searchContent(_ project: ProjectId, _ query: ContentSearchQuery) async throws -> ContentSearchResult {
-        let reply = try await files(FilesRequest(project: project, action: .searchContent(query)))
+    public func searchContent(_ repository: RepositoryId, _ query: ContentSearchQuery) async throws -> ContentSearchResult {
+        let reply = try await files(FilesRequest(repository: repository, action: .searchContent(query)))
         guard case .searchResults(let result) = reply else { throw ClientError.unexpectedReply("files") }
         return result
     }
 
-    public func gitSummary(_ project: ProjectId) async throws -> GitSummary? {
-        let reply = try await git(GitRequest(project: project, action: .summary))
+    public func gitSummary(_ repository: RepositoryId) async throws -> GitSummary? {
+        let reply = try await git(GitRequest(repository: repository, action: .summary))
         guard case .summary(let summary) = reply else { throw ClientError.unexpectedReply("git") }
         return summary
     }
 
-    public func gitBranches(_ project: ProjectId) async throws -> [GitBranch] {
-        let reply = try await git(GitRequest(project: project, action: .branches))
+    public func gitBranches(_ repository: RepositoryId) async throws -> [GitBranch] {
+        let reply = try await git(GitRequest(repository: repository, action: .branches))
         guard case .branches(let branches) = reply else { throw ClientError.unexpectedReply("git") }
         return branches
     }
 
-    public func gitChanges(_ project: ProjectId) async throws -> [GitFile] {
-        let reply = try await git(GitRequest(project: project, action: .changes))
+    public func gitChanges(_ repository: RepositoryId) async throws -> [GitFile] {
+        let reply = try await git(GitRequest(repository: repository, action: .changes))
         guard case .changes(let files) = reply else { throw ClientError.unexpectedReply("git") }
         return files
     }
 
-    public func pullRequestNumber(_ project: ProjectId) async throws -> UInt64? {
-        let reply = try await git(GitRequest(project: project, action: .pullRequest(.number)))
+    public func pullRequestNumber(_ repository: RepositoryId) async throws -> UInt64? {
+        let reply = try await git(GitRequest(repository: repository, action: .pullRequest(.number)))
         guard case .pullRequestNumber(let number) = reply else { return nil }
         return number
     }

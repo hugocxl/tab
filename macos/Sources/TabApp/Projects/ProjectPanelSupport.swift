@@ -4,32 +4,32 @@ import TabClient
 import TabCore
 import TabProtocol
 
-// Pieces the coordinated project panels share: the request helper, the project they
+// Pieces the project panels share: the request helper, the project they
 // follow, coalesced reloads, and the themed card, row and text views they are built from.
 
 extension ServerAPI {
-    /// Sends a coordinated project request on this connection.
-    func projectRequest(_ request: CoordinatedProjectRequest) async throws -> CoordinatedProjectReply {
-        try await coordinatedProject(request)
+    /// Sends a project request on this connection.
+    func projectRequest(_ request: ProjectRequest) async throws -> ProjectReply {
+        try await project(request)
     }
 
     /// Reads a project's snapshot.
-    func projectSnapshot(_ request: CoordinatedProjectRequest) async throws -> CoordinatedProjectSnapshot {
+    func projectSnapshot(_ request: ProjectRequest) async throws -> ProjectSnapshot {
         let reply = try await projectRequest(request)
-        guard case .snapshot(let snapshot) = reply else { throw ClientError.unexpectedReply("coordinatedProject") }
+        guard case .snapshot(let snapshot) = reply else { throw ClientError.unexpectedReply("project") }
         return snapshot
     }
 }
 
-/// The coordinated project a panel shows, and its server.
+/// The project a panel shows, and its server.
 struct ProjectPanelTarget: Equatable {
-    let id: ProjectId
+    let id: RepositoryId
     let serverId: ServerId
     let directory: String
 
-    /// The target for `project` when it is a coordinated project.
-    init?(_ project: Project?) {
-        guard let project, project.isCoordinated else { return nil }
+    /// The target for `project` when it is a project.
+    init?(_ project: Repository?) {
+        guard let project, project.isProject else { return nil }
         id = project.id
         serverId = project.serverId
         directory = project.directory.rawValue

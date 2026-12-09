@@ -25,23 +25,23 @@ public struct WindowState: Codable, Equatable, Sendable {
     public internal(set) var activePane: PaneId?
     /// Panes in the order they were last focused, most recent last.
     public internal(set) var focusHistory: [PaneId]
-    public internal(set) var currentProject: ProjectId
-    public internal(set) var selectedTab: [ProjectId: TabId]
+    public internal(set) var currentRepository: RepositoryId
+    public internal(set) var selectedTab: [RepositoryId: TabId]
     public internal(set) var bounds: WindowBounds?
     /// The workspace filtering the sidebar.
     public internal(set) var workspace: WorkspaceId?
     /// The fixed Remote Servers workspace filters the sidebar instead.
     public internal(set) var remoteServers: Bool
-    /// New Terminal in Project makes a new worktree rather than opening a
+    /// New Terminal in Repository makes a new worktree rather than opening a
     /// checkout, as the user last chose.
     public internal(set) var newTerminalInWorktree: Bool
     /// The pane each tab shows alone here, if one is zoomed.
     public internal(set) var zoomed: [TabId: PaneId]
 
-    init(currentProject: ProjectId) {
+    init(currentRepository: RepositoryId) {
         activePane = nil
         focusHistory = []
-        self.currentProject = currentProject
+        self.currentRepository = currentRepository
         selectedTab = [:]
         bounds = nil
         workspace = nil
@@ -54,7 +54,7 @@ public struct WindowState: Codable, Equatable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         activePane = try container.decodeIfPresent(PaneId.self, forKey: .activePane)
         focusHistory = try container.value(.focusHistory, [])
-        currentProject = try container.decode(ProjectId.self, forKey: .currentProject)
+        currentRepository = try container.decode(RepositoryId.self, forKey: .currentRepository)
         selectedTab = try container.value(.selectedTab, [:])
         bounds = try container.decodeIfPresent(WindowBounds.self, forKey: .bounds)
         workspace = try container.decodeIfPresent(WorkspaceId.self, forKey: .workspace)
@@ -71,33 +71,33 @@ public struct WindowState: Codable, Equatable, Sendable {
     }
 }
 
-/// A client-owned group of top-level projects; groups may overlap.
+/// A client-owned group of top-level repositories; groups may overlap.
 public struct Workspace: Codable, Equatable, Sendable, Identifiable {
     public var id: WorkspaceId
     public var name: String
-    public var projects: Set<ProjectId>
+    public var repositories: Set<RepositoryId>
 
-    public init(id: WorkspaceId = WorkspaceId(), name: String, projects: Set<ProjectId> = []) {
+    public init(id: WorkspaceId = WorkspaceId(), name: String, repositories: Set<RepositoryId> = []) {
         self.id = id
         self.name = name
-        self.projects = projects
+        self.repositories = repositories
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(WorkspaceId.self, forKey: .id)
         name = try container.decode(String.self, forKey: .name)
-        projects = try container.value(.projects, [])
+        repositories = try container.value(.repositories, [])
     }
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(id, forKey: .id)
         try container.encode(name, forKey: .name)
-        try container.encode(projects.sorted(), forKey: .projects)
+        try container.encode(repositories.sorted(), forKey: .repositories)
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, projects
+        case id, name, repositories
     }
 }

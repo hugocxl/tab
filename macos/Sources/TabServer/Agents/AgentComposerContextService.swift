@@ -10,7 +10,7 @@ actor AgentComposerContextService {
     var discoverProvider: (@Sendable (AgentChatProvider, String) async -> AgentCommandDiscovery.Result)?
     private var pending: [AgentComposerContextRequest: Task<AgentCommandDiscovery.Result, Never>] = [:]
     private var cached: [AgentComposerContextRequest: (Date, AgentComposerContextReply)] = [:]
-    private let projectDirectory: @Sendable (ProjectId) throws -> URL
+    private let repositoryDirectory: @Sendable (RepositoryId) throws -> URL
     /// What ACP agents last reported in a session, as they have no other way to list commands.
     let commandCache: AgentCommandCache?
     private static let maxEntries = 2048
@@ -18,12 +18,12 @@ actor AgentComposerContextService {
 
     init(home: URL, environment: @escaping @Sendable @autoclosure () -> [String: String] = AgentProcess.environment(),
          discoverProvider: (@Sendable (AgentChatProvider, String) async -> AgentCommandDiscovery.Result)? = nil,
-         commandCache: AgentCommandCache? = nil, projectDirectory: @escaping @Sendable (ProjectId) throws -> URL) {
+         commandCache: AgentCommandCache? = nil, repositoryDirectory: @escaping @Sendable (RepositoryId) throws -> URL) {
         self.home = home
         self.commandCache = commandCache
         self.environment = environment
         self.discoverProvider = discoverProvider
-        self.projectDirectory = projectDirectory
+        self.repositoryDirectory = repositoryDirectory
     }
 
     func catalog(_ request: AgentComposerContextRequest) async throws -> AgentComposerContextReply {
@@ -35,9 +35,9 @@ actor AgentComposerContextService {
         if request.provider.spec.wire == .acp {
             // ACP agents report their commands only inside a session, so there is no discovery
             // to fail: offer what the agent last reported here, and the skills read from disk.
-            if let commandCache { reply.commands = commandCache.commands(request.provider, directory: try projectDirectory(request.project).path) }
+            if let commandCache { reply.commands = commandCache.commands(request.provider, directory: try repositoryDirectory(request.repository).path) }
         } else if let discoverProvider {
-            let directory = try projectDirectory(request.project).path
+            let directory = try repositoryDirectory(request.repository).path
             let task = pending[key] ?? Task { await discoverProvider(request.provider, directory) }
             pending[key] = task
             let native = await task.value
@@ -75,10 +75,10 @@ actor AgentComposerContextService {
     /// The local skills and commands for `request`, under `environment`, by default the service's now.
     func handle(_ request: AgentComposerContextRequest, environment: [String: String]? = nil) throws -> AgentComposerContextReply {
         let environment = environment ?? self.environment()
-        let project = try projectDirectory(request.project)
-        if request.provider == .antigravity { return try antigravitySkills(in: project) }
-        var ancestors = [project]
-        var parent = project.deletingLastPathComponent()
+        let repository = try repositoryDirectory(request.repository)
+        if request.provider == .antigravity { return try antigravitySkills(in: repository) }
+        var ancestors = [repository]
+        var parent = repository.deletingLastPathComponent()
         while parent.path != "/", ancestors.count < 32 {
             ancestors.append(parent)
             parent.deleteLastPathComponent()
@@ -143,7 +143,7 @@ actor AgentComposerContextService {
                       commands ? file.pathExtension == "md" : file.lastPathComponent == "SKILL.md" else { continue }
                 candidates.append(file)
             }
-            // Stable precedence within a root; project roots always precede global roots.
+            // Stable precedence within a root; repository roots always precede global roots.
             for file in candidates.sorted(by: { $0.path < $1.path }) {
                 guard let text = readRegularFile(file, anchor: anchor) else { reply.truncated = true; continue }
                 let metadata = Self.frontmatter(text)
@@ -173,7 +173,7 @@ actor AgentComposerContextService {
             }
             if visited > Self.maxEntries { break }
         }
-        if request.provider == .claude { addClaudeSkills(to: &reply, names: &names, bytes: &bytes, project: project, environment: environment) }
+        if request.provider == .claude { addClaudeSkills(to: &reply, names: &names, bytes: &bytes, repository: repository, environment: environment) }
         try reply.validate()
         return reply
     }
@@ -182,16 +182,16 @@ actor AgentComposerContextService {
     /// synced to this Mac, and those of its plugins; a `skillOverrides` entry that turns a
     /// skill off leaves it out.
     private func addClaudeSkills(to reply: inout AgentComposerContextReply, names: inout Set<String>, bytes: inout Int,
-                                 project: URL, environment: [String: String]) {
-        let configDirectory = ClaudeTaskList.configDirectory(environment: environment, directory: project.path, home: home.path)
-        let discovered = ClaudeSkills.discover(configDirectory: configDirectory, directory: project.path, arguments: [],
+                                 repository: URL, environment: [String: String]) {
+        let configDirectory = ClaudeTaskList.configDirectory(environment: environment, directory: repository.path, home: home.path)
+        let discovered = ClaudeSkills.discover(configDirectory: configDirectory, directory: repository.path, arguments: [],
                                                environment: environment, home: home.path)
         let disabled = Set(discovered.filter { !$0.enabled }.map { $0.name.lowercased() })
         reply.skills.removeAll { disabled.contains($0.name.lowercased()) }
         // The folders read above keep their own, stricter rules; only Claude's other roots add here.
         var covered = Set([configDirectory.appendingPathComponent("skills"), home.appendingPathComponent(".claude/skills")]
             .compactMap { canonicalAnchor($0)?.path })
-        var ancestor = project
+        var ancestor = repository
         for _ in 0..<32 {
             if let root = canonicalAnchor(ancestor.appendingPathComponent(".claude/skills")) { covered.insert(root.path) }
             guard ancestor.path != "/" else { break }
@@ -216,9 +216,9 @@ actor AgentComposerContextService {
         }
     }
 
-    /// The skills `agy` loads in `project`, by its own rules; see `AntigravitySkills`.
-    private func antigravitySkills(in project: URL) throws -> AgentComposerContextReply {
-        let found = AntigravitySkills.discover(cwd: project, home: home, byteLimit: AgentComposerContextReply.maxInstructionBytes)
+    /// The skills `agy` loads in `repository`, by its own rules; see `AntigravitySkills`.
+    private func antigravitySkills(in repository: URL) throws -> AgentComposerContextReply {
+        let found = AntigravitySkills.discover(cwd: repository, home: home, byteLimit: AgentComposerContextReply.maxInstructionBytes)
         var reply = AgentComposerContextReply(skills: [], truncated: found.truncated)
         var bytes = 0
         for item in found.skills {

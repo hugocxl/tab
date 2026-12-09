@@ -18,7 +18,7 @@ final class FileWriteParentsTests: XCTestCase {
         XCTAssertNil((try JSONSerialization.jsonObject(with: encoded) as? [String: Any])?["createParents"])
     }
 
-    func testEscapesAndExternalSymlinksFailWithoutWritingOutsideProject() async throws {
+    func testEscapesAndExternalSymlinksFailWithoutWritingOutsideRepository() async throws {
         let workspace = try FilesWorkspace(), outside = try FilesWorkspace()
         try FileManager.default.createSymbolicLink(atPath: workspace.url("external").path, withDestinationPath: outside.path)
         for path in ["../outside.md", "new/../../outside.md", "external/nested/outside.md", "/tmp/outside.md"] {

@@ -115,7 +115,7 @@ final class BrowserCLIEndToEndTests: XCTestCase {
     private let actions: [(String, String, String)] = [
         ("navigate T a.test", "browser.navigate", ##"{"tabId":"T","url":"a.test"}"##),
         ("list", "browser.list", "{}"),
-        ("list --project App --json", "browser.list", ##"{"project":"App"}"##),
+        ("list --repo App --json", "browser.list", ##"{"repository":"App"}"##),
         ("read T", "browser.read", ##"{"tabId":"T"}"##),
         ("close T", "browser.close", ##"{"tabId":"T"}"##),
         ("eval T 1+1", "browser.eval", ##"{"tabId":"T","script":"1+1"}"##),
@@ -266,7 +266,7 @@ final class BrowserCLIEndToEndTests: XCTestCase {
 
     func testNewBrowserPanesAndTabsOpenThroughTheApp() throws {
         for (words, arguments, expected) in [
-            (["pane", "new", "browser", "a.test", "--project", "App"], ##"{"url":"a.test","project":"App","tab":false}"##,
+            (["pane", "new", "browser", "a.test", "--repo", "App"], ##"{"url":"a.test","repository":"App","tab":false}"##,
              "b1\n"),
             (["tab", "new", "browser", "--profile", "Work", "--json"], ##"{"profile":"Work","tab":true}"##,
              ##"{"id":"b1"}"## + "\n"),
@@ -312,7 +312,7 @@ final class BrowserCLIEndToEndTests: XCTestCase {
         XCTAssertEqual(rootHelp.stdout, CLIHelp.root + "\n")
         for (arguments, message) in [
             (["click", "T", "#a", "extra"], "usage: tab browser click [BROWSER] TARGET [--double] [--right] [--settle]"),
-            (["list", "--project"], "missing value for --project"),
+            (["list", "--repo"], "missing value for --repo"),
             (["wait", "T", "--timeout", "-5"], "--timeout must be a number of seconds, more than 0 and at most 60"),
             (["wait", "T", "--text", "a", "--text", "b"], "--text given twice"),
             (["type", "T", "#q", "x", "--submit", "--submit"], "--submit given twice"),

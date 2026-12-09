@@ -18,9 +18,9 @@ public final class PluginContext {
         self.manager = manager
     }
 
-    /// Returns the shared project host for `project`.
-    public func projectHost(for project: ProjectId) -> ProjectHost {
-        model.projectHost(project)
+    /// Returns the shared repository host for `repository`.
+    public func repositoryHost(for repository: RepositoryId) -> RepositoryHost {
+        model.repositoryHost(repository)
     }
 
     /// Registers a right-sidebar panel owned by this plugin.
@@ -39,12 +39,12 @@ public final class PluginContext {
     }
 
     /// Subscribes to server file-change events.
-    public func onFilesChanged(_ handler: @escaping @MainActor (ProjectId, FileChanges) -> Void) {
+    public func onFilesChanged(_ handler: @escaping @MainActor (RepositoryId, FileChanges) -> Void) {
         manager.addFilesChangedHandler(handler, for: pluginId)
     }
 
     /// Subscribes to Git repository change events.
-    public func onGitChanged(_ handler: @escaping @MainActor (ProjectId) -> Void) {
+    public func onGitChanged(_ handler: @escaping @MainActor (RepositoryId) -> Void) {
         manager.addGitChangedHandler(handler, for: pluginId)
     }
 
@@ -59,7 +59,7 @@ public final class PluginContext {
     }
 
     /// Subscribes to Home terminal folder changes (used by Explorer).
-    public func onUpdateFilesRoot(_ handler: @escaping @MainActor (Project) -> Void) {
+    public func onUpdateFilesRoot(_ handler: @escaping @MainActor (Repository) -> Void) {
         manager.addUpdateFilesRootHandler(handler, for: pluginId)
     }
 

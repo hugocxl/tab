@@ -140,11 +140,11 @@ final class AgentConversationLinkServices {
     var openFile: ((AgentConversationFileTarget) -> Void)?
     /// Runs a link context-menu item and reports its failure to the conversation.
     var performLinkAction: ((AgentLinkMenu.Item, AgentLinkMenu.Target) -> Void)?
-    /// Whether the conversation's project is on this Mac, so Finder and local files apply.
-    var isLocalProject: () -> Bool = { false }
-    /// Titles of other conversations of the project, for thread link chips.
+    /// Whether the conversation's repository is on this Mac, so Finder and local files apply.
+    var isLocalRepository: () -> Bool = { false }
+    /// Titles of other conversations of the repository, for thread link chips.
     var threadTitles: [String: String] = [:]
-    /// The project folder that relative file links are shown against.
+    /// The repository folder that relative file links are shown against.
     var workspaceRoot: String?
     var onPullRequestHostsChanged: (() -> Void)?
     /// Hosts whose pull-request links become cards: github.com and the origin's host.

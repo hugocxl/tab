@@ -6,59 +6,59 @@ import TabProtocol
 /// A catalog in memory for Git service tests.
 final class GitTestCatalog: WorktreeCatalog, @unchecked Sendable {
     private let lock = NSLock()
-    private var projects: [ProjectId: ProjectDescriptor] = [:]
-    private(set) var endedSessions: [(ProjectId, String)] = []
-    let homeProject = ProjectId()
-    /// Makes `addWorktreeProject` fail, as a full disk would.
+    private var repositories: [RepositoryId: RepositoryDescriptor] = [:]
+    private(set) var endedSessions: [(RepositoryId, String)] = []
+    let homeRepository = RepositoryId()
+    /// Makes `addWorktreeRepository` fail, as a full disk would.
     var failsAddingWorktrees = false
 
-    func add(_ project: ProjectDescriptor) {
+    func add(_ repository: RepositoryDescriptor) {
         lock.lock()
         defer { lock.unlock() }
-        projects[project.id] = project
+        repositories[repository.id] = repository
     }
 
-    func projectPath(_ id: ProjectId) throws -> String {
-        try project(id).directory.rawValue
+    func repositoryPath(_ id: RepositoryId) throws -> String {
+        try repository(id).directory.rawValue
     }
 
-    func project(_ id: ProjectId) throws -> ProjectDescriptor {
+    func repository(_ id: RepositoryId) throws -> RepositoryDescriptor {
         lock.lock()
         defer { lock.unlock() }
-        guard let project = projects[id] else { throw ErrorCode.unknownProject }
-        return project
+        guard let repository = repositories[id] else { throw ErrorCode.unknownRepository }
+        return repository
     }
 
-    func contains(_ id: ProjectId) -> Bool {
-        (try? project(id)) != nil
+    func contains(_ id: RepositoryId) -> Bool {
+        (try? repository(id)) != nil
     }
 
-    func children(of parent: ProjectId) -> [ProjectDescriptor] {
+    func children(of parent: RepositoryId) -> [RepositoryDescriptor] {
         lock.lock()
         defer { lock.unlock() }
-        return projects.values.filter { $0.parentId == parent }
+        return repositories.values.filter { $0.parentId == parent }
     }
 
-    func addWorktreeProject(_ project: ProjectDescriptor) throws {
+    func addWorktreeRepository(_ repository: RepositoryDescriptor) throws {
         lock.lock()
         defer { lock.unlock() }
         if failsAddingWorktrees { throw ServiceError(.badRequest, "Catalog refused the worktree") }
-        if let existing = projects[project.id], existing != project {
+        if let existing = repositories[repository.id], existing != repository {
             throw ServiceError(.badRequest, "Worktree identity already exists")
         }
-        projects[project.id] = project
+        repositories[repository.id] = repository
     }
 
-    func endSessions(project: ProjectId, directory: String) throws {
+    func endSessions(repository: RepositoryId, directory: String) throws {
         lock.lock()
         defer { lock.unlock() }
-        endedSessions.append((project, directory))
+        endedSessions.append((repository, directory))
     }
 
-    func removeWorktreeProject(_ project: ProjectId) throws {
+    func removeWorktreeRepository(_ repository: RepositoryId) throws {
         lock.lock()
         defer { lock.unlock() }
-        projects.removeValue(forKey: project)
+        repositories.removeValue(forKey: repository)
     }
 }
 
@@ -94,13 +94,13 @@ final class GitTestEvents: ServiceEvents, @unchecked Sendable {
 
 enum GitTestError: Error { case failed(String) }
 
-/// A temporary repository registered as a project of a Git service.
+/// A temporary repository registered as a repository of a Git service.
 final class GitTestRepo {
     let path: String
     let catalog: GitTestCatalog
     let events = GitTestEvents()
     let service: GitService
-    let project: ProjectId
+    let repository: RepositoryId
     let client = ClientId()
 
     init(commit: Bool, catalog: GitTestCatalog = GitTestCatalog(), lookup: ExecutableLookup = .system) throws {
@@ -108,10 +108,10 @@ final class GitTestRepo {
         try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         path = canonical(base.path)
         self.catalog = catalog
-        service = GitService(projects: catalog, events: events, lookup: lookup,
+        service = GitService(repositories: catalog, events: events, lookup: lookup,
                              commands: BranchCommandRunner(userFile: URL(fileURLWithPath: path + "/user-settings.json")))
-        project = ProjectId()
-        catalog.add(ProjectDescriptor(id: project, directory: ServerPath(path), name: "Test"))
+        repository = RepositoryId()
+        catalog.add(RepositoryDescriptor(id: repository, directory: ServerPath(path), name: "Test"))
         try Self.initialize(path)
         if commit { try run("commit", "--allow-empty", "-m", "initial") }
     }
@@ -147,8 +147,8 @@ final class GitTestRepo {
         try Self.gitArguments(path, arguments)
     }
 
-    func git(_ action: GitAction, project: ProjectId? = nil) throws -> GitReply {
-        let request = GitRequest(project: project ?? self.project, action: action)
+    func git(_ action: GitAction, repository: RepositoryId? = nil) throws -> GitReply {
+        let request = GitRequest(repository: repository ?? self.repository, action: action)
         try request.validate()
         return try service.perform(request, client: client)
     }

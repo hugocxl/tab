@@ -1,7 +1,7 @@
 import Foundation
 
 /// Whether agent conversations load images the assistant names by a web address.
-/// Project files and images sent in the conversation always load.
+/// Repository files and images sent in the conversation always load.
 public enum RemoteImagePolicy: String, Codable, Sendable, CaseIterable {
     case always
     /// A tile names the image's host and loads it when clicked.

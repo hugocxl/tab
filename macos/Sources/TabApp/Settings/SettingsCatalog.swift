@@ -140,7 +140,7 @@ public enum SettingsCatalog {
         SettingItem("close-behavior", "When closing tabs or panes", "Close sessions unused by other panes, or detach to keep them running and reopen them from Detached Terminals.", .general, "Closing terminals"),
         SettingItem("confirm-process", "Confirm before closing a running process", "Ask before ending a running command. Detaching never requires confirmation.", .general, "Closing terminals"),
         SettingItem("file-opener", "Open files with", "Opens files you click in a terminal. Files open in the Tab editor or another application.", .general, "Files"),
-        SettingItem("worktree-location", "Worktree location", "Where new worktrees go, such as ../{base-dir}.{branch}. Must include {branch}; also supports {project-name} and {base-dir}. Relative paths start in the project folder. Saved as worktrees.location in ~/.config/tab/settings.json; a project's .config/tab/settings.json overrides it.", .general, "Worktrees"),
+        SettingItem("worktree-location", "Worktree location", "Where new worktrees go, such as ../{base-dir}.{branch}. Must include {branch}; also supports {repository-name} and {base-dir}. Relative paths start in the repository folder. Saved as worktrees.location in ~/.config/tab/settings.json; a repository's .config/tab/settings.json overrides it.", .general, "Worktrees"),
         SettingItem("update-status", "Software updates", "Check for new versions of Tab.", .general, "Updates"),
         SettingItem("update-auto-download", "Download new updates when available", "Download updates in the background, except on a Low Data Mode or hotspot network.", .general, "Updates"),
         SettingItem("update-auto-install", "Install updates automatically", "Install when Tab quits, and relaunch into the new version while you’re away or Tab is hidden, just as it was. Your terminals and agents keep running.", .general, "Updates"),
@@ -148,8 +148,8 @@ public enum SettingsCatalog {
         // Appearance
         SettingItem("light-theme", "Light theme", "Colors for the interface and terminals when macOS uses light appearance.", .appearance, "Themes"),
         SettingItem("dark-theme", "Dark theme", "Colors for the interface and terminals when macOS uses dark appearance.", .appearance, "Themes"),
-        SettingItem("sidebar", "Expand sidebar", "Show project names alongside their icons in the workspace sidebar.", .interface, "Window"),
-        SettingItem("sidebar-layout", "Sidebar layout", "Group tabs under their projects, or list only the open tabs, each showing its project.", .interface, "Window"),
+        SettingItem("sidebar", "Expand sidebar", "Show repository names alongside their icons in the workspace sidebar.", .interface, "Window"),
+        SettingItem("sidebar-layout", "Sidebar layout", "Group tabs under their repositories, or list only the open tabs, each showing its repository.", .interface, "Window"),
         SettingItem("color-scheme", "Color scheme", "Choose an appearance or follow macOS.", .interface, "Appearance"),
         SettingItem("interface-style", "Interface style", "Native macOS glass, always tinted with your theme.", .interface, "Appearance"),
         SettingItem("glass-panes", "Use glass for panes", "Web pages and simulator screens keep their own backgrounds.", .interface, "Appearance"),
@@ -237,7 +237,7 @@ public enum SettingsCatalog {
         SettingItem("privacy-bluetooth", "Bluetooth", "Lets programs find and connect to Bluetooth devices.", .privacy, "Permissions"),
         SettingItem("privacy-automation", "Automation", "Lets programs control other apps, such as with osascript. macOS asks once for each app; review the answers in System Settings.", .privacy, "Terminal Programs"),
         SettingItem("privacy-files", "Full Disk Access", "Lets programs read protected folders, such as Mail and Safari data.", .privacy, "Terminal Programs"),
-        SettingItem("agent-remote-images", "Load remote images", "Images an agent's answer names by a web address. Click to load shows the site first; Never shows only the link and loads no link icons. Project files always load.", .privacy, "Agent Conversations"),
+        SettingItem("agent-remote-images", "Load remote images", "Images an agent's answer names by a web address. Click to load shows the site first; Never shows only the link and loads no link icons. Repository files always load.", .privacy, "Agent Conversations"),
         // Browser
         SettingItem("browser-enabled", "Enable built-in browser", "Open web pages in browser tabs and let tab browser commands drive them.", .browser, "General"),
         SettingItem("browser-terminal-links", "Open terminal links in the browser", "Command-click a web link in a terminal to open it in a browser tab instead of your system browser.", .browser, "General"),
@@ -257,7 +257,7 @@ public enum SettingsCatalog {
         SettingItem("mobile-pair", "Pair a phone", "Show a one-time code to scan with the Tab app.", .mobile, "Pairing"),
         SettingItem("mobile-devices", "Paired devices", "Phones that can connect. Revoking one disconnects it immediately.", .mobile, "Devices"),
         // Backup
-        SettingItem("backup-export", "Export backup", "Save settings, themes, projects, workspaces, and terminal layouts to a .tab file.", .backup, "Backup & Restore"),
+        SettingItem("backup-export", "Export backup", "Save settings, themes, repositories, workspaces, and terminal layouts to a .tab file.", .backup, "Backup & Restore"),
         SettingItem("backup-restore", "Restore backup", "Choose a .tab backup. It is restored the next time Tab opens, with a recovery copy in the Backups folder.", .backup, "Backup & Restore"),
         SettingItem("backup-folder", "Backups folder", "Recovery copies made before a backup is restored.", .backup, "Configuration"),
     ]

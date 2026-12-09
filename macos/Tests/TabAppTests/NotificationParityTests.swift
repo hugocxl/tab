@@ -18,8 +18,8 @@ final class NotificationParityTests: XCTestCase {
     private func fixture() async throws -> (AppModel, ModelFakeServer, [SessionId]) {
         let dirs = try ModelFixtures.profile()
         let identity = ServerId()
-        let home = ProjectDescriptor.home(directory: ServerPath(NSHomeDirectory()))
-        let server = ModelFakeServer(identity: identity, catalog: CatalogPage(server: identity, home: home.id, revision: 1, projects: [home]))
+        let home = RepositoryDescriptor.home(directory: ServerPath(NSHomeDirectory()))
+        let server = ModelFakeServer(identity: identity, catalog: CatalogPage(server: identity, home: home.id, revision: 1, repositories: [home]))
         let notifier = Notifier(deliver: { [weak self] event, server, title in
             self?.delivered.append(Delivered(event: event, server: server, title: title))
         }, clear: { [weak self] ids, _ in self?.cleared.append(contentsOf: ids) })
@@ -32,7 +32,7 @@ final class NotificationParityTests: XCTestCase {
                 try state.setPaneSession(try XCTUnwrap(state.window.activePane), session)
             }
         }
-        server.live = sessions.map { SessionInfo(project: home.id, id: $0, directory: home.directory) }
+        server.live = sessions.map { SessionInfo(repository: home.id, id: $0, directory: home.directory) }
         server.keepTabs(of: model.state)
         model.connection(.local)?.start()
         let ready = await ModelFixtures.wait { model.connections[.local]?.activityLoaded == true }
@@ -45,7 +45,7 @@ final class NotificationParityTests: XCTestCase {
     }
 
     private func event(_ id: UInt64, session: SessionId, model: AppModel, kind: EventKind = .attention) -> AgentEvent {
-        AgentEvent(id: id, session: session, project: model.state.home.id, provider: .claude, timestamp: id, kind: kind)
+        AgentEvent(id: id, session: session, repository: model.state.home.id, provider: .claude, timestamp: id, kind: kind)
     }
 
     func testAttentionAndCompletionNotifyOnlyOnceAndOnlyForClaimedPaneSessions() async throws {
@@ -143,8 +143,8 @@ final class NotificationParityTests: XCTestCase {
         settings.servers = [entry]
         model.apply(settings: settings)
         let identity = ServerId()
-        let home = ProjectDescriptor.home(directory: "/home/remote")
-        let catalog = CatalogPage(server: identity, home: home.id, revision: 1, projects: [home])
+        let home = RepositoryDescriptor.home(directory: "/home/remote")
+        let catalog = CatalogPage(server: identity, home: home.id, revision: 1, repositories: [home])
         let server = ModelFakeServer(identity: identity, catalog: catalog)
         let connection = ServerConnection(id: entry.id, connector: FakeConnector(server: server))
         model.connections[entry.id] = connection
@@ -159,7 +159,7 @@ final class NotificationParityTests: XCTestCase {
         let ready = await ModelFixtures.wait { connection.state.isReady }
         XCTAssertTrue(ready)
         await model.refreshActivity(entry.id)
-        server.activitySnapshot = ActivitySnapshot(events: [AgentEvent(id: 1, session: session, project: home.id, provider: .claude,
+        server.activitySnapshot = ActivitySnapshot(events: [AgentEvent(id: 1, session: session, repository: home.id, provider: .claude,
                                                                      timestamp: 1, kind: .completed)])
         await model.refreshActivity(entry.id)
         XCTAssertEqual(delivered.last?.server, entry.id)

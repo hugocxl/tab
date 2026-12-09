@@ -67,7 +67,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             if quietRelaunch == .hidden { NSApp.hide(nil) }
         } else {
             controller.show()
-            for folder in pendingFolders { model.addProject(folder) }
+            for folder in pendingFolders { model.addRepository(folder) }
             pendingFolders = []
             NSApp.activate(ignoringOtherApps: true)
         }
@@ -91,7 +91,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             var isDirectory: ObjCBool = false
             guard url.isFileURL, FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue
             else { continue }
-            if let model { model.addProject(url.path) } else { pendingFolders.append(url.path) }
+            if let model { model.addRepository(url.path) } else { pendingFolders.append(url.path) }
         }
         windowController?.bringToFront()
     }

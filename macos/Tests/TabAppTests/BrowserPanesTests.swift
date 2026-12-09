@@ -7,11 +7,11 @@ import XCTest
 
 @MainActor
 final class BrowserPanesTests: XCTestCase {
-    private func model(projects: [ProjectDescriptor] = []) async throws -> AppModel {
+    private func model(repositories: [RepositoryDescriptor] = []) async throws -> AppModel {
         let identity = ServerId()
-        let home = ProjectDescriptor.home(directory: ServerPath(NSHomeDirectory()))
+        let home = RepositoryDescriptor.home(directory: ServerPath(NSHomeDirectory()))
         let server = ModelFakeServer(identity: identity, catalog: CatalogPage(
-            server: identity, home: home.id, revision: 1, projects: [home] + projects
+            server: identity, home: home.id, revision: 1, repositories: [home] + repositories
         ))
         let model = ModelFixtures.model(try ModelFixtures.profile(), server: server)
         model.start()
@@ -35,7 +35,7 @@ final class BrowserPanesTests: XCTestCase {
         XCTAssertEqual(model.browserProfiles.defaultProfileId, profile.id)
         XCTAssertTrue(controllers.allSatisfy { !$0.perform(.browserZoomIn) })
         XCTAssertNil(model.openBrowser(select: false))
-        XCTAssertThrowsError(try model.openBrowserPane(url: nil, profile: nil, project: nil, beside: nil, newTab: false)) {
+        XCTAssertThrowsError(try model.openBrowserPane(url: nil, profile: nil, repository: nil, beside: nil, newTab: false)) {
             XCTAssertEqual($0.localizedDescription, "the built-in browser is disabled")
         }
         settings.browser.enabled = true
@@ -62,65 +62,65 @@ final class BrowserPanesTests: XCTestCase {
 
     func testTargetResolutionMatchesNamesIDsCanonicalPathsFamiliesAndErrors() async throws {
         let root = URL(fileURLWithPath: try ModelFixtures.folder("targets")).resolvingSymlinksInPath().path
-        let web = ProjectDescriptor(directory: ServerPath(root + "/web"), name: "web")
-        let api = ProjectDescriptor(directory: ServerPath(root + "/api"), name: "api")
-        let webFeature = ProjectDescriptor(directory: ServerPath(root + "/web-feature"), name: "feature", kind: .worktree, parentId: web.id)
-        let apiFeature = ProjectDescriptor(directory: ServerPath(root + "/api-feature"), name: "feature", kind: .worktree, parentId: api.id)
-        let duplicate = ProjectDescriptor(directory: ServerPath(root + "/duplicate"), name: "web")
-        for project in [web, api, webFeature, apiFeature, duplicate] {
-            try FileManager.default.createDirectory(atPath: project.directory.rawValue, withIntermediateDirectories: true)
-            if project.kind == .worktree {
+        let web = RepositoryDescriptor(directory: ServerPath(root + "/web"), name: "web")
+        let api = RepositoryDescriptor(directory: ServerPath(root + "/api"), name: "api")
+        let webFeature = RepositoryDescriptor(directory: ServerPath(root + "/web-feature"), name: "feature", kind: .worktree, parentId: web.id)
+        let apiFeature = RepositoryDescriptor(directory: ServerPath(root + "/api-feature"), name: "feature", kind: .worktree, parentId: api.id)
+        let duplicate = RepositoryDescriptor(directory: ServerPath(root + "/duplicate"), name: "web")
+        for repository in [web, api, webFeature, apiFeature, duplicate] {
+            try FileManager.default.createDirectory(atPath: repository.directory.rawValue, withIntermediateDirectories: true)
+            if repository.kind == .worktree {
                 try Data("gitdir: ../repo/.git/worktrees/feature\n".utf8)
-                    .write(to: URL(fileURLWithPath: project.directory.rawValue + "/.git"))
+                    .write(to: URL(fileURLWithPath: repository.directory.rawValue + "/.git"))
             }
         }
-        let model = try await model(projects: [web, api, webFeature, apiFeature, duplicate])
+        let model = try await model(repositories: [web, api, webFeature, apiFeature, duplicate])
         defer { model.connection(.local)?.disconnect() }
-        model.selectProject(webFeature.id)
-        XCTAssertEqual(try model.browserProject(project: nil, worktree: nil), webFeature.id)
-        XCTAssertEqual(try model.browserProject(project: api.id.description, worktree: nil), api.id)
-        XCTAssertEqual(try model.browserProject(project: nil, worktree: "feature"), webFeature.id)
-        XCTAssertEqual(try model.browserProject(project: "api", worktree: "feature"), apiFeature.id)
-        XCTAssertEqual(try model.browserProject(project: nil, worktree: "api-feature"), apiFeature.id)
-        XCTAssertEqual(try model.browserProject(project: webFeature.id.description, worktree: nil), webFeature.id)
-        XCTAssertEqual(try model.browserProject(project: "api", worktree: "api"), api.id)
+        model.selectRepository(webFeature.id)
+        XCTAssertEqual(try model.browserRepository(repository: nil, worktree: nil), webFeature.id)
+        XCTAssertEqual(try model.browserRepository(repository: api.id.description, worktree: nil), api.id)
+        XCTAssertEqual(try model.browserRepository(repository: nil, worktree: "feature"), webFeature.id)
+        XCTAssertEqual(try model.browserRepository(repository: "api", worktree: "feature"), apiFeature.id)
+        XCTAssertEqual(try model.browserRepository(repository: nil, worktree: "api-feature"), apiFeature.id)
+        XCTAssertEqual(try model.browserRepository(repository: webFeature.id.description, worktree: nil), webFeature.id)
+        XCTAssertEqual(try model.browserRepository(repository: "api", worktree: "api"), api.id)
         let link = URL(fileURLWithPath: root + "/alias")
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: URL(fileURLWithPath: api.directory.rawValue))
-        XCTAssertEqual(try model.browserProject(project: api.directory.rawValue, worktree: nil), api.id)
-        XCTAssertEqual(try model.browserProject(project: link.path, worktree: nil), api.id)
-        func fails(_ project: String?, _ worktree: String?, _ message: String) {
-            XCTAssertThrowsError(try model.browserProject(project: project, worktree: worktree)) {
+        XCTAssertEqual(try model.browserRepository(repository: api.directory.rawValue, worktree: nil), api.id)
+        XCTAssertEqual(try model.browserRepository(repository: link.path, worktree: nil), api.id)
+        func fails(_ repository: String?, _ worktree: String?, _ message: String) {
+            XCTAssertThrowsError(try model.browserRepository(repository: repository, worktree: worktree)) {
                 XCTAssertEqual($0.localizedDescription, message)
             }
         }
-        fails("nope", nil, "no project named 'nope'")
-        fails("web", nil, "project 'web' is ambiguous; pass its ID")
+        fails("nope", nil, "no repository named 'nope'")
+        fails("web", nil, "repository 'web' is ambiguous; pass its ID")
         fails(web.id.description, "missing", "no worktree named 'missing'")
-        model.selectProject(model.state.home.id)
-        fails(nil, "feature", "worktree 'feature' is ambiguous across projects; pass --project to disambiguate")
-        XCTAssertEqual(try model.browserProject(project: nil, worktree: apiFeature.id.description), apiFeature.id)
-        model.renameProject(web.id, to: "feature")
+        model.selectRepository(model.state.home.id)
+        fails(nil, "feature", "worktree 'feature' is ambiguous across repositories; pass --repo to disambiguate")
+        XCTAssertEqual(try model.browserRepository(repository: nil, worktree: apiFeature.id.description), apiFeature.id)
+        model.renameRepository(web.id, to: "feature")
         fails(web.id.description, "feature", "worktree 'feature' is ambiguous; pass its ID")
     }
 
-    func testCLIBrowsersOpenAsHomeTabsBesideTheCallerOrInTheBackgroundOfAProject() async throws {
+    func testCLIBrowsersOpenAsHomeTabsBesideTheCallerOrInTheBackgroundOfARepository() async throws {
         let model = try await model()
         defer { model.connection(.local)?.disconnect() }
-        let background = try XCTUnwrap(model.addProject(try ModelFixtures.folder("background")))
-        model.selectProject(model.state.home.id)
+        let background = try XCTUnwrap(model.addRepository(try ModelFixtures.folder("background")))
+        model.selectRepository(model.state.home.id)
         let homeTabs = model.state.home.tabs.count
-        let tab = try model.openBrowserPane(url: "about:blank", profile: nil, project: nil, beside: nil, newTab: true)
+        let tab = try model.openBrowserPane(url: "about:blank", profile: nil, repository: nil, beside: nil, newTab: true)
         XCTAssertEqual(model.activePane?.description, tab.tabId)
         XCTAssertEqual(model.state.home.tabs.count, homeTabs + 1)
 
-        let scoped = try model.openBrowserPane(url: "about:blank", profile: nil, project: background.description,
+        let scoped = try model.openBrowserPane(url: "about:blank", profile: nil, repository: background.description,
                                                beside: nil, newTab: false)
         XCTAssertEqual(model.activePane?.description, tab.tabId)
-        XCTAssertEqual(model.state.paneProject(try XCTUnwrap(PaneId(scoped.tabId))), background)
+        XCTAssertEqual(model.state.paneRepository(try XCTUnwrap(PaneId(scoped.tabId))), background)
 
         let agent = try XCTUnwrap(model.newAgent(in: model.state.home.id))
         let session = try XCTUnwrap(model.state.pane(agent)?.content.activitySession)
-        let beside = try model.openBrowserPane(url: "about:blank", profile: nil, project: nil, beside: session,
+        let beside = try model.openBrowserPane(url: "about:blank", profile: nil, repository: nil, beside: session,
                                                newTab: false)
         XCTAssertEqual(model.state.neighbor(of: agent, .right)?.description, beside.tabId)
         XCTAssertEqual(model.activePane?.description, beside.tabId)

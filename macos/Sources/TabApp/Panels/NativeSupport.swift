@@ -3,18 +3,18 @@ import TabClient
 import TabCore
 import TabProtocol
 
-/// The project a native panel or pane works in. One controller serves one
-/// project for its whole life.
-public struct NativeProject: Equatable, Sendable {
-    public var id: ProjectId
+/// The repository a native panel or pane works in. One controller serves one
+/// repository for its whole life.
+public struct NativeRepository: Equatable, Sendable {
+    public var id: RepositoryId
     public var name: String
-    /// The project's folder on its server.
+    /// The repository's folder on its server.
     public var path: String
     public var serverId: ServerId
     /// Whether the folder is on this Mac, so Finder can show it.
     public var isLocal: Bool
 
-    public init(id: ProjectId, name: String, path: String, serverId: ServerId, isLocal: Bool) {
+    public init(id: RepositoryId, name: String, path: String, serverId: ServerId, isLocal: Bool) {
         self.id = id
         self.name = name
         self.path = path
@@ -22,7 +22,7 @@ public struct NativeProject: Equatable, Sendable {
         self.isLocal = isLocal
     }
 
-    /// The absolute path of a project-relative `path`.
+    /// The absolute path of a repository-relative `path`.
     public func absolutePath(_ relative: String) -> String {
         guard !relative.isEmpty else { return path }
         return path.hasSuffix("/") ? path + relative : path + "/" + relative
@@ -30,7 +30,7 @@ public struct NativeProject: Equatable, Sendable {
 }
 
 /// Where native panels and panes send Git and file requests: the side
-/// connection of the project's server, so they never wait behind terminals.
+/// connection of the repository's server, so they never wait behind terminals.
 public protocol NativeTransport: AnyObject, Sendable {
     func git(_ request: GitRequest) async throws -> GitReply
     func files(_ request: FilesRequest) async throws -> FilesReply
@@ -41,9 +41,9 @@ extension ServerClient: NativeTransport {}
 /// What every native panel and pane needs from the app.
 @MainActor
 public protocol NativeHost: AnyObject {
-    /// The project the controller works in.
-    var nativeProject: NativeProject { get }
-    /// The project server's side connection, or `nil` while it is not
+    /// The repository the controller works in.
+    var nativeRepository: NativeRepository { get }
+    /// The side connection to the repository's server, or `nil` while it is not
     /// connected. Controllers wait for `reconnected()` instead of failing.
     var nativeTransport: NativeTransport? { get }
     var theme: AppTheme { get }
@@ -55,12 +55,12 @@ public protocol NativeHost: AnyObject {
 }
 
 extension NativeHost {
-    /// Asks the project's server to report repository changes as
-    /// `gitChanged` for the current project. A server keeps
-    /// one repository watch per connection, so the latest project shown wins.
+    /// Asks the repository's server to report repository changes as
+    /// `gitChanged` for the current repository. A server keeps
+    /// one repository watch per connection, so the latest repository shown wins.
     public func watchRepository() {
         guard let transport = nativeTransport else { return }
-        let request = GitRequest(project: nativeProject.id, action: .watch)
+        let request = GitRequest(repository: nativeRepository.id, action: .watch)
         Task { _ = try? await transport.git(request) }
     }
 }
@@ -68,12 +68,12 @@ extension NativeHost {
 /// What the Files explorer plugin panel needs from the app.
 @MainActor
 public protocol FilesPanelHost: NativeHost {
-    /// Opens the project file at `path` in an editor pane, with the caret at
+    /// Opens the repository file at `path` in an editor pane, with the caret at
     /// a one-based line and column when given.
     func openEditor(path: String, line: Int?, column: Int?)
-    /// Makes the side connection watch the project's folder, so
+    /// Makes the side connection watch the repository's folder, so
     /// `filesChanged(_:)` hears about changes on disk.
-    func watchProjectFiles()
+    func watchRepositoryFiles()
 }
 
 /// What the Source Control plugin panel needs from the app.
@@ -83,7 +83,7 @@ public protocol SourceControlHost: NativeHost {
     func openDiff(path: String, staged: Bool)
     /// The panel changed the repository: open diffs should refresh.
     func repositoryDidChange()
-    /// The saved source control presentation shared by projects.
+    /// The saved source control presentation shared by repositories.
     var sourceControlTree: Bool { get }
     /// Remembers the presentation for future panels and launches.
     func setSourceControlTree(_ enabled: Bool)
@@ -97,7 +97,7 @@ extension SourceControlHost {
 /// What the Git Graph plugin panel needs from the app.
 @MainActor
 public protocol GitGraphHost: NativeHost {
-    /// Whether the project's server answers `graph` with every branch;
+    /// Whether the repository's server answers `graph` with every branch;
     /// older servers only list HEAD's history with `log`.
     var supportsGitGraph: Bool { get }
     /// The panel changed the repository: other panels should refresh.
@@ -148,9 +148,9 @@ public enum NativeErrors {
     public static let unexpectedReply = "Unexpected reply"
 }
 
-/// Project-relative path helpers. Paths use `/` and the root is `""`.
+/// Repository-relative path helpers. Paths use `/` and the root is `""`.
 public enum NativePath {
-    /// The folder holding `path`; `""` for the project root.
+    /// The folder holding `path`; `""` for the repository root.
     public static func parent(_ path: String) -> String {
         guard let slash = path.lastIndex(of: "/") else { return "" }
         return String(path[..<slash])

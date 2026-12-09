@@ -268,9 +268,9 @@ final class AgentPaneView: ThemedView {
         transcript.onApproval = { [weak self] id, allow in self?.onApproval?(id, allow) }
         transcript.onOpenFile = { [weak self] path, line in self?.onOpenFile?(path, line) }
         transcript.onHTMLDocument = { [weak self] action, reference in self?.performHTMLDocument(action, reference) }
-        transcript.writeProjectFile = { [weak self] path, contents, cwd in
+        transcript.writeRepositoryFile = { [weak self] path, contents, cwd in
             guard let self else { throw ModelError("The conversation was closed.") }
-            return try await self.actions.writeProjectFile(path, contents: contents, cwd: cwd)
+            return try await self.actions.writeRepositoryFile(path, contents: contents, cwd: cwd)
         }
         transcript.onOpenCitation = { [weak self] citation in self?.openCitation(citation) }
         transcript.onAccessibilityReveal = { [weak self] in
@@ -1049,7 +1049,7 @@ final class AgentPaneView: ThemedView {
                 self?.reportActionError(error)
             }
         }
-        linkServices.isLocalProject = { actions.isLocalProject }
+        linkServices.isLocalRepository = { actions.isLocalRepository }
         linkServices.performLinkAction = { [weak self] item, target in self?.performLinkAction(item, target: target) }
         transcript.onOpenThread = { [weak self] link in self?.openThread(link) }
         linkServices.onPullRequestHostsChanged = { [weak self] in
@@ -1242,7 +1242,7 @@ final class AgentPaneView: ThemedView {
     func openThread(_ link: AgentThreadLink) {
         let actions = actions
         Task { @MainActor [weak self] in
-            do { try await actions.openThread(link.session, project: link.project) }
+            do { try await actions.openThread(link.session, repository: link.repository) }
             catch {
                 Log.app.error("Opening a linked conversation failed: \(error.message, privacy: .public)")
                 self?.reportActionError(error)

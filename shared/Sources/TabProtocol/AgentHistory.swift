@@ -1,14 +1,14 @@
 import Foundation
 
-/// Lists conversations Claude Code and Codex saved for a project's folder
+/// Lists conversations Claude Code and Codex saved for a repository's folder
 /// outside Tab, so a conversation can continue one.
 public struct AgentHistoryRequest: Hashable, Codable, Sendable {
-    /// The project whose folder the provider conversations were saved for.
-    public var project: ProjectId
+    /// The repository whose folder the provider conversations were saved for.
+    public var repository: RepositoryId
 
-    /// A request for `project`'s history.
-    public init(project: ProjectId) {
-        self.project = project
+    /// A request for `repository`'s history.
+    public init(repository: RepositoryId) {
+        self.repository = repository
     }
 }
 
@@ -46,7 +46,7 @@ public struct AgentHistoryEntry: Hashable, Codable, Sendable, Identifiable {
     }
 }
 
-/// The provider conversations kept for a project's folder that no open conversation continues.
+/// The provider conversations kept for a repository's folder that no open conversation continues.
 public struct AgentHistoryReply: Hashable, Codable, Sendable {
     /// The most entries one reply lists.
     public static let maxEntries = 200
@@ -56,7 +56,7 @@ public struct AgentHistoryReply: Hashable, Codable, Sendable {
     public var entries: [AgentHistoryEntry]
     /// Older conversations were left out.
     public var truncated: Bool
-    /// Tab's own conversations for the project that no pane shows, newest first.
+    /// Tab's own conversations for the repository that no pane shows, newest first.
     /// Absent from servers that predate reopening them.
     public var conversations: [AgentSavedConversation]?
 
@@ -88,8 +88,8 @@ public struct AgentHistoryReply: Hashable, Codable, Sendable {
 public struct AgentHistoryImport: Hashable, Codable, Sendable {
     /// The conversation that takes the provider's conversation over; an unused one is reused.
     public var session: SessionId
-    /// The project it belongs to.
-    public var project: ProjectId
+    /// The repository it belongs to.
+    public var repository: RepositoryId
     /// The kind of agent that saved the conversation.
     public var provider: AgentChatProvider
     /// The provider's own session ID, as `AgentHistoryEntry.providerSession` gave it.
@@ -98,10 +98,10 @@ public struct AgentHistoryImport: Hashable, Codable, Sendable {
     public var providerID: String?
 
     /// An import; `providerID` is nil for a kind's own folder.
-    public init(session: SessionId, project: ProjectId, provider: AgentChatProvider, providerSession: String,
+    public init(session: SessionId, repository: RepositoryId, provider: AgentChatProvider, providerSession: String,
                 providerID: String? = nil) {
         self.session = session
-        self.project = project
+        self.repository = repository
         self.provider = provider
         self.providerSession = providerSession
         self.providerID = providerID

@@ -86,7 +86,7 @@ final class RemoteServersSettingsView: ThemedView {
     private func rebuild(_ servers: [RemoteServerStatus]) {
         column.arrangedSubviews.dropFirst().forEach { $0.removeFromSuperview() }
         guard !servers.isEmpty else {
-            add(emptyState("No remote servers yet", "Add a computer you reach over SSH to work with its projects here."))
+            add(emptyState("No remote servers yet", "Add a computer you reach over SSH to work with its repositories here."))
             return
         }
         let shown = shown

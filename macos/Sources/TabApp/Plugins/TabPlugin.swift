@@ -52,8 +52,8 @@ public protocol SidebarFooterCardContent: AnyObject {
     var view: NSView { get }
     /// Called when the card's preferred height changes so the sidebar can refit it.
     var onPreferredSizeChange: (() -> Void)? { get set }
-    /// The current project changed.
-    func projectDidChange(_ project: Project?)
+    /// The current repository changed.
+    func currentRepositoryDidChange(_ repository: Repository?)
     func didShow()
     func didHide()
     /// Height the card wants at `width`, before the sidebar caps it to available space.

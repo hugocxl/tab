@@ -16,19 +16,19 @@ final class Actions {
         model.activePane.flatMap { model.panes.controller(for: $0) } as? TerminalPane
     }
 
-    /// Commands a coordinated project's closed view leaves out: it shows one
+    /// Commands a project's closed view leaves out: it shows one
     /// coordinator pane and the thread it inspects, with no files, Git,
     /// worktrees or other panes.
     static let closedViewBlocked: Set<ShortcutId> = [
         .toggleFiles, .toggleSourceControl, .goToFile, .findInFiles, .newWorktree, .switchWorktree,
         .splitRight, .splitDown, .newTab, .newAgent, .newClaudeAgent, .newCodexAgent,
-        .newTabInProject, .newAgentInProject, .existingTerminals, .closeTab,
+        .newTabInRepository, .newAgentInRepository, .existingTerminals, .closeTab,
         .newAgentPane, .newBrowserPane, .newSimulatorPane, .newAgentPaneBelow, .newBrowserPaneBelow, .newSimulatorPaneBelow,
     ]
 
-    /// Whether `id` does something in the project shown now.
+    /// Whether `id` does something in the repository shown now.
     func isAvailable(_ id: ShortcutId) -> Bool {
-        !(model.currentProject.isCoordinated && Self.closedViewBlocked.contains(id))
+        !(model.currentRepository.isProject && Self.closedViewBlocked.contains(id))
     }
 
     /// Runs `id`; false when it does nothing here, so the key goes on.
@@ -48,9 +48,9 @@ final class Actions {
         case .newTab: model.newTerminal()
         case .newAgent, .newClaudeAgent, .newCodexAgent: model.newAgent()
         case .newHomeTab: model.newHomeTerminal()
-        case .newTabInProject: window?.openPalette(.newInProject(.terminal))
-        case .newAgentInProject: window?.openPalette(.newInProject(.agent))
-        case .existingTerminals: window?.openPalette(.terminals(model.currentProject.id))
+        case .newTabInRepository: window?.openPalette(.newInRepository(.terminal))
+        case .newAgentInRepository: window?.openPalette(.newInRepository(.agent))
+        case .existingTerminals: window?.openPalette(.terminals(model.currentRepository.id))
         case .detachTerminal: model.detachTerminal()
         case .closeTab: model.closeTab()
         case .closePane: model.closePane()
@@ -64,15 +64,15 @@ final class Actions {
         case .equalizeSplits: model.equalizeSplits()
         case .nextTab: model.cycleCard(forward: true)
         case .previousTab: model.cycleCard(forward: false)
-        case .nextProject: model.cycleProject(forward: true)
-        case .previousProject: model.cycleProject(forward: false)
+        case .nextRepository: model.cycleRepository(forward: true)
+        case .previousRepository: model.cycleRepository(forward: false)
         case .nextNeedsYou: model.focusNextNeedsYou()
-        case .addProject: window?.openPalette(.addProject(.local))
+        case .addRepository: window?.openPalette(.addRepository(.local))
         case .selectTab1, .selectTab2, .selectTab3, .selectTab4, .selectTab5, .selectTab6, .selectTab7, .selectTab8, .selectTab9:
             model.selectCard(ShortcutId.tabs.firstIndex(of: id) ?? 0)
-        case .selectProject1, .selectProject2, .selectProject3, .selectProject4, .selectProject5, .selectProject6,
-             .selectProject7, .selectProject8, .selectProject9:
-            model.selectProject(at: ShortcutId.projects.firstIndex(of: id) ?? 0)
+        case .selectRepository1, .selectRepository2, .selectRepository3, .selectRepository4, .selectRepository5, .selectRepository6,
+             .selectRepository7, .selectRepository8, .selectRepository9:
+            model.selectRepository(at: ShortcutId.repositories.firstIndex(of: id) ?? 0)
         case .copy: return terminalCommand(.copy)
         case .paste: return terminalCommand(.paste)
         case .find: return terminalCommand(.find)
@@ -88,7 +88,7 @@ final class Actions {
             guard let parent = model.newWorktreeTarget else { return false }
             window?.newWorktree(parent: parent)
         case .switchWorktree:
-            let current = model.currentProject
+            let current = model.currentRepository
             window?.openPalette(.worktrees(current.parentId ?? current.id))
         case .toggleSidebar: model.toggleSidebar()
         case .toggleFiles: model.toggleRightPanel("files")
@@ -121,7 +121,7 @@ final class Actions {
     }
 
     private func newPane(_ kind: PaneKind, edge: Direction) {
-        model.newPane(kind, in: model.currentProject.id, tab: model.activeTab?.id, edge: edge)
+        model.newPane(kind, in: model.currentRepository.id, tab: model.activeTab?.id, edge: edge)
     }
 
     private func terminalCommand(_ command: TerminalCommand) -> Bool {

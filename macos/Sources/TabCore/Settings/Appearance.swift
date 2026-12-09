@@ -1,6 +1,6 @@
 import Foundation
 
-/// Which computers' projects the sidebar shows.
+/// Which computers' repositories the sidebar shows.
 public enum SidebarHost: Hashable, Codable, Sendable {
     case all
     case local
@@ -39,7 +39,7 @@ public enum SidebarHost: Hashable, Codable, Sendable {
     }
 }
 
-public enum ProjectOrder: String, Codable, Sendable, CaseIterable {
+public enum RepositoryOrder: String, Codable, Sendable, CaseIterable {
     case manual, name, nameDescending, recentlyActive, dateAdded
 }
 
@@ -92,10 +92,11 @@ public enum InterfaceAnimation: String, Codable, Sendable, CaseIterable {
     case snappy, natural, off
 }
 
-/// How the sidebar lists tabs: under their projects, or as one flat list of
-/// the open ones, each card naming its project.
+/// How the sidebar lists tabs: under their repositories, or as one flat list of
+/// the open ones, each card naming its repository.
 public enum SidebarLayout: String, Codable, Sendable, CaseIterable {
-    case projects, tabs
+    case repositories
+    case tabs
 }
 
 /// An optional trackpad gesture for opening and closing the sidebar.
@@ -124,13 +125,13 @@ public struct Appearance: Codable, Equatable, Sendable {
     public var sidebarHost: SidebarHost
     /// The expanded sidebar's width, as last dragged.
     public var sidebarExpandedWidth: Double?
-    public var worktreeRecent: [ProjectId]
-    public var projectRecent: [ProjectId]
+    public var worktreeRecent: [RepositoryId]
+    public var repositoryRecent: [RepositoryId]
     /// Recently run palette commands, most recent first.
     public var paletteRecent: [String]
     /// The sidebar has the keyboard rather than the workspace.
     public var sidebarFocus: Bool
-    public var sidebarProjectOrder: ProjectOrder
+    public var sidebarRepositoryOrder: RepositoryOrder
     public var sidePanel: SidePanel
     /// The tab the right sidebar opens on when it is shown again.
     public var lastSidePanel: SidePanel
@@ -146,8 +147,8 @@ public struct Appearance: Codable, Equatable, Sendable {
         case preservePaneWidth
         case sidebarGesture
         case darkTheme, lightTheme, sidebarExpanded, sidebarLayout, sidebarHost, sidebarExpandedWidth
-        case worktreeRecent, projectRecent, paletteRecent
-        case sidebarFocus, sidebarProjectOrder, sidePanel, lastSidePanel, sidePanelWidth, sourceControlTree
+        case worktreeRecent, paletteRecent, repositoryRecent
+        case sidebarFocus, sidePanel, lastSidePanel, sidePanelWidth, sourceControlTree, sidebarRepositoryOrder
     }
 
     public init() {
@@ -160,14 +161,14 @@ public struct Appearance: Codable, Equatable, Sendable {
         darkTheme = ThemeCatalog.defaultDark
         lightTheme = ThemeCatalog.defaultLight
         sidebarExpanded = true
-        sidebarLayout = .projects
+        sidebarLayout = .repositories
         sidebarHost = .all
         sidebarExpandedWidth = nil
         worktreeRecent = []
-        projectRecent = []
+        repositoryRecent = []
         paletteRecent = []
         sidebarFocus = false
-        sidebarProjectOrder = .manual
+        sidebarRepositoryOrder = .manual
         sidePanel = .none
         lastSidePanel = .files
         sidePanelWidth = nil
@@ -190,10 +191,10 @@ public struct Appearance: Codable, Equatable, Sendable {
         sidebarHost = try container.value(.sidebarHost, d.sidebarHost)
         sidebarExpandedWidth = try container.decodeIfPresent(Double.self, forKey: .sidebarExpandedWidth)
         worktreeRecent = try container.value(.worktreeRecent, d.worktreeRecent)
-        projectRecent = try container.value(.projectRecent, d.projectRecent)
+        repositoryRecent = try container.value(.repositoryRecent, d.repositoryRecent)
         paletteRecent = try container.value(.paletteRecent, d.paletteRecent)
         sidebarFocus = try container.value(.sidebarFocus, d.sidebarFocus)
-        sidebarProjectOrder = try container.value(.sidebarProjectOrder, d.sidebarProjectOrder)
+        sidebarRepositoryOrder = try container.value(.sidebarRepositoryOrder, d.sidebarRepositoryOrder)
         sidePanel = try container.value(.sidePanel, d.sidePanel)
         lastSidePanel = try container.value(.lastSidePanel, d.lastSidePanel)
         sourceControlTree = try container.value(.sourceControlTree, d.sourceControlTree)
@@ -215,10 +216,10 @@ public struct Appearance: Codable, Equatable, Sendable {
         try container.encode(sidebarHost, forKey: .sidebarHost)
         try container.encodeIfPresent(sidebarExpandedWidth, forKey: .sidebarExpandedWidth)
         try container.encode(worktreeRecent, forKey: .worktreeRecent)
-        try container.encode(projectRecent, forKey: .projectRecent)
+        try container.encode(repositoryRecent, forKey: .repositoryRecent)
         try container.encode(paletteRecent, forKey: .paletteRecent)
         try container.encode(sidebarFocus, forKey: .sidebarFocus)
-        try container.encode(sidebarProjectOrder, forKey: .sidebarProjectOrder)
+        try container.encode(sidebarRepositoryOrder, forKey: .sidebarRepositoryOrder)
         try container.encode(sidePanel, forKey: .sidePanel)
         try container.encode(lastSidePanel, forKey: .lastSidePanel)
         try container.encode(sourceControlTree, forKey: .sourceControlTree)

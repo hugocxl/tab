@@ -308,7 +308,7 @@ public struct UpdateChip: Equatable, Sendable {
         return nil
     }
 
-    private static let sampleWork = ServerWork(programs: [.init(session: SessionId(), project: ProjectId(), name: "npm")],
+    private static let sampleWork = ServerWork(programs: [.init(session: SessionId(), repository: RepositoryId(), name: "npm")],
                                                agents: [SessionId()])
 
     /// One chip of every state, in the order an update meets them, for previewing.

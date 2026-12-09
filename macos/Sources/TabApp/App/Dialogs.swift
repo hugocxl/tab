@@ -2,7 +2,7 @@ import AppKit
 import TabCore
 import TabProtocol
 
-/// A small popover with one text field, for renaming a project or naming a
+/// A small popover with one text field, for renaming a repository or naming a
 /// workspace: Return saves, Escape cancels, errors show under the field.
 @MainActor
 final class TextPrompt: NSObject, NSPopoverDelegate {
@@ -80,7 +80,7 @@ final class TextPrompt: NSObject, NSPopoverDelegate {
 @MainActor
 final class NewWorktreeDialog: NSObject {
     private unowned let model: AppModel
-    private let parent: ProjectId
+    private let parent: RepositoryId
     private let panel: NSPanel
     private let name = InsetTextField(value: "", placeholder: "feature-name", label: "Name", width: 320)
     private let mode = SegmentedPill(["New branch", "Existing branch"], selected: 0)
@@ -96,7 +96,7 @@ final class NewWorktreeDialog: NSObject {
     private var branchEdited = false
     private static var open: NewWorktreeDialog?
 
-    static func present(model: AppModel, parent: ProjectId, on window: NSWindow?) {
+    static func present(model: AppModel, parent: RepositoryId, on window: NSWindow?) {
         guard let window, open == nil else { return }
         let dialog = NewWorktreeDialog(model: model, parent: parent)
         open = dialog
@@ -104,14 +104,14 @@ final class NewWorktreeDialog: NSObject {
         dialog.load()
     }
 
-    private init(model: AppModel, parent: ProjectId) {
+    private init(model: AppModel, parent: RepositoryId) {
         self.model = model
         self.parent = parent
         panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 460, height: 360), styleMask: [.titled], backing: .buffered, defer: true)
         super.init()
         panel.appearance = AppTheme.shared.nsAppearance
-        let projectName = model.state.project(parent).map { model.title(of: $0) } ?? ""
-        let title = makeLabel("New Worktree in \(projectName)", font: AppFont.title)
+        let repositoryName = model.state.repository(parent).map { model.title(of: $0) } ?? ""
+        let title = makeLabel("New Worktree in \(repositoryName)", font: AppFont.title)
         let cancel = PillButton("Cancel") { [weak self] in self?.close() }
         create.onPress = { [weak self] in self?.submit() }
         chooseFolder.onPress = { [weak self] in self?.pickFolder() }
@@ -147,7 +147,7 @@ final class NewWorktreeDialog: NSObject {
         stack.pinEdges(to: background)
         panel.contentView = background
         panel.initialFirstResponder = name.field
-        let local = model.state.projectServer(parent)?.isLocal ?? true
+        let local = model.state.repositoryServer(parent)?.isLocal ?? true
         chooseFolder.superview?.isHidden = !local
         updateVisibility()
     }

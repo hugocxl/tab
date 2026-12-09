@@ -4,7 +4,7 @@ import XCTest
 @testable import TabMobileKit
 
 /// New worktrees are named, placed and set up as the desktop's New in
-/// Project page makes them.
+/// Repository page makes them.
 @MainActor
 final class NewTabTests: XCTestCase {
     func testTypedNamesBecomeBranchesAndPullRequests() {
@@ -36,10 +36,10 @@ final class NewTabTests: XCTestCase {
     }
 
     func testSetupRunsEachCommandFromAScriptTheShellCannotReinterpret() throws {
-        let worktree = ProjectDescriptor(directory: ServerPath("/Users/me/.tab/worktrees/app/x"), name: "x", kind: .worktree)
-        let hooks = [WorktreeHook(command: "npm install", project: true), WorktreeHook(command: "echo 'done'", project: false)]
+        let worktree = RepositoryDescriptor(directory: ServerPath("/Users/me/.tab/worktrees/app/x"), name: "x", kind: .worktree)
+        let hooks = [WorktreeHook(command: "npm install", repository: true), WorktreeHook(command: "echo 'done'", repository: false)]
         let line = ServerModel.setupCommand(hooks, worktree: worktree, repository: ServerPath("/Users/me/app"), branch: "x")
-        XCTAssertTrue(line.hasPrefix("env TAB_PROJECT_PATH=/Users/me/app "))
+        XCTAssertTrue(line.hasPrefix("env TAB_REPOSITORY_PATH=/Users/me/app "))
         XCTAssertTrue(line.contains("TAB_WORKTREE_BRANCH=x /bin/sh -c "))
         let encoded = try XCTUnwrap(line.split(separator: " ").last)
         let script = try XCTUnwrap(Data(base64Encoded: String(encoded)).flatMap { String(data: $0, encoding: .utf8) })

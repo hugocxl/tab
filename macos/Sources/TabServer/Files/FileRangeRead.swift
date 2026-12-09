@@ -3,7 +3,7 @@ import Darwin
 import Foundation
 import TabProtocol
 
-extension ProjectRoot {
+extension RepositoryRoot {
     /// Opens through the same component-by-component confined resolver as other file reads.
     /// The open descriptor and pre/post revision checks prevent a range from mixing file versions.
     func readRange(_ path: String, offset: UInt64, length: UInt32, expectedRevision: String?) throws -> FileByteRange {

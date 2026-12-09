@@ -41,7 +41,7 @@ struct SettingsView: View {
                 }
 
                 Section("Tabs") {
-                    Toggle("Group by Project", isOn: $preferences.groupsByProject)
+                    Toggle("Group by Repository", isOn: $preferences.groupsByRepository)
                 }
 
                 Section("Terminal") {

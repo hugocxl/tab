@@ -88,7 +88,7 @@ public final class UsagePlugin: TabPlugin {
     }
 }
 
-/// The right-sidebar content: the limits of the current project's server.
+/// The right-sidebar content: the limits of the current repository's server.
 @MainActor
 final class UsagePanelContent: RightPanelContent {
     static let id = "usage"
@@ -98,15 +98,15 @@ final class UsagePanelContent: RightPanelContent {
     var view: NSView { controller.view }
 
     init(model: AppModel, store: UsageStore) {
-        controller = UsagePanelController(theme: model.theme, store: store) { [weak model] project in
+        controller = UsagePanelController(theme: model.theme, store: store) { [weak model] repository in
             guard let model else { return nil }
-            let server = model.state.projectServer(project)
-            return (model.sideClient(for: project), server.flatMap { model.serverName($0) })
+            let server = model.state.repositoryServer(repository)
+            return (model.sideClient(for: repository), server.flatMap { model.serverName($0) })
         }
     }
 
-    func projectDidChange(_ project: Project?) {
-        controller.show(project: project.map { ($0.id, $0.serverId) })
+    func currentRepositoryDidChange(_ repository: Repository?) {
+        controller.show(repository: repository.map { ($0.id, $0.serverId) })
     }
 
     func didShow() {
@@ -123,7 +123,7 @@ final class UsagePanelContent: RightPanelContent {
 }
 
 /// The left-sidebar floating card content: a compressed view of the current
-/// project's server limits.
+/// repository's server limits.
 @MainActor
 final class UsageCompactCardContent: SidebarFooterCardContent {
     static let id = "usage-summary"
@@ -143,15 +143,15 @@ final class UsageCompactCardContent: SidebarFooterCardContent {
                 model?.selectRightPanel(UsagePanelContent.id)
                 dismiss()
             }
-        ) { [weak model] project in
+        ) { [weak model] repository in
             guard let model else { return nil }
-            let server = model.state.projectServer(project)
-            return (model.sideClient(for: project), server.flatMap { model.serverName($0) })
+            let server = model.state.repositoryServer(repository)
+            return (model.sideClient(for: repository), server.flatMap { model.serverName($0) })
         }
     }
 
-    func projectDidChange(_ project: Project?) {
-        controller.show(project: project.map { ($0.id, $0.serverId) })
+    func currentRepositoryDidChange(_ repository: Repository?) {
+        controller.show(repository: repository.map { ($0.id, $0.serverId) })
     }
 
     func didShow() {

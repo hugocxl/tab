@@ -3,18 +3,18 @@ import TabProtocol
 
 /// A worktree made, or found, to open a new tab in.
 public struct QuickWorktree: Sendable {
-    public var project: ProjectId
+    public var repository: RepositoryId
     /// Approved setup commands, as one line for the new terminal to type.
     public var setup: String?
 }
 
 /// Creating worktrees the way the desktop's New Terminal and New Agent in
-/// Project pages do, in the server's default worktree folder.
+/// Repository pages do, in the server's default worktree folder.
 extension ServerModel {
-    /// A Git request about `project`.
-    public func git(_ project: ProjectId, _ action: GitAction) async throws -> GitReply {
+    /// A Git request about `repository`.
+    public func git(_ repository: RepositoryId, _ action: GitAction) async throws -> GitReply {
         guard let client else { throw ConnectError.failed("Not connected to \(server.name).") }
-        return try await client.git(GitRequest(project: project, action: action))
+        return try await client.git(GitRequest(repository: repository, action: action))
     }
 
     /// Makes a worktree of `repository` in one step: branch `name` from
@@ -23,15 +23,15 @@ extension ServerModel {
     /// branch is checked out, or its worktree reused when one already has it;
     /// an empty name gets a short random one. Setup commands run in the new
     /// terminal once `approve` allows them.
-    public func quickWorktree(repository: ProjectId, name typed: String, base chosen: String?, fromRemote: Bool,
+    public func quickWorktree(repository: RepositoryId, name typed: String, base chosen: String?, fromRemote: Bool,
                               approve: ([WorktreeHook]) async -> Bool) async throws -> QuickWorktree {
-        guard let root = project(repository) else { throw ConnectError.failed("That project is gone.") }
+        guard let root = self.repository(repository) else { throw ConnectError.failed("That repository is gone.") }
         let action: WorktreeAction
         let options: WorktreeOptions?
         let branch: String
         if let number = Self.pullRequestNumber(typed) {
             branch = "pr-\(number)"
-            action = .checkoutPullRequest(project: ProjectId(), directory: try worktreeDirectory(root, name: branch), number: number)
+            action = .checkoutPullRequest(repository: RepositoryId(), directory: try worktreeDirectory(root, name: branch), number: number)
             options = nil
         } else {
             guard case .branches(let branches) = try await git(repository, .branches) else {
@@ -41,55 +41,55 @@ extension ServerModel {
             branch = Self.worktreeName(name, taken: Set(branches.map(\.name)))
             let existing = branches.first { $0.name == branch }
             if existing?.checkedOut == true {
-                return QuickWorktree(project: try await worktree(of: repository, branch: branch), setup: nil)
+                return QuickWorktree(repository: try await worktree(of: repository, branch: branch), setup: nil)
             }
             let base = existing == nil ? chosen ?? Self.defaultBase(branches) : nil
-            action = .create(project: ProjectId(), directory: try worktreeDirectory(root, name: branch), branch: branch, base: base)
+            action = .create(repository: RepositoryId(), directory: try worktreeDirectory(root, name: branch), branch: branch, base: base)
             options = WorktreeOptions(name: branch, fetchBase: base != nil && fromRemote ? true : nil)
         }
         let hooks = try await setupHooks(repository, approve: approve)
         let reply = try await git(repository, .worktree(WorktreeIntent(action: action, options: options)))
-        guard case .project(let created) = reply else { throw ConnectError.failed("The Mac gave an unexpected reply.") }
+        guard case .repository(let created) = reply else { throw ConnectError.failed("The Mac gave an unexpected reply.") }
         try await readCatalog()
-        guard project(created.id) != nil else {
+        guard self.repository(created.id) != nil else {
             throw ConnectError.failed("“\(created.name)” was created, but the Mac hasn't listed it yet.")
         }
         let setup = hooks.map { Self.setupCommand($0, worktree: created, repository: root.directory, branch: branch) }
-        return QuickWorktree(project: created.id, setup: setup)
+        return QuickWorktree(repository: created.id, setup: setup)
     }
 
     /// The setup commands a new worktree runs, once approved; nil for none.
-    private func setupHooks(_ repository: ProjectId, approve: ([WorktreeHook]) async -> Bool) async throws -> [WorktreeHook]? {
+    private func setupHooks(_ repository: RepositoryId, approve: ([WorktreeHook]) async -> Bool) async throws -> [WorktreeHook]? {
         guard case .worktreeHooks(let hooks) = try await git(repository, .worktreeHooks(teardown: false)), !hooks.isEmpty else {
             return nil
         }
         return await approve(hooks) ? hooks : nil
     }
 
-    /// The worktree that has `branch` checked out, listed as a project first
+    /// The worktree that has `branch` checked out, listed as a repository first
     /// when Tab doesn't show it yet.
-    private func worktree(of repository: ProjectId, branch: String) async throws -> ProjectId {
+    private func worktree(of repository: RepositoryId, branch: String) async throws -> RepositoryId {
         guard case .worktrees(let worktrees) = try await git(repository, .worktrees),
               let found = worktrees.first(where: { $0.branch == branch }) else {
             throw ConnectError.failed("Branch “\(branch)” is checked out somewhere Tab can't find.")
         }
         if found.primary { return repository }
-        if let registered = found.registered, project(registered) != nil { return registered }
-        let intent = WorktreeIntent(action: .register(project: ProjectId(), directory: found.directory))
-        guard case .project(let added) = try await git(repository, .worktree(intent)) else {
+        if let registered = found.registered, self.repository(registered) != nil { return registered }
+        let intent = WorktreeIntent(action: .register(repository: RepositoryId(), directory: found.directory))
+        guard case .repository(let added) = try await git(repository, .worktree(intent)) else {
             throw ConnectError.failed("The Mac gave an unexpected reply.")
         }
         try await readCatalog()
         return added.id
     }
 
-    /// `~/.tab/worktrees/<project>/<name>` in the server's home folder, as the
+    /// `~/.tab/worktrees/<repository>/<name>` in the server's home folder, as the
     /// desktop and `tab` place worktrees by default.
-    func worktreeDirectory(_ repository: ProjectDescriptor, name: String) throws -> ServerPath {
-        guard let folder = home.flatMap(project)?.directory.rawValue else {
+    func worktreeDirectory(_ repository: RepositoryDescriptor, name: String) throws -> ServerPath {
+        guard let folder = home.flatMap(self.repository)?.directory.rawValue else {
             throw ConnectError.failed("Not connected to \(server.name) yet.")
         }
-        return ServerPath([folder, ".tab/worktrees", Self.folderName(repository.name, fallback: "project"),
+        return ServerPath([folder, ".tab/worktrees", Self.folderName(repository.name, fallback: "repository"),
                            Self.folderName(name, fallback: "name")].joined(separator: "/"))
     }
 
@@ -133,9 +133,9 @@ extension ServerModel {
     /// variables server hooks get, stopping at the first failure. The script
     /// travels as base64 for `/bin/sh` to decode, so neither the login shell's
     /// quoting nor its line editor touches it. The desktop types the same.
-    static func setupCommand(_ hooks: [WorktreeHook], worktree: ProjectDescriptor, repository: ServerPath, branch: String) -> String {
+    static func setupCommand(_ hooks: [WorktreeHook], worktree: RepositoryDescriptor, repository: ServerPath, branch: String) -> String {
         let variables = [
-            "TAB_PROJECT_PATH=\(repository.rawValue)", "TAB_WORKTREE_ID=\(worktree.id.description)",
+            "TAB_REPOSITORY_PATH=\(repository.rawValue)", "TAB_WORKTREE_ID=\(worktree.id.description)",
             "TAB_WORKTREE_PATH=\(worktree.directory.rawValue)", "TAB_WORKTREE_NAME=\(worktree.name)",
             "TAB_WORKTREE_BRANCH=\(branch)",
         ]
@@ -158,7 +158,7 @@ extension ServerModel {
 /// whether its folder goes too. The inspection binds the removal to the folder
 /// as it is now, so the server refuses it if the worktree changed meanwhile.
 public struct WorktreeClosing: Sendable {
-    public var project: ProjectDescriptor
+    public var repository: RepositoryDescriptor
     public var removal: WorktreeRemoval
     /// Teardown commands removing it runs; nil for none.
     public var teardown: [WorktreeHook]?
@@ -167,7 +167,7 @@ public struct WorktreeClosing: Sendable {
 
     /// What removing the worktree loses, as the desktop says it when closing one.
     public var message: String {
-        let name = project.name
+        let name = repository.name
         let kept = removal.branch.map { " Its branch “\($0)” is kept." } ?? ""
         var message = removal.dirty
             ? "“\(name)” has uncommitted changes. Removing the worktree discards them and deletes its files.\(kept)"
@@ -208,33 +208,33 @@ public struct WorktreeClosing: Sendable {
 extension ServerModel {
     /// The worktree that closing `panes` leaves with no pane open; nil when
     /// they aren't in a worktree, or other panes of it stay open.
-    public func worktreeClosed(by panes: Set<PaneId>) -> ProjectDescriptor? {
+    public func worktreeClosed(by panes: Set<PaneId>) -> RepositoryDescriptor? {
         guard let board, !panes.isEmpty,
-              let entry = board.projects.first(where: { $0.tabs.contains { $0.panes.contains { panes.contains($0.id) } } }),
-              let project = project(entry.project) else { return nil }
-        return Self.closesWorktree(project, tabs: entry.tabs, closing: panes) ? project : nil
+              let entry = board.repositories.first(where: { $0.tabs.contains { $0.panes.contains { panes.contains($0.id) } } }),
+              let repository = repository(entry.repository) else { return nil }
+        return Self.closesWorktree(repository, tabs: entry.tabs, closing: panes) ? repository : nil
     }
 
     /// The worktree that closing `tab` leaves with no pane open.
-    public func worktreeClosed(byClosing tab: TabId) -> ProjectDescriptor? {
+    public func worktreeClosed(byClosing tab: TabId) -> RepositoryDescriptor? {
         guard let found = self.tab(tab) else { return nil }
         return worktreeClosed(by: Set(found.tab.panes.map(\.id)))
     }
 
-    static func closesWorktree(_ project: ProjectDescriptor, tabs: [Tab], closing: Set<PaneId>) -> Bool {
-        guard !project.home, project.kind == .worktree else { return false }
+    static func closesWorktree(_ repository: RepositoryDescriptor, tabs: [Tab], closing: Set<PaneId>) -> Bool {
+        guard !repository.home, repository.kind == .worktree else { return false }
         let open = tabs.flatMap(\.panes).map(\.id)
         return !open.isEmpty && open.allSatisfy(closing.contains)
     }
 
-    /// Asks the server what removing `project`'s worktree would lose.
-    public func inspectWorktreeClosing(_ project: ProjectDescriptor) async throws -> WorktreeClosing {
-        guard case .removal(let removal) = try await git(project.id, .inspectRemoval) else {
+    /// Asks the server what removing `repository`'s worktree would lose.
+    public func inspectWorktreeClosing(_ repository: RepositoryDescriptor) async throws -> WorktreeClosing {
+        guard case .removal(let removal) = try await git(repository.id, .inspectRemoval) else {
             throw ConnectError.failed("The Mac gave an unexpected reply.")
         }
-        var closing = WorktreeClosing(project: project, removal: removal)
+        var closing = WorktreeClosing(repository: repository, removal: removal)
         do {
-            if case .worktreeHooks(let hooks) = try await git(project.id, .worktreeHooks(teardown: true)), !hooks.isEmpty {
+            if case .worktreeHooks(let hooks) = try await git(repository.id, .worktreeHooks(teardown: true)), !hooks.isEmpty {
                 closing.teardown = hooks
             }
         } catch {
@@ -248,7 +248,7 @@ extension ServerModel {
     /// terminals and closes its tabs.
     public func removeWorktree(_ closing: WorktreeClosing) async throws {
         let intent = WorktreeIntent(action: .remove(expected: closing.removal), options: WorktreeOptions(hooks: closing.teardown))
-        _ = try await git(closing.project.id, .worktree(intent))
+        _ = try await git(closing.repository.id, .worktree(intent))
         try? await readCatalog()
     }
 }

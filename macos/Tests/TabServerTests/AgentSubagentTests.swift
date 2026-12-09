@@ -55,7 +55,7 @@ final class AgentSubagentTests: XCTestCase {
     }
 
     func testSnapshotFromAnOlderServerDecodesWithoutSubagents() throws {
-        let snapshot = AgentChatSnapshot(session: SessionId(), project: ProjectId(), provider: .claude)
+        let snapshot = AgentChatSnapshot(session: SessionId(), repository: RepositoryId(), provider: .claude)
         var object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(snapshot)) as? [String: Any])
         XCTAssertNil(object["subagents"])
         object["subagents"] = [["id": "a", "description": "Review", "status": "paused", "future": 1]]

@@ -94,24 +94,24 @@ final class AgentCodeActionTests: XCTestCase {
         XCTAssertEqual(code.wrap.toolTip, "Wrap lines")
     }
 
-    func testConversationRunCreatesTerminalInItsProjectWithExactCommand() throws {
+    func testConversationRunCreatesTerminalInItsRepositoryWithExactCommand() throws {
         _ = NSApplication.shared
         let identity = ServerId()
-        let home = ProjectDescriptor.home(directory: ServerPath(NSHomeDirectory()))
-        let server = ModelFakeServer(identity: identity, catalog: CatalogPage(server: identity, home: home.id, revision: 1, projects: [home]))
+        let home = RepositoryDescriptor.home(directory: ServerPath(NSHomeDirectory()))
+        let server = ModelFakeServer(identity: identity, catalog: CatalogPage(server: identity, home: home.id, revision: 1, repositories: [home]))
         let model = ModelFixtures.model(try ModelFixtures.profile(), server: server)
         defer { model.connection(.local)?.disconnect() }
-        let project = model.state.home
+        let repository = model.state.home
         var opened: PaneId?
-        XCTAssertTrue(model.edit { opened = try $0.openAgent(project.id, provider: .claude) })
+        XCTAssertTrue(model.edit { opened = try $0.openAgent(repository.id, provider: .claude) })
         let paneID = try XCTUnwrap(opened)
-        let pane = AgentPaneController(context: PaneContext(pane: try XCTUnwrap(model.state.pane(paneID)), project: project, model: model))
+        let pane = AgentPaneController(context: PaneContext(pane: try XCTUnwrap(model.state.pane(paneID)), repository: repository, model: model))
         defer { pane.dispose() }
         let run = try XCTUnwrap(pane.surface.onRunShellCommand)
         run("printf '%s' 'exact command'")
         let terminal = try XCTUnwrap(model.activePane)
         XCTAssertNotEqual(terminal, paneID)
-        XCTAssertEqual(model.state.paneProject(terminal), project.id)
+        XCTAssertEqual(model.state.paneRepository(terminal), repository.id)
         XCTAssertEqual(model.state.pane(terminal)?.launch, TerminalLaunch(command: "printf '%s' 'exact command'"))
     }
 

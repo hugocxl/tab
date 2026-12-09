@@ -1,6 +1,6 @@
 import Foundation
 
-/// Bytes travel to the project host, never a client-local file path.
+/// Bytes travel to the repository host, never a client-local file path.
 public struct AgentChatAttachment: Codable, Hashable, Sendable, Identifiable {
     // 8 MiB expands to ~10.7 MiB base64, leaving ample envelope/escaped-text
     // space below the 16 MiB frame cap without introducing partial uploads.

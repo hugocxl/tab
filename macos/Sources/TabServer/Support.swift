@@ -9,8 +9,8 @@ extension ServiceError {
         ServiceError(.unknownSession, "Session \(id) does not exist")
     }
 
-    static func unknownProject(_ id: ProjectId? = nil) -> ServiceError {
-        ServiceError(.unknownProject, id.map { "Project \($0) does not exist" } ?? "The project no longer exists")
+    static func unknownRepository(_ id: RepositoryId? = nil) -> ServiceError {
+        ServiceError(.unknownRepository, id.map { "Repository \($0) does not exist" } ?? "The repository no longer exists")
     }
 
     static func unknownChannel(_ channel: ChannelId) -> ServiceError {
@@ -34,7 +34,7 @@ private func defaultMessage(_ code: ErrorCode) -> String {
     switch code {
     case .badSize: "The terminal size is not valid"
     case .badPath: "The path is not valid"
-    case .unknownProject: "The project no longer exists"
+    case .unknownRepository: "The repository no longer exists"
     case .unknownSession: "The session no longer exists"
     case .unknownChannel: "The terminal is no longer attached"
     case .unauthorized: "Not available to paired devices"

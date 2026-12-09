@@ -26,7 +26,7 @@ public struct ServerServices: Sendable {
     }
 }
 
-/// The server core: projects, sessions and connections. Construct it, hand
+/// The server core: repositories, sessions and connections. Construct it, hand
 /// it the services (which take it as their `WorktreeCatalog` and
 /// `ServiceEvents`), then `run()` or `start()` it.
 public final class Server: @unchecked Sendable {
@@ -58,8 +58,8 @@ public final class Server: @unchecked Sendable {
     let machine: MachineInfo
     let agentHistory: AgentHistory
     let agentTitles: AgentTitles
-    /// The folders of coordinated projects, under `projects/`.
-    let coordinatedProjects: CoordinatedProjectStore
+    /// The folders of projects, under `projects/`.
+    let projectStore: ProjectStore
     let shellIntegration: ShellIntegration?
     let lifecycle = DispatchQueue(label: "tab.server.lifecycle", qos: .utility)
     /// Ends the terminals of closed panes, which can take a while, away from
@@ -107,14 +107,14 @@ public final class Server: @unchecked Sendable {
         carriedTerminals = carried
         let carriedSessions = Set(carried.map(\.session))
         tabs = try TabStore(directory: dirs.sessions, home: catalog.homeId,
-                            isProject: { (try? catalog.project($0)) != nil }, isLive: { carriedSessions.contains($0) })
+                            isKnownRepository: { (try? catalog.repository($0)) != nil }, isLive: { carriedSessions.contains($0) })
         let commandCache = AgentCommandCache(url: dirs.root.appendingPathComponent("agent-commands.json"))
         agentComposerContext = AgentComposerContextService(home: URL(fileURLWithPath: configuration.homeDirectory),
             discoverProvider: { provider, directory in
                 await AgentCommandDiscovery.discover(provider: provider, directory: directory, environment: AgentProcess.environment())
-            }, commandCache: commandCache, projectDirectory: { project in
-                let directory = try catalog.project(project).directory
-                guard directory.isDirectory else { throw ServiceError(.badPath, "The agent's project folder is unavailable") }
+            }, commandCache: commandCache, repositoryDirectory: { repository in
+                let directory = try catalog.repository(repository).directory
+                guard directory.isDirectory else { throw ServiceError(.badPath, "The agent's repository folder is unavailable") }
                 return directory.url
             })
         if !AgentProtocolLogger.disabled(by: ProcessInfo.processInfo.environment) {
@@ -125,18 +125,18 @@ public final class Server: @unchecked Sendable {
         agentModelCatalog = AgentModelCatalogService(home: URL(fileURLWithPath: configuration.homeDirectory),
             cacheDirectory: dirs.root.appendingPathComponent("agent-model-catalog"),
             providers: { id, kind in agentProviders.provider(id, kind: kind) },
-            projectDirectory: { project in
-                let directory = try catalog.project(project).directory
-                guard directory.isDirectory else { throw ServiceError(.badPath, "The agent's project folder is unavailable") }
+            repositoryDirectory: { repository in
+                let directory = try catalog.repository(repository).directory
+                guard directory.isDirectory else { throw ServiceError(.badPath, "The agent's repository folder is unavailable") }
                 return directory.url
             })
         agentUsageLimits = AgentUsageLimitsService(providers: { agentProviders.settings.providers })
         let agentHistory = AgentHistory(home: URL(fileURLWithPath: configuration.homeDirectory))
         self.agentHistory = agentHistory
         agentTitles = AgentTitles { id, kind in agentHistory.of(id, kind: kind, settings: agentProviders.settings) }
-        agents = try AgentSessions(root: dirs.root.appendingPathComponent("agents"), projectDirectory: { project in
-            let directory = try catalog.project(project).directory
-            guard directory.isDirectory else { throw ServiceError(.badPath, "The agent's project folder is unavailable") }
+        agents = try AgentSessions(root: dirs.root.appendingPathComponent("agents"), repositoryDirectory: { repository in
+            let directory = try catalog.repository(repository).directory
+            guard directory.isDirectory else { throw ServiceError(.badPath, "The agent's repository folder is unavailable") }
             return directory.rawValue
         })
         let composerService = agentComposerContext
@@ -156,30 +156,30 @@ public final class Server: @unchecked Sendable {
             Task { await usageLimits.observe(limits, providerID: providerID) }
         }
         agents.composerCatalog = { request in try await composerService.catalog(request) }
-        agents.onCommandDescriptors = { provider, project, commands in
-            guard AgentCommandCache.caches(provider), let directory = try? catalog.project(project).directory else { return }
+        agents.onCommandDescriptors = { provider, repository, commands in
+            guard AgentCommandCache.caches(provider), let directory = try? catalog.repository(repository).directory else { return }
             commandCache.record(provider, directory: directory.rawValue, commands: commands)
         }
         agents.onClaudeRateLimit = { providerID, update in
             Task { await usageLimits.apply(update, providerID: providerID) }
         }
-        agents.cachedCommands = { provider, project in
-            guard AgentCommandCache.caches(provider), let directory = try? catalog.project(project).directory else { return nil }
+        agents.cachedCommands = { provider, repository in
+            guard AgentCommandCache.caches(provider), let directory = try? catalog.repository(repository).directory else { return nil }
             return commandCache.commands(provider, directory: directory.rawValue)
         }
         agents.launchEnvironment = ["TAB_SERVER_ID": catalog.serverId.description]
-        let coordinatedProjects = CoordinatedProjectStore(root: dirs.root.appendingPathComponent("projects", isDirectory: true))
-        self.coordinatedProjects = coordinatedProjects
-        agents.projectContext = { id, session in
-            guard let project = try? catalog.project(id) else { return nil }
-            let kind: AgentContext.Project.Kind = if project.home {
+        let projectStore = ProjectStore(root: dirs.root.appendingPathComponent("projects", isDirectory: true))
+        self.projectStore = projectStore
+        agents.repositoryContext = { id, session in
+            guard let repository = try? catalog.repository(id) else { return nil }
+            let kind: AgentContext.Repository.Kind = if repository.home {
                 .home
-            } else if project.kind == .worktree {
-                .worktree(of: project.parentId.flatMap { try? catalog.project($0).name })
+            } else if repository.kind == .worktree {
+                .worktree(of: repository.parentId.flatMap { try? catalog.repository($0).name })
             } else {
-                Server.coordinatedContext(coordinatedProjects, project: project, session: session) ?? .project
+                Server.projectContext(projectStore, project: repository, session: session) ?? .repository
             }
-            return AgentContext.Project(name: project.name, directory: project.directory.rawValue, kind: kind)
+            return AgentContext.Repository(name: repository.name, directory: repository.directory.rawValue, kind: kind)
         }
         let infrastructure = InfrastructureStore(url: dirs.infrastructure)
         self.infrastructure = infrastructure
@@ -244,8 +244,8 @@ public final class Server: @unchecked Sendable {
         agentProviders.onStateChange = { [weak self] revision in
             self?.broadcast(.changed(topic: .agentProviders, revision: revision))
         }
-        coordinatedProjects.onChange = { [weak self] revision in
-            self?.broadcast(.changed(topic: .coordinatedProjects, revision: revision))
+        projectStore.onChange = { [weak self] revision in
+            self?.broadcast(.changed(topic: .projects, revision: revision))
         }
         agents.publishActivity()
         agents.changed = { [weak self] session, revision in
@@ -321,12 +321,12 @@ public final class Server: @unchecked Sendable {
             throw ServiceError(.badPath, "The session folder must be an absolute path")
         }
         try services.worktreeGuard?.checkSession(directory: directory.rawValue)
-        if let info = try catalog.creation(request.operation, project: request.project, directory: directory) {
+        if let info = try catalog.creation(request.operation, repository: request.repository, directory: directory) {
             if owner(info.id) != nil { requester?.createdSession(info.id) }
             return info
         }
         try Validation.size(request.size)
-        _ = try catalog.project(request.project)
+        _ = try catalog.repository(request.repository)
         guard directory.isDirectory else { throw ServiceError(.badPath, "\(directory.rawValue) is not a folder") }
         if let pane = request.pane, tabs.pane(pane)?.content != .terminal(session: nil) {
             throw ServiceError(.badRequest, "The pane for this terminal was closed")
@@ -339,7 +339,7 @@ public final class Server: @unchecked Sendable {
             starting.insert(id)
             return id
         }
-        let info = SessionInfo(project: request.project, id: id, directory: directory)
+        let info = SessionInfo(repository: request.repository, id: id, directory: directory)
         do {
             try catalog.reserve(request.operation, info)
         } catch {
@@ -492,7 +492,7 @@ public final class Server: @unchecked Sendable {
         }
     }
 
-    /// Finishes discards and project deletions a crash interrupted.
+    /// Finishes discards and repository deletions a crash interrupted.
     private func resumeCleanup() {
         do {
             for session in catalog.discarding() { try discardOwned(session) }
@@ -505,20 +505,20 @@ public final class Server: @unchecked Sendable {
     private func finishDeletions() throws {
         let deleting = catalog.deleting()
         guard !deleting.isEmpty else { return }
-        for project in deleting {
-            agents.close(project: project)
-            for session in catalog.sessions(of: project) { try discardOwned(session) }
+        for repository in deleting {
+            agents.close(repository: repository)
+            for session in catalog.sessions(of: repository) { try discardOwned(session) }
         }
         try catalog.finishDeletions()
         try pruneTabs()
     }
 
-    /// Drops the tabs of projects the catalog no longer has.
+    /// Drops the tabs of repositories the catalog no longer has.
     private func pruneTabs() throws {
         try tabs.edit { board in
-            let before = board.projects.count
-            board.retainProjects { [catalog] in (try? catalog.project($0)) != nil }
-            return board.projects.count != before
+            let before = board.repositories.count
+            board.retainRepositories { [catalog] in (try? catalog.repository($0)) != nil }
+            return board.repositories.count != before
         }
     }
 
@@ -528,8 +528,8 @@ public final class Server: @unchecked Sendable {
     /// creations of the panes it closed.
     func mutateTabs(_ intent: TabIntent) throws -> UInt64 {
         let applying = try checkedSessions(intent.mutation)
-        let (revision, effects) = try tabs.mutate(intent, applying: applying) { [catalog] project in
-            (try? catalog.project(project)) != nil
+        let (revision, effects) = try tabs.mutate(intent, applying: applying) { [catalog] repository in
+            (try? catalog.repository(repository)) != nil
         }
         if !effects.endedSessions.isEmpty { endLater(effects.endedSessions) }
         if !effects.cancelledCreations.isEmpty {
@@ -541,25 +541,25 @@ public final class Server: @unchecked Sendable {
     }
 
     /// The change with its panes' terminals checked: a pane may show only a
-    /// running terminal of its own project. Adopted tabs leave out the rest.
+    /// running terminal of its own repository. Adopted tabs leave out the rest.
     private func checkedSessions(_ mutation: TabMutation) throws -> TabMutation {
-        func runs(_ pane: Pane, in project: ProjectId?) -> Bool {
+        func runs(_ pane: Pane, in repository: RepositoryId?) -> Bool {
             guard let session = pane.content.session else { return true }
             guard let info = owner(session)?.info, !catalog.isDiscarding(session) else { return false }
-            return project == nil || info.project == project
+            return repository == nil || info.repository == repository
         }
         switch mutation {
-        case let .createTab(project, tab, _):
-            guard tab.panes.allSatisfy({ runs($0, in: project) }) else { throw ServiceError(.badRequest, "A pane can only show a running terminal of its project") }
+        case let .createTab(repository, tab, _):
+            guard tab.panes.allSatisfy({ runs($0, in: repository) }) else { throw ServiceError(.badRequest, "A pane can only show a running terminal of its repository") }
         case let .insertPane(pane, anchor, _):
-            let project = TabBoard(home: catalog.homeId, projects: tabs.snapshot().projects).locate(pane: anchor)?.project
-            guard runs(pane, in: project) else { throw ServiceError(.badRequest, "A pane can only show a running terminal of its project") }
+            let repository = TabBoard(home: catalog.homeId, repositories: tabs.snapshot().repositories).locate(pane: anchor)?.repository
+            guard runs(pane, in: repository) else { throw ServiceError(.badRequest, "A pane can only show a running terminal of its repository") }
         case .replacePane(_, let pane):
             guard pane.content.session == nil else { throw ServiceError(.badRequest, "A restarted pane starts a new terminal") }
-        case let .adoptTabs(project, tabs):
-            return .adoptTabs(project: project, tabs: tabs.compactMap { tab in
+        case let .adoptTabs(repository, tabs):
+            return .adoptTabs(repository: repository, tabs: tabs.compactMap { tab in
                 var tab = tab
-                for pane in tab.panes where !runs(pane, in: project) {
+                for pane in tab.panes where !runs(pane, in: repository) {
                     tab.layout.remove(pane.id)
                     tab.panes.removeAll { $0.id == pane.id }
                     if tab.zoomed == pane.id { tab.zoomed = nil }
@@ -574,21 +574,21 @@ public final class Server: @unchecked Sendable {
 
     // MARK: Catalog
 
-    func mutateProject(_ intent: ProjectIntent) throws -> UInt64 {
+    func mutateRepository(_ intent: RepositoryIntent) throws -> UInt64 {
         operations.lock()
         defer { operations.unlock() }
         switch intent.mutation {
-        case .rename(let project, _), .pruneWorktree(let project):
-            try services.worktreeGuard?.checkMutation(of: [project])
-        case .delete(let project):
-            try services.worktreeGuard?.checkMutation(of: [project] + catalog.children(of: project).map(\.id))
+        case .rename(let repository, _), .pruneWorktree(let repository):
+            try services.worktreeGuard?.checkMutation(of: [repository])
+        case .delete(let repository):
+            try services.worktreeGuard?.checkMutation(of: [repository] + catalog.children(of: repository).map(\.id))
         case .create:
             break
         }
         // A retried operation must not run the default branch's commands again.
-        let existing: ProjectDescriptor? = switch intent.mutation {
-        case .create(let project): try? catalog.project(project.id)
-        case .delete(let project): try? catalog.project(project)
+        let existing: RepositoryDescriptor? = switch intent.mutation {
+        case .create(let repository): try? catalog.repository(repository.id)
+        case .delete(let repository): try? catalog.repository(repository)
         case .rename, .pruneWorktree: nil
         }
         let revision = try catalog.mutate(intent)
@@ -598,16 +598,16 @@ public final class Server: @unchecked Sendable {
         case .create, .rename: break
         }
         switch intent.mutation {
-        case .create(let project):
-            if existing == nil, !project.isCoordinated, let added = try? catalog.project(project.id) {
+        case .create(let repository):
+            if existing == nil, !repository.isProject, let added = try? catalog.repository(repository.id) {
                 services.git?.runDefaultBranchCommands(added, closing: false)
             }
-        case .delete(let project):
-            if let existing, (try? catalog.project(project)) == nil {
-                if existing.isCoordinated {
+        case .delete(let repository):
+            if let existing, (try? catalog.repository(repository)) == nil {
+                if existing.isProject {
                     // Its folder is the server's own, so it goes with the project.
-                    do { try coordinatedProjects.remove(project) } catch {
-                        ServerLog.error("coordinated project \(project)'s folder not removed: \(error)")
+                    do { try projectStore.remove(repository) } catch {
+                        ServerLog.error("project \(repository)'s folder not removed: \(error)")
                     }
                 } else {
                     services.git?.runDefaultBranchCommands(existing, closing: true)
@@ -619,13 +619,13 @@ public final class Server: @unchecked Sendable {
         return max(revision, catalog.revision)
     }
 
-    func projectSessions(_ project: ProjectId, after: SessionId?, revision: UInt64?,
-                         requester: ClientConnection) throws -> ProjectSessions {
+    func repositorySessions(_ repository: RepositoryId, after: SessionId?, revision: UInt64?,
+                            requester: ClientConnection) throws -> RepositorySessions {
         let current = sessionsRevision
         if let revision, revision != current {
             throw ServiceError(.catalogChanged, "Sessions changed; read them again from the start")
         }
-        var page = try catalog.listProject(project, after: after, revision: nil)
+        var page = try catalog.listRepository(repository, after: after, revision: nil)
         let connections = liveConnections()
         for index in page.sessions.indices {
             let id = page.sessions[index].info.id
@@ -723,7 +723,7 @@ public final class Server: @unchecked Sendable {
             } else {
                 return nil
             }
-            return (metadata.processSince ?? 0, ServerWork.Program(session: owner.info.id, project: owner.info.project,
+            return (metadata.processSince ?? 0, ServerWork.Program(session: owner.info.id, repository: owner.info.repository,
                                                                    name: String(name.prefix(64))))
         }.sorted { $0.0 < $1.0 }.map(\.1)
         let commands = liveConnections().reduce(0) { $0 + $1.jobs.activeCount }
@@ -772,7 +772,7 @@ public final class Server: @unchecked Sendable {
         return owners.filter { tabs.shows($0.info.id) }.sorted { $0.info.id < $1.info.id }.map { owner in
             let metadata = owner.metadata
             let program = metadata.process.flatMap { $0.isShell ? nil : $0.name } ?? owner.backgroundJob()
-            return TerminalCarryOver.Terminal(session: owner.info.id, project: owner.info.project,
+            return TerminalCarryOver.Terminal(session: owner.info.id, repository: owner.info.repository,
                                               directory: metadata.directory, size: owner.currentSize,
                                               environment: owner.creationEnvironment, stopped: program)
         }
@@ -790,7 +790,7 @@ public final class Server: @unchecked Sendable {
                     SessionSeed(archive: $0, note: TerminalCarryOver.note(stopped: terminal.stopped))
                 }
                 var shown = false
-                let info = try createSession(CreateSession(project: terminal.project, directory: directory, size: size,
+                let info = try createSession(CreateSession(repository: terminal.repository, directory: directory, size: size,
                                                            environment: terminal.environment),
                                              requester: nil, seed: seed, seeded: { shown = $0 })
                 _ = try tabs.edit { TabReducer.replaceSession(terminal.session, with: info.id, in: &$0) }
@@ -810,12 +810,12 @@ public final class Server: @unchecked Sendable {
     /// terminals don't hold the restarted server up.
     static let carriedHistoryRows = 20_000
 
-    /// The folder a carried terminal was in, or its project's when that is gone.
+    /// The folder a carried terminal was in, or its repository's when that is gone.
     private func reopeningFolder(_ terminal: TerminalCarryOver.Terminal) throws -> ServerPath {
         if (try? terminal.directory.validateAbsolute()) != nil, terminal.directory.isDirectory {
             return terminal.directory
         }
-        return try catalog.project(terminal.project).directory
+        return try catalog.repository(terminal.repository).directory
     }
 
     private func discardQuietly(_ session: SessionId) {
@@ -946,16 +946,16 @@ extension Server {
         try AgentTextWriter(providers: agentProviders).write(instructions: instructions, input: input, directory: directory)
     }
 
-    /// What a phone's push says about `event`: the agent's task, its project and what happened.
+    /// What a phone's push says about `event`: the agent's task, its repository and what happened.
     func pushMessage(_ event: AgentEvent) -> PushMessage? {
         let agent = activity.snapshot().agents.first { $0.session == event.session }
-        let project = try? catalog.project(event.project)
+        let repository = try? catalog.repository(event.repository)
         let provider = event.provider == .unknown("terminal") ? "Terminal" : event.provider.displayName
         let task = agent?.title.map { String($0.prefix(120)) }
         let title = event.kind == .notification ? (event.title ?? task ?? provider) : (task ?? provider)
         let body = event.kind == .notification ? (event.body ?? event.kind.displayDescription)
             : "\(provider): \(event.kind.displayDescription)"
-        return PushMessage(title: title, subtitle: project?.name, body: body, server: info.server,
+        return PushMessage(title: title, subtitle: repository?.name, body: body, server: info.server,
                            session: event.session, event: event.id)
     }
 }
@@ -963,45 +963,45 @@ extension Server {
 // MARK: - Contracts
 
 extension Server: WorktreeCatalog {
-    public func projectPath(_ id: ProjectId) throws -> String {
-        try catalog.project(id).directory.rawValue
+    public func repositoryPath(_ id: RepositoryId) throws -> String {
+        try catalog.repository(id).directory.rawValue
     }
 
-    /// The folder an agent in `project` works in, which must exist.
-    func agentDirectory(_ project: ProjectId) throws -> String {
-        let directory = try catalog.project(project).directory
-        guard directory.isDirectory else { throw ServiceError(.badPath, "The agent's project folder is unavailable") }
+    /// The folder an agent in `repository` works in, which must exist.
+    func agentDirectory(_ repository: RepositoryId) throws -> String {
+        let directory = try catalog.repository(repository).directory
+        guard directory.isDirectory else { throw ServiceError(.badPath, "The agent's repository folder is unavailable") }
         return directory.rawValue
     }
 
-    public var homeProject: ProjectId { catalog.homeId }
+    public var homeRepository: RepositoryId { catalog.homeId }
 
-    public func project(_ id: ProjectId) throws -> ProjectDescriptor {
-        try catalog.project(id)
+    public func repository(_ id: RepositoryId) throws -> RepositoryDescriptor {
+        try catalog.repository(id)
     }
 
-    public func children(of parent: ProjectId) -> [ProjectDescriptor] {
+    public func children(of parent: RepositoryId) -> [RepositoryDescriptor] {
         catalog.children(of: parent)
     }
 
-    public func addWorktreeProject(_ project: ProjectDescriptor) throws {
-        try catalog.addWorktree(project)
+    public func addWorktreeRepository(_ repository: RepositoryDescriptor) throws {
+        try catalog.addWorktree(repository)
     }
 
-    public func endSessions(project: ProjectId, directory: String) throws {
-        agents.close(project: project, directory: directory)
+    public func endSessions(repository: RepositoryId, directory: String) throws {
+        agents.close(repository: repository, directory: directory)
         let root = Catalog.canonical(directory)
         let targets = liveSessions().filter { info in
             let folder = Catalog.canonical(info.directory.rawValue)
-            return info.project == project || folder == root || folder.hasPrefix(root + "/")
+            return info.repository == repository || folder == root || folder.hasPrefix(root + "/")
         }
         for info in targets { try endAndWait(info.id) }
     }
 
-    public func removeWorktreeProject(_ project: ProjectId) throws {
+    public func removeWorktreeRepository(_ repository: RepositoryId) throws {
         operations.lock()
         defer { operations.unlock() }
-        _ = try catalog.mutate(ProjectIntent(mutation: .delete(project)))
+        _ = try catalog.mutate(RepositoryIntent(mutation: .delete(repository)))
         try finishDeletions()
     }
 }

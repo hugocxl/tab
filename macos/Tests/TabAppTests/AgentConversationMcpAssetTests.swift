@@ -47,7 +47,7 @@ final class AgentConversationMcpAssetTests: XCTestCase {
             fetched.append(owner + "/" + descriptor.id)
             return bytes
         }
-        var snapshot = AgentChatSnapshot(session: SessionId(), project: ProjectId(), provider: .codex, status: .idle, revision: 1, items: [item])
+        var snapshot = AgentChatSnapshot(session: SessionId(), repository: RepositoryId(), provider: .codex, status: .idle, revision: 1, items: [item])
         surface.render(snapshot)
         let document = try await surface.actions.htmlDocument(attachmentID: "html")
         XCTAssertEqual(document.data, bytes)

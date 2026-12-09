@@ -115,7 +115,7 @@ final class DiffDocumentTests: XCTestCase {
         XCTAssertEqual(transport.gitRequests.filter { if case .diff = $0 { return true } else { return false } }.count, 2,
                        "a diff that changed while hidden reads again when shown")
         XCTAssertTrue(transport.gitRequests.contains(.watch), "a shown diff watches its repository")
-        XCTAssertTrue(DiffPaneController.existing(project: host.nativeProject.id, path: "a.swift", staged: true) === pane)
-        XCTAssertNil(DiffPaneController.existing(project: host.nativeProject.id, path: "a.swift", staged: false))
+        XCTAssertTrue(DiffPaneController.existing(repository: host.nativeRepository.id, path: "a.swift", staged: true) === pane)
+        XCTAssertNil(DiffPaneController.existing(repository: host.nativeRepository.id, path: "a.swift", staged: false))
     }
 }

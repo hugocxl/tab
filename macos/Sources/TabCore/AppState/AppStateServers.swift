@@ -1,16 +1,16 @@
 import Foundation
 
-/// What the app keeps per server: its identity, queued project edits, and
+/// What the app keeps per server: its identity, queued repository edits, and
 /// its tabs with this app's changes on their way to it.
 struct ServerState: Codable, Equatable, Sendable {
     /// The server that answered last time; another one is refused.
     var identity: ServerId?
     var catalogRevision: UInt64 = 0
-    var projectIntents: [ProjectIntent] = []
+    var repositoryIntents: [RepositoryIntent] = []
     /// The server's tabs as it last sent them, shown until it sends newer.
     var tabs: TabsSnapshot?
     /// Tabs this app kept before servers kept them, until the server takes them.
-    var legacyTabs: [ProjectTabs] = []
+    var legacyTabs: [RepositoryTabs] = []
     /// Tab changes made here that the server hasn't confirmed, oldest first.
     /// Saved, so a change made while the server can't be reached survives a
     /// relaunch; its operation id makes sending it again safe.
@@ -23,14 +23,14 @@ struct ServerState: Codable, Equatable, Sendable {
     init() {}
 
     enum CodingKeys: String, CodingKey {
-        case identity, catalogRevision, projectIntents, tabs, legacyTabs, pendingTabs
+        case identity, catalogRevision, tabs, legacyTabs, pendingTabs, repositoryIntents
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         identity = try container.decodeIfPresent(ServerId.self, forKey: .identity)
         catalogRevision = try container.value(.catalogRevision, 0)
-        projectIntents = try container.value(.projectIntents, [])
+        repositoryIntents = try container.value(.repositoryIntents, [])
         tabs = try container.decodeIfPresent(TabsSnapshot.self, forKey: .tabs)
         legacyTabs = try container.value(.legacyTabs, [])
         pendingTabs = try container.value(.pendingTabs, [])
@@ -40,45 +40,45 @@ struct ServerState: Codable, Equatable, Sendable {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encodeIfPresent(identity, forKey: .identity)
         try container.encode(catalogRevision, forKey: .catalogRevision)
-        if !projectIntents.isEmpty { try container.encode(projectIntents, forKey: .projectIntents) }
+        if !repositoryIntents.isEmpty { try container.encode(repositoryIntents, forKey: .repositoryIntents) }
         try container.encodeIfPresent(tabs, forKey: .tabs)
         if !legacyTabs.isEmpty { try container.encode(legacyTabs, forKey: .legacyTabs) }
         if !pendingTabs.isEmpty { try container.encode(pendingTabs, forKey: .pendingTabs) }
     }
 }
 
-// Which server each project and pane belongs to, and the edits waiting for
+// Which server each repository and pane belongs to, and the edits waiting for
 // each server. Session ids are per server, so session state lives with it.
 extension AppState {
-    /// The most project edits a server can have waiting.
-    public static let maximumProjectIntents = 1024
+    /// The most repository edits a server can have waiting.
+    public static let maximumRepositoryIntents = 1024
 
-    public func projectServer(_ project: ProjectId) -> ServerId? { self.project(project)?.serverId }
+    public func repositoryServer(_ repository: RepositoryId) -> ServerId? { self.repository(repository)?.serverId }
 
     public func paneServer(_ pane: PaneId) -> ServerId? {
-        projects.first { $0.tabs.contains { $0.pane(pane) != nil } }?.serverId
+        repositories.first { $0.tabs.contains { $0.pane(pane) != nil } }?.serverId
     }
 
     /// A remote server has a Home once its catalog has been applied.
-    public func serverHome(_ server: ServerId) -> Project? {
-        projects.first { $0.home && $0.serverId == server }
+    public func serverHome(_ server: ServerId) -> Repository? {
+        repositories.first { $0.home && $0.serverId == server }
     }
 
     /// Sessions shown by `server`'s panes, sorted and without repeats.
     public func sessionReferences(_ server: ServerId) -> [SessionId] {
-        Set(projects.filter { $0.serverId == server }.flatMap(\.tabs).flatMap(\.panes).compactMap(\.content.session))
+        Set(repositories.filter { $0.serverId == server }.flatMap(\.tabs).flatMap(\.panes).compactMap(\.content.session))
             .sorted()
     }
 
     // MARK: Catalog
 
-    public func projectIntents(_ server: ServerId) -> [ProjectIntent] { servers[server]?.projectIntents ?? [] }
+    public func repositoryIntents(_ server: ServerId) -> [RepositoryIntent] { servers[server]?.repositoryIntents ?? [] }
 
-    /// Whether `project` still waits for its server to create it, even if it
+    /// Whether `repository` still waits for its server to create it, even if it
     /// was removed in the meantime.
-    public func projectCreationPending(_ project: ProjectId) -> Bool {
-        servers.values.flatMap(\.projectIntents).contains {
-            if case .create(let record) = $0.mutation { return record.id == project }
+    public func repositoryCreationPending(_ repository: RepositoryId) -> Bool {
+        servers.values.flatMap(\.repositoryIntents).contains {
+            if case .create(let record) = $0.mutation { return record.id == repository }
             return false
         }
     }
@@ -88,36 +88,36 @@ extension AppState {
     /// The identity of the server that answered for the `server` entry last time.
     public func serverIdentity(_ server: ServerId) -> ServerId? { servers[server]?.identity }
 
-    /// How many more project edits `server` can hold before it confirms some.
-    public func projectIntentCapacity(_ server: ServerId) -> Int {
-        max(0, Self.maximumProjectIntents - projectIntents(server).count)
+    /// How many more repository edits `server` can hold before it confirms some.
+    public func repositoryIntentCapacity(_ server: ServerId) -> Int {
+        max(0, Self.maximumRepositoryIntents - repositoryIntents(server).count)
     }
 
-    mutating func queueProject(_ server: ServerId, _ mutation: ProjectMutation) throws {
+    mutating func queueRepository(_ server: ServerId, _ mutation: RepositoryMutation) throws {
         try mutation.check()
-        guard projectIntentCapacity(server) > 0 else {
-            throw AppError.invalidState("pending project edits are full; reconnect before editing more projects")
+        guard repositoryIntentCapacity(server) > 0 else {
+            throw AppError.invalidState("pending repository edits are full; reconnect before editing more repositories")
         }
         var state = servers[server] ?? ServerState()
-        state.projectIntents.append(ProjectIntent(mutation: mutation))
+        state.repositoryIntents.append(RepositoryIntent(mutation: mutation))
         servers[server] = state
     }
 
     /// The server confirmed its oldest waiting edit.
-    public mutating func completeProjectIntent(_ server: ServerId, _ operation: OperationId) throws {
-        guard servers[server]?.projectIntents.first?.operation == operation else {
-            throw AppError.invalidState("project acknowledgement is out of order")
+    public mutating func completeRepositoryIntent(_ server: ServerId, _ operation: OperationId) throws {
+        guard servers[server]?.repositoryIntents.first?.operation == operation else {
+            throw AppError.invalidState("repository acknowledgement is out of order")
         }
-        servers[server]?.projectIntents.removeFirst()
+        servers[server]?.repositoryIntents.removeFirst()
     }
 
-    /// Removes a worktree project deleted outside Tab, unless it has panes
+    /// Removes a worktree repository deleted outside Tab, unless it has panes
     /// or edits waiting.
-    public mutating func pruneWorktree(_ id: ProjectId) throws {
-        guard let project = project(id), project.kind == .worktree, project.parentId != nil, project.tabs.isEmpty else {
+    public mutating func pruneWorktree(_ id: RepositoryId) throws {
+        guard let repository = repository(id), repository.kind == .worktree, repository.parentId != nil, repository.tabs.isEmpty else {
             return
         }
-        let waiting = projectIntents(project.serverId).contains { intent in
+        let waiting = repositoryIntents(repository.serverId).contains { intent in
             switch intent.mutation {
             case .create(let record): return record.id == id
             case .delete(let other), .pruneWorktree(let other): return other == id
@@ -125,14 +125,14 @@ extension AppState {
             }
         }
         guard !waiting else { return }
-        _ = try removeProject(id, mutation: .pruneWorktree(id))
+        _ = try removeRepository(id, mutation: .pruneWorktree(id))
     }
 
-    /// Replaces `server`'s projects with its catalog, overlaid with the
-    /// edits still waiting for it. Other servers' projects are untouched.
+    /// Replaces `server`'s repositories with its catalog, overlaid with the
+    /// edits still waiting for it. Other servers' repositories are untouched.
     /// Nothing changes when the catalog is refused.
     public mutating func applyCatalog(_ server: ServerId, _ catalog: CatalogPage) throws {
-        guard catalog.next == nil else { throw AppError.invalidState("incomplete project catalog") }
+        guard catalog.next == nil else { throw AppError.invalidState("incomplete repository catalog") }
         if let identity = servers[server]?.identity, identity != catalog.server {
             throw AppError.serverChanged(server)
         }
@@ -151,103 +151,103 @@ extension AppState {
 
     private mutating func mergeCatalog(_ server: ServerId, _ catalog: CatalogPage) throws {
         remapHome(server, to: catalog.home)
-        var descriptors = Dictionary(catalog.projects.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-        for intent in projectIntents(server) {
+        var descriptors = Dictionary(catalog.repositories.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        for intent in repositoryIntents(server) {
             switch intent.mutation {
-            case .create(let project):
-                descriptors[project.id] = project
-            case let .rename(project, name):
-                descriptors[project]?.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-            case .delete(let project), .pruneWorktree(let project):
-                descriptors = descriptors.filter { $0.key != project && $0.value.parentId != project }
+            case .create(let repository):
+                descriptors[repository.id] = repository
+            case let .rename(repository, name):
+                descriptors[repository]?.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            case .delete(let repository), .pruneWorktree(let repository):
+                descriptors = descriptors.filter { $0.key != repository && $0.value.parentId != repository }
             }
         }
-        projects.removeAll { $0.serverId == server && descriptors[$0.id] == nil }
-        for index in projects.indices where projects[index].serverId == server {
-            if let descriptor = descriptors.removeValue(forKey: projects[index].id) {
-                projects[index].apply(descriptor)
+        repositories.removeAll { $0.serverId == server && descriptors[$0.id] == nil }
+        for index in repositories.indices where repositories[index].serverId == server {
+            if let descriptor = descriptors.removeValue(forKey: repositories[index].id) {
+                repositories[index].apply(descriptor)
             }
         }
-        for descriptor in catalog.projects where descriptors[descriptor.id] != nil {
-            projects.append(Project(server: server, descriptor: descriptor))
+        for descriptor in catalog.repositories where descriptors[descriptor.id] != nil {
+            repositories.append(Repository(server: server, descriptor: descriptor))
             descriptors[descriptor.id] = nil
         }
         for descriptor in descriptors.values.sorted(by: { $0.id < $1.id }) {
-            projects.append(Project(server: server, descriptor: descriptor))
+            repositories.append(Repository(server: server, descriptor: descriptor))
         }
-        guard let home = projects.firstIndex(where: { $0.id == catalog.home && $0.serverId == server }) else {
+        guard let home = repositories.firstIndex(where: { $0.id == catalog.home && $0.serverId == server }) else {
             throw AppError.invalidState("catalog has no Home")
         }
         placeHome(home)
         retainWorkspaceMembers()
-        let projectIds = Set(projects.map(\.id))
-        window.selectedTab = window.selectedTab.filter { projectIds.contains($0.key) }
-        if !projectIds.contains(window.currentProject) { window.currentProject = catalog.home }
+        let repositoryIds = Set(repositories.map(\.id))
+        window.selectedTab = window.selectedTab.filter { repositoryIds.contains($0.key) }
+        if !repositoryIds.contains(window.currentRepository) { window.currentRepository = catalog.home }
         materializeTabs(server)
     }
 
     /// A server whose Home has a new id keeps its old Home's tabs.
-    private mutating func remapHome(_ server: ServerId, to home: ProjectId) {
+    private mutating func remapHome(_ server: ServerId, to home: RepositoryId) {
         guard let old = serverHome(server)?.id, old != home else { return }
-        if let index = projects.firstIndex(where: { $0.id == old }) { projects[index].id = home }
-        if window.currentProject == old { window.currentProject = home }
+        if let index = repositories.firstIndex(where: { $0.id == old }) { repositories[index].id = home }
+        if window.currentRepository == old { window.currentRepository = home }
         if let tab = window.selectedTab.removeValue(forKey: old) { window.selectedTab[home] = tab }
         guard var state = servers[server] else { return }
-        for index in state.projectIntents.indices {
-            switch state.projectIntents[index].mutation {
-            case let .rename(project, name) where project == old:
-                state.projectIntents[index].mutation = .rename(project: home, name: name)
-            case .delete(let project) where project == old:
-                state.projectIntents[index].mutation = .delete(home)
+        for index in state.repositoryIntents.indices {
+            switch state.repositoryIntents[index].mutation {
+            case let .rename(repository, name) where repository == old:
+                state.repositoryIntents[index].mutation = .rename(repository: home, name: name)
+            case .delete(let repository) where repository == old:
+                state.repositoryIntents[index].mutation = .delete(home)
             default:
                 break
             }
         }
         for index in state.pendingTabs.indices {
             switch state.pendingTabs[index].mutation {
-            case let .createTab(project, tab, after) where project == old:
-                state.pendingTabs[index].mutation = .createTab(project: home, tab: tab, after: after)
-            case let .adoptTabs(project, tabs) where project == old:
-                state.pendingTabs[index].mutation = .adoptTabs(project: home, tabs: tabs)
+            case let .createTab(repository, tab, after) where repository == old:
+                state.pendingTabs[index].mutation = .createTab(repository: home, tab: tab, after: after)
+            case let .adoptTabs(repository, tabs) where repository == old:
+                state.pendingTabs[index].mutation = .adoptTabs(repository: home, tabs: tabs)
             default:
                 break
             }
         }
-        for index in state.legacyTabs.indices where state.legacyTabs[index].project == old {
-            state.legacyTabs[index].project = home
+        for index in state.legacyTabs.indices where state.legacyTabs[index].repository == old {
+            state.legacyTabs[index].repository = home
         }
         if var snapshot = state.tabs {
-            for index in snapshot.projects.indices where snapshot.projects[index].project == old {
-                snapshot.projects[index].project = home
+            for index in snapshot.repositories.indices where snapshot.repositories[index].repository == old {
+                snapshot.repositories[index].repository = home
             }
             state.tabs = snapshot
         }
         servers[server] = state
     }
 
-    /// Removes `server`'s projects with their tabs and workspace memberships,
+    /// Removes `server`'s repositories with their tabs and workspace memberships,
     /// and what the app kept for it. Nothing changes on the server.
     public mutating func forgetServer(_ server: ServerId) throws {
         guard !server.isLocal else { throw AppError.invalidState("this computer's server cannot be forgotten") }
-        removeRemoteProjects(server)
+        removeRemoteRepositories(server)
         servers[server] = nil
     }
 
-    /// Removes a remote server's projects and every reference to them. The
+    /// Removes a remote server's repositories and every reference to them. The
     /// window moves to the local Home if it showed one of them.
-    mutating func removeRemoteProjects(_ server: ServerId) {
+    mutating func removeRemoteRepositories(_ server: ServerId) {
         guard !server.isLocal else { return }
-        let removed = projects.filter { $0.serverId == server }
-        projects.removeAll { $0.serverId == server }
-        let projectIds = Set(removed.map(\.id))
+        let removed = repositories.filter { $0.serverId == server }
+        repositories.removeAll { $0.serverId == server }
+        let repositoryIds = Set(removed.map(\.id))
         let panes = Set(removed.flatMap(\.tabs).flatMap(\.panes).map(\.id))
-        window.selectedTab = window.selectedTab.filter { !projectIds.contains($0.key) }
+        window.selectedTab = window.selectedTab.filter { !repositoryIds.contains($0.key) }
         window.focusHistory.removeAll { panes.contains($0) }
         paneTitles = paneTitles.filter { !panes.contains($0.key) }
         window.zoomed = window.zoomed.filter { !panes.contains($0.value) }
         retainWorkspaceMembers()
-        if projectIds.contains(window.currentProject) {
-            window.currentProject = home.id
+        if repositoryIds.contains(window.currentRepository) {
+            window.currentRepository = home.id
             window.activePane = nil
             focusSelectedTab()
         }
@@ -259,21 +259,21 @@ extension AppState {
 extension AppState {
     public func workspace(_ id: WorkspaceId) -> Workspace? { workspaces.first { $0.id == id } }
 
-    /// The workspace filtering the sidebar; `nil` lists every project.
+    /// The workspace filtering the sidebar; `nil` lists every repository.
     public var activeWorkspace: Workspace? { window.workspace.flatMap(workspace) }
 
     /// Whether the fixed Remote Servers workspace filters the sidebar.
     public var remoteServersSelected: Bool { window.remoteServers }
 
-    /// Whether the sidebar lists `project` now. Remote Servers lists each
+    /// Whether the sidebar lists `repository` now. Remote Servers lists each
     /// remote server's Home and nothing else; every other workspace lists
     /// this computer's Home, and worktrees follow their parent.
-    public func isListed(_ project: Project) -> Bool {
-        if project.isRemoteHome || window.remoteServers {
-            return project.isRemoteHome && window.remoteServers
+    public func isListed(_ repository: Repository) -> Bool {
+        if repository.isRemoteHome || window.remoteServers {
+            return repository.isRemoteHome && window.remoteServers
         }
         guard let workspace = activeWorkspace else { return true }
-        return project.home || workspace.projects.contains(project.parentId ?? project.id)
+        return repository.home || workspace.repositories.contains(repository.parentId ?? repository.id)
     }
 
     @discardableResult
@@ -299,7 +299,7 @@ extension AppState {
         window.remoteServers = false
     }
 
-    /// Remembers whether New Terminal in Project makes a new worktree.
+    /// Remembers whether New Terminal in Repository makes a new worktree.
     public mutating func setNewTerminalInWorktree(_ inWorktree: Bool) {
         window.newTerminalInWorktree = inWorktree
     }
@@ -310,51 +310,51 @@ extension AppState {
         window.remoteServers = true
     }
 
-    /// Adds or removes a top-level project other than Home.
-    public mutating func setWorkspaceMember(_ id: WorkspaceId, project: ProjectId, member: Bool) throws {
-        guard let candidate = self.project(project) else { throw AppError.unknownProject(project) }
+    /// Adds or removes a top-level repository other than Home.
+    public mutating func setWorkspaceMember(_ id: WorkspaceId, repository: RepositoryId, member: Bool) throws {
+        guard let candidate = self.repository(repository) else { throw AppError.unknownRepository(repository) }
         guard !candidate.home, candidate.parentId == nil else {
-            throw AppError.invalidState("only top-level projects other than Home can join a workspace")
+            throw AppError.invalidState("only top-level repositories other than Home can join a workspace")
         }
         let index = try workspaceIndex(id)
         if member {
-            workspaces[index].projects.insert(project)
+            workspaces[index].repositories.insert(repository)
         } else {
-            workspaces[index].projects.remove(project)
+            workspaces[index].repositories.remove(repository)
         }
     }
 
-    /// Adds an opened project, or a worktree's parent, to the active
-    /// workspace; Home is skipped. No project joins Remote Servers, so the
-    /// sidebar goes back to all projects instead.
-    public mutating func joinActiveWorkspace(_ project: ProjectId) {
-        let root = self.project(project).map { $0.parentId ?? $0.id } ?? project
-        if let id = window.workspace { try? setWorkspaceMember(id, project: root, member: true) }
+    /// Adds an opened repository, or a worktree's parent, to the active
+    /// workspace; Home is skipped. No repository joins Remote Servers, so the
+    /// sidebar goes back to all repositories instead.
+    public mutating func joinActiveWorkspace(_ repository: RepositoryId) {
+        let root = self.repository(repository).map { $0.parentId ?? $0.id } ?? repository
+        if let id = window.workspace { try? setWorkspaceMember(id, repository: root, member: true) }
         window.remoteServers = false
     }
 
-    /// Whether the sidebar shows `project`'s tabs: every Home's tabs are
-    /// listed under their host whatever the workspace, other projects only
+    /// Whether the sidebar shows `repository`'s tabs: every Home's tabs are
+    /// listed under their host whatever the workspace, other repositories only
     /// when listed.
-    public func showsTabs(of project: Project) -> Bool {
-        project.home || isListed(project)
+    public func showsTabs(of repository: Repository) -> Bool {
+        repository.home || isListed(repository)
     }
 
-    /// Keeps the current project shown by switching to a workspace that
-    /// contains it, or to all projects.
-    public mutating func revealCurrentProject() {
-        let current = currentProject
+    /// Keeps the current repository shown by switching to a workspace that
+    /// contains it, or to all repositories.
+    public mutating func revealCurrentRepository() {
+        let current = currentRepository
         guard !showsTabs(of: current) else { return }
         let root = current.parentId ?? current.id
         window.remoteServers = false
-        window.workspace = workspaces.first { $0.projects.contains(root) }?.id
+        window.workspace = workspaces.first { $0.repositories.contains(root) }?.id
     }
 
     mutating func retainWorkspaceMembers() {
-        let members = Set(projects.filter { !$0.home && $0.parentId == nil }.map(\.id))
-        for index in workspaces.indices { workspaces[index].projects.formIntersection(members) }
+        let members = Set(repositories.filter { !$0.home && $0.parentId == nil }.map(\.id))
+        for index in workspaces.indices { workspaces[index].repositories.formIntersection(members) }
         if activeWorkspace == nil { window.workspace = nil }
-        if !projects.contains(where: \.isRemoteHome) { window.remoteServers = false }
+        if !repositories.contains(where: \.isRemoteHome) { window.remoteServers = false }
     }
 
     private func workspaceIndex(_ id: WorkspaceId) throws -> Int {
@@ -374,26 +374,26 @@ extension AppState {
 // MARK: Browser panes
 
 extension AppState {
-    /// Opens a browser pane in `project`'s tab, or as a new tab in Home.
+    /// Opens a browser pane in `repository`'s tab, or as a new tab in Home.
     /// With `select`, the window shows it; otherwise it waits there without
     /// moving the user's view.
     @discardableResult
-    public mutating func openBrowser(_ project: ProjectId, _ browser: BrowserPane, select: Bool) throws -> (TabId, PaneId) {
+    public mutating func openBrowser(_ repository: RepositoryId, _ browser: BrowserPane, select: Bool) throws -> (TabId, PaneId) {
         let pane = Pane(content: .browser(browser))
-        if isSingleTab(project) {
-            let (tab, id) = try openPaneInContainer(project, pane: pane, focusLeaf: window.activePane)
+        if isSingleTab(repository) {
+            let (tab, id) = try openPaneInContainer(repository, pane: pane, focusLeaf: window.activePane)
             if select {
-                try selectProject(project)
-                try selectTab(project, tab)
+                try selectRepository(repository)
+                try selectTab(repository, tab)
                 try focusPane(id)
             }
             return (tab, id)
         }
-        try projects[projectIndex(project)].requireAvailable()
-        let tab = try addTab(project, Tab(pane: pane))
+        try repositories[repositoryIndex(repository)].requireAvailable()
+        let tab = try addTab(repository, Tab(pane: pane))
         if select {
-            try selectProject(project)
-            try selectTab(project, tab)
+            try selectRepository(repository)
+            try selectTab(repository, tab)
         }
         return (tab, pane.id)
     }
@@ -417,7 +417,7 @@ extension AppState {
     /// shows, else the tab's first browser pane.
     public func browserPane(named id: String) -> PaneId? {
         if let pane = PaneId(id), browser(pane) != nil { return pane }
-        guard let tabId = TabId(id), let tab = projects.lazy.flatMap(\.tabs).first(where: { $0.id == tabId }) else {
+        guard let tabId = TabId(id), let tab = repositories.lazy.flatMap(\.tabs).first(where: { $0.id == tabId }) else {
             return nil
         }
         if let shown = shownPane(tab), browser(shown) != nil { return shown }
@@ -454,25 +454,25 @@ extension AppState {
 // MARK: Simulator panes
 
 extension AppState {
-    /// Opens a simulator pane in `project`'s tab, or as a new tab in Home, like
+    /// Opens a simulator pane in `repository`'s tab, or as a new tab in Home, like
     /// `openBrowser`.
     @discardableResult
-    public mutating func openSimulator(_ project: ProjectId, _ simulator: SimulatorPane, select: Bool) throws -> (TabId, PaneId) {
+    public mutating func openSimulator(_ repository: RepositoryId, _ simulator: SimulatorPane, select: Bool) throws -> (TabId, PaneId) {
         let pane = Pane(content: .simulator(simulator))
-        if isSingleTab(project) {
-            let (tab, id) = try openPaneInContainer(project, pane: pane, focusLeaf: window.activePane)
+        if isSingleTab(repository) {
+            let (tab, id) = try openPaneInContainer(repository, pane: pane, focusLeaf: window.activePane)
             if select {
-                try selectProject(project)
-                try selectTab(project, tab)
+                try selectRepository(repository)
+                try selectTab(repository, tab)
                 try focusPane(id)
             }
             return (tab, id)
         }
-        try projects[projectIndex(project)].requireAvailable()
-        let tab = try addTab(project, Tab(pane: pane))
+        try repositories[repositoryIndex(repository)].requireAvailable()
+        let tab = try addTab(repository, Tab(pane: pane))
         if select {
-            try selectProject(project)
-            try selectTab(project, tab)
+            try selectRepository(repository)
+            try selectTab(repository, tab)
         }
         return (tab, pane.id)
     }
@@ -506,13 +506,13 @@ public struct PaneSession: Hashable, Sendable {
     }
 }
 
-/// A session a server lists, with the project it belongs to.
+/// A session a server lists, with the repository it belongs to.
 public struct LiveSession: Hashable, Sendable {
-    public var project: ProjectId
+    public var repository: RepositoryId
     public var session: SessionId
 
-    public init(project: ProjectId, session: SessionId) {
-        self.project = project
+    public init(repository: RepositoryId, session: SessionId) {
+        self.repository = repository
         self.session = session
     }
 }
@@ -522,7 +522,7 @@ public struct LiveSession: Hashable, Sendable {
 public struct RestorePlan: Equatable, Sendable {
     /// Panes whose session is still running.
     public var attach: [PaneSession] = []
-    /// Panes that never got a session, in available projects.
+    /// Panes that never got a session, in available repositories.
     public var create: [PaneId] = []
 
     public init() {}
@@ -531,14 +531,14 @@ public struct RestorePlan: Equatable, Sendable {
     public static func plan(_ state: AppState, server: ServerId, sessions: [LiveSession]) -> RestorePlan {
         let live = Set(sessions)
         var plan = RestorePlan()
-        for project in state.projects where project.serverId == server {
-            for pane in project.tabs.flatMap(\.panes) {
+        for repository in state.repositories where repository.serverId == server {
+            for pane in repository.tabs.flatMap(\.panes) {
                 guard case .terminal(let session) = pane.content else { continue }
                 if let session {
-                    if live.contains(LiveSession(project: project.id, session: session)) {
+                    if live.contains(LiveSession(repository: repository.id, session: session)) {
                         plan.attach.append(PaneSession(pane.id, session))
                     }
-                } else if project.status == .available {
+                } else if repository.status == .available {
                     plan.create.append(pane.id)
                 }
             }

@@ -8,7 +8,7 @@ final class ChromeButtonTests: XCTestCase {
     /// Buttons side by side in the sidebars show the same space between
     /// their glyphs, however wide each glyph is.
     func testGlyphsSideBySideKeepTheSameVisibleGap() {
-        let rows: [[ChromeIcon]] = [[.command, .plusCircle], [.addProject, .globeBadgePlus]]
+        let rows: [[ChromeIcon]] = [[.command, .plusCircle], [.addRepository, .globeBadgePlus]]
         for icons in rows {
             let buttons = icons.map { ChromeButton($0, label: $0.rawValue) }
             CircleButton.layOut(buttons, trailingAt: 300, y: 0)

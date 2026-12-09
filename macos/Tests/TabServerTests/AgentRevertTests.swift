@@ -64,7 +64,7 @@ final class AgentRevertTests: XCTestCase {
         XCTAssertEqual(read(repo, "plain.txt/mine.txt"), "mine\n")
         XCTAssertEqual(read(repo, "nested/inner.txt"), "changed\n", "A refusal reverts nothing")
 
-        // A folder on the way now links outside the project.
+        // A folder on the way now links outside the repository.
         let outside = FileManager.default.temporaryDirectory.appendingPathComponent("tab-revert-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: outside) }
@@ -101,7 +101,7 @@ final class AgentRevertTests: XCTestCase {
         try repo.write("file.txt", "before\n")
         try repo.commit("initial")
         let directory = repo.path
-        let sessions = try AgentSessions(root: storage, projectDirectory: { _ in directory }, factory: { _, _, _, callback in
+        let sessions = try AgentSessions(root: storage, repositoryDirectory: { _ in directory }, factory: { _, _, _, callback in
             AgentRevertRuntime(callback) {
                 try "after\n".write(toFile: directory + "/file.txt", atomically: true, encoding: .utf8)
                 try "added\n".write(toFile: directory + "/added.txt", atomically: true, encoding: .utf8)
@@ -109,7 +109,7 @@ final class AgentRevertTests: XCTestCase {
         })
         defer { sessions.shutdown() }
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .codex))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .codex))
         _ = try await sessions.handle(.send(session: id, text: "change it", model: nil))
         var snapshot = try await sessions.handle(.read(session: id))
         for _ in 0..<100 where snapshot.turns?.last?.checkpoint == nil {
@@ -276,7 +276,7 @@ final class AgentRestoreCoordinationTests: XCTestCase {
         try repo.write("unrelated.txt", "mine\n")
         try repo.commit("initial")
         let directory = repo.path, counter = ScriptCounter(), runtimes = ScriptFlag<[ScriptedAgentRuntime]>([])
-        let sessions = try AgentSessions(root: storage, projectDirectory: { _ in directory }, checkpointStore: store, factory: { _, _, _, callback in
+        let sessions = try AgentSessions(root: storage, repositoryDirectory: { _ in directory }, checkpointStore: store, factory: { _, _, _, callback in
             let runtime = ScriptedAgentRuntime(callback, counter: counter) { number, runtime in
                 try "turn \(number)\n".write(toFile: directory + "/file.txt", atomically: true, encoding: .utf8)
                 runtime.callback(.providerSession("provider"))
@@ -288,7 +288,7 @@ final class AgentRestoreCoordinationTests: XCTestCase {
         })
         addTeardownBlock { sessions.shutdown() }
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: provider))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: provider))
         _ = try await sessions.handle(.send(session: id, text: "Change it", model: nil))
         let done = try await settle(sessions, id) { $0.status == .idle && $0.turns?.first?.checkpoint != nil }
         return Fixture(storage: storage, repo: repo, sessions: sessions, id: id, checkpoint: try XCTUnwrap(done.turns?.first?.checkpoint?.id),
@@ -366,7 +366,7 @@ final class AgentRestoreCoordinationTests: XCTestCase {
 
         // A second conversation works in the same folder.
         let other = SessionId()
-        _ = try await fixture.sessions.handle(.create(session: other, project: ProjectId(), provider: .claude))
+        _ = try await fixture.sessions.handle(.create(session: other, repository: RepositoryId(), provider: .claude))
         _ = try await fixture.sessions.handle(.send(session: other, text: "Work", model: nil))
         _ = try await settle(fixture.sessions, other) { $0.status == .working }
         await assertRefused(fixture, "An agent in another conversation is working in this folder. Wait for it to finish or stop it first.")
@@ -386,8 +386,8 @@ final class AgentRestoreCoordinationTests: XCTestCase {
         try repo.write("file.txt", "before\n")
         try repo.commit("initial")
         let directory = repo.path, otherDirectory = elsewhere.path, counter = ScriptCounter()
-        let projects = ScriptFlag<[ProjectId: String]>([:])
-        let sessions = try AgentSessions(root: storage, projectDirectory: { projects.value[$0] ?? directory }, factory: { _, folder, _, callback in
+        let repositories = ScriptFlag<[RepositoryId: String]>([:])
+        let sessions = try AgentSessions(root: storage, repositoryDirectory: { repositories.value[$0] ?? directory }, factory: { _, folder, _, callback in
             ScriptedAgentRuntime(callback, counter: counter) { number, _ in
                 guard folder == directory else { return working.value ? nil : .idle }
                 try "turn \(number)\n".write(toFile: directory + "/file.txt", atomically: true, encoding: .utf8)
@@ -395,12 +395,12 @@ final class AgentRestoreCoordinationTests: XCTestCase {
             }
         })
         defer { sessions.shutdown() }
-        let id = SessionId(), other = SessionId(), otherProject = ProjectId()
-        projects.value[otherProject] = otherDirectory
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: .claude))
+        let id = SessionId(), other = SessionId(), otherRepository = RepositoryId()
+        repositories.value[otherRepository] = otherDirectory
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: .claude))
         _ = try await sessions.handle(.send(session: id, text: "Change it", model: nil))
         let done = try await settle(sessions, id) { $0.turns?.first?.checkpoint != nil }
-        _ = try await sessions.handle(.create(session: other, project: otherProject, provider: .claude))
+        _ = try await sessions.handle(.create(session: other, repository: otherRepository, provider: .claude))
         _ = try await sessions.handle(.send(session: other, text: "Work elsewhere", model: nil))
         _ = try await settle(sessions, other) { $0.status == .working }
         guard case .revert(let reply) = try await sessions.conversation(.revert(session: id, checkpoint: try XCTUnwrap(done.turns?.first?.checkpoint?.id),
@@ -542,7 +542,7 @@ final class AgentRewindTests: XCTestCase {
             try "before\n".write(toFile: directory + "/file.txt", atomically: true, encoding: .utf8)
         }
         let counter = ScriptCounter(), runtimes = ScriptFlag<[ScriptedAgentRuntime]>([])
-        let sessions = try AgentSessions(root: storage, projectDirectory: { _ in directory }, checkpointStore: store, factory: { _, _, resume, callback in
+        let sessions = try AgentSessions(root: storage, repositoryDirectory: { _ in directory }, checkpointStore: store, factory: { _, _, resume, callback in
             let runtime = ScriptedAgentRuntime(callback, counter: counter) { number, runtime in
                 try "turn \(number)\n".write(toFile: directory + "/file.txt", atomically: true, encoding: .utf8)
                 try "turn \(number)\n".write(toFile: directory + "/turn-\(number).txt", atomically: true, encoding: .utf8)
@@ -556,7 +556,7 @@ final class AgentRewindTests: XCTestCase {
         })
         addTeardownBlock { sessions.shutdown() }
         let id = SessionId()
-        _ = try await sessions.handle(.create(session: id, project: ProjectId(), provider: provider))
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: provider))
         for number in 1...turns {
             _ = try await sessions.handle(.send(session: id, text: "Message \(number)", model: nil))
             _ = try await settle(sessions, id) { $0.status == .idle && $0.turns?.count == number

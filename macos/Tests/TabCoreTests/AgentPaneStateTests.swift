@@ -12,12 +12,12 @@ final class AgentPaneStateTests: XCTestCase {
         XCTAssertEqual(restored.agentComposerDefaults, prefs)
     }
 
-    func testProjectAgentsShareTerminalLayoutAndPersistIdentityWithoutTerminalSemantics() throws {
+    func testRepositoryAgentsShareTerminalLayoutAndPersistIdentityWithoutTerminalSemantics() throws {
         var state = try AppState.bootstrap()
-        let project = try state.addProject(server: .local, directory: FileManager.default.currentDirectoryPath)
-        try state.openTerminalTab(project)
+        let repository = try state.addRepository(server: .local, directory: FileManager.default.currentDirectoryPath)
+        try state.openTerminalTab(repository)
         let terminal = try XCTUnwrap(state.window.activePane)
-        let agent = try state.openAgent(project, provider: .codex)
+        let agent = try state.openAgent(repository, provider: .codex)
         guard case let .agent(session, provider) = state.pane(agent)?.content else {
             return XCTFail("Expected agent content")
         }
@@ -26,8 +26,8 @@ final class AgentPaneStateTests: XCTestCase {
         XCTAssertEqual(state.pane(agent)?.content.nativeTitle, "Agent")
         XCTAssertFalse(try XCTUnwrap(state.pane(agent)).content.isTerminal)
         XCTAssertNil(state.pane(agent)?.content.session)
-        XCTAssertEqual(state.project(project)?.tabs.count, 1)
-        XCTAssertEqual(state.project(project)?.tabs.first?.layout.leaves, [terminal, agent])
+        XCTAssertEqual(state.repository(repository)?.tabs.count, 1)
+        XCTAssertEqual(state.repository(repository)?.tabs.first?.layout.leaves, [terminal, agent])
         XCTAssertEqual(state.neighbor(of: terminal, .right), agent)
         XCTAssertEqual(state.window.activePane, agent)
         XCTAssertTrue(state.sessionReferences(.local).isEmpty)
@@ -36,21 +36,21 @@ final class AgentPaneStateTests: XCTestCase {
         XCTAssertEqual(restored, state)
         XCTAssertEqual(restored.pane(agent)?.content, .agent(session: session, provider: .codex))
         try state.closePane(agent)
-        XCTAssertEqual(state.project(project)?.tabs.first?.layout, .leaf(terminal))
+        XCTAssertEqual(state.repository(repository)?.tabs.first?.layout, .leaf(terminal))
     }
 
     func testSavedConversationLinkOpensAndReusesItsExistingSessionIdentity() throws {
         var state = try AppState.bootstrap()
-        let project = try state.addProject(server: .local, directory: FileManager.default.currentDirectoryPath)
+        let repository = try state.addRepository(server: .local, directory: FileManager.default.currentDirectoryPath)
         let savedSession = SessionId()
-        let first = try state.openAgent(project, session: savedSession, provider: .codex)
+        let first = try state.openAgent(repository, session: savedSession, provider: .codex)
         XCTAssertEqual(state.pane(first)?.content, .agent(session: savedSession, provider: .codex))
-        let other = try state.openAgent(project)
+        let other = try state.openAgent(repository)
         XCTAssertEqual(state.window.activePane, other)
-        let second = try state.openAgent(project, session: savedSession, provider: .codex)
+        let second = try state.openAgent(repository, session: savedSession, provider: .codex)
         XCTAssertEqual(second, first)
         XCTAssertEqual(state.window.activePane, first)
-        XCTAssertEqual(state.project(project)?.tabs.flatMap(\.panes).count, 2)
+        XCTAssertEqual(state.repository(repository)?.tabs.flatMap(\.panes).count, 2)
         XCTAssertEqual(try AppStateStore.decode(AppStateStore.encode(state)).pane(first)?.content, .agent(session: savedSession, provider: .codex))
     }
 
@@ -87,11 +87,11 @@ final class AgentPaneStateTests: XCTestCase {
         let content = try XCTUnwrap(state.pane(pane)?.content)
         try state.setPaneTitle(pane, "Codex")
         var legacy = try state.legacyJSON()
-        var projects = try XCTUnwrap(legacy["projects"] as? [[String: Any]])
-        var tabs = try XCTUnwrap(projects[0]["tabs"] as? [[String: Any]])
+        var repositories = try XCTUnwrap(legacy["repositories"] as? [[String: Any]])
+        var tabs = try XCTUnwrap(repositories[0]["tabs"] as? [[String: Any]])
         tabs[0]["customTitle"] = "My task"
-        projects[0]["tabs"] = tabs
-        legacy["projects"] = projects
+        repositories[0]["tabs"] = tabs
+        legacy["repositories"] = repositories
         let restored = try decodeState(legacy)
         XCTAssertEqual(restored.pane(pane)?.title, "Agent")
         XCTAssertEqual(restored.pane(pane)?.content, content)

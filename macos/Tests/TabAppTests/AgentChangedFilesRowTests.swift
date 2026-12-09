@@ -43,7 +43,7 @@ final class AgentChangedFilesRowTests: XCTestCase {
         ]
         let turn = AgentChatTurn(userItemID: "user", startedAt: Date(timeIntervalSince1970: 100),
                                 completedAt: Date(timeIntervalSince1970: 223), status: .idle, checkpoint: checkpoint())
-        surface.render(.init(session: SessionId(), project: ProjectId(), provider: .codex, turns: [turn], items: items))
+        surface.render(.init(session: SessionId(), repository: RepositoryId(), provider: .codex, turns: [turn], items: items))
         surface.layoutSubtreeIfNeeded()
         let document = try XCTUnwrap(surface.transcriptScroll.documentView as? AgentTranscriptDocument)
         let answer = try XCTUnwrap(document.subviews.compactMap { $0 as? AgentMessageRow }.first { row in

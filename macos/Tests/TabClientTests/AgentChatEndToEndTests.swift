@@ -131,7 +131,7 @@ final class AgentChatEndToEndTests: XCTestCase {
         let claude = SessionId()
         let codex = SessionId()
         for (session, provider) in [(claude, AgentChatProvider.claude), (codex, .codex)] {
-            _ = try await first.agentChat(.create(session: session, project: home, provider: provider))
+            _ = try await first.agentChat(.create(session: session, repository: home, provider: provider))
             _ = try await first.agentChat(.setAccess(session: session, mode: .ask))
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("claude.args").path))

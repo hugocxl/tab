@@ -9,7 +9,7 @@ final class AgentAdditionsCompatibilityTests: XCTestCase {
     }
 
     func testASnapshotFromAnOlderServerReadsWithoutTheNewFields() throws {
-        let old = AgentChatSnapshot(session: SessionId(), project: ProjectId(), provider: .claude, status: .idle, revision: 3)
+        let old = AgentChatSnapshot(session: SessionId(), repository: RepositoryId(), provider: .claude, status: .idle, revision: 3)
         var object = try json(old)
         for key in ["attention", "providerTitle", "nativePermissionMode"] { XCTAssertNil(object[key], "\(key) is written only when set") }
         object["someFutureField"] = ["x": 1]
@@ -21,7 +21,7 @@ final class AgentAdditionsCompatibilityTests: XCTestCase {
     }
 
     func testValuesANewerServerAddsRoundTripRatherThanFailTheSnapshot() throws {
-        var snapshot = AgentChatSnapshot(session: SessionId(), project: ProjectId(), provider: .claude, status: .working, revision: 9)
+        var snapshot = AgentChatSnapshot(session: SessionId(), repository: RepositoryId(), provider: .claude, status: .working, revision: 9)
         snapshot.attention = AgentAttention(reason: .init(rawValue: "somethingNew"), since: Date(timeIntervalSince1970: 10), revision: 9)
         snapshot.nativePermissionMode = .init(rawValue: "futureMode")
         snapshot.activity = AgentChatActivity(kind: .starting)

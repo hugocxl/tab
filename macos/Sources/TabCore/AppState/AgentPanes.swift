@@ -2,33 +2,33 @@ import Foundation
 import TabProtocol
 
 extension AppState {
-    /// Opens an agent pane beside the project's panes, or as a new tab in Home.
+    /// Opens an agent pane beside the repository's panes, or as a new tab in Home.
     @discardableResult
-    public mutating func openAgent(_ project: ProjectId, provider: AgentChatProvider = .claude) throws -> PaneId {
-        try openAgent(project, session: SessionId(), provider: provider)
+    public mutating func openAgent(_ repository: RepositoryId, provider: AgentChatProvider = .claude) throws -> PaneId {
+        try openAgent(repository, session: SessionId(), provider: provider)
     }
 
     /// Opens a persisted conversation from an in-message link without allocating a new session.
     @discardableResult
-    public mutating func openAgent(_ project: ProjectId, session: SessionId, provider: AgentChatProvider) throws -> PaneId {
-        if let existing = self.project(project)?.tabs.flatMap(\.panes).first(where: {
+    public mutating func openAgent(_ repository: RepositoryId, session: SessionId, provider: AgentChatProvider) throws -> PaneId {
+        if let existing = self.repository(repository)?.tabs.flatMap(\.panes).first(where: {
             if case .agent(let found, _) = $0.content { return found == session }; return false
         }) {
             try focusPane(existing.id)
-            revealCurrentProject()
+            revealCurrentRepository()
             return existing.id
         }
         let pane = Pane(content: .agent(session: session, provider: provider))
         let tab: TabId
-        if isSingleTab(project) {
-            tab = try openPaneInContainer(project, pane: pane, focusLeaf: window.activePane).0
+        if isSingleTab(repository) {
+            tab = try openPaneInContainer(repository, pane: pane, focusLeaf: window.activePane).0
         } else {
-            try projects[projectIndex(project)].requireAvailable()
-            tab = try addTab(project, Tab(pane: pane))
+            try repositories[repositoryIndex(repository)].requireAvailable()
+            tab = try addTab(repository, Tab(pane: pane))
         }
-        try selectTab(project, tab)
+        try selectTab(repository, tab)
         try focusPane(pane.id)
-        revealCurrentProject()
+        revealCurrentRepository()
         return pane.id
     }
 }

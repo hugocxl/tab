@@ -28,7 +28,7 @@ final class AgentHtmlDocumentCardTests: XCTestCase {
 
     private func surface(_ items: [AgentChatItem]) -> AgentPaneView {
         let surface = AgentPaneView()
-        surface.render(.init(session: SessionId(), project: ProjectId(), provider: .codex, status: .idle, revision: 1, items: items))
+        surface.render(.init(session: SessionId(), repository: RepositoryId(), provider: .codex, status: .idle, revision: 1, items: items))
         surface.fetchAttachment = { _, _ in self.html }
         // The web view loads without its window on screen, and macOS would pull a titled window into view.
         surface.actions.presentWindow = { _ in }
@@ -250,7 +250,7 @@ final class AgentHtmlDocumentCardTests: XCTestCase {
 
     func testPreviewRefusesAnItemThatIsNoLongerRetained() async throws {
         let surface = surface([renderItem()])
-        surface.render(.init(session: SessionId(), project: ProjectId(), provider: .codex, status: .idle, revision: 2, items: []))
+        surface.render(.init(session: SessionId(), repository: RepositoryId(), provider: .codex, status: .idle, revision: 2, items: []))
         do {
             try await surface.actions.previewHTMLDocument(attachmentID: "html")
             XCTFail("A document of a removed tool call cannot be previewed")
@@ -279,7 +279,7 @@ final class AgentHtmlDocumentCardTests: XCTestCase {
         XCTAssertEqual(downloads.map(\.2), [true])
         var errors: [String] = []
         surface.onActionError = { errors.append($0) }
-        surface.render(.init(session: SessionId(), project: ProjectId(), provider: .codex, status: .idle, revision: 2, items: []))
+        surface.render(.init(session: SessionId(), repository: RepositoryId(), provider: .codex, status: .idle, revision: 2, items: []))
         surface.performHTMLDocument(.copySource, reference)
         try await waitFor { !errors.isEmpty }
         XCTAssertEqual(errors.count, 1, "An unavailable document reports an error instead of copying")

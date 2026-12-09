@@ -17,7 +17,7 @@ enum ProjectThreadFilter: String, CaseIterable, Sendable {
     }
 
     /// Whether `thread` belongs under this filter.
-    func includes(_ thread: CoordinatedProjectThread) -> Bool {
+    func includes(_ thread: ProjectThread) -> Bool {
         switch self {
         case .all: true
         case .active: thread.status == .working || thread.status == .waiting
@@ -29,8 +29,8 @@ enum ProjectThreadFilter: String, CaseIterable, Sendable {
 /// What a thread row shows, kept apart from the views so it can be tested.
 enum ProjectThreadPresentation {
     /// The threads matching `filter` whose title, note or model contains `query`, in order.
-    static func filter(_ threads: [CoordinatedProjectThread], filter: ProjectThreadFilter,
-                       query: String) -> [CoordinatedProjectThread] {
+    static func filter(_ threads: [ProjectThread], filter: ProjectThreadFilter,
+                       query: String) -> [ProjectThread] {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return threads.filter { thread in
             guard filter.includes(thread) else { return false }
@@ -40,11 +40,11 @@ enum ProjectThreadPresentation {
     }
 
     /// Whether the thread waits on the person: a question, an approval, a failure or an unseen result.
-    static func needsYou(_ thread: CoordinatedProjectThread) -> Bool {
+    static func needsYou(_ thread: ProjectThread) -> Bool {
         thread.attention != nil || thread.status == .waiting || thread.status == .failed
     }
 
-    static func mark(_ thread: CoordinatedProjectThread) -> ProjectStatusMark.State {
+    static func mark(_ thread: ProjectThread) -> ProjectStatusMark.State {
         if thread.status == .failed || thread.attention == .failed { return .failed }
         if thread.status == .working { return .working }
         if thread.status == .waiting || thread.attention != nil { return .attention }
@@ -54,7 +54,7 @@ enum ProjectThreadPresentation {
 
     /// The muted line under the title: why it waits, else its note, else its model and age.
     @MainActor
-    static func detail(_ thread: CoordinatedProjectThread, now: Date = Date()) -> String {
+    static func detail(_ thread: ProjectThread, now: Date = Date()) -> String {
         switch thread.attention {
         case .needsApproval?: return "Waiting for approval"
         case .needsInput?: return "Waiting for answer"
@@ -74,7 +74,7 @@ enum ProjectThreadPresentation {
     }
 }
 
-/// The Threads tab of a coordinated project: every thread the coordinator or the person
+/// The Threads tab of a project: every thread the coordinator or the person
 /// started, with a search box and a status filter on top, newest first. Clicking a thread
 /// opens its agent pane; the footer starts a new one.
 @MainActor
@@ -99,7 +99,7 @@ final class ProjectThreadsPanelContent: RightPanelContent {
     private var composer: NSPopover?
 
     private(set) var target: ProjectPanelTarget?
-    private(set) var threads: [CoordinatedProjectThread] = []
+    private(set) var threads: [ProjectThread] = []
     private(set) var filter: ProjectThreadFilter = .all
     private(set) var query = ""
     private var failure: String?
@@ -111,7 +111,7 @@ final class ProjectThreadsPanelContent: RightPanelContent {
         self.callbacks = callbacks
         view = card
         build()
-        projectDidChange(model.currentProject)
+        currentRepositoryDidChange(model.currentRepository)
     }
 
     private func build() {
@@ -177,7 +177,7 @@ final class ProjectThreadsPanelContent: RightPanelContent {
 
     // MARK: RightPanelContent
 
-    func projectDidChange(_ project: Project?) {
+    func currentRepositoryDidChange(_ project: Repository?) {
         let next = ProjectPanelTarget(project)
         guard next != target else { return }
         target = next
@@ -210,9 +210,9 @@ final class ProjectThreadsPanelContent: RightPanelContent {
 
     private func modelChanged(_ changes: Set<ModelChange>) {
         if changes.contains(.state) {
-            let next = ProjectPanelTarget(model.currentProject)
+            let next = ProjectPanelTarget(model.currentRepository)
             if next != target {
-                projectDidChange(model.currentProject)
+                currentRepositoryDidChange(model.currentRepository)
                 return
             }
         }
@@ -263,7 +263,7 @@ final class ProjectThreadsPanelContent: RightPanelContent {
     // MARK: Rendering
 
     /// The threads the list shows now.
-    var shownThreads: [CoordinatedProjectThread] {
+    var shownThreads: [ProjectThread] {
         ProjectThreadPresentation.filter(threads, filter: filter, query: query)
     }
 
@@ -330,13 +330,13 @@ final class ProjectThreadsPanelContent: RightPanelContent {
 
     // MARK: Actions
 
-    private func open(_ thread: CoordinatedProjectThread) {
+    private func open(_ thread: ProjectThread) {
         guard let target else { return }
         callbacks.openThread(thread, target.id)
         render()
     }
 
-    func menu(for thread: CoordinatedProjectThread) -> NSMenu {
+    func menu(for thread: ProjectThread) -> NSMenu {
         let menu = NSMenu()
         menu.addItem(ActionMenuItem("Open Thread") { [weak self] in self?.open(thread) })
         let running = thread.status == .working || thread.status == .waiting
@@ -349,7 +349,7 @@ final class ProjectThreadsPanelContent: RightPanelContent {
         return menu
     }
 
-    private func stop(_ thread: CoordinatedProjectThread) {
+    private func stop(_ thread: ProjectThread) {
         guard let target, let client = model.client(for: target.id) else { return }
         Task { @MainActor [weak self] in
             do {
@@ -361,7 +361,7 @@ final class ProjectThreadsPanelContent: RightPanelContent {
         }
     }
 
-    private func delete(_ thread: CoordinatedProjectThread) {
+    private func delete(_ thread: ProjectThread) {
         guard let target, let client = model.client(for: target.id) else { return }
         Task { @MainActor [weak self] in
             let confirmed = await self?.model.presenter?.confirm(
@@ -411,7 +411,7 @@ final class ProjectThreadsPanelContent: RightPanelContent {
             completion(false)
             return
         }
-        let request = CoordinatedProjectThreadCreate(project: target.id, title: title, prompt: prompt)
+        let request = ProjectThreadCreate(project: target.id, title: title, prompt: prompt)
         do {
             try request.validate()
         } catch {
@@ -427,9 +427,9 @@ final class ProjectThreadsPanelContent: RightPanelContent {
                 guard let self else { return }
                 await self.load()
                 let thread = self.threads.first { $0.id == snapshot.session }
-                    ?? CoordinatedProjectThread(id: snapshot.session, title: title ?? Self.title(from: prompt),
-                                                provider: snapshot.provider, providerID: snapshot.providerID,
-                                                model: snapshot.model, status: snapshot.status)
+                    ?? ProjectThread(id: snapshot.session, title: title ?? Self.title(from: prompt),
+                                     provider: snapshot.provider, providerID: snapshot.providerID,
+                                     model: snapshot.model, status: snapshot.status)
                 self.callbacks.openThread(thread, target.id)
             } catch {
                 self?.toast("Couldn't start the thread: \(ProjectFormat.error(error))")
@@ -450,13 +450,13 @@ final class ProjectThreadsPanelContent: RightPanelContent {
 
 /// One thread: the provider's logo with its status, its title and a muted detail line.
 final class ProjectThreadRow: ProjectRowView {
-    let thread: CoordinatedProjectThread
+    let thread: ProjectThread
     private let logo = NSImageView()
     private let mark = ProjectStatusMark()
     private let titleLabel: NSTextField
     private let detailLabel: NSTextField
 
-    init(thread: CoordinatedProjectThread, theme: AppTheme) {
+    init(thread: ProjectThread, theme: AppTheme) {
         self.thread = thread
         titleLabel = makeLabel(thread.title.isEmpty ? "Untitled thread" : thread.title, font: AppFont.bodyMedium)
         detailLabel = makeLabel(ProjectThreadPresentation.detail(thread), font: AppFont.small)

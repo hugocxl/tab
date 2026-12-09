@@ -9,15 +9,15 @@ public protocol EditorHost: NativeHost {
     var codeFont: NSFont { get }
     /// The pane's title changed, such as gaining or losing the unsaved marker.
     func editorTitleDidChange(_ title: String, dirty: Bool)
-    /// Makes the side connection watch the project's folder, so
+    /// Makes the side connection watch the repository's folder, so
     /// `filesChanged(_:)` hears when the file changes on disk.
-    func watchProjectFiles()
+    func watchRepositoryFiles()
 }
 
-/// A pane editing one project file: line numbers, the code font, syntax
+/// A pane editing one repository file: line numbers, the code font, syntax
 /// highlighting, Cmd+S to save, Cmd+F to find, and care for changes on
-/// disk. One controller per project and path; look an open one up with
-/// `existing(project:path:)` to reuse its pane.
+/// disk. One controller per repository and path; look an open one up with
+/// `existing(repository:path:)` to reuse its pane.
 @MainActor
 public final class EditorPaneController: NSViewController, NSTextViewDelegate, NSTextStorageDelegate {
     public weak var host: EditorHost?
@@ -61,18 +61,18 @@ public final class EditorPaneController: NSViewController, NSTextViewDelegate, N
         self.path = path
         highlighter = SyntaxHighlighter(language: SyntaxLanguage.detect(fileName: path))
         super.init(nibName: nil, bundle: nil)
-        Self.open.setObject(self, forKey: Self.key(project: host.nativeProject.id, path: path))
+        Self.open.setObject(self, forKey: Self.key(repository: host.nativeRepository.id, path: path))
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    private static func key(project: ProjectId, path: String) -> NSString {
-        "\(project.uuid.uuidString)\u{0}\(path)" as NSString
+    private static func key(repository: RepositoryId, path: String) -> NSString {
+        "\(repository.uuid.uuidString)\u{0}\(path)" as NSString
     }
 
     /// The open editor for this file, to reuse instead of opening another.
-    public static func existing(project: ProjectId, path: String) -> EditorPaneController? {
-        open.object(forKey: key(project: project, path: path))
+    public static func existing(repository: RepositoryId, path: String) -> EditorPaneController? {
+        open.object(forKey: key(repository: repository, path: path))
     }
 
     /// The pane's title, marked while there are unsaved changes.
@@ -177,9 +177,9 @@ public final class EditorPaneController: NSViewController, NSTextViewDelegate, N
     }
 
     /// The pane is on screen again, or for the first time: watches the
-    /// project's files and reads the file if it isn't yet.
+    /// repository's files and reads the file if it isn't yet.
     public func didShow() {
-        host?.watchProjectFiles()
+        host?.watchRepositoryFiles()
         if case .loading = state, !requested { load() }
     }
 
@@ -191,7 +191,7 @@ public final class EditorPaneController: NSViewController, NSTextViewDelegate, N
 
     // MARK: Events from the app
 
-    /// Files changed on the project's server.
+    /// Files changed on the repository's server.
     public func filesChanged(_ changes: FileChanges) {
         guard changes.rescan || changes.paths.contains(where: { $0.rawValue == path }) else { return }
         checkDisk()
@@ -249,7 +249,7 @@ public final class EditorPaneController: NSViewController, NSTextViewDelegate, N
             loadImage()
             return
         }
-        let request = FilesRequest(project: host.nativeProject.id, action: .read(ServerPath(path)))
+        let request = FilesRequest(repository: host.nativeRepository.id, action: .read(ServerPath(path)))
         Task { [weak self] in
             do {
                 let reply = try await transport.files(request)
@@ -285,12 +285,12 @@ public final class EditorPaneController: NSViewController, NSTextViewDelegate, N
         }
     }
 
-    /// Reads an image file's bytes from the project's server, which may be
+    /// Reads an image file's bytes from the repository's server, which may be
     /// another computer, and shows them as a picture.
     private func loadImage() {
         guard let host, let transport = host.nativeTransport else { return }
         requested = true
-        let request = FilesRequest(project: host.nativeProject.id, action: .readBytes(ServerPath(path)))
+        let request = FilesRequest(repository: host.nativeRepository.id, action: .readBytes(ServerPath(path)))
         Task { [weak self] in
             do {
                 let reply = try await transport.files(request)
@@ -329,12 +329,12 @@ public final class EditorPaneController: NSViewController, NSTextViewDelegate, N
             return
         }
         guard let transport = host.nativeTransport else {
-            host.showToast("Could not save \(path): the project's server isn't connected.", style: .error)
+            host.showToast("Could not save \(path): the repository's server isn't connected.", style: .error)
             completion?(false)
             return
         }
         let text = textView.string
-        let request = FilesRequest(project: host.nativeProject.id, action: .write(path: ServerPath(path), content: text))
+        let request = FilesRequest(repository: host.nativeRepository.id, action: .write(path: ServerPath(path), content: text))
         Task { [weak self] in
             do {
                 _ = try await transport.files(request)
@@ -363,7 +363,7 @@ public final class EditorPaneController: NSViewController, NSTextViewDelegate, N
             return
         }
         guard let host, let transport = host.nativeTransport else { return }
-        let request = FilesRequest(project: host.nativeProject.id, action: .read(ServerPath(path)))
+        let request = FilesRequest(repository: host.nativeRepository.id, action: .read(ServerPath(path)))
         Task { [weak self] in
             guard let reply = try? await transport.files(request), case .content(let file) = reply else { return }
             self?.diskChanged(file.content)

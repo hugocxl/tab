@@ -16,7 +16,7 @@ final class AgentAutomationsTests: XCTestCase {
     private var file: URL { folder.appendingPathComponent("automations.json") }
 
     private func automation(_ id: String, _ schedule: AgentSchedule) -> AgentAutomation {
-        AgentAutomation(id: id, name: id, project: ProjectId(), prompt: "Triage new issues", provider: .claude, schedule: schedule)
+        AgentAutomation(id: id, name: id, repository: RepositoryId(), prompt: "Triage new issues", provider: .claude, schedule: schedule)
     }
 
     func testAutomationsAreSavedListedWithTheirNextRunAndRunOnDemand() throws {

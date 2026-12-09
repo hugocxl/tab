@@ -140,17 +140,17 @@ public struct CardPane: Hashable, Sendable {
 
 /// One card of the tab list, as the desktop sidebar's Open Tabs layout shows
 /// it: what the tab is about, every pane and what it is doing, then the
-/// folder or branch and the project.
+/// folder or branch and the repository.
 public struct TabCard: Identifiable, Hashable, Sendable {
     public var id: TabId { tab.id }
     public var server: ServerId
-    public var project: ProjectDescriptor
+    public var repository: RepositoryDescriptor
     public var tab: Tab
     /// What the tab is about, whichever pane is focused.
     public var title: String
     /// Every pane, in reading order.
     public var rows: [CardPane]
-    /// The location row's first word: the project or worktree name. Nil for
+    /// The location row's first word: the repository or worktree name. Nil for
     /// a Home tab, whose shells show their folders after their names.
     public var location: String?
     public var branch: String?
@@ -159,10 +159,10 @@ public struct TabCard: Identifiable, Hashable, Sendable {
     /// A repository's own checkout, beside its worktrees.
     public var primary: Bool
     public var status: CardStatus
-    /// The project row: the root project's name; nil for Home.
-    public var projectName: String?
-    /// Whose icon the project row shows.
-    public var iconProject: ProjectId?
+    /// The repository row: the root repository's name; nil for Home.
+    public var repositoryName: String?
+    /// Whose icon the repository row shows.
+    public var iconRepository: RepositoryId?
     public var panes: [PaneSummary]
     /// The card's Mac isn't connected: the card shows dimmed until it is.
     public var offline: Bool = false
@@ -183,15 +183,15 @@ public struct TabCard: Identifiable, Hashable, Sendable {
     }
 }
 
-/// One project's open tabs, as the desktop sidebar's Projects layout groups
-/// them under the project's header, its worktrees' tabs included.
+/// One repository's open tabs, as the desktop sidebar's Repositories layout groups
+/// them under the repository's header, its worktrees' tabs included.
 public struct TabGroup: Hashable, Sendable {
     /// Nil for Home, whose tabs lead the list without a header.
-    public var project: ProjectDescriptor?
+    public var repository: RepositoryDescriptor?
     public var cards: [TabCard]
 
-    public init(project: ProjectDescriptor?, cards: [TabCard]) {
-        self.project = project
+    public init(repository: RepositoryDescriptor?, cards: [TabCard]) {
+        self.repository = repository
         self.cards = cards
     }
 }
@@ -213,25 +213,25 @@ public struct PaneSummary: Hashable, Sendable {
 
 extension ServerModel {
     /// Every open tab, oldest first, as the desktop's Open Tabs sidebar lists
-    /// them: Home's tabs and each project or worktree with a tab. Tabs saved
+    /// them: Home's tabs and each repository or worktree with a tab. Tabs saved
     /// before Tab recorded when they opened come first, in grouped order.
     public var cards: [TabCard] {
         guard let board, let home else { return [] }
-        let tabsByProject = Dictionary(board.projects.map { ($0.project, $0.tabs) }, uniquingKeysWith: { first, _ in first })
+        let tabsByRepository = Dictionary(board.repositories.map { ($0.repository, $0.tabs) }, uniquingKeysWith: { first, _ in first })
         var ordered: [(TabCard, Date?)] = []
-        if let homeProject = project(home) {
-            for tab in tabsByProject[home] ?? [] where !tab.panes.isEmpty {
-                ordered.append((card(tab, in: homeProject, root: homeProject), tab.createdAt))
+        if let homeRepository = repository(home) {
+            for tab in tabsByRepository[home] ?? [] where !tab.panes.isEmpty {
+                ordered.append((card(tab, in: homeRepository, root: homeRepository), tab.createdAt))
             }
         }
-        let known = Set(projects.map(\.id))
-        let parents = projects.filter { !$0.home && ($0.parentId.map { !known.contains($0) } ?? true) }
+        let known = Set(repositories.map(\.id))
+        let parents = repositories.filter { !$0.home && ($0.parentId.map { !known.contains($0) } ?? true) }
         for parent in parents {
-            for project in [parent] + projects.filter({ $0.parentId == parent.id }) {
-                let tabs = (tabsByProject[project.id] ?? []).filter { !$0.panes.isEmpty }
+            for repository in [parent] + repositories.filter({ $0.parentId == parent.id }) {
+                let tabs = (tabsByRepository[repository.id] ?? []).filter { !$0.panes.isEmpty }
                 guard let tab = tabs.first else { continue }
                 let opened = tabs.contains { $0.createdAt == nil } ? nil : tabs.compactMap(\.createdAt).min()
-                ordered.append((card(tab, in: project, root: parent), opened))
+                ordered.append((card(tab, in: repository, root: parent), opened))
             }
         }
         return ordered.enumerated().sorted { left, right in
@@ -244,48 +244,48 @@ extension ServerModel {
         }.map(\.element.0)
     }
 
-    /// `cards` grouped by project, as the desktop's Projects layout groups
-    /// them: Home's first, then each project in the server's order with its
-    /// worktrees', each group keeping the Open Tabs order. A project with no
+    /// `cards` grouped by repository, as the desktop's Repositories layout groups
+    /// them: Home's first, then each repository in the server's order with its
+    /// worktrees', each group keeping the Open Tabs order. A repository with no
     /// card listed is left out.
     public func groups(_ cards: [TabCard]) -> [TabGroup] {
-        Self.groups(cards, projects: projects)
+        Self.groups(cards, repositories: repositories)
     }
 
-    static func groups(_ cards: [TabCard], projects: [ProjectDescriptor]) -> [TabGroup] {
+    static func groups(_ cards: [TabCard], repositories: [RepositoryDescriptor]) -> [TabGroup] {
         var home: [TabCard] = []
-        var byRoot: [ProjectId: [TabCard]] = [:]
+        var byRoot: [RepositoryId: [TabCard]] = [:]
         for card in cards {
-            guard let root = card.iconProject else {
+            guard let root = card.iconRepository else {
                 home.append(card)
                 continue
             }
             byRoot[root, default: []].append(card)
         }
-        var groups = home.isEmpty ? [] : [TabGroup(project: nil, cards: home)]
-        for project in projects {
-            guard let cards = byRoot[project.id] else { continue }
-            groups.append(TabGroup(project: project, cards: cards))
+        var groups = home.isEmpty ? [] : [TabGroup(repository: nil, cards: home)]
+        for repository in repositories {
+            guard let cards = byRoot[repository.id] else { continue }
+            groups.append(TabGroup(repository: repository, cards: cards))
         }
         return groups
     }
 
-    private func card(_ tab: Tab, in project: ProjectDescriptor, root: ProjectDescriptor) -> TabCard {
-        let git = project.home ? nil : gitSummaries[project.id] ?? nil
-        let branch = git?.branch.flatMap { $0 == project.name ? nil : $0 }
+    private func card(_ tab: Tab, in repository: RepositoryDescriptor, root: RepositoryDescriptor) -> TabCard {
+        let git = repository.home ? nil : gitSummaries[repository.id] ?? nil
+        let branch = git?.branch.flatMap { $0 == repository.name ? nil : $0 }
         // A repository's own checkout, as the desktop marks it.
-        let primary = !project.home && project.parentId == nil && git != nil
+        let primary = !repository.home && repository.parentId == nil && git != nil
         let rows = tab.layout.leaves.compactMap { tab.pane($0).map(row) }
         return TabCard(
-            server: id, project: project, tab: tab,
+            server: id, repository: repository, tab: tab,
             // A worktree's branch usually names the feature it is for.
-            title: Self.title(rows: rows, customTitle: tab.customTitle, branch: project.home || primary ? nil : branch),
+            title: Self.title(rows: rows, customTitle: tab.customTitle, branch: repository.home || primary ? nil : branch),
             rows: rows,
             // A Home tab's folder follows its shell's name in the title or pane rows.
-            location: project.home ? nil : project.name,
+            location: repository.home ? nil : repository.name,
             branch: branch, base: git?.base, baseAhead: git?.baseAhead, primary: primary,
             status: status(of: rows),
-            projectName: project.home ? nil : root.name, iconProject: project.home ? nil : root.id,
+            repositoryName: repository.home ? nil : root.name, iconRepository: repository.home ? nil : root.id,
             panes: tab.panes.map { summary(of: $0) },
             offline: !isConnected
         )

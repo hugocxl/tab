@@ -20,7 +20,7 @@ final class AgentRewindPaneTests: XCTestCase {
         var requests: [AgentConversationRequest] = []
     }
 
-    private let session = SessionId(), project = ProjectId()
+    private let session = SessionId(), repository = RepositoryId()
 
     private func checkpoint(_ id: String, files: Int) -> AgentTurnCheckpoint {
         AgentTurnCheckpoint(id: id, files: (0..<files).map { .init(path: "file\($0).swift", additions: 1, deletions: 0) },
@@ -50,12 +50,12 @@ final class AgentRewindPaneTests: XCTestCase {
             }
             return turn
         }
-        return AgentChatSnapshot(session: session, project: project, provider: provider, turns: turns, status: .idle, revision: 7, items: items)
+        return AgentChatSnapshot(session: session, repository: repository, provider: provider, turns: turns, status: .idle, revision: 7, items: items)
     }
 
     private func pane(_ snapshot: AgentChatSnapshot) async throws -> AgentPaneController {
         _ = NSApplication.shared
-        let pane = AgentPaneController(session: session, project: project, provider: snapshot.provider) { _ in snapshot }
+        let pane = AgentPaneController(session: session, repository: repository, provider: snapshot.provider) { _ in snapshot }
         addTeardownBlock { pane.dispose() }
         pane.conversationRequest = { _ in throw ClientError.server(ErrorReply(code: .unsupported, message: "")) }
         pane.refresh()

@@ -8,21 +8,21 @@ public enum PalettePage: Hashable, Sendable {
     case files
     /// Find in Files.
     case find
-    case branches(ProjectId)
-    case newBranch(ProjectId)
-    case changes(ProjectId)
-    case worktrees(ProjectId)
-    /// Detached Terminals of a project: running terminals no tab shows.
-    case terminals(ProjectId)
-    case projects
+    case branches(RepositoryId)
+    case newBranch(RepositoryId)
+    case changes(RepositoryId)
+    case worktrees(RepositoryId)
+    /// Detached Terminals of a repository: running terminals no tab shows.
+    case terminals(RepositoryId)
+    case repositories
     case workspaces
-    /// New Terminal in Project, or New Agent in Project for `.agent`.
-    case newInProject(PaneKind)
-    /// The branch New Terminal in Project's new worktrees of a repository start from.
-    case worktreeBase(ProjectId)
+    /// New Terminal in Repository, or New Agent in Repository for `.agent`.
+    case newInRepository(PaneKind)
+    /// The branch New Terminal in Repository's new worktrees of a repository start from.
+    case worktreeBase(RepositoryId)
     case themes
-    /// Open Project on this computer or another one.
-    case addProject(ServerId)
+    /// Open Repository on this computer or another one.
+    case addRepository(ServerId)
 }
 
 /// UI the sidebar, menus and palette open in the main window.
@@ -30,14 +30,14 @@ public enum PalettePage: Hashable, Sendable {
 public protocol WindowActions: AnyObject {
     func openPalette(_ page: PalettePage)
     /// The New Worktree dialog for a repository.
-    func newWorktree(parent: ProjectId)
-    /// Renames a project or worktree in a small editor near `anchor`.
-    func rename(project: ProjectId, anchor: NSView?)
-    func newWorkspace(adding project: ProjectId?, anchor: NSView?)
+    func newWorktree(parent: RepositoryId)
+    /// Renames a repository or worktree in a small editor near `anchor`.
+    func rename(repository: RepositoryId, anchor: NSView?)
+    func newWorkspace(adding repository: RepositoryId?, anchor: NSView?)
     func renameWorkspace(_ id: WorkspaceId, anchor: NSView?)
-    /// Add Project: the Open Project page, or a Local/Remote choice.
-    func addProject(anchor: NSView?)
-    /// The New Project sheet, for a coordinated project.
-    func newCoordinatedProject(anchor: NSView?)
+    /// Add Repository: the Open Repository page, or a Local/Remote choice.
+    func addRepository(anchor: NSView?)
+    /// The New Project sheet.
+    func newProject(anchor: NSView?)
     func showSettings()
 }

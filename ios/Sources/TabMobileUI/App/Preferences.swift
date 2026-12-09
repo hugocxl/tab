@@ -64,15 +64,15 @@ final class Preferences {
         didSet { defaults.set(keyboardLayout.rawValue, forKey: "terminal.keyboardLayout") }
     }
 
-    /// The tab list groups its cards under their projects, as the desktop
-    /// sidebar's Projects layout does, instead of one Open Tabs list.
-    var groupsByProject: Bool {
-        didSet { defaults.set(groupsByProject, forKey: "tabs.groupsByProject") }
+    /// The tab list groups its cards under their repositories, as the desktop
+    /// sidebar's Repositories layout does, instead of one Open Tabs list.
+    var groupsByRepository: Bool {
+        didSet { defaults.set(groupsByRepository, forKey: "tabs.groupsByRepository") }
     }
 
-    /// Projects whose tabs the grouped list hides under their header.
-    var collapsedProjects: Set<ProjectId> {
-        didSet { defaults.set(collapsedProjects.map(\.uuid.uuidString), forKey: "tabs.collapsedProjects") }
+    /// Repositories whose tabs the grouped list hides under their header.
+    var collapsedRepositories: Set<RepositoryId> {
+        didSet { defaults.set(collapsedRepositories.map(\.uuid.uuidString), forKey: "tabs.collapsedRepositories") }
     }
 
     @ObservationIgnored private var schemes: [String: ColorScheme] = [:]
@@ -85,9 +85,9 @@ final class Preferences {
         appearance = defaults.string(forKey: "appearance").flatMap(Appearance.init) ?? .system
         keyboardLayout = defaults.string(forKey: "terminal.keyboardLayout").flatMap(KeyboardLayout.init)
             ?? (UIDevice.current.userInterfaceIdiom == .pad ? .compact : .full)
-        groupsByProject = defaults.bool(forKey: "tabs.groupsByProject")
-        collapsedProjects = Set((defaults.stringArray(forKey: "tabs.collapsedProjects") ?? [])
-            .compactMap(UUID.init(uuidString:)).map(ProjectId.init(uuid:)))
+        groupsByRepository = defaults.bool(forKey: "tabs.groupsByRepository")
+        collapsedRepositories = Set((defaults.stringArray(forKey: "tabs.collapsedRepositories") ?? [])
+            .compactMap(UUID.init(uuidString:)).map(RepositoryId.init(uuid:)))
     }
 
     /// The terminal colors for the appearance, read from the bundled theme file.

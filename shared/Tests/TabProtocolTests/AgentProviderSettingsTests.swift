@@ -165,7 +165,7 @@ final class AgentProviderSettingsTests: XCTestCase {
             {"id": "\(UUID().uuidString)", "text": "hi", "provider": "codex", "planMode": false, "attachments": []}
             """.utf8))
         XCTAssertNil(prompt.providerID)
-        let snapshot = AgentChatSnapshot(session: SessionId(), project: ProjectId(), provider: .claude)
+        let snapshot = AgentChatSnapshot(session: SessionId(), repository: RepositoryId(), provider: .claude)
         var object = try XCTUnwrap(JSONSerialization.jsonObject(with: WireJSON.encode(snapshot)) as? [String: Any])
         object["providerID"] = nil
         let decoded = try WireJSON.decode(AgentChatSnapshot.self, from: JSONSerialization.data(withJSONObject: object))

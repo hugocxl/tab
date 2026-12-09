@@ -4,7 +4,7 @@ import XCTest
 
 final class AgentInteractionContractTests: XCTestCase {
     func testLegacySnapshotAcceptsMissingInteractionFields() throws {
-        let snapshot = AgentChatSnapshot(session: SessionId(), project: ProjectId(), provider: .codex)
+        let snapshot = AgentChatSnapshot(session: SessionId(), repository: RepositoryId(), provider: .codex)
         let bytes = try WireJSON.encode(snapshot)
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
         XCTAssertNil(object["queuedPrompts"])
@@ -43,7 +43,7 @@ final class AgentInteractionContractTests: XCTestCase {
         let form = AgentQuestionnaire(questions: [.init(id: "q", title: "Choose", options: [.init(label: "A", description: String(repeating: "x", count: 8000))])])
         let item = AgentChatItem(kind: .approval, text: "Questions", isComplete: false, questionnaire: form)
         XCTAssertGreaterThan(item.transcriptByteCount, 8000)
-        var snapshot = AgentChatSnapshot(session: SessionId(), project: ProjectId(), provider: .codex, items: [item])
+        var snapshot = AgentChatSnapshot(session: SessionId(), repository: RepositoryId(), provider: .codex, items: [item])
         XCTAssertNoThrow(try snapshot.validate())
         snapshot.queuedPrompts = (0..<17).map { _ in
             AgentQueuedPrompt(prompt: .init(text: "Hello", model: nil, effort: nil, provider: .codex, planMode: false))

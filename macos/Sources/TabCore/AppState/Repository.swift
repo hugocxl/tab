@@ -1,26 +1,26 @@
 import Foundation
 
-public enum ProjectStatus: Sendable {
+public enum RepositoryStatus: Sendable {
     case available
-    /// The folder is gone: the project can only be removed.
+    /// The folder is gone: the repository can only be removed.
     case missing
 }
 
-/// A project as this app shows it: the server's description and tabs. Its
+/// A repository as this app shows it: the server's description and tabs. Its
 /// tabs are never saved with it: `state.json` keeps each server's tabs.
-public struct Project: Codable, Equatable, Sendable, Identifiable {
-    public var id: ProjectId
+public struct Repository: Codable, Equatable, Sendable, Identifiable {
+    public var id: RepositoryId
     public var home: Bool
     public var name: String
     public var createdAt: Date?
     public var serverId: ServerId
     public var directory: ServerPath
-    public var kind: ProjectKind?
-    public var parentId: ProjectId?
+    public var kind: RepositoryKind?
+    public var parentId: RepositoryId?
     /// The tabs shown, from its server; read from an old `state.json` only.
     public internal(set) var tabs: [Tab]
-    /// Checked on disk for this computer's projects; never saved.
-    public internal(set) var status: ProjectStatus = .available
+    /// Checked on disk for this computer's repositories; never saved.
+    public internal(set) var status: RepositoryStatus = .available
 
     enum CodingKeys: String, CodingKey {
         case id, home, name, createdAt, serverId, directory, kind, parentId, tabs
@@ -28,14 +28,14 @@ public struct Project: Codable, Equatable, Sendable, Identifiable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        id = try container.decode(ProjectId.self, forKey: .id)
+        id = try container.decode(RepositoryId.self, forKey: .id)
         home = try container.value(.home, false)
         name = try container.decode(String.self, forKey: .name)
         createdAt = try container.decodeIfPresent(Date.self, forKey: .createdAt)
         serverId = try container.decode(ServerId.self, forKey: .serverId)
         directory = try container.decode(ServerPath.self, forKey: .directory)
-        kind = try container.decodeIfPresent(ProjectKind.self, forKey: .kind)
-        parentId = try container.decodeIfPresent(ProjectId.self, forKey: .parentId)
+        kind = try container.decodeIfPresent(RepositoryKind.self, forKey: .kind)
+        parentId = try container.decodeIfPresent(RepositoryId.self, forKey: .parentId)
         tabs = try container.value(.tabs, [SavedTab]()).compactMap(\.tab)
     }
 
@@ -51,8 +51,8 @@ public struct Project: Codable, Equatable, Sendable, Identifiable {
         try container.encodeIfPresent(parentId, forKey: .parentId)
     }
 
-    /// `server`'s project as `descriptor` describes it, with no tabs yet.
-    init(server: ServerId, descriptor: ProjectDescriptor) {
+    /// `server`'s repository as `descriptor` describes it, with no tabs yet.
+    init(server: ServerId, descriptor: RepositoryDescriptor) {
         id = descriptor.id
         home = descriptor.home
         name = descriptor.name
@@ -65,7 +65,7 @@ public struct Project: Codable, Equatable, Sendable, Identifiable {
         refreshStatus()
     }
 
-    mutating func apply(_ descriptor: ProjectDescriptor) {
+    mutating func apply(_ descriptor: RepositoryDescriptor) {
         id = descriptor.id
         home = descriptor.home
         name = descriptor.name
@@ -75,22 +75,22 @@ public struct Project: Codable, Equatable, Sendable, Identifiable {
         refreshStatus()
     }
 
-    public var descriptor: ProjectDescriptor {
-        ProjectDescriptor(id: id, home: home, directory: directory, name: name, kind: kind, parentId: parentId)
+    public var descriptor: RepositoryDescriptor {
+        RepositoryDescriptor(id: id, home: home, directory: directory, name: name, kind: kind, parentId: parentId)
     }
 
-    /// The first character of a name, which stands for it on a project's tile.
+    /// The first character of a name, which stands for it on a repository's tile.
     public static func initial(_ name: String) -> String {
         name.first.map(String.init) ?? "?"
     }
 
     /// Another computer's Home, which stands for its server.
     public var isRemoteHome: Bool { home && !serverId.isLocal }
-    /// A coordinated project, whose folder the server manages; see `ProjectKind.coordinated`.
-    public var isCoordinated: Bool { kind == .coordinated }
+    /// A project, whose folder the server manages; see `RepositoryKind.project`.
+    public var isProject: Bool { kind == .project }
 
     /// Only this computer's folders can be checked here. Another computer's
-    /// projects keep what their server last said.
+    /// repositories keep what their server last said.
     mutating func refreshStatus() {
         guard serverId.isLocal else { return }
         var isDirectory: ObjCBool = false
@@ -106,7 +106,7 @@ public struct Project: Codable, Equatable, Sendable, Identifiable {
     }
 
     func requireAvailable() throws {
-        if status == .missing { throw AppError.invalidState("project folder is missing") }
+        if status == .missing { throw AppError.invalidState("repository folder is missing") }
     }
 
     /// The tabs a bulk close of `scope` around `anchor` closes; pinned tabs stay.
@@ -134,29 +134,29 @@ public enum TabCloseScope: Sendable {
     case other, left, right
 }
 
-extension ProjectDescriptor {
+extension RepositoryDescriptor {
     /// `validate()` as an app-state error.
     func check() throws {
         do {
             try validate()
         } catch {
-            throw AppError.invalidState("invalid project metadata")
+            throw AppError.invalidState("invalid repository metadata")
         }
     }
 }
 
-extension ProjectMutation {
+extension RepositoryMutation {
     /// `validate()` as an app-state error.
     func check() throws {
         do {
             try validate()
         } catch {
-            throw AppError.invalidState("invalid project metadata")
+            throw AppError.invalidState("invalid repository metadata")
         }
     }
 
-    /// The project the edit is about.
-    public var project: ProjectId {
+    /// The repository the edit is about.
+    public var repository: RepositoryId {
         switch self {
         case .create(let descriptor): return descriptor.id
         case .rename(let id, _), .delete(let id), .pruneWorktree(let id): return id

@@ -9,12 +9,12 @@ import XCTest
 final class AgentPaneStatusTests: XCTestCase {
     private final class Backend: @unchecked Sendable {
         let session = SessionId()
-        let project = ProjectId()
+        let repository = RepositoryId()
         var readDelay: Duration = .zero
-        lazy var snapshot = AgentChatSnapshot(session: session, project: project, provider: .claude, status: .idle, revision: 2)
+        lazy var snapshot = AgentChatSnapshot(session: session, repository: repository, provider: .claude, status: .idle, revision: 2)
 
         @MainActor func controller() -> AgentPaneController {
-            AgentPaneController(session: session, project: project, provider: .claude) { [self] _ in
+            AgentPaneController(session: session, repository: repository, provider: .claude) { [self] _ in
                 if readDelay > .zero { try await Task.sleep(for: readDelay) }
                 return snapshot
             }

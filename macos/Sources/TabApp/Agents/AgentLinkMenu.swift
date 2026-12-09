@@ -21,7 +21,7 @@ extension AgentConversationFileTarget {
     var isHTML: Bool { ["html", "htm"].contains((path as NSString).pathExtension.lowercased()) }
 }
 
-/// The right-click actions of links in assistant Markdown: project files get editor,
+/// The right-click actions of links in assistant Markdown: repository files get editor,
 /// preview, Finder and copy actions; web pages can open in Tab's browser.
 @MainActor
 enum AgentLinkMenu {
@@ -67,14 +67,14 @@ enum AgentLinkMenu {
         /// Opens `path:line:column` in the Tab editor, or reveals it in Finder.
         var openEditor: (_ target: String, _ reveal: Bool) throws -> Void
         var previewFile: (_ path: String) async throws -> Void
-        /// Opens an HTML file of a local project in the default browser.
+        /// Opens an HTML file of a local repository in the default browser.
         var openFileInBrowser: (_ path: String) throws -> Void
         /// Opens a web page in a Tab browser pane.
         var openPreview: (_ url: URL) throws -> Void
         var copy: (_ text: String) throws -> Void
     }
 
-    /// The items for `target`, in menu order; Finder and file browsing need a local project.
+    /// The items for `target`, in menu order; Finder and file browsing need a local repository.
     static func items(for target: Target, isLocal: Bool) -> [Item] {
         switch target {
         case .web: return [.openInBrowser, .copyLink]
@@ -89,10 +89,10 @@ enum AgentLinkMenu {
         }
     }
 
-    /// The path a file link names, against the project folder when relative.
+    /// The path a file link names, against the repository folder when relative.
     static func fullPath(_ path: String, root: String?) -> String { AgentFileLinkTooltip.fullPath(path, root: root) }
 
-    /// The path relative to the project folder; paths outside it stay as they are.
+    /// The path relative to the repository folder; paths outside it stay as they are.
     static func relativePath(_ path: String, root: String?) -> String {
         guard let root, !root.isEmpty else { return path.hasPrefix("./") ? String(path.dropFirst(2)) : path }
         let full = fullPath(path, root: root)
@@ -120,7 +120,7 @@ enum AgentLinkMenu {
     /// Menu items that run `perform` through `services`, which reports failures itself.
     static func menuItems(for target: Target, services: AgentConversationLinkServices) -> [NSMenuItem] {
         guard let run = services.performLinkAction else { return [] }
-        return items(for: target, isLocal: services.isLocalProject()).map { item in
+        return items(for: target, isLocal: services.isLocalRepository()).map { item in
             ClosureMenuItem(item.title) { run(item, target) }
         }
     }

@@ -1,6 +1,6 @@
 import AppKit
 
-/// The response renderer never opens file URLs itself. Files go through the pane's project-aware
+/// The response renderer never opens file URLs itself. Files go through the pane's repository-aware
 /// callback; only ordinary web/mail links are handed back to AppKit's default link handling.
 enum AgentResponseLink: Equatable {
     case external(URL)
@@ -90,7 +90,7 @@ enum AgentResponseLink: Equatable {
         }
     }
 
-    /// The `tab-agent-file` link attribute of a project file; a column needs a line.
+    /// The `tab-agent-file` link attribute of a repository file; a column needs a line.
     static func fileURL(path: String, line: Int?, column: Int? = nil) -> URL? {
         var parts = URLComponents()
         parts.scheme = "tab-agent-file"

@@ -57,7 +57,7 @@ final class PanePositionTests: XCTestCase {
     }
 
     func testReducerUsesCurrentLayoutAndRejectsStaleTargetAtomically() throws {
-        let home = ProjectId()
+        let home = RepositoryId()
         let a = Pane(content: .terminal(session: nil))
         let b = Pane(content: .terminal(session: nil))
         let c = Pane(content: .terminal(session: nil))
@@ -66,7 +66,7 @@ final class PanePositionTests: XCTestCase {
             _ = try TabReducer.apply(mutation, to: &board) { $0 == home }
         }
         let tab = Tab(pane: a)
-        try apply(.createTab(project: home, tab: tab, after: nil))
+        try apply(.createTab(repository: home, tab: tab, after: nil))
         try apply(.insertPane(b, anchor: a.id, edge: .right))
         try apply(.insertPane(c, anchor: b.id, edge: .down))
         try apply(.positionPane(a.id, edge: .left, share: 2.0 / 3))

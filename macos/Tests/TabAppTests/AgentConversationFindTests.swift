@@ -16,7 +16,7 @@ final class AgentConversationFindTests: XCTestCase {
     }
 
     private func makeSnapshot(_ items: [AgentChatItem], turns: [AgentChatTurn]? = nil) -> AgentChatSnapshot {
-        var snapshot = AgentChatSnapshot(session: SessionId(), project: ProjectId(), provider: .codex,
+        var snapshot = AgentChatSnapshot(session: SessionId(), repository: RepositoryId(), provider: .codex,
                                          status: .idle, revision: 1, items: items)
         snapshot.turns = turns
         return snapshot
@@ -81,7 +81,7 @@ final class AgentConversationFindTests: XCTestCase {
 
     func testPaneHandlesFindShortcutsAndPassesOthersOn() {
         let snapshot = makeSnapshot([.init(id: "answer", kind: .assistant, text: "A retained answer")])
-        let pane = AgentPaneController(session: snapshot.session, project: snapshot.project, provider: .codex) { _ in snapshot }
+        let pane = AgentPaneController(session: snapshot.session, repository: snapshot.repository, provider: .codex) { _ in snapshot }
         defer { pane.dispose() }
         pane.surface.render(snapshot)
         XCTAssertFalse(pane.performConversationShortcut(.newTab))
@@ -579,7 +579,7 @@ final class AgentConversationFindTests: XCTestCase {
 final class AgentConversationArchiveFindTests: XCTestCase {
     private final class Server {
         let session = SessionId()
-        let project = ProjectId()
+        let repository = RepositoryId()
         var archive: [AgentChatItem]
         var retained: [AgentChatItem]
         var notKept = 0
@@ -605,7 +605,7 @@ final class AgentConversationArchiveFindTests: XCTestCase {
         }
 
         var snapshot: AgentChatSnapshot {
-            var snapshot = AgentChatSnapshot(session: session, project: project, provider: .claude, status: .idle,
+            var snapshot = AgentChatSnapshot(session: session, repository: repository, provider: .claude, status: .idle,
                                              revision: 3, items: retained)
             snapshot.omittedItems = archive.count + notKept
             return snapshot
@@ -654,7 +654,7 @@ final class AgentConversationArchiveFindTests: XCTestCase {
 
     private func pane(_ server: Server) async throws -> AgentPaneController {
         _ = NSApplication.shared
-        let pane = AgentPaneController(session: server.session, project: server.project, provider: .claude) { _ in server.snapshot }
+        let pane = AgentPaneController(session: server.session, repository: server.repository, provider: .claude) { _ in server.snapshot }
         pane.conversationRequest = { try await server.reply($0) }
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 680, height: 700), styleMask: [.borderless],
                               backing: .buffered, defer: false)

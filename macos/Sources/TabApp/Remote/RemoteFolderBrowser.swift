@@ -1,9 +1,9 @@
 import AppKit
 import TabCore
 
-/// Add Project → Remote: browses a server's folders from its Home. Type a
+/// Add Repository → Remote: browses a server's folders from its Home. Type a
 /// path and press Return to go there, click a folder to open it, Up to go
-/// to the parent, and Add Project to add the folder shown.
+/// to the parent, and Add Repository to add the folder shown.
 @MainActor
 public final class RemoteFolderBrowser: ThemedView {
     public typealias List = (ServerPath) async throws -> [ServerPath]
@@ -16,7 +16,7 @@ public final class RemoteFolderBrowser: ThemedView {
     private let scroll = ScrollView()
     private let status = DialogParts.note("")
     private let spinner = Spinner()
-    private let addButton = PillButton("Add Project", style: .primary)
+    private let addButton = PillButton("Add Repository", style: .primary)
     private var current: ServerPath
     private var loading: Task<Void, Never>?
     /// Closes whatever shows the browser.
@@ -24,7 +24,7 @@ public final class RemoteFolderBrowser: ThemedView {
 
     /// - Parameters:
     ///   - list: the folders directly inside an absolute path there.
-    ///   - choose: the folder to add as a project.
+    ///   - choose: the folder to add as a repository.
     public init(serverName: String, start: ServerPath, list: @escaping List, choose: @escaping (ServerPath) -> Void) {
         self.list = list
         self.choose = choose
@@ -53,7 +53,7 @@ public final class RemoteFolderBrowser: ThemedView {
         card.addSubview(scroll)
         scroll.pinEdges(to: card, insets: NSEdgeInsets(top: 2, left: 4, bottom: 2, right: 4))
         let content = DialogParts.column([
-            DialogParts.title("Add Project on \(serverName)"),
+            DialogParts.title("Add Repository on \(serverName)"),
             DialogParts.row([up, path]),
             card,
             DialogParts.row([spinner, status]),

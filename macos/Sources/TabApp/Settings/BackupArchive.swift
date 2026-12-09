@@ -5,8 +5,8 @@ import TabProtocol
 /// A `.tab` backup: one JSON document holding the profile's configuration
 /// files, each base64-encoded under its path. It carries settings, terminal
 /// settings, themes, server settings, the remote server list (inside
-/// `settings.json`) and the local projects with their layouts. It never
-/// carries live sessions, paired devices, remote projects, project files or
+/// `settings.json`) and the local repositories with their layouts. It never
+/// carries live sessions, paired devices, remote repositories, repository files or
 /// proxy settings.
 public struct BackupArchive: Equatable, Sendable {
     public static let format = "tab-backup"
@@ -50,7 +50,7 @@ public struct BackupArchive: Equatable, Sendable {
 
     // MARK: Collecting
 
-    /// The configuration in `dirs`, with `state` as the projects and layouts.
+    /// The configuration in `dirs`, with `state` as the repositories and layouts.
     public static func collect(from dirs: TabDirs, state: Data?) throws -> BackupArchive {
         var files: [String: Data] = [:]
         let manager = FileManager.default
@@ -169,17 +169,17 @@ public struct BackupArchive: Equatable, Sendable {
         }
     }
 
-    /// The number of projects the backup's state holds, for the summary.
-    public var projectCount: Int {
+    /// The number of repositories the backup's state holds, for the summary.
+    public var repositoryCount: Int {
         guard let data = files["state.json"],
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let projects = root["projects"] as? [Any]
+              let repositories = root["repositories"] as? [Any]
         else { return 0 }
-        return projects.count
+        return repositories.count
     }
 
     public var summary: String {
-        "Restore settings and \(projectCount) saved projects with their layouts on the next launch. Existing projects are kept; matching projects receive the saved layouts. A recovery copy is saved in the profile’s Backups folder. Restart the server from Settings to apply restored server settings."
+        "Restore settings and \(repositoryCount) saved repositories with their layouts on the next launch. Existing repositories are kept; matching repositories receive the saved layouts. A recovery copy is saved in the profile’s Backups folder. Restart the server from Settings to apply restored server settings."
     }
 
     // MARK: Restoring
@@ -210,8 +210,8 @@ public struct BackupArchive: Equatable, Sendable {
     /// Restores a waiting backup, at launch before anything reads the
     /// profile. The files it replaces are first copied to
     /// `Backups/pre-import-<time>/`. `mergeState` combines the backup's
-    /// projects with the current `state.json` (or `nil` without one),
-    /// keeping existing projects and applying matched layouts. Returns the
+    /// repositories with the current `state.json` (or `nil` without one),
+    /// keeping existing repositories and applying matched layouts. Returns the
     /// recovery folder, or `nil` when nothing was waiting.
     @discardableResult
     public static func applyPending(

@@ -186,7 +186,7 @@ extension RequestBody {
             try registration?.validate()
         case .automation(let request):
             try request.validate()
-        case .coordinatedProject(let request):
+        case .project(let request):
             try request.validate()
         case .git(let request):
             try request.validate()
@@ -200,7 +200,7 @@ extension RequestBody {
             try request.validate()
         case .syncSessionReferences(_, _, let sessions):
             if sessions.count > Limits.maxSessionReferences { throw .badRequest }
-        case .mutateProject(let intent):
+        case .mutateRepository(let intent):
             try intent.mutation.validate()
         case .mutateTabs(let intent):
             try intent.mutation.validate()
@@ -254,7 +254,7 @@ extension RequestBody {
         case .probeAgentProvider(let provider):
             try provider.validate()
         case .ping, .listSimulators, .listSessions, .attachWithoutResize, .endSession, .closeSession, .discardSession,
-             .readSavedScreen, .identifyClient, .cancelCreation, .readCatalog, .listProjectSessions, .readTabs,
+             .readSavedScreen, .identifyClient, .cancelCreation, .readCatalog, .listRepositorySessions, .readTabs,
              .readServerSettings, .readAgentProviders, .checkAgentProviders, .stopServer, .stopServerIfIdle, .restartServer, .restartServerKeepingTerminals, .cancelExec, .readActivity,
              .readRemoteAccess, .cancelPairing, .revokeDevice, .reportAgentState, .unknown:
             break
@@ -395,15 +395,15 @@ extension ReplyBody {
         case .catalog(let page):
             try page.validate()
         case .tabs(let snapshot):
-            if snapshot.projects.reduce(0, { $0 + $1.tabs.count }) > Limits.maxTabs { throw .badRequest }
-        case .projectSessions(let page):
+            if snapshot.repositories.reduce(0, { $0 + $1.tabs.count }) > Limits.maxTabs { throw .badRequest }
+        case .repositorySessions(let page):
             try page.validate()
         case .serverSettings(let settings):
             try settings.validate()
         case .agentProviders(let state):
             try state.settings.validate()
             guard state.health.count <= AgentProviderSettings.maxProviders else { throw .badRequest }
-        case .coordinatedProject(let reply):
+        case .project(let reply):
             try reply.validate()
         case .agentProviderHealth(let health):
             if health.provider.utf8.count > 64 { throw .badRequest }
@@ -438,7 +438,7 @@ extension ReplyBody {
             for simulator in simulators { try simulator.simulator.validate() }
         case .versionUnsupported, .pong, .error, .detached, .sessionEnded, .sessionClosed, .sessionDiscarded,
              .creationCancelled, .screenCleared, .terminalColorsSet, .sessionReferencesSynced, .clientIdentified,
-             .inputWritten, .agentStateReported, .projectMutated, .tabsMutated, .serverSettingsWritten, .infrastructureDescribed, .serverStopping, .serverBusy,
+             .inputWritten, .agentStateReported, .repositoryMutated, .tabsMutated, .serverSettingsWritten, .infrastructureDescribed, .serverStopping, .serverBusy,
              .serverRestarting, .git, .execCancelled, .activityAcknowledged, .pushRegistered, .automation, .authenticated, .tunnelFailed, .tunnelClosed,
              .simulatorSettings, .simulatorDetached, .simulatorScreenshot, .simulatorDriven, .unknown:
             break
@@ -637,7 +637,7 @@ extension SearchPage {
 
 // MARK: - Catalog
 
-extension ProjectDescriptor {
+extension RepositoryDescriptor {
     public func validate() throws(ErrorCode) {
         try Validation.name(name)
         if !directory.isAbsolute || directory.byteCount > Limits.maxPathBytes || directory.containsNul
@@ -647,13 +647,13 @@ extension ProjectDescriptor {
     }
 }
 
-extension ProjectMutation {
+extension RepositoryMutation {
     public func validate() throws(ErrorCode) {
         switch self {
-        case .create(let project):
-            if project.home { throw .badRequest }
-            if let kind = project.kind, !kind.isKnown { throw .badRequest }
-            try project.validate()
+        case .create(let repository):
+            if repository.home { throw .badRequest }
+            if let kind = repository.kind, !kind.isKnown { throw .badRequest }
+            try repository.validate()
         case .rename(_, let name):
             try Validation.name(name)
         case .delete, .pruneWorktree:
@@ -664,19 +664,19 @@ extension ProjectMutation {
 
 extension CatalogPage {
     public func validate() throws(ErrorCode) {
-        if projects.count > Limits.catalogPageSize { throw .badRequest }
-        for index in projects.indices.dropFirst() where projects[index - 1].id >= projects[index].id {
+        if repositories.count > Limits.catalogPageSize { throw .badRequest }
+        for index in repositories.indices.dropFirst() where repositories[index - 1].id >= repositories[index].id {
             throw .badRequest
         }
-        if let next, projects.last?.id != next { throw .badRequest }
-        for project in projects {
-            if project.home != (project.id == home) { throw .badRequest }
-            try project.validate()
+        if let next, repositories.last?.id != next { throw .badRequest }
+        for repository in repositories {
+            if repository.home != (repository.id == home) { throw .badRequest }
+            try repository.validate()
         }
     }
 }
 
-extension ProjectSessions {
+extension RepositorySessions {
     public func validate() throws(ErrorCode) {
         if sessions.count > Limits.catalogPageSize { throw .badRequest }
         for index in sessions.indices.dropFirst() where sessions[index - 1].info.id >= sessions[index].info.id {

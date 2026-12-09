@@ -24,10 +24,10 @@ enum Panes {
             return
         }
         if case .browser(let url, let profile) = pane.content {
-            try await refuseCoordinatedBrowser(pane)
+            try await refuseProjectBrowser(pane)
             let environment = ProcessInfo.processInfo.environment
             let caller = (environment["TAB_AGENT_ID"] ?? environment["TAB_SESSION_ID"]).flatMap(SessionId.init(string:))
-            var invocation = BrowserInvocation.open(url: url, profile: profile, project: pane.project,
+            var invocation = BrowserInvocation.open(url: url, profile: profile, repository: pane.repository,
                                                     beside: pane.placement == .pane ? caller : nil,
                                                     placement: pane.placement, edge: pane.edge, anchor: pane.beside)
             if json { invocation.output = .idJSON }
@@ -38,9 +38,9 @@ enum Panes {
         defer { client.close() }
         let caller = pane.placement == .pane ? caller(server: client.server.server) : nil
         if let content = try await content(pane, client: client) {
-            let project = try await project(pane, client: client, target: target)
-            try refuseCoordinated(project)
-            let request = AppNewPane(content: try file(content, in: project), project: project.id, beside: caller,
+            let repository = try await repository(pane, client: client, target: target)
+            try refuseProject(repository)
+            let request = AppNewPane(content: try file(content, in: repository), repository: repository.id, beside: caller,
                                      placement: pane.placement, edge: pane.edge, anchor: pane.beside)
             do {
                 _ = try App.call(.add(request), timeout: try App.replyTime(), startApp: true)
@@ -56,20 +56,20 @@ enum Panes {
         var providerID: String?
         switch pane.content {
         case .terminal(let selector?, _, _):
-            if pane.placement == .pane { try refuseCoordinated(try await project(pane, client: client, target: target)) }
+            if pane.placement == .pane { try refuseProject(try await repository(pane, client: client, target: target)) }
             let session = try await Sessions.calling(selector, client: client)
             guard let info = try await client.sessions().first(where: { $0.id == session }) else {
                 throw CLIError("session \(session) isn't running")
             }
-            shown = AppPane(kind: .terminal, session: session, project: info.project, beside: caller,
+            shown = AppPane(kind: .terminal, session: session, repository: info.repository, beside: caller,
                             placement: pane.placement, edge: pane.edge, anchor: pane.beside)
             record = Sessions.record(info)
         case .terminal(nil, let directory, let command):
-            let project = try await project(pane, client: client, target: target)
-            try refuseCoordinated(project)
-            let session = try await Sessions.start(in: project, directory: directory, command: command, client: client,
+            let repository = try await repository(pane, client: client, target: target)
+            try refuseProject(repository)
+            let session = try await Sessions.start(in: repository, directory: directory, command: command, client: client,
                                                    target: target)
-            shown = AppPane(kind: .terminal, session: session.id, project: session.project, beside: caller,
+            shown = AppPane(kind: .terminal, session: session.id, repository: session.repository, beside: caller,
                             placement: pane.placement, edge: pane.edge, anchor: pane.beside)
             record = Sessions.record(session)
         case .agent(let name, let text):
@@ -80,11 +80,11 @@ enum Panes {
             // Before the worktree, so a provider that can't start leaves none behind.
             let (provider, id) = try await Agents.provider(name, sending: text != nil, model: pane.start.model,
                                                            client: client)
-            let project = try await agentProject(pane, client: client, target: target)
+            let repository = try await agentRepository(pane, client: client, target: target)
             providerID = id
-            let snapshot = try await client.agentChat(.create(session: SessionId(), project: project, provider: provider,
+            let snapshot = try await client.agentChat(.create(session: SessionId(), repository: repository, provider: provider,
                                                               options: pane.start.options))
-            shown = AppPane(kind: .agent, session: snapshot.session, project: snapshot.project,
+            shown = AppPane(kind: .agent, session: snapshot.session, repository: snapshot.repository,
                             provider: snapshot.provider, beside: caller, placement: pane.placement,
                             edge: pane.edge, anchor: pane.beside)
             record = agentRecord(snapshot)
@@ -95,19 +95,19 @@ enum Panes {
             else { throw CLIError("give an agent ID; this isn't a Tab agent on that server") }
             try checkStart(pane.start, client: client)
             if pane.placement == .pane, pane.start.worktree == nil {
-                try refuseCoordinated(try await project(pane, client: client, target: target))
+                try refuseProject(try await repository(pane, client: client, target: target))
             }
-            var project: ProjectId?
+            var repository: RepositoryId?
             if pane.start.worktree != nil {
-                project = try await agentProject(pane, client: client, target: target)
+                repository = try await agentRepository(pane, client: client, target: target)
             } else if let selector {
-                project = try await Projects.resolve(selector, client: client, target: target).id
+                repository = try await Repositories.resolve(selector, client: client, target: target).id
             }
-            var snapshot = try await client.agentChat(.fork(session: SessionId(), from: source, project: project))
-            if let project, snapshot.project != project {
-                // A server older than forking into another project forked in place.
+            var snapshot = try await client.agentChat(.fork(session: SessionId(), from: source, repository: repository))
+            if let repository, snapshot.repository != repository {
+                // A server older than forking into another repository forked in place.
                 _ = try? await client.agentChat(.close(session: snapshot.session))
-                throw CLIError("the server can't fork into another project; update Tab")
+                throw CLIError("the server can't fork into another repository; update Tab")
             }
             if let access = pane.start.access, access != snapshot.accessMode {
                 do {
@@ -117,7 +117,7 @@ enum Panes {
                     throw CLIError("could not give the fork \(access.title): \(CLI.message(error))")
                 }
             }
-            shown = AppPane(kind: .agent, session: snapshot.session, project: snapshot.project,
+            shown = AppPane(kind: .agent, session: snapshot.session, repository: snapshot.repository,
                             provider: snapshot.provider, beside: caller, placement: pane.placement,
                             edge: pane.edge, anchor: pane.beside)
             record = agentRecord(snapshot)
@@ -159,14 +159,14 @@ enum Panes {
         }
     }
 
-    /// `content` with its file made absolute, refusing one outside `project`
+    /// `content` with its file made absolute, refusing one outside `repository`
     /// or, for an editor, one that isn't a file.
-    static func file(_ content: AppNewPane.Content, in project: ProjectDescriptor) throws -> AppNewPane.Content {
-        let root = project.directory.rawValue
+    static func file(_ content: AppNewPane.Content, in repository: RepositoryDescriptor) throws -> AppNewPane.Content {
+        let root = repository.directory.rawValue
         func inside(_ path: String) throws -> String {
             let absolute = Paths.absolute(path)
             guard absolute.hasPrefix(root.hasSuffix("/") ? root : root + "/") else {
-                throw CLIError("\(path) isn't in the project \(project.name) (\(root))")
+                throw CLIError("\(path) isn't in the repository \(repository.name) (\(root))")
             }
             return absolute
         }
@@ -182,59 +182,59 @@ enum Panes {
     }
 
     /// Where a new terminal or agent belongs: Home for a tab; for a pane, the
-    /// project given, else the caller's, else Home.
-    static func project(_ pane: CLIPane, client: ServerClient, target: Target) async throws -> ProjectDescriptor {
-        guard pane.placement == .pane else { return try Sessions.home(try await client.catalog().projects) }
-        return try await Sessions.project(pane.project, client: client, target: target)
+    /// repository given, else the caller's, else Home.
+    static func repository(_ pane: CLIPane, client: ServerClient, target: Target) async throws -> RepositoryDescriptor {
+        guard pane.placement == .pane else { return try Sessions.home(try await client.catalog().repositories) }
+        return try await Sessions.repository(pane.repository, client: client, target: target)
     }
 
-    /// Refuses a pane in a coordinated project, which Tab shows as its conversation and
+    /// Refuses a pane in a project, which Tab shows as its conversation and
     /// threads, with no panes to split or open.
-    static func refuseCoordinated(_ project: ProjectDescriptor) throws {
-        guard project.isCoordinated else { return }
-        throw CLIError("\(project.name) is a coordinated project, which has no panes; it runs threads, "
+    static func refuseProject(_ repository: RepositoryDescriptor) throws {
+        guard repository.isProject else { return }
+        throw CLIError("\(repository.name) is a project, which has no panes; it runs threads, "
             + "so start one with tab thread new -- \"<task>\"")
     }
 
-    /// `refuseCoordinated` for a browser, which opens without the server: asks it only
-    /// when the pane would open in a project other than Home.
-    static func refuseCoordinatedBrowser(_ pane: CLIPane) async throws {
+    /// `refuseProject` for a browser, which opens without the server: asks it only
+    /// when the pane would open in a repository other than Home.
+    static func refuseProjectBrowser(_ pane: CLIPane) async throws {
         let environment = ProcessInfo.processInfo.environment
         guard pane.placement == .pane,
-              pane.project != nil || environment["TAB_AGENT_ID"] != nil || environment["TAB_SESSION_ID"] != nil else { return }
+              pane.repository != nil || environment["TAB_AGENT_ID"] != nil || environment["TAB_SESSION_ID"] != nil else { return }
         let target = Target(host: nil)
         guard let client = try? await target.connect(start: false) else { return }
         defer { client.close() }
-        // A project the server can't name is the browser's to report.
-        guard client.supports(.coordinatedProjects),
-              let project = try? await project(pane, client: client, target: target) else { return }
-        try refuseCoordinated(project)
+        // A repository the server can't name is the browser's to report.
+        guard client.supports(.projects),
+              let repository = try? await repository(pane, client: client, target: target) else { return }
+        try refuseProject(repository)
     }
 
-    /// In a coordinated project, a new agent pane with a message starts a thread there
+    /// In a project, a new agent pane with a message starts a thread there
     /// instead, as `tab thread new` does, and one without a message is refused; nil
-    /// elsewhere, or with a worktree, which is a project of its own.
+    /// elsewhere, or with a worktree, which is a repository of its own.
     static func thread(_ pane: CLIPane, provider: String?, message: String?, client: ServerClient,
                        target: Target) async throws -> AgentChatSnapshot? {
-        guard pane.placement == .pane, pane.start.worktree == nil, client.supports(.coordinatedProjects) else { return nil }
-        let project = try await project(pane, client: client, target: target)
-        guard project.isCoordinated else { return nil }
+        guard pane.placement == .pane, pane.start.worktree == nil, client.supports(.projects) else { return nil }
+        let repository = try await repository(pane, client: client, target: target)
+        guard repository.isProject else { return nil }
         guard let message else {
-            throw CLIError("\(project.name) is a coordinated project, which has no panes; "
+            throw CLIError("\(repository.name) is a project, which has no panes; "
                 + "start a thread with tab thread new -- \"<task>\"")
         }
         guard pane.start.access == nil else {
-            throw CLIError("\(project.name) is a coordinated project, where a thread gets the coordinator's access; "
+            throw CLIError("\(repository.name) is a project, where a thread gets the coordinator's access; "
                 + "leave out --access")
         }
-        return try await Threads.create(in: project, title: nil, prompt: message, provider: provider,
+        return try await Threads.create(in: repository, title: nil, prompt: message, provider: provider,
                                         model: pane.start.model, effort: pane.start.effort, client: client)
     }
 
     static func agentRecord(_ snapshot: AgentChatSnapshot) -> JSONValue {
         .object([
             "id": .string(snapshot.session.description),
-            "projectId": .string(snapshot.project.description),
+            "repositoryId": .string(snapshot.repository.description),
             "provider": .string(snapshot.provider.rawValue),
             "access": .string((snapshot.accessMode ?? .standard).cliName),
             "parent": snapshot.parent.map { .string($0.description) } ?? .null,
@@ -248,14 +248,14 @@ enum Panes {
     }
 
     /// Where a new agent works: a new worktree when `--worktree` names one, of the
-    /// project it would otherwise work in.
-    static func agentProject(_ pane: CLIPane, client: ServerClient, target: Target) async throws -> ProjectId {
-        let project = try await project(pane, client: client, target: target)
-        guard let name = pane.start.worktree else { return project.id }
-        guard !project.home else {
-            throw CLIError("Home isn't a Git repository; give --project the project to make a worktree of")
+    /// repository it would otherwise work in.
+    static func agentRepository(_ pane: CLIPane, client: ServerClient, target: Target) async throws -> RepositoryId {
+        let repository = try await repository(pane, client: client, target: target)
+        guard let name = pane.start.worktree else { return repository.id }
+        guard !repository.home else {
+            throw CLIError("Home isn't a Git repository; give --repo the repository to make a worktree of")
         }
-        return try await Projects.newWorktree(name, of: project, client: client, target: target).id
+        return try await Repositories.newWorktree(name, of: repository, client: client, target: target).id
     }
 
     /// The Tab agent or terminal this command runs in, for a new pane to open beside.
@@ -294,5 +294,5 @@ enum PaneControl {
     }
 
     /// The columns `pane list` prints.
-    static let columns = ["id", "kind", "position", "flags", "title", "session", "project"]
+    static let columns = ["id", "kind", "position", "flags", "title", "session", "repository"]
 }

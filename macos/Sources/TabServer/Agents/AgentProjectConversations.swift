@@ -2,7 +2,7 @@ import Foundation
 import TabCore
 import TabProtocol
 
-/// A conversation the server starts itself for a coordinated project: its coordinator, or
+/// A conversation the server starts itself for a project: its coordinator, or
 /// one of the threads under it.
 struct AgentProjectStart: Sendable {
     var session = SessionId()
@@ -24,12 +24,12 @@ struct AgentProjectStart: Sendable {
 }
 
 extension AgentSessions {
-    /// Starts a conversation in a coordinated project, idle until its first message.
+    /// Starts a conversation in a project, idle until its first message.
     func start(_ start: AgentProjectStart) async throws -> AgentChatSnapshot {
         let access = try queue.sync { () throws -> AgentAccessMode in
             var access = start.accessMode
             if let caller = start.caller {
-                guard let entry = entries[caller], entry.snapshot.project == start.project else {
+                guard let entry = entries[caller], entry.snapshot.repository == start.project else {
                     throw ServiceError(.unauthorized, "Only the project's own agents can start its threads.")
                 }
                 access = Self.lower(access, self.access(of: caller))
@@ -41,7 +41,7 @@ extension AgentSessions {
             return access
         }
         let options = AgentStartOptions(model: start.model, reasoningEffort: start.effort, accessMode: access)
-        _ = try await handle(.create(session: start.session, project: start.project, provider: start.provider, options: options))
+        _ = try await handle(.create(session: start.session, repository: start.project, provider: start.provider, options: options))
         var snapshot = try queue.sync { () throws -> AgentChatSnapshot in
             guard let entry = entries[start.session] else { throw ServiceError.unknownSession(start.session) }
             if let parent = start.parent, entries[parent].map({ $0.snapshot.status != .closed }) == true {
@@ -65,7 +65,7 @@ extension AgentSessions {
 
     /// Every conversation in `project`, open or closed.
     func snapshots(project: ProjectId) -> [AgentChatSnapshot] {
-        queue.sync { entries.values.filter { $0.snapshot.project == project }.map(\.snapshot) }
+        queue.sync { entries.values.filter { $0.snapshot.repository == project }.map(\.snapshot) }
     }
 
     /// The conversation's latest snapshot, if the server has it.

@@ -62,15 +62,15 @@ enum MCPServer {
     }
 
     static let tools: [[String: Any]] = [
-        ["name": "list_projects", "description": "The projects and worktrees Tab works in.",
+        ["name": "list_repositories", "description": "The repositories and worktrees Tab works in.",
          "inputSchema": ["type": "object", "properties": [String: Any]()]],
-        ["name": "list_agents", "description": "Tab's open agent conversations: id, name, state, project, title and status.",
+        ["name": "list_agents", "description": "Tab's open agent conversations: id, name, state, repository, title and status.",
          "inputSchema": ["type": "object", "properties": [String: Any]()]],
         ["name": "start_agent",
-         "description": "Start a coding agent in a new pane of a Tab project, send it a message, and return its id. It works on its own; use wait_agent to get its answer.",
+         "description": "Start a coding agent in a new pane of a Tab repository, send it a message, and return its id. It works on its own; use wait_agent to get its answer.",
          "inputSchema": ["type": "object", "required": ["message"], "properties": [
              "message": string("message", "What the agent should do."),
-             "project": string("project", "A project's name, ID or folder; Home when left out."),
+             "repository": string("repository", "A repository's name, ID or folder; Home when left out."),
              "provider": string("provider", "A provider ID from Tab's Settings › Agents, or claude or codex."),
          ] as [String: Any]] as [String: Any]],
         ["name": "read_agent", "description": "An agent's latest reply, or with all its whole conversation.",
@@ -102,39 +102,39 @@ enum MCPServer {
             return value
         }
         switch name {
-        case "list_projects":
-            let projects = try await client.catalog().projects
-            return Projects.ordered(projects).map { project in
-                "\(project.name)\t\(project.id)\t\(project.directory.rawValue)\(project.parentId == nil ? "" : "\tworktree")"
+        case "list_repositories":
+            let repositories = try await client.catalog().repositories
+            return Repositories.ordered(repositories).map { repository in
+                "\(repository.name)\t\(repository.id)\t\(repository.directory.rawValue)\(repository.parentId == nil ? "" : "\tworktree")"
             }.joined(separator: "\n")
         case "list_agents":
-            let projects = try await client.catalog().projects
+            let repositories = try await client.catalog().repositories
             let agents = try await Agents.conversations(client: client)
             guard !agents.isEmpty else { return "No agents are open." }
             return agents.map { agent in
-                let project = projects.first { $0.id == agent.project }?.name ?? agent.project.description
-                return [agent.session.description, SessionName.of(agent.session), agent.state.rawValue, project,
+                let repository = repositories.first { $0.id == agent.repository }?.name ?? agent.repository.description
+                return [agent.session.description, SessionName.of(agent.session), agent.state.rawValue, repository,
                         agent.title ?? "", agent.note.map { "status: \($0)" } ?? ""].filter { !$0.isEmpty }.joined(separator: "\t")
             }.joined(separator: "\n")
         case "start_agent":
             let message = try text("message")
             let (provider, providerID) = try await Agents.provider(arguments["provider"] as? String, sending: true, client: client)
-            let project: ProjectDescriptor = if let selector = arguments["project"] as? String, !selector.isEmpty {
-                try await Projects.resolve(selector, client: client, target: target)
+            let repository: RepositoryDescriptor = if let selector = arguments["repository"] as? String, !selector.isEmpty {
+                try await Repositories.resolve(selector, client: client, target: target)
             } else {
-                try await client.catalog().projects.first { $0.home }
-                    ?? { throw CLIError("the server has no Home project") }()
+                try await client.catalog().repositories.first { $0.home }
+                    ?? { throw CLIError("the server has no Home repository") }()
             }
-            let snapshot = try await client.agentChat(.create(session: SessionId(), project: project.id, provider: provider))
+            let snapshot = try await client.agentChat(.create(session: SessionId(), repository: repository.id, provider: provider))
             if !target.isRemote {
-                let shown = AppPane(kind: .agent, session: snapshot.session, project: snapshot.project,
+                let shown = AppPane(kind: .agent, session: snapshot.session, repository: snapshot.repository,
                                     provider: snapshot.provider, beside: nil, placement: .pane, edge: nil, anchor: nil)
                 _ = try? App.call(.show(shown), timeout: try App.replyTime(), startApp: true)
             }
             _ = try await client.agentChat(.send(session: snapshot.session, text: message, model: snapshot.model,
                                                  reasoningEffort: snapshot.reasoningEffort,
                                                  provider: providerID == nil ? nil : snapshot.provider, providerID: providerID))
-            return "Started agent \(snapshot.session) (\(SessionName.of(snapshot.session))) in \(project.name)."
+            return "Started agent \(snapshot.session) (\(SessionName.of(snapshot.session))) in \(repository.name)."
         case "read_agent":
             let snapshot = try await Agents.read(try await Agents.resolve(try text("agent"), client: client), client: client, collect: true)
             guard arguments["all"] as? Bool == true else { return Agents.reply(snapshot) }

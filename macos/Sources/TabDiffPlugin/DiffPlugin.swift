@@ -42,7 +42,7 @@ public final class DiffPaneContent: PaneContentController {
 @MainActor
 public final class DiffPlugin: TabPlugin {
     public let id: PluginId = .diff
-    private weak var panelContent: ProjectPanelContent<SourceControlController>?
+    private weak var panelContent: RepositoryPanelContent<SourceControlController>?
 
     public init() {}
 
@@ -55,16 +55,16 @@ public final class DiffPlugin: TabPlugin {
             shortcut: .toggleSourceControl,
             order: 20
         ) { [weak self] model in
-            let content = ProjectPanelContent<SourceControlController>(
+            let content = RepositoryPanelContent<SourceControlController>(
                 panelId: "sourceControl",
-                make: { [weak model] project in
-                    guard !project.home, let host = model?.projectHost(project.id) else { return nil }
+                make: { [weak model] repository in
+                    guard !repository.home, let host = model?.repositoryHost(repository.id) else { return nil }
                     let controller = SourceControlController(host: host)
                     controller.drawsCard = false
                     return (controller, host)
                 },
                 placeholder: .init(title: "No repository in Home",
-                                   detail: "Open a project in a Git repository to see its changes and commit them here.",
+                                   detail: "Open a Git repository to see its changes and commit them here.",
                                    icon: .gitBranch),
                 onShow: { $0.didShow() },
                 onFocus: { $0.focusMessage() }
@@ -78,24 +78,24 @@ public final class DiffPlugin: TabPlugin {
             guard case let .diff(path, staged) = paneContext.pane.content else {
                 return EmptyDiffFallbackController(title: paneContext.pane.title)
             }
-            let host = paneContext.model.projectHost(paneContext.project.id)
+            let host = paneContext.model.repositoryHost(paneContext.repository.id)
             return DiffPaneContent(host: host, path: path, staged: staged)
         }
 
-        context.onGitChanged { [weak self, weak model = context.model] project in
-            self?.panelContent?.controller(for: project)?.gitChanged()
+        context.onGitChanged { [weak self, weak model = context.model] repository in
+            self?.panelContent?.controller(for: repository)?.gitChanged()
             guard let model else { return }
-            for (id, controller) in model.panes.all where model.state.paneProject(id) == project {
+            for (id, controller) in model.panes.all where model.state.paneRepository(id) == repository {
                 (controller as? DiffPaneContent)?.controller.gitChanged()
             }
         }
 
         context.onReconnected { [weak self, weak model = context.model] server in
             guard let model else { return }
-            let projects = Set(model.state.projects.filter { $0.serverId == server }.map(\.id))
-            for project in projects {
-                self?.panelContent?.controller(for: project)?.reconnected()
-                for (id, controller) in model.panes.all where model.state.paneProject(id) == project {
+            let repositories = Set(model.state.repositories.filter { $0.serverId == server }.map(\.id))
+            for repository in repositories {
+                self?.panelContent?.controller(for: repository)?.reconnected()
+                for (id, controller) in model.panes.all where model.state.paneRepository(id) == repository {
                     (controller as? DiffPaneContent)?.controller.reconnected()
                 }
             }

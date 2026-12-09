@@ -88,13 +88,13 @@ final class UsagePluginTests: XCTestCase {
     func testCompactCardShowsCompressedUsageAndSharesStoreWithPanel() async throws {
         let theme = AppTheme(systemIsDark: true)
         let identity = ServerId()
-        let home = ProjectDescriptor.home(directory: ServerPath(NSHomeDirectory()))
-        let server = ModelFakeServer(identity: identity, catalog: CatalogPage(server: identity, home: home.id, revision: 1, projects: [home]))
+        let home = RepositoryDescriptor.home(directory: ServerPath(NSHomeDirectory()))
+        let server = ModelFakeServer(identity: identity, catalog: CatalogPage(server: identity, home: home.id, revision: 1, repositories: [home]))
         server.usageLimits = Self.sample(now: Date())
         let store = UsageStore()
 
         let card = UsageCompactCardController(theme: theme, store: store) { _ in (server, nil) }
-        card.show(project: (ProjectId(), identity))
+        card.show(repository: (RepositoryId(), identity))
         try await settle { !card.rows.isEmpty }
         // Accounts keep the server's order and limits their kind's, whatever is used:
         // the side account reports Weekly first and is closest to a limit, yet stays second, Session first.
@@ -117,7 +117,7 @@ final class UsagePluginTests: XCTestCase {
 
         // Opening the right-sidebar panel with the same store sees the cached reading immediately.
         let panel = UsagePanelController(theme: theme, store: store) { _ in (server, nil) }
-        panel.show(project: (ProjectId(), identity))
+        panel.show(repository: (RepositoryId(), identity))
         XCTAssertEqual(panel.cards.count, 4)
     }
 
@@ -171,11 +171,11 @@ final class UsagePluginTests: XCTestCase {
     func testChangingAComputersProvidersReadsItsUsageAgain() async throws {
         let theme = AppTheme(systemIsDark: true)
         let identity = ServerId()
-        let home = ProjectDescriptor.home(directory: ServerPath(NSHomeDirectory()))
-        let server = ModelFakeServer(identity: identity, catalog: CatalogPage(server: identity, home: home.id, revision: 1, projects: [home]))
+        let home = RepositoryDescriptor.home(directory: ServerPath(NSHomeDirectory()))
+        let server = ModelFakeServer(identity: identity, catalog: CatalogPage(server: identity, home: home.id, revision: 1, repositories: [home]))
         server.usageLimits = AgentUsageLimitsReply(providers: [])
         let panel = UsagePanelController(theme: theme, store: UsageStore()) { _ in (server, "mini") }
-        panel.show(project: (ProjectId(), identity))
+        panel.show(repository: (RepositoryId(), identity))
         try await settle { panel.messageText == "No providers" }
         XCTAssertEqual(UsagePanelController.noProvidersDetail(on: "mini"),
                        "Add providers for mini, or copy this Mac's, in Settings › Agents to see its plan limits.")
@@ -188,11 +188,11 @@ final class UsagePluginTests: XCTestCase {
         try await settle { panel.cards.count == 4 }
     }
 
-    func testSwitchingProjectsOnTheSameServerKeepsTheCards() async throws {
+    func testSwitchingRepositoriesOnTheSameServerKeepsTheCards() async throws {
         let (controller, server) = makePanel(Self.sample(now: Date()))
         try await settle { !controller.cards.isEmpty }
         let before = controller.cards.map(ObjectIdentifier.init)
-        controller.show(project: (ProjectId(), server.server.server))
+        controller.show(repository: (RepositoryId(), server.server.server))
         controller.tick()
         XCTAssertEqual(controller.cards.map(ObjectIdentifier.init), before)
         controller.setQuery("nobody")
@@ -261,11 +261,11 @@ final class UsagePluginTests: XCTestCase {
     private func makePanel(_ reply: AgentUsageLimitsReply?, theme: AppTheme? = nil) -> (UsagePanelController, ModelFakeServer) {
         let theme = theme ?? AppTheme(systemIsDark: true)
         let identity = ServerId()
-        let home = ProjectDescriptor.home(directory: ServerPath(NSHomeDirectory()))
-        let server = ModelFakeServer(identity: identity, catalog: CatalogPage(server: identity, home: home.id, revision: 1, projects: [home]))
+        let home = RepositoryDescriptor.home(directory: ServerPath(NSHomeDirectory()))
+        let server = ModelFakeServer(identity: identity, catalog: CatalogPage(server: identity, home: home.id, revision: 1, repositories: [home]))
         server.usageLimits = reply
         let controller = UsagePanelController(theme: theme) { _ in (server, nil) }
-        controller.show(project: (ProjectId(), identity))
+        controller.show(repository: (RepositoryId(), identity))
         return (controller, server)
     }
 

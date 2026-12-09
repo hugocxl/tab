@@ -4,17 +4,17 @@ import XCTest
 final class AgentChatProtocolTests: XCTestCase {
     func testAgentRequestsSnapshotsAndRevisionEventsRoundTrip() throws {
         let session = SessionId()
-        let project = ProjectId()
+        let repository = RepositoryId()
         let requests: [AgentChatRequest] = [
-            .create(session: session, project: project, provider: .claude), .read(session: session),
+            .create(session: session, repository: repository, provider: .claude), .read(session: session),
             .send(session: session, text: "Hello", model: "model"),
             .send(session: session, text: "Selected", model: "gpt-6.1-sol", reasoningEffort: .xhigh, provider: .codex),
             .setAccess(session: session, mode: .fullAccess),
             .approve(session: session, request: "permission", allow: false),
             .interrupt(session: session), .close(session: session),
-            .fork(session: SessionId(), from: session), .fork(session: SessionId(), from: session, project: project),
+            .fork(session: SessionId(), from: session), .fork(session: SessionId(), from: session, repository: repository),
         ]
-        let snapshot = AgentChatSnapshot(session: session, project: project, provider: .codex,
+        let snapshot = AgentChatSnapshot(session: session, repository: repository, provider: .codex,
                                          providerSession: "resume", reasoningEffort: .high, status: .waiting, revision: 12,
                                          items: [AgentChatItem(id: "permission", kind: .approval,
                                                               text: "Run command?", isComplete: false)])
@@ -30,11 +30,11 @@ final class AgentChatProtocolTests: XCTestCase {
     }
 
     func testAgentLineageCrossesTheWireAndOlderPeersStillUnderstandEachOther() throws {
-        let session = SessionId(), parent = SessionId(), project = ProjectId()
-        var snapshot = AgentChatSnapshot(session: session, project: project, provider: .claude, accessMode: .ask)
+        let session = SessionId(), parent = SessionId(), repository = RepositoryId()
+        var snapshot = AgentChatSnapshot(session: session, repository: repository, provider: .claude, accessMode: .ask)
         snapshot.parent = parent
         let messages: [Message] = [
-            .request(RequestId(1), .agentChat(.create(session: session, project: project, provider: .codex,
+            .request(RequestId(1), .agentChat(.create(session: session, repository: repository, provider: .codex,
                                                       options: AgentStartOptions(model: "small", reasoningEffort: .low,
                                                                                  accessMode: .ask)))),
             .request(RequestId(2), .agentChat(.stop(session: session, descendants: true))),
@@ -47,16 +47,16 @@ final class AgentChatProtocolTests: XCTestCase {
         }
 
         // A create without options is exactly what older clients send, and older servers read.
-        let plain = try WireJSON.encode(AgentChatRequest.create(session: session, project: project, provider: .claude))
+        let plain = try WireJSON.encode(AgentChatRequest.create(session: session, repository: repository, provider: .claude))
         XCTAssertFalse(String(decoding: plain, as: UTF8.self).contains("options"))
         // A snapshot or activity from an older server has no parent.
         snapshot.parent = nil
         let older = try WireJSON.encode(snapshot)
         XCTAssertFalse(String(decoding: older, as: UTF8.self).contains("parent"))
         XCTAssertNil(try WireJSON.decode(AgentChatSnapshot.self, from: older).parent)
-        let activity = AgentActivity(session: session, project: project, provider: .claude, state: .idle)
+        let activity = AgentActivity(session: session, repository: repository, provider: .claude, state: .idle)
         XCTAssertNil(try WireJSON.decode(AgentActivity.self, from: WireJSON.encode(activity)).parent)
-        let child = AgentActivity(session: session, project: project, provider: .claude, state: .working, parent: parent)
+        let child = AgentActivity(session: session, repository: repository, provider: .claude, state: .working, parent: parent)
         XCTAssertEqual(try WireJSON.decode(AgentActivity.self, from: WireJSON.encode(child)).parent, parent)
         XCTAssertTrue(Feature.all.contains(.agentLineage))
     }
@@ -66,7 +66,7 @@ final class AgentChatProtocolTests: XCTestCase {
         XCTAssertTrue(AgentAccessMode.standard.exceeds(.ask))
         XCTAssertFalse(AgentAccessMode.ask.exceeds(.ask))
         XCTAssertFalse(AgentAccessMode.standard.exceeds(.fullAccess))
-        XCTAssertThrowsError(try AgentChatRequest.create(session: SessionId(), project: ProjectId(), provider: .claude,
+        XCTAssertThrowsError(try AgentChatRequest.create(session: SessionId(), repository: RepositoryId(), provider: .claude,
                                                          options: AgentStartOptions(model: String(repeating: "m", count: 257))).validate())
         XCTAssertThrowsError(try AgentStartOptions(reasoningEffort: AgentReasoningEffort(rawValue: "")).validate())
     }
@@ -82,7 +82,7 @@ final class AgentChatProtocolTests: XCTestCase {
     }
 
     func testClaudeSlashCommandsCrossTheWireAndOlderSnapshotsStillDecode() throws {
-        var snapshot = AgentChatSnapshot(session: SessionId(), project: ProjectId(), provider: .claude)
+        var snapshot = AgentChatSnapshot(session: SessionId(), repository: RepositoryId(), provider: .claude)
         snapshot.commands = ["compact", "review"]
         let encoded = try WireJSON.encode(snapshot)
         XCTAssertEqual(try WireJSON.decode(AgentChatSnapshot.self, from: encoded).commands, ["compact", "review"])
@@ -155,8 +155,8 @@ final class AgentChatProtocolTests: XCTestCase {
     }
 
     func testIncrementalReadRoundTripsAndAppliesOnlyToItsBase() throws {
-        let session = SessionId(), project = ProjectId()
-        var base = AgentChatSnapshot(session: session, project: project, provider: .claude, status: .working, revision: 5,
+        let session = SessionId(), repository = RepositoryId()
+        var base = AgentChatSnapshot(session: session, repository: repository, provider: .claude, status: .working, revision: 5,
                                      items: [.init(id: "a", kind: .user, text: "A"), .init(id: "b", kind: .assistant, text: "B")])
         base.turns = [AgentChatTurn(userItemID: "a", startedAt: Date(timeIntervalSince1970: 1))]
         var now = base
@@ -193,10 +193,10 @@ final class AgentChatProtocolTests: XCTestCase {
         XCTAssertFalse(older.contains("steps"))
     }
 
-    func testAForkWithoutAProjectReadsTheSameOnEitherSide() throws {
+    func testAForkWithoutARepositoryReadsTheSameOnEitherSide() throws {
         let fork = SessionId(), source = SessionId()
         let encoded = try JSONEncoder().encode(AgentChatRequest.fork(session: fork, from: source))
-        XCTAssertFalse(String(decoding: encoded, as: UTF8.self).contains("project"), "Older servers see what they know")
+        XCTAssertFalse(String(decoding: encoded, as: UTF8.self).contains("repository"), "Older servers see what they know")
         let older = #"{"fork":{"session":"\#(fork)","from":"\#(source)"}}"#
         XCTAssertEqual(try JSONDecoder().decode(AgentChatRequest.self, from: Data(older.utf8)),
                        .fork(session: fork, from: source))
@@ -252,7 +252,7 @@ final class AgentChatProtocolTests: XCTestCase {
     }
 
     func testLegacySnapshotAndSendWithoutAddedOptionalFieldsRemainDecodable() throws {
-        let snapshot = AgentChatSnapshot(session: SessionId(), project: ProjectId(), provider: .claude)
+        let snapshot = AgentChatSnapshot(session: SessionId(), repository: RepositoryId(), provider: .claude)
         let legacySnapshot = try WireJSON.encode(snapshot)
         XCTAssertFalse(String(decoding: legacySnapshot, as: UTF8.self).contains("reasoningEffort"))
         let decoded = try WireJSON.decode(AgentChatSnapshot.self, from: legacySnapshot)
@@ -280,7 +280,7 @@ final class AgentChatProtocolTests: XCTestCase {
         let tool = AgentChatItem(kind: .tool, text: "Bash", detail: "output", tool: .init(
             name: "Bash", category: .command, input: "{\"command\":\"pwd\"}", output: "output", status: .completed,
             startedAt: start, completedAt: start.addingTimeInterval(1)))
-        let snapshot = AgentChatSnapshot(session: SessionId(), project: ProjectId(), provider: .claude,
+        let snapshot = AgentChatSnapshot(session: SessionId(), repository: RepositoryId(), provider: .claude,
                                          turns: [.init(userItemID: user.id, startedAt: start,
                                                        completedAt: start.addingTimeInterval(2), status: .idle)],
                                          items: [user, tool])
@@ -297,12 +297,12 @@ final class AgentChatProtocolTests: XCTestCase {
 
     func testContextUsageRoundTripsWithKnownAndUnknownCapacity() throws {
         for capacity in [nil, 200_000] as [Int?] {
-            let snapshot = AgentChatSnapshot(session: SessionId(), project: ProjectId(), provider: .claude,
+            let snapshot = AgentChatSnapshot(session: SessionId(), repository: RepositoryId(), provider: .claude,
                 contextUsage: .init(usedTokens: 42_000, contextWindow: capacity), resolvedModel: "claude-sonnet-4-6")
             XCTAssertEqual(try WireJSON.decode(AgentChatSnapshot.self, from: WireJSON.encode(snapshot)), snapshot)
             try snapshot.validate()
         }
-        var invalid = AgentChatSnapshot(session: SessionId(), project: ProjectId(), provider: .codex,
+        var invalid = AgentChatSnapshot(session: SessionId(), repository: RepositoryId(), provider: .codex,
             contextUsage: .init(usedTokens: -1))
         XCTAssertThrowsError(try invalid.validate())
         invalid.contextUsage = .init(usedTokens: 0, contextWindow: 0)

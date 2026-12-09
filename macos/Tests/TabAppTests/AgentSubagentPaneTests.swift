@@ -64,15 +64,15 @@ final class AgentSubagentPaneTests: XCTestCase {
 
     func testStepsWindowFollowsTheAgentThroughSnapshotsAndExplainsAnOldServer() async throws {
         _ = NSApplication.shared
-        let session = SessionId(), project = ProjectId()
+        let session = SessionId(), repository = RepositoryId()
         var agent = AgentSubagent(id: "a", toolUseID: "tool", description: "Audit", background: true, steps: 1)
-        var snapshot = AgentChatSnapshot(session: session, project: project, provider: .claude, providerSession: "p",
+        var snapshot = AgentChatSnapshot(session: session, repository: repository, provider: .claude, providerSession: "p",
                                          status: .idle, revision: 2)
         snapshot.subagents = [agent]
         var steps = [AgentChatItem(id: "s1", kind: .tool, text: "Bash", tool: .init(name: "Bash", category: .command,
                                                                                    input: #"{"command":"ls"}"#, status: .completed))]
         var reads = 0
-        let pane = AgentPaneController(session: session, project: project, provider: .claude) { _ in snapshot }
+        let pane = AgentPaneController(session: session, repository: repository, provider: .claude) { _ in snapshot }
         defer { pane.dispose() }
         pane.conversationRequest = { request in
             // Incremental reads fall back to full ones, so the snapshot reaches the window.
@@ -220,11 +220,11 @@ final class AgentSubagentPaneTests: XCTestCase {
 
     func testChangingTheModelOrEffortWhileAgentsRunAppliesAtOnce() async throws {
         _ = NSApplication.shared
-        let session = SessionId(), project = ProjectId()
-        var snapshot = AgentChatSnapshot(session: session, project: project, provider: .claude, providerSession: "p",
+        let session = SessionId(), repository = RepositoryId()
+        var snapshot = AgentChatSnapshot(session: session, repository: repository, provider: .claude, providerSession: "p",
                                          status: .idle, revision: 2)
         snapshot.subagents = [AgentSubagent(id: "a", description: "Audit", background: true)]
-        let pane = AgentPaneController(session: session, project: project, provider: .claude) { _ in snapshot }
+        let pane = AgentPaneController(session: session, repository: repository, provider: .claude) { _ in snapshot }
         defer { pane.dispose() }
         pane.refresh()
         try await wait { pane.snapshot != nil }
@@ -236,10 +236,10 @@ final class AgentSubagentPaneTests: XCTestCase {
 
     func testSwitchingAnEstablishedConversationToAnotherProviderAsksFirst() async throws {
         _ = NSApplication.shared
-        let session = SessionId(), project = ProjectId()
-        let snapshot = AgentChatSnapshot(session: session, project: project, provider: .claude, providerSession: "p",
+        let session = SessionId(), repository = RepositoryId()
+        let snapshot = AgentChatSnapshot(session: session, repository: repository, provider: .claude, providerSession: "p",
                                          status: .idle, revision: 2, items: [AgentChatItem(kind: .user, text: "Hi")])
-        let pane = AgentPaneController(session: session, project: project, provider: .claude) { _ in snapshot }
+        let pane = AgentPaneController(session: session, repository: repository, provider: .claude) { _ in snapshot }
         defer { pane.dispose() }
         var asked: [String] = []
         var answer = false
@@ -289,9 +289,9 @@ final class AgentRevertPaneTests: XCTestCase {
 
     func testRevertConfirmsThenAsksAgainForFilesChangedSince() async throws {
         _ = NSApplication.shared
-        let session = SessionId(), project = ProjectId()
-        let snapshot = AgentChatSnapshot(session: session, project: project, provider: .claude, status: .idle, revision: 2)
-        let pane = AgentPaneController(session: session, project: project, provider: .claude) { _ in snapshot }
+        let session = SessionId(), repository = RepositoryId()
+        let snapshot = AgentChatSnapshot(session: session, repository: repository, provider: .claude, status: .idle, revision: 2)
+        let pane = AgentPaneController(session: session, repository: repository, provider: .claude) { _ in snapshot }
         defer { pane.dispose() }
         var asked: [String] = []
         pane.confirmDestructive = { title, _, _ in asked.append(title); return true }
@@ -346,10 +346,10 @@ final class AgentRevertPaneTests: XCTestCase {
 final class AgentForkPaneTests: XCTestCase {
     func testForkFromHereOpensTheForkBesideAndOnlyClaudeOffersIt() async throws {
         _ = NSApplication.shared
-        let session = SessionId(), project = ProjectId()
-        let snapshot = AgentChatSnapshot(session: session, project: project, provider: .claude, status: .idle, revision: 2,
+        let session = SessionId(), repository = RepositoryId()
+        let snapshot = AgentChatSnapshot(session: session, repository: repository, provider: .claude, status: .idle, revision: 2,
                                          items: [.init(id: "u1", kind: .user, text: "First"), .init(id: "a1", kind: .assistant, text: "Done")])
-        let pane = AgentPaneController(session: session, project: project, provider: .claude) { _ in snapshot }
+        let pane = AgentPaneController(session: session, repository: repository, provider: .claude) { _ in snapshot }
         defer { pane.dispose() }
         var shown: AgentChatSnapshot?
         pane.showConversation = { shown = $0 }
@@ -357,7 +357,7 @@ final class AgentForkPaneTests: XCTestCase {
         pane.conversationRequest = { request in
             asked = request
             guard case .fork(let id, _, _, _) = request else { throw ModelError("unexpected") }
-            return .forked(AgentChatSnapshot(session: id, project: project, provider: .claude))
+            return .forked(AgentChatSnapshot(session: id, repository: repository, provider: .claude))
         }
         pane.fork(before: snapshot.items[0])
         for _ in 0..<200 where shown == nil { try await Task.sleep(for: .milliseconds(10)) }

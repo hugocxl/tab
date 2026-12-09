@@ -1,36 +1,36 @@
 import Foundation
 import TabProtocol
 
-/// A server's tabs as one value: each project's tabs, in order. The server
+/// A server's tabs as one value: each repository's tabs, in order. The server
 /// and every app change it through `TabReducer`, so an app shows exactly
 /// what its server will keep.
 public struct TabBoard: Equatable, Sendable {
-    /// The server's Home, the only project that holds several tabs.
-    public var home: ProjectId
-    public private(set) var projects: [ProjectTabs]
+    /// The server's Home, the only repository that holds several tabs.
+    public var home: RepositoryId
+    public private(set) var repositories: [RepositoryTabs]
 
-    public init(home: ProjectId, projects: [ProjectTabs] = []) {
+    public init(home: RepositoryId, repositories: [RepositoryTabs] = []) {
         self.home = home
-        self.projects = projects.filter { !$0.tabs.isEmpty }
+        self.repositories = repositories.filter { !$0.tabs.isEmpty }
     }
 
-    public func tabs(_ project: ProjectId) -> [Tab] {
-        projects.first { $0.project == project }?.tabs ?? []
+    public func tabs(_ repository: RepositoryId) -> [Tab] {
+        repositories.first { $0.repository == repository }?.tabs ?? []
     }
 
-    public var allTabs: [Tab] { projects.flatMap(\.tabs) }
+    public var allTabs: [Tab] { repositories.flatMap(\.tabs) }
     public var allPanes: [Pane] { allTabs.flatMap(\.panes) }
 
-    /// The project and tab holding `pane`.
-    public func locate(pane: PaneId) -> (project: ProjectId, tab: TabId)? {
-        for entry in projects {
-            if let tab = entry.tabs.first(where: { $0.pane(pane) != nil }) { return (entry.project, tab.id) }
+    /// The repository and tab holding `pane`.
+    public func locate(pane: PaneId) -> (repository: RepositoryId, tab: TabId)? {
+        for entry in repositories {
+            if let tab = entry.tabs.first(where: { $0.pane(pane) != nil }) { return (entry.repository, tab.id) }
         }
         return nil
     }
 
-    public func locate(tab: TabId) -> ProjectId? {
-        projects.first { $0.tabs.contains { $0.id == tab } }?.project
+    public func locate(tab: TabId) -> RepositoryId? {
+        repositories.first { $0.tabs.contains { $0.id == tab } }?.repository
     }
 
     public func tab(_ id: TabId) -> Tab? { allTabs.first { $0.id == id } }
@@ -40,40 +40,40 @@ public struct TabBoard: Equatable, Sendable {
         allPanes.contains { $0.content.session == session }
     }
 
-    mutating func setTabs(_ project: ProjectId, _ tabs: [Tab]) {
-        if let index = projects.firstIndex(where: { $0.project == project }) {
+    mutating func setTabs(_ repository: RepositoryId, _ tabs: [Tab]) {
+        if let index = repositories.firstIndex(where: { $0.repository == repository }) {
             if tabs.isEmpty {
-                projects.remove(at: index)
+                repositories.remove(at: index)
             } else {
-                projects[index].tabs = tabs
+                repositories[index].tabs = tabs
             }
         } else if !tabs.isEmpty {
-            projects.append(ProjectTabs(project: project, tabs: tabs))
+            repositories.append(RepositoryTabs(repository: repository, tabs: tabs))
         }
     }
 
     mutating func editTab(_ id: TabId, _ change: (inout Tab) throws -> Void) throws {
-        guard let project = locate(tab: id) else { throw TabChangeError.gone("tab") }
-        var tabs = self.tabs(project)
+        guard let repository = locate(tab: id) else { throw TabChangeError.gone("tab") }
+        var tabs = self.tabs(repository)
         guard let index = tabs.firstIndex(where: { $0.id == id }) else { throw TabChangeError.gone("tab") }
         try change(&tabs[index])
-        setTabs(project, tabs)
+        setTabs(repository, tabs)
     }
 
-    /// Removes the projects `keep` refuses, with their tabs.
-    public mutating func retainProjects(_ keep: (ProjectId) -> Bool) {
-        projects.removeAll { !keep($0.project) }
+    /// Removes the repositories `keep` refuses, with their tabs.
+    public mutating func retainRepositories(_ keep: (RepositoryId) -> Bool) {
+        repositories.removeAll { !keep($0.repository) }
     }
 
     /// Checks every tab, and that tab and pane ids are unique.
     public func validate() throws {
         var tabIds = Set<TabId>()
         var paneIds = Set<PaneId>()
-        var projectIds = Set<ProjectId>()
+        var repositoryIds = Set<RepositoryId>()
         var count = 0
-        for entry in projects {
-            guard projectIds.insert(entry.project).inserted else { throw LayoutError("a project is listed twice") }
-            if entry.project != home && entry.tabs.count > 1 {
+        for entry in repositories {
+            guard repositoryIds.insert(entry.repository).inserted else { throw LayoutError("a repository is listed twice") }
+            if entry.repository != home && entry.tabs.count > 1 {
                 throw LayoutError("only Home holds several tabs")
             }
             for tab in entry.tabs {
@@ -124,10 +124,10 @@ public enum TabReducer {
     public static func apply(
         _ mutation: TabMutation,
         to board: inout TabBoard,
-        isProject: (ProjectId) -> Bool
+        isKnownRepository: (RepositoryId) -> Bool
     ) throws -> TabChangeEffects {
         var next = board
-        let removed = try change(mutation, &next, isProject: isProject)
+        let removed = try change(mutation, &next, isKnownRepository: isKnownRepository)
         do {
             try next.validate()
         } catch {
@@ -142,18 +142,18 @@ public enum TabReducer {
     private static func change(
         _ mutation: TabMutation,
         _ board: inout TabBoard,
-        isProject: (ProjectId) -> Bool
+        isKnownRepository: (RepositoryId) -> Bool
     ) throws -> [Pane] {
         switch mutation {
-        case let .createTab(project, tab, after):
-            guard isProject(project) else { throw TabChangeError.gone("project") }
+        case let .createTab(repository, tab, after):
+            guard isKnownRepository(repository) else { throw TabChangeError.gone("repository") }
             try requireNew(tab, in: board)
-            try add([tab], to: project, after: after, in: &board)
+            try add([tab], to: repository, after: after, in: &board)
             return []
 
         case let .closeTab(id, _):
-            guard let project = board.locate(tab: id), let tab = board.tab(id) else { throw TabChangeError.gone("tab") }
-            board.setTabs(project, board.tabs(project).filter { $0.id != id })
+            guard let repository = board.locate(tab: id), let tab = board.tab(id) else { throw TabChangeError.gone("tab") }
+            board.setTabs(repository, board.tabs(repository).filter { $0.id != id })
             return tab.panes
 
         case let .insertPane(pane, anchor, edge):
@@ -168,11 +168,11 @@ public enum TabReducer {
             return []
 
         case let .removePane(id, _):
-            guard let (project, tabId) = board.locate(pane: id), let tab = board.tab(tabId),
+            guard let (repository, tabId) = board.locate(pane: id), let tab = board.tab(tabId),
                   let pane = tab.pane(id)
             else { throw TabChangeError.gone("pane") }
             if tab.panes.count == 1 {
-                board.setTabs(project, board.tabs(project).filter { $0.id != tabId })
+                board.setTabs(repository, board.tabs(repository).filter { $0.id != tabId })
             } else {
                 try board.editTab(tabId) { tab in
                     tab.layout.removeEqualized(id)
@@ -259,20 +259,20 @@ public enum TabReducer {
             }
             return []
 
-        case let .adoptTabs(project, tabs):
-            guard isProject(project) else { throw TabChangeError.gone("project") }
+        case let .adoptTabs(repository, tabs):
+            guard isKnownRepository(repository) else { throw TabChangeError.gone("repository") }
             let adopted = tabs.compactMap { leavingOut(board, from: $0) }
-            try add(adopted, to: project, after: nil, in: &board)
+            try add(adopted, to: repository, after: nil, in: &board)
             return []
         }
     }
 
     /// Adds `tabs` to Home after `after` and the pinned tabs, or merges them
-    /// into another project's one tab, each new layout on the right.
-    private static func add(_ tabs: [Tab], to project: ProjectId, after: TabId?, in board: inout TabBoard) throws {
+    /// into another repository's one tab, each new layout on the right.
+    private static func add(_ tabs: [Tab], to repository: RepositoryId, after: TabId?, in board: inout TabBoard) throws {
         guard !tabs.isEmpty else { return }
-        var existing = board.tabs(project)
-        if project == board.home {
+        var existing = board.tabs(repository)
+        if repository == board.home {
             let pinned = existing.prefix { $0.pinned }.count
             var index = after.flatMap { anchor in existing.firstIndex { $0.id == anchor }.map { $0 + 1 } }
                 ?? existing.count
@@ -288,7 +288,7 @@ public enum TabReducer {
             if !joining.isEmpty { merged.zoomed = nil }
             existing = [merged]
         }
-        board.setTabs(project, existing)
+        board.setTabs(repository, existing)
     }
 
     private static func requireNew(_ tab: Tab, in board: TabBoard) throws {

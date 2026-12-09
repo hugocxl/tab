@@ -11,7 +11,7 @@ struct NeedsYouEntry: Equatable {
     var status: ActivityCardData.PaneRow.Status
     var icon: ActivityCardData.PaneRow.Icon
     var title: String
-    var project: String
+    var repository: String
     /// When it started waiting, as far as Tab knows.
     var since: Date?
 
@@ -42,10 +42,10 @@ extension AppModel {
     /// status rules see them.
     var needsYou: [NeedsYouEntry] {
         var entries: [NeedsYouEntry] = []
-        for project in state.projects {
-            let server = project.serverId
+        for repository in state.repositories {
+            let server = repository.serverId
             guard let connection = connections[server] else { continue }
-            for tab in project.tabs {
+            for tab in repository.tabs {
                 for pane in tab.panes {
                     guard let session = pane.content.activitySession else { continue }
                     let row = ActivityCardData.paneRow(pane, active: false, server: server, model: self)
@@ -54,7 +54,7 @@ extension AppModel {
                     let since = event.map { Date(timeIntervalSince1970: TimeInterval($0.timestamp) / 1000) }
                         ?? connection.agent(session)?.workingSince.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) }
                     entries.append(NeedsYouEntry(pane: pane.id, server: server, session: session, status: row.status,
-                                                 icon: row.icon, title: row.title, project: project.name, since: since))
+                                                 icon: row.icon, title: row.title, repository: repository.name, since: since))
                 }
             }
         }

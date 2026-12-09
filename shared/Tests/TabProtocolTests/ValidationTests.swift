@@ -44,10 +44,10 @@ final class ValidationTests: XCTestCase {
         for body in Samples.events { XCTAssertNil(code { try body.validate() }, "\(body)") }
         for message in Samples.sessionMessages { XCTAssertNil(code { try message.validate() }, "\(message)") }
         for action in Samples.gitActions {
-            XCTAssertNil(code { try GitRequest(project: Samples.project, action: action).validate() }, "\(action)")
+            XCTAssertNil(code { try GitRequest(repository: Samples.repository, action: action).validate() }, "\(action)")
         }
         for action in Samples.filesActions {
-            XCTAssertNil(code { try FilesRequest(project: Samples.project, action: action).validate() }, "\(action)")
+            XCTAssertNil(code { try FilesRequest(repository: Samples.repository, action: action).validate() }, "\(action)")
         }
         for reply in Samples.filesReplies { XCTAssertNil(code { try reply.validate() }, "\(reply)") }
     }
@@ -88,7 +88,7 @@ final class ValidationTests: XCTestCase {
 
     func testGitRules() {
         func git(_ action: GitAction) -> ErrorCode? {
-            code { try GitRequest(project: Samples.project, action: action).validate() }
+            code { try GitRequest(repository: Samples.repository, action: action).validate() }
         }
         XCTAssertEqual(git(.switchBranch("-rf")), .badRequest)
         XCTAssertEqual(git(.switchBranch("")), .badRequest)
@@ -104,17 +104,17 @@ final class ValidationTests: XCTestCase {
         XCTAssertEqual(git(.pullRequest(.list(filter: .open, limit: 201, checks: false))), .badRequest)
         XCTAssertEqual(git(.pullRequest(.close(number: 0))), .badRequest)
         XCTAssertEqual(git(.pullRequest(.create(title: "t", body: "", baseBranch: "-x", draft: false))), .badRequest)
-        let register = WorktreeIntent(action: .register(project: Samples.project, directory: "/w"),
+        let register = WorktreeIntent(action: .register(repository: Samples.repository, directory: "/w"),
                                       options: WorktreeOptions(hooks: []))
         XCTAssertEqual(git(.worktree(register)), .badRequest)
-        let named = WorktreeIntent(action: .register(project: Samples.project, directory: "/w"),
+        let named = WorktreeIntent(action: .register(repository: Samples.repository, directory: "/w"),
                                    options: WorktreeOptions(name: "x"))
         XCTAssertEqual(git(.worktree(named)), .badRequest)
     }
 
     func testFilesRules() {
         func files(_ action: FilesAction) -> ErrorCode? {
-            code { try FilesRequest(project: Samples.project, action: action).validate() }
+            code { try FilesRequest(repository: Samples.repository, action: action).validate() }
         }
         XCTAssertEqual(files(.read("/etc/passwd")), .badPath)
         XCTAssertEqual(files(.rename(path: "a", name: "../b")), .badPath)
@@ -129,7 +129,7 @@ final class ValidationTests: XCTestCase {
     }
 
     func testExecAndUploadRules() {
-        let valid = ExecRequest(job: 1, project: Samples.project, argv: ["ls"])
+        let valid = ExecRequest(job: 1, repository: Samples.repository, argv: ["ls"])
         XCTAssertNil(code { try valid.validate() })
         var both = valid
         both.shell = "ls"
@@ -201,15 +201,15 @@ final class ValidationTests: XCTestCase {
     }
 
     func testCatalogRules() {
-        let home = ProjectDescriptor.home(directory: "/Users/me")
-        let page = CatalogPage(server: Samples.server, home: Samples.project, revision: 1, projects: [home])
+        let home = RepositoryDescriptor.home(directory: "/Users/me")
+        let page = CatalogPage(server: Samples.server, home: Samples.repository, revision: 1, repositories: [home])
         XCTAssertEqual(code { try page.validate() }, .badRequest, "a home that isn't the page's home")
-        XCTAssertEqual(code { try ProjectMutation.create(home).validate() }, .badRequest)
-        let orphan = ProjectDescriptor(directory: "/a", name: "a", kind: .worktree)
+        XCTAssertEqual(code { try RepositoryMutation.create(home).validate() }, .badRequest)
+        let orphan = RepositoryDescriptor(directory: "/a", name: "a", kind: .worktree)
         XCTAssertEqual(code { try orphan.validate() }, .badRequest)
-        XCTAssertEqual(code { try ProjectMutation.rename(project: Samples.project, name: "  ").validate() }, .badRequest)
-        XCTAssertEqual(code { try ProjectMutation.create(ProjectDescriptor(directory: "/a", name: "a",
-                                                                           kind: .unknown("x"), parentId: Samples.parent))
+        XCTAssertEqual(code { try RepositoryMutation.rename(repository: Samples.repository, name: "  ").validate() }, .badRequest)
+        XCTAssertEqual(code { try RepositoryMutation.create(RepositoryDescriptor(directory: "/a", name: "a",
+                                                                                 kind: .unknown("x"), parentId: Samples.parent))
                 .validate() }, .badRequest)
     }
 

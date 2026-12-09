@@ -147,8 +147,8 @@ final class AddProviderTests: XCTestCase {
         XCTAssertEqual(store.agentProviders?.settings.providers, [], "any configured provider can be deleted")
 
         var openedSettings = false
-        let pane = AgentPaneController(session: SessionId(), project: ProjectId(), provider: .claude) { _ in
-            AgentChatSnapshot(session: SessionId(), project: ProjectId(), provider: .claude, accessMode: .fullAccess)
+        let pane = AgentPaneController(session: SessionId(), repository: RepositoryId(), provider: .claude) { _ in
+            AgentChatSnapshot(session: SessionId(), repository: RepositoryId(), provider: .claude, accessMode: .fullAccess)
         }
         defer { pane.dispose() }
         pane.loadProviders = { AgentProvidersState(settings: AgentProviderSettings()) }

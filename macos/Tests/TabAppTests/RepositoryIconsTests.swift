@@ -3,13 +3,13 @@ import XCTest
 @testable import TabApp
 import TabCore
 
-final class ProjectIconsTests: XCTestCase {
-    private func entry(_ path: String, directory: Bool, ignored: Bool = false) -> ProjectIconEntry {
-        ProjectIconEntry(name: String(path.split(separator: "/").last ?? ""), path: path, isDirectory: directory, isIgnored: ignored)
+final class RepositoryIconsTests: XCTestCase {
+    private func entry(_ path: String, directory: Bool, ignored: Bool = false) -> RepositoryIconEntry {
+        RepositoryIconEntry(name: String(path.split(separator: "/").last ?? ""), path: path, isDirectory: directory, isIgnored: ignored)
     }
 
     func testFindsAppIconsNestedInAMonorepoAndSkipsIgnoredFolders() async {
-        let found = await ProjectIconFinder.candidates { directory -> [ProjectIconEntry] in
+        let found = await RepositoryIconFinder.candidates { directory -> [RepositoryIconEntry] in
             switch directory {
             case "": return [entry("apps", directory: true), entry("node_modules", directory: true, ignored: true),
                              entry("screenshot.png", directory: false)]
@@ -32,8 +32,8 @@ final class ProjectIconsTests: XCTestCase {
         let png = try pngData(side: 128)
         var icns = Array("icns".utf8) + bigEndian(UInt32(8 + 8 + png.count))
         icns += Array("ic07".utf8) + bigEndian(UInt32(8 + png.count)) + Array(png)
-        XCTAssertNotNil(ProjectIconFinder.decode(Data(icns)))
-        XCTAssertNil(ProjectIconFinder.decode(Data("icns\0\0\0\u{10}junk".utf8)))
+        XCTAssertNotNil(RepositoryIconFinder.decode(Data(icns)))
+        XCTAssertNil(RepositoryIconFinder.decode(Data("icns\0\0\0\u{10}junk".utf8)))
     }
 
     func testLocalDiscoveryPrefersTheRootIconAndSkipsGitIgnoredFolders() async throws {
@@ -49,15 +49,15 @@ final class ProjectIconsTests: XCTestCase {
         try pngData(side: 64).write(to: root.appendingPathComponent("assets/logo-dark.png"))
         try Data("not an image".utf8).write(to: root.appendingPathComponent("src/main.swift"))
 
-        let lister = LocalProjectLister(root: root)
+        let lister = LocalRepositoryLister(root: root)
         XCTAssertTrue(lister.list("").contains { $0.path == "generated" && $0.isIgnored })
-        let found = await ProjectIconFinder.candidates(list: { lister.list($0) })
+        let found = await RepositoryIconFinder.candidates(list: { lister.list($0) })
         XCTAssertEqual(found, ["assets/logo-dark.png"])
 
         try pngData(side: 48).write(to: root.appendingPathComponent("logo.png"))
-        let ranked = await ProjectIconFinder.candidates(list: { lister.list($0) })
+        let ranked = await RepositoryIconFinder.candidates(list: { lister.list($0) })
         XCTAssertEqual(ranked.first, "logo.png")
-        let image = await ProjectIconFinder.findLocal(root: root)
+        let image = await RepositoryIconFinder.findLocal(root: root)
         XCTAssertEqual(image?.representations.first?.pixelsWide, 48)
     }
 
@@ -83,10 +83,10 @@ final class ProjectIconsTests: XCTestCase {
                 let file = folder.appendingPathComponent(name)
                 try data.write(to: file)
                 let relative = directory.isEmpty ? name : "\(directory)/\(name)"
-                let lister = LocalProjectLister(root: root)
-                let candidates = await ProjectIconFinder.candidates(list: { lister.list($0) })
+                let lister = LocalRepositoryLister(root: root)
+                let candidates = await RepositoryIconFinder.candidates(list: { lister.list($0) })
                 XCTAssertEqual(candidates, [relative])
-                let image = await ProjectIconFinder.findLocal(root: root)
+                let image = await RepositoryIconFinder.findLocal(root: root)
                 XCTAssertNotNil(image, relative)
                 try fm.removeItem(at: file)
             }
@@ -94,22 +94,22 @@ final class ProjectIconsTests: XCTestCase {
     }
 
     func testPNGsMustSayTheyAreIconsAndVariantsRankLast() {
-        XCTAssertNil(ProjectIconFinder.rank("screenshot.png", depth: 0))
-        XCTAssertNotNil(ProjectIconFinder.rank("screenshot.ico", depth: 0))
-        let plain = ProjectIconFinder.rank("app-icon-big.png", depth: 2)
-        let dark = ProjectIconFinder.rank("icon-dark.png", depth: 0)
-        let named = ProjectIconFinder.rank("logo.png", depth: 3)
+        XCTAssertNil(RepositoryIconFinder.rank("screenshot.png", depth: 0))
+        XCTAssertNotNil(RepositoryIconFinder.rank("screenshot.ico", depth: 0))
+        let plain = RepositoryIconFinder.rank("app-icon-big.png", depth: 2)
+        let dark = RepositoryIconFinder.rank("icon-dark.png", depth: 0)
+        let named = RepositoryIconFinder.rank("logo.png", depth: 3)
         XCTAssertNotNil(plain)
         XCTAssertGreaterThan(named!, plain!)
         XCTAssertLessThan(dark!, plain!)
     }
 
     @MainActor
-    func testCacheLooksUpOncePerProjectUntilInvalidated() async throws {
+    func testCacheLooksUpOncePerRepositoryUntilInvalidated() async throws {
         let counter = Counter()
         let red = filled(.red)
         let blue = filled(.blue)
-        let cache = ProjectIconCache(lookup: { _ in
+        let cache = RepositoryIconCache(lookup: { _ in
             counter.increment()
             return .found(counter.value == 1 ? red : blue)
         })
@@ -140,7 +140,7 @@ final class ProjectIconsTests: XCTestCase {
         let image = try XCTUnwrap(NSImage(data: pngData(side: 256)))
         let remembered = try XCTUnwrap(SidebarMemory.thumbnail(image))
         let looked = expectation(description: "looked up")
-        let cache = ProjectIconCache(lookup: { _ in
+        let cache = RepositoryIconCache(lookup: { _ in
             looked.fulfill()
             return .found(image)
         })
@@ -157,12 +157,12 @@ final class ProjectIconsTests: XCTestCase {
         XCTAssertEqual(saved, 0)
     }
 
-    /// A remote project whose server went away keeps its remembered icon
+    /// A remote repository whose server went away keeps its remembered icon
     /// rather than losing it as if it had none.
     @MainActor
     func testUnavailableLookupKeepsTheRememberedIcon() async throws {
         let remembered = try pngData(side: 64)
-        let cache = ProjectIconCache(lookup: { _ in .unavailable })
+        let cache = RepositoryIconCache(lookup: { _ in .unavailable })
         cache.remembered = { _ in remembered }
         var saved: [Data?] = []
         cache.onLookedUp = { _, png in saved.append(png) }
@@ -172,23 +172,23 @@ final class ProjectIconsTests: XCTestCase {
         XCTAssertTrue(saved.isEmpty)
     }
 
-    func testIgnoredPathsOfAProjectInsideALargerRepository() throws {
-        let repository = URL(fileURLWithPath: "/tmp/tab-icons-sub").appendingPathComponent(UUID().uuidString)
+    func testIgnoredPathsOfARepositoryInsideALargerGitRepository() throws {
+        let gitRoot = URL(fileURLWithPath: "/tmp/tab-icons-sub").appendingPathComponent(UUID().uuidString)
         let fm = FileManager.default
-        defer { try? fm.removeItem(at: repository) }
-        let project = repository.appendingPathComponent("apps/web")
+        defer { try? fm.removeItem(at: gitRoot) }
+        let repository = gitRoot.appendingPathComponent("apps/web")
         for folder in ["apps/web/dist", "apps/web/public", "other"] {
-            try fm.createDirectory(at: repository.appendingPathComponent(folder), withIntermediateDirectories: true)
+            try fm.createDirectory(at: gitRoot.appendingPathComponent(folder), withIntermediateDirectories: true)
         }
-        try git(["init", "-q"], in: repository)
-        try Data("dist/\n*.ico\n".utf8).write(to: repository.appendingPathComponent(".gitignore"))
+        try git(["init", "-q"], in: gitRoot)
+        try Data("dist/\n*.ico\n".utf8).write(to: gitRoot.appendingPathComponent(".gitignore"))
         for file in ["apps/web/dist/icon.png", "apps/web/public/favicon.ico", "apps/web/public/logo.png", "other/icon.png"] {
-            try pngData(side: 16).write(to: repository.appendingPathComponent(file))
+            try pngData(side: 16).write(to: gitRoot.appendingPathComponent(file))
         }
-        XCTAssertEqual(LocalProjectLister.repositoryPrefix(project), "apps/web/")
-        let lister = LocalProjectLister(root: project)
+        XCTAssertEqual(LocalRepositoryLister.repositoryPrefix(repository), "apps/web/")
+        let lister = LocalRepositoryLister(root: repository)
         XCTAssertEqual(lister.ignoredPaths(), ["dist/", "public/favicon.ico"])
-        XCTAssertNil(LocalProjectLister.repositoryPrefix(URL(fileURLWithPath: "/")))
+        XCTAssertNil(LocalRepositoryLister.repositoryPrefix(URL(fileURLWithPath: "/")))
     }
 
     private func filled(_ color: NSColor) -> NSImage {

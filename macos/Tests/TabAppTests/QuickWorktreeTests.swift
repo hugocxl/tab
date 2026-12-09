@@ -7,15 +7,15 @@ import TabProtocol
 @MainActor
 final class QuickWorktreeTests: XCTestCase {
     func testLastPaneAsksBeforeClosingWorktreeAndCancelKeepsItOpen() async throws {
-        let parent = ProjectDescriptor(directory: ServerPath(try ModelFixtures.folder("parent")), name: "parent")
-        let worktree = ProjectDescriptor(directory: ServerPath(try ModelFixtures.folder("feature")),
-                                         name: "feature", kind: .worktree, parentId: parent.id)
+        let parent = RepositoryDescriptor(directory: ServerPath(try ModelFixtures.folder("parent")), name: "parent")
+        let worktree = RepositoryDescriptor(directory: ServerPath(try ModelFixtures.folder("feature")),
+                                            name: "feature", kind: .worktree, parentId: parent.id)
         try Data("gitdir: ../parent/.git/worktrees/feature\n".utf8)
             .write(to: URL(fileURLWithPath: worktree.directory.rawValue + "/.git"))
-        let home = ProjectDescriptor.home(directory: "/tmp")
+        let home = RepositoryDescriptor.home(directory: "/tmp")
         let identity = ServerId()
         let server = ModelFakeServer(identity: identity, catalog: CatalogPage(
-            server: identity, home: home.id, revision: 1, projects: [home, parent, worktree]
+            server: identity, home: home.id, revision: 1, repositories: [home, parent, worktree]
         ))
         server.gitReply = { request in
             switch request.action {
@@ -32,7 +32,7 @@ final class QuickWorktreeTests: XCTestCase {
         model.presenter = presenter
         model.start()
         defer { model.connection(.local)?.disconnect() }
-        let ready = await ModelFixtures.wait { model.state.project(worktree.id) != nil }
+        let ready = await ModelFixtures.wait { model.state.repository(worktree.id) != nil }
         XCTAssertTrue(ready)
         let pane = Pane(content: .browser(BrowserPane(url: "about:blank")))
         XCTAssertTrue(model.edit { try $0.openPane(worktree.id, pane) })
@@ -84,15 +84,15 @@ final class QuickWorktreeTests: XCTestCase {
     /// computer: what would be lost fails the command instead of a question
     /// nobody sees, and `--force` closes it without asking here.
     func testCommandClosesWorktreeTabWithoutAQuestionHere() async throws {
-        let parent = ProjectDescriptor(directory: ServerPath(try ModelFixtures.folder("parent")), name: "parent")
-        let worktree = ProjectDescriptor(directory: ServerPath(try ModelFixtures.folder("feature")),
-                                         name: "feature", kind: .worktree, parentId: parent.id)
+        let parent = RepositoryDescriptor(directory: ServerPath(try ModelFixtures.folder("parent")), name: "parent")
+        let worktree = RepositoryDescriptor(directory: ServerPath(try ModelFixtures.folder("feature")),
+                                            name: "feature", kind: .worktree, parentId: parent.id)
         try Data("gitdir: ../parent/.git/worktrees/feature\n".utf8)
             .write(to: URL(fileURLWithPath: worktree.directory.rawValue + "/.git"))
-        let home = ProjectDescriptor.home(directory: "/tmp")
+        let home = RepositoryDescriptor.home(directory: "/tmp")
         let identity = ServerId()
         let server = ModelFakeServer(identity: identity, catalog: CatalogPage(
-            server: identity, home: home.id, revision: 1, projects: [home, parent, worktree]
+            server: identity, home: home.id, revision: 1, repositories: [home, parent, worktree]
         ))
         server.gitReply = { request in
             switch request.action {
@@ -108,7 +108,7 @@ final class QuickWorktreeTests: XCTestCase {
         model.presenter = presenter
         model.start()
         defer { model.connection(.local)?.disconnect() }
-        let ready = await ModelFixtures.wait { model.state.project(worktree.id) != nil }
+        let ready = await ModelFixtures.wait { model.state.repository(worktree.id) != nil }
         XCTAssertTrue(ready)
         let pane = Pane(content: .browser(BrowserPane(url: "about:blank")))
         XCTAssertTrue(model.edit { try $0.openPane(worktree.id, pane) })
@@ -141,12 +141,12 @@ final class QuickWorktreeTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("tab it's \(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let worktree = ProjectDescriptor(directory: ServerPath(directory.path), name: "it's $(touch injected)",
-                                         kind: .worktree, parentId: ProjectId())
+        let worktree = RepositoryDescriptor(directory: ServerPath(directory.path), name: "it's $(touch injected)",
+                                            kind: .worktree, parentId: RepositoryId())
         let hooks = [
-            BranchCommand(command: #"printf '%s|%s|%s\n' "$TAB_WORKTREE_NAME" "$TAB_BRANCH" "$TAB_BRANCH_PATH" > out"#, project: true),
-            BranchCommand(command: "false", project: true),
-            BranchCommand(command: "touch never", project: false),
+            BranchCommand(command: #"printf '%s|%s|%s\n' "$TAB_WORKTREE_NAME" "$TAB_BRANCH" "$TAB_BRANCH_PATH" > out"#, repository: true),
+            BranchCommand(command: "false", repository: true),
+            BranchCommand(command: "touch never", repository: false),
         ]
         let command = AppModel.setupCommand(hooks, worktree: worktree, repository: "/repo", branch: "feat/x")
 
@@ -171,8 +171,8 @@ final class QuickWorktreeTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("tab-setup-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let worktree = ProjectDescriptor(directory: ServerPath(directory.path), name: "w", kind: .worktree, parentId: ProjectId())
-        let hooks = [BranchCommand(command: "printf 'a\\tb\\n' > first\nprintf '%s\\n' \"$TAB_WORKTREE_NAME\" > second", project: true)]
+        let worktree = RepositoryDescriptor(directory: ServerPath(directory.path), name: "w", kind: .worktree, parentId: RepositoryId())
+        let hooks = [BranchCommand(command: "printf 'a\\tb\\n' > first\nprintf '%s\\n' \"$TAB_WORKTREE_NAME\" > second", repository: true)]
         let command = AppModel.setupCommand(hooks, worktree: worktree, repository: "/repo", branch: "w")
         XCTAssertFalse(command.unicodeScalars.contains { $0.value < 0x20 })
 

@@ -48,8 +48,8 @@ final class UsageStore {
         loads[server] = .loaded(reply, at: .distantPast)
     }
 
-    func refresh(project: (id: ProjectId, server: ServerId), force: Bool, resolve: UsagePanelController.Resolve) {
-        let server = project.server
+    func refresh(repository: (id: RepositoryId, server: ServerId), force: Bool, resolve: UsagePanelController.Resolve) {
+        let server = repository.server
         var previous: AgentUsageLimitsReply?
         switch loads[server] {
         case .loading:
@@ -60,7 +60,7 @@ final class UsageStore {
         case .failed, nil:
             break
         }
-        guard let client = resolve(project.id)?.client else {
+        guard let client = resolve(repository.id)?.client else {
             loads[server] = .failed("Connecting to the server…")
             notify(server)
             return
@@ -106,7 +106,7 @@ final class UsageCompactCardController: NSViewController {
 
     var onPreferredSizeChange: (() -> Void)?
 
-    private var project: (id: ProjectId, server: ServerId)?
+    private var repository: (id: RepositoryId, server: ServerId)?
     private(set) var config = UsageConfig()
     private var visible = false
     private var clock: Timer?
@@ -134,7 +134,7 @@ final class UsageCompactCardController: NSViewController {
         self.resolve = resolve
         super.init(nibName: nil, bundle: nil)
         store.observe(owner: self) { [weak self] server in
-            guard let self, self.project?.server == server else { return }
+            guard let self, self.repository?.server == server else { return }
             self.render()
         }
     }
@@ -193,10 +193,10 @@ final class UsageCompactCardController: NSViewController {
         render()
     }
 
-    /// Limits belong to the server, so another project on the same one keeps the rows.
-    func show(project: (id: ProjectId, server: ServerId)?) {
-        let sameServer = isViewLoaded && project != nil && project?.server == self.project?.server
-        self.project = project
+    /// Limits belong to the server, so another repository on the same one keeps the rows.
+    func show(repository: (id: RepositoryId, server: ServerId)?) {
+        let sameServer = isViewLoaded && repository != nil && repository?.server == self.repository?.server
+        self.repository = repository
         if sameServer { return }
         loadViewIfNeeded()
         render()
@@ -223,22 +223,22 @@ final class UsageCompactCardController: NSViewController {
 
     func reconnected(_ server: ServerId) {
         store.clearFailure(for: server)
-        if project?.server == server { refresh(force: false) }
+        if repository?.server == server { refresh(force: false) }
     }
 
     func providersChanged(_ server: ServerId) {
         store.markStale(server)
-        if project?.server == server { refresh(force: false) }
+        if repository?.server == server { refresh(force: false) }
     }
 
     func refresh(force: Bool) {
-        guard let project else { return }
-        store.refresh(project: project, force: force, resolve: resolve)
+        guard let repository else { return }
+        store.refresh(repository: repository, force: force, resolve: resolve)
     }
 
     func tick() {
-        guard visible, let project else { return }
-        if config.refreshMinutes > 0, case .loaded(_, let at) = store.load(for: project.server),
+        guard visible, let repository else { return }
+        if config.refreshMinutes > 0, case .loaded(_, let at) = store.load(for: repository.server),
            Date().timeIntervalSince(at) >= TimeInterval(config.refreshMinutes * 60) - 5 {
             refresh(force: true)
         } else {
@@ -271,7 +271,7 @@ final class UsageCompactCardController: NSViewController {
         guard isViewLoaded else { return }
         messageLabel.textColor = theme.fgMuted
 
-        let load = project.flatMap { store.load(for: $0.server) }
+        let load = repository.flatMap { store.load(for: $0.server) }
         let reply: AgentUsageLimitsReply?
         switch load {
         case .loading(let previous):
@@ -283,7 +283,7 @@ final class UsageCompactCardController: NSViewController {
             showMessage(reason)
         case nil:
             reply = nil
-            showMessage(project == nil ? "Open a project to see AI usage" : "")
+            showMessage(repository == nil ? "Open a repository to see AI usage" : "")
         }
 
         if case .loading(nil) = load { showMessage("Loading…") }
@@ -292,7 +292,7 @@ final class UsageCompactCardController: NSViewController {
             return
         }
         if reply.providers.isEmpty {
-            showMessage(UsagePanelController.noProvidersDetail(on: project.flatMap { resolve($0.id)?.serverName }))
+            showMessage(UsagePanelController.noProvidersDetail(on: repository.flatMap { resolve($0.id)?.serverName }))
             onPreferredSizeChange?()
             return
         }

@@ -22,7 +22,7 @@ import XCTest
 ///   `"contains":[...]`, text the line must hold, and `"excludes":[...]`, text it must not.
 /// - `{"d":"in","line":"<json>"}` (or `"json":{...}`, or `"b64"` for bytes that aren't
 ///   UTF-8): a provider line. `"pad":n` replaces `%PAD%` in `line` with n letters, and
-///   `%FOLDER%` stands for the conversation's project folder.
+///   `%FOLDER%` stands for the conversation's repository folder.
 /// - `{"d":"chunk","text":"..."}` (or `"b64"`): raw provider bytes, with no newline added,
 ///   to split lines across reads.
 /// - `{"d":"err","text":"..."}`: the provider's standard error, written when it exits.
@@ -50,7 +50,7 @@ final class AgentReplay: @unchecked Sendable {
     private var bound: [String: Any] = [:]
     private let hostErrors = AgentLocked<[String]>([])
     let session = SessionId()
-    let project = ProjectId()
+    let repository = RepositoryId()
     private(set) var sessions: AgentSessions?
     let root: URL
     let folder: URL
@@ -89,7 +89,7 @@ final class AgentReplay: @unchecked Sendable {
     @discardableResult
     func run(configure: (AgentSessions) -> Void = { _ in }) async throws -> AgentChatSnapshot {
         let peer = peer
-        let sessions = try AgentSessions(root: root.appendingPathComponent("store"), projectDirectory: { [folder] _ in folder.path },
+        let sessions = try AgentSessions(root: root.appendingPathComponent("store"), repositoryDirectory: { [folder] _ in folder.path },
                                          submissionTimeout: timeout, interruptTimeout: timeout, idleRuntimeTimeout: 0,
                                          factory: { provider, directory, resume, callback -> any AgentSessionRuntime in
             if provider.spec.wire == .acp {
@@ -105,7 +105,7 @@ final class AgentReplay: @unchecked Sendable {
         configure(sessions)
         self.sessions = sessions
         // Standard, where commands and edits ask; a scenario sets another with `setAccess`.
-        _ = try await sessions.handle(.create(session: session, project: project, provider: provider,
+        _ = try await sessions.handle(.create(session: session, repository: repository, provider: provider,
                                               options: AgentStartOptions(accessMode: .standard)))
         var expected: [String: Any]?
         for (index, step) in steps.enumerated() {
@@ -304,7 +304,7 @@ final class AgentReplay: @unchecked Sendable {
 
     /// `text` with every recorded id Tab bound replaced by the one it used.
     private func substitute(_ text: String) -> String {
-        // `%FOLDER%` is the project folder, which each run makes anew.
+        // `%FOLDER%` is the repository folder, which each run makes anew.
         let text = text.replacingOccurrences(of: "%FOLDER%", with: folder.path)
         guard !bound.isEmpty, var object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else { return text }
         for path in Self.ids {

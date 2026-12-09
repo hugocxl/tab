@@ -3,7 +3,7 @@ import TabCore
 import TabProtocol
 
 /// Native assistant response surface. Completed text/code/table sections retain their view and
-/// selection while the final section grows; file links are delegated to the owning project pane.
+/// selection while the final section grows; file links are delegated to the owning repository pane.
 @MainActor
 final class AgentResponseView: NSView, NSTextViewDelegate {
     override func hitTest(_ point: NSPoint) -> NSView? {

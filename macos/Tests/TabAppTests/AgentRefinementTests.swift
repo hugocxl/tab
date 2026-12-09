@@ -28,7 +28,7 @@ final class AgentRefinementTests: XCTestCase {
             items.append(.init(id: "user-\(index)", kind: .user, text: String(repeating: "Prompt line\n", count: 30)))
             items.append(.init(id: "answer-\(index)", kind: .assistant, text: String(repeating: "Answer paragraph\n\n", count: 30)))
         }
-        surface.render(.init(session: SessionId(), project: ProjectId(), provider: .codex, items: items))
+        surface.render(.init(session: SessionId(), repository: RepositoryId(), provider: .codex, items: items))
         surface.layoutSubtreeIfNeeded()
         surface.scrollToEnd()
         surface.navigatePrompt(previous: true)
@@ -42,7 +42,7 @@ final class AgentRefinementTests: XCTestCase {
 
     func testTaskProgressFollowsLatestReportedListAndClearsForAnotherConversation() {
         var model = AgentTaskProgress()
-        var snapshot = AgentChatSnapshot(session: SessionId(), project: ProjectId(), provider: .codex, status: .working)
+        var snapshot = AgentChatSnapshot(session: SessionId(), repository: RepositoryId(), provider: .codex, status: .working)
         snapshot.items = [.init(id: "todo", kind: .tool, text: "Todo", detail: #"{"steps":[{"id":"1","text":"Test changes","status":"running"}]}"#,
                                 workContext: .init(itemType: "todo_list"))]
         model.update(snapshot)
@@ -66,7 +66,7 @@ final class AgentRefinementTests: XCTestCase {
         for text in ["/goal", "/goal clear", "/goal Pause", "/goal edit", "/goals x", "Set a /goal x"] {
             XCTAssertNil(AgentGoal.objective(text), text)
         }
-        var snapshot = AgentChatSnapshot(session: SessionId(), project: ProjectId(), provider: .antigravity, status: .working)
+        var snapshot = AgentChatSnapshot(session: SessionId(), repository: RepositoryId(), provider: .antigravity, status: .working)
         snapshot.items = [.init(id: "u1", kind: .user, text: "/goal Ship the beta")]
         snapshot.turns = [AgentChatTurn(userItemID: "u1", startedAt: Date())]
         XCTAssertEqual(AgentGoal.active(in: snapshot), "Ship the beta")
@@ -84,7 +84,7 @@ final class AgentRefinementTests: XCTestCase {
         let form = AgentQuestionnaire(questions: (0..<5).map { .init(id: "q\($0)", title: "Required question \($0)", options: [.init(label: "Yes"), .init(label: "No")]) })
         let question = AgentChatItem(id: "question", kind: .approval, text: "Questions", isComplete: false, questionnaire: form)
         let prompt = AgentPrompt(text: "Queued", model: nil, effort: nil, provider: .codex, planMode: false)
-        surface.render(.init(session: SessionId(), project: ProjectId(), provider: .codex, status: .waiting, items: [question]))
+        surface.render(.init(session: SessionId(), repository: RepositoryId(), provider: .codex, status: .waiting, items: [question]))
         surface.questions.update(question, enabled: true)
         surface.promptQueue.update((0..<4).map { _ in .init(prompt: prompt) }, paused: true, enabled: true)
         surface.subagents.update([.init(id: "child", toolUseID: "tool", description: "Background work")])
@@ -293,7 +293,7 @@ final class AgentRefinementTests: XCTestCase {
             window.contentView = surface
             defer { window.contentView = nil; window.close() }
             surface.theme = theme; surface.themeDidChange()
-            var snapshot = AgentChatSnapshot(session: SessionId(), project: ProjectId(), provider: .codex, status: .working)
+            var snapshot = AgentChatSnapshot(session: SessionId(), repository: RepositoryId(), provider: .codex, status: .working)
             snapshot.items = [.init(id: "todo", kind: .tool, text: "Todo", detail: #"{"steps":[{"id":"1","text":"Verify native keyboard interactions","status":"running"}]}"#,
                                     workContext: .init(itemType: "todo_list"))]
             surface.render(snapshot)

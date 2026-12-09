@@ -209,7 +209,7 @@ public struct AgentConversationRetention: Codable, Hashable, Sendable {
 /// A Tab conversation on the server that no pane shows: closed, or archived by Clear.
 public struct AgentSavedConversation: Codable, Hashable, Sendable, Identifiable {
     public var session: SessionId
-    public var project: ProjectId
+    public var repository: RepositoryId
     public var provider: AgentChatProvider
     public var title: String
     public var updatedAt: Date?
@@ -224,9 +224,9 @@ public struct AgentSavedConversation: Codable, Hashable, Sendable, Identifiable 
 
     public var id: SessionId { session }
 
-    public init(session: SessionId, project: ProjectId, provider: AgentChatProvider, title: String, updatedAt: Date?,
+    public init(session: SessionId, repository: RepositoryId, provider: AgentChatProvider, title: String, updatedAt: Date?,
                 closedAt: Date?, archived: Bool, retention: AgentConversationRetention, expiresAt: Date?, needsReview: Bool? = nil) {
-        self.session = session; self.project = project; self.provider = provider; self.title = title
+        self.session = session; self.repository = repository; self.provider = provider; self.title = title
         self.updatedAt = updatedAt; self.closedAt = closedAt; self.archived = archived
         self.retention = retention; self.expiresAt = expiresAt; self.needsReview = needsReview
     }

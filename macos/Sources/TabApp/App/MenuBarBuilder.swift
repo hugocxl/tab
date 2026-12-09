@@ -119,7 +119,7 @@ enum MenuBarBuilder {
 }
 
 /// Runs a shortcut from the menu bar, and disables it where it does nothing,
-/// such as splitting panes in a coordinated project.
+/// such as splitting panes in a project.
 @MainActor
 private final class ShortcutMenuTarget: NSObject, NSMenuItemValidation {
     let id: ShortcutId

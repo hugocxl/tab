@@ -1,6 +1,6 @@
 import Foundation
 
-// A server's tabs: each project's cards and their split layouts of panes.
+// A server's tabs: each repository's cards and their split layouts of panes.
 // The server keeps them and every app connected to it shows the same ones;
 // each app keeps only its own view of them (selection, focus, zoom, titles).
 
@@ -108,7 +108,7 @@ public enum PaneContent: Codable, Hashable, Sendable {
     case browser(BrowserPane)
     /// A simulator's or emulator's screen, on the tab's server.
     case simulator(SimulatorPane)
-    /// A file editor; `path` is project-relative with `/` separators.
+    /// A file editor; `path` is repository-relative with `/` separators.
     case editor(path: String)
     /// One file's working tree (or, when `staged`, index) diff.
     case diff(path: String, staged: Bool)
@@ -211,7 +211,7 @@ public enum PaneContent: Codable, Hashable, Sendable {
 /// How a new terminal starts, kept in its pane until the server creates it,
 /// so whichever app creates it starts the same one.
 public struct TerminalLaunch: Codable, Hashable, Sendable {
-    /// Where it starts; `nil` is its project's folder.
+    /// Where it starts; `nil` is its repository's folder.
     public var directory: ServerPath?
     /// A command the server types once it starts.
     public var command: String?
@@ -279,7 +279,7 @@ public struct Pane: Codable, Hashable, Sendable, Identifiable {
 }
 
 /// A tab: one card in the sidebar, holding a split layout of panes. A
-/// project or worktree is a single tab; Home holds one tab per card.
+/// repository or worktree is a single tab; Home holds one tab per card.
 public struct Tab: Codable, Hashable, Sendable, Identifiable {
     public var id: TabId
     public var customTitle: String?
@@ -387,13 +387,13 @@ public struct Tab: Codable, Hashable, Sendable, Identifiable {
     }
 }
 
-/// One project's tabs, in order.
-public struct ProjectTabs: Codable, Hashable, Sendable {
-    public var project: ProjectId
+/// One repository's tabs, in order.
+public struct RepositoryTabs: Codable, Hashable, Sendable {
+    public var repository: RepositoryId
     public var tabs: [Tab]
 
-    public init(project: ProjectId, tabs: [Tab]) {
-        self.project = project
+    public init(repository: RepositoryId, tabs: [Tab]) {
+        self.repository = repository
         self.tabs = tabs
     }
 }
@@ -404,17 +404,17 @@ public struct TabsSnapshot: Codable, Hashable, Sendable {
     /// The latest tab changes the snapshot includes, so a client can tell
     /// its own changes apart from ones still on their way.
     public var applied: [OperationId]
-    /// Projects with at least one tab, in catalog order.
-    public var projects: [ProjectTabs]
+    /// Repositories with at least one tab, in catalog order.
+    public var repositories: [RepositoryTabs]
 
-    public init(revision: UInt64, applied: [OperationId] = [], projects: [ProjectTabs] = []) {
+    public init(revision: UInt64, applied: [OperationId] = [], repositories: [RepositoryTabs] = []) {
         self.revision = revision
         self.applied = applied
-        self.projects = projects
+        self.repositories = repositories
     }
 
-    public func tabs(_ project: ProjectId) -> [Tab] {
-        projects.first { $0.project == project }?.tabs ?? []
+    public func tabs(_ repository: RepositoryId) -> [Tab] {
+        repositories.first { $0.repository == repository }?.tabs ?? []
     }
 }
 
@@ -423,8 +423,8 @@ public struct TabsSnapshot: Codable, Hashable, Sendable {
 /// already removed its target.
 public enum TabMutation: Hashable, Codable, Sendable {
     /// Adds a tab to Home, after `after` and any pinned tabs, or the one tab
-    /// of a project that has none.
-    case createTab(project: ProjectId, tab: Tab, after: TabId?)
+    /// of a repository that has none.
+    case createTab(repository: RepositoryId, tab: Tab, after: TabId?)
     /// Closes a tab with its panes, ending their terminals unless
     /// `keepSessions`.
     case closeTab(TabId, keepSessions: Bool)
@@ -449,14 +449,14 @@ public enum TabMutation: Hashable, Codable, Sendable {
     /// Changes what a pane shows: a browser's page, a simulator.
     case updatePane(PaneId, content: PaneContent)
     /// Adds tabs an app kept before its server kept them. Home gets them as
-    /// they are; another project's tabs merge into its one tab. Panes the
+    /// they are; another repository's tabs merge into its one tab. Panes the
     /// server already has are left out.
-    case adoptTabs(project: ProjectId, tabs: [Tab])
+    case adoptTabs(repository: RepositoryId, tabs: [Tab])
 
     public init(from decoder: Decoder) throws {
         let c = try TaggedDecoding(decoder)
         switch c.type {
-        case "createTab": self = .createTab(project: try c("project"), tab: try c("tab"), after: try c("after"))
+        case "createTab": self = .createTab(repository: try c("repository"), tab: try c("tab"), after: try c("after"))
         case "closeTab": self = .closeTab(try c("tab"), keepSessions: try c("keepSessions"))
         case "insertPane": self = .insertPane(try c("pane"), anchor: try c("anchor"), edge: try c("edge"))
         case "removePane": self = .removePane(try c("pane"), keepSession: try c("keepSession"))
@@ -468,16 +468,16 @@ public enum TabMutation: Hashable, Codable, Sendable {
         case "setRatio": self = .setRatio(try c("tab"), split: try c("split"), ratio: try c("ratio"))
         case "equalize": self = .equalize(try c("tab"))
         case "updatePane": self = .updatePane(try c("pane"), content: try c("content"))
-        case "adoptTabs": self = .adoptTabs(project: try c("project"), tabs: try c("tabs"))
+        case "adoptTabs": self = .adoptTabs(repository: try c("repository"), tabs: try c("tabs"))
         default: throw unknownCase(c.type, decoder)
         }
     }
 
     public func encode(to encoder: Encoder) throws {
         switch self {
-        case let .createTab(project, tab, after):
+        case let .createTab(repository, tab, after):
             var c = try TaggedEncoding(encoder, "createTab")
-            try c(project, "project")
+            try c(repository, "repository")
             try c(tab, "tab")
             try c(after, "after")
         case let .closeTab(tab, keepSessions):
@@ -524,9 +524,9 @@ public enum TabMutation: Hashable, Codable, Sendable {
             var c = try TaggedEncoding(encoder, "updatePane")
             try c(pane, "pane")
             try c(content, "content")
-        case let .adoptTabs(project, tabs):
+        case let .adoptTabs(repository, tabs):
             var c = try TaggedEncoding(encoder, "adoptTabs")
-            try c(project, "project")
+            try c(repository, "repository")
             try c(tabs, "tabs")
         }
     }

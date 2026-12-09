@@ -29,9 +29,9 @@ extension AppModel {
         guard let pane = sessionPanes(server, session).first, focusedSession().map({ $0 != (server, session) }) ?? true else { return }
         let notifications = settings.notifications
         if notifications.notifies(status) {
-            let project = state.paneProject(pane).flatMap { state.project($0) }
+            let repository = state.paneRepository(pane).flatMap { state.repository($0) }
             let source = connections[server]?.activity.agents.first { $0.session == session }?.provider.displayName ?? "Terminal"
-            let title = [source, project?.name ?? Release.appName, server.isLocal ? nil : serverName(server)]
+            let title = [source, repository?.name ?? Release.appName, server.isLocal ? nil : serverName(server)]
                 .compactMap { $0 }.joined(separator: " · ")
             let body = status == .working ? "Started working" : "Reported an error"
             notifier.post(id: "\(status.rawValue):\(server):\(session)", title: title, body: body, server: server, session: session)
@@ -59,7 +59,7 @@ extension AppModel {
         let notifications = settings.notifications
         var count = 0
         for (server, connection) in connections {
-            let referenced = Set(state.projects.filter { $0.serverId == server }.flatMap(\.tabs).flatMap(\.panes)
+            let referenced = Set(state.repositories.filter { $0.serverId == server }.flatMap(\.tabs).flatMap(\.panes)
                 .compactMap(\.content.activitySession))
             for session in referenced {
                 let activity = connection.activity.agents.first { $0.session == session }

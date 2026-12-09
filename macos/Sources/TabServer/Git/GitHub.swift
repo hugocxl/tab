@@ -60,7 +60,7 @@ final class GitHub: @unchecked Sendable {
 
     // MARK: - Actions
 
-    /// `defaultBranch` is the one the project's settings name, which new
+    /// `defaultBranch` is the one the repository's settings name, which new
     /// pull requests target unless they say otherwise.
     func apply(_ action: GitPullRequestAction, in repository: GitRepository, defaultBranch configured: String? = nil) throws -> GitReply {
         let identity: String
@@ -114,8 +114,8 @@ final class GitHub: @unchecked Sendable {
     private func preview(_ repository: GitRepository, host: String, target: String, number: UInt64) throws -> GitPullRequestPreview {
         try GitPullRequestPreview.validateTarget(host: host, repository: target, number: number)
         if host != "github.com" {
-            let projectHost = URL(string: try identity(repository))?.host?.lowercased()
-            guard projectHost == host else { throw gitError("This GitHub host is not configured for the project") }
+            let repositoryHost = URL(string: try identity(repository))?.host?.lowercased()
+            guard repositoryHost == host else { throw gitError("This GitHub host is not configured for the repository") }
         }
         let fields = "{number,html_url,title,state,draft,created_at,merged_at,user:(if .user then (.user|{login,name,avatar_url}) else null end)}"
         let output = try run(repository, ["api", "--method", "GET", "--hostname", host,

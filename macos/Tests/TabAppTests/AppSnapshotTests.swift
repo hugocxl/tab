@@ -15,23 +15,23 @@ final class AppSnapshotTests: XCTestCase {
         _ = NSApplication.shared
         let dirs = try ModelFixtures.profile()
         let identity = ServerId()
-        let home = ProjectDescriptor.home(directory: ServerPath(NSHomeDirectory()))
-        let server = ModelFakeServer(identity: identity, catalog: CatalogPage(server: identity, home: home.id, revision: 1, projects: [home]))
+        let home = RepositoryDescriptor.home(directory: ServerPath(NSHomeDirectory()))
+        let server = ModelFakeServer(identity: identity, catalog: CatalogPage(server: identity, home: home.id, revision: 1, repositories: [home]))
         let theme = AppTheme(catalog: ThemeCatalog.load(customDirectory: nil), systemIsDark: true)
         let model = AppModel(dirs: dirs, theme: theme) { id, _ in id.isLocal ? FakeConnector(server: server) : nil }
         model.start()
         _ = await ModelFixtures.wait { model.state.serverIdentity(.local) != nil }
-        let workspace = try XCTUnwrap(model.addProject(try ModelFixtures.folder("workspace")))
-        _ = await ModelFixtures.wait { model.state.projectIntents(.local).isEmpty }
+        let workspace = try XCTUnwrap(model.addRepository(try ModelFixtures.folder("workspace")))
+        _ = await ModelFixtures.wait { model.state.repositoryIntents(.local).isEmpty }
         let worktree = try ModelFixtures.folder("cmd-palette")
         try Data("gitdir: /tmp/x".utf8).write(to: URL(fileURLWithPath: worktree + "/.git"))
         var page = server.catalogPage
-        page.projects.append(ProjectDescriptor(directory: ServerPath(worktree), name: "cmd-palette", kind: .worktree, parentId: workspace))
+        page.repositories.append(RepositoryDescriptor(directory: ServerPath(worktree), name: "cmd-palette", kind: .worktree, parentId: workspace))
         page.revision += 1
         model.applyCatalog(.local, page)
         model.git[workspace] = GitInfo(summary: GitSummary(branch: "main"), pullRequest: 616)
         model.newHomeTerminal()
-        model.selectProject(workspace)
+        model.selectRepository(workspace)
         model.newTerminal(in: workspace)
         model.split(.right)
         _ = await ModelFixtures.wait { (model.activeTab?.panes.count ?? 0) == 2 }

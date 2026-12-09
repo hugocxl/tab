@@ -5,24 +5,24 @@ import XCTest
 @testable import TabApp
 
 @MainActor
-final class CoordinatedProjectPanelsTests: XCTestCase {
+final class ProjectPanelsTests: XCTestCase {
     private func model() throws -> AppModel {
         _ = NSApplication.shared
         return AppModel(dirs: try ModelFixtures.profile())
     }
 
-    /// A coordinated project as its server describes it, decoded the way `state.json` is.
-    private func coordinatedProject() throws -> Project {
+    /// A project as its server describes it, decoded the way `state.json` is.
+    private func project() throws -> Repository {
         let json = """
-        {"id":"\(ProjectId())","name":"Launch","serverId":"\(ServerId.local)","directory":"/tmp/launch","kind":"coordinated"}
+        {"id":"\(RepositoryId())","name":"Launch","serverId":"\(ServerId.local)","directory":"/tmp/launch","kind":"project"}
         """
-        return try JSONDecoder().decode(Project.self, from: Data(json.utf8))
+        return try JSONDecoder().decode(Repository.self, from: Data(json.utf8))
     }
 
     private func thread(_ title: String, status: AgentChatStatus, attention: AgentAttention.Reason? = nil,
-                        note: String? = nil, model: String? = nil, turns: Int = 0) -> CoordinatedProjectThread {
-        CoordinatedProjectThread(id: SessionId(), title: title, provider: .claude, model: model, status: status,
-                                 attention: attention, note: note, turnCount: turns)
+                        note: String? = nil, model: String? = nil, turns: Int = 0) -> ProjectThread {
+        ProjectThread(id: SessionId(), title: title, provider: .claude, model: model, status: status,
+                      attention: attention, note: note, turnCount: turns)
     }
 
     // MARK: Registry
@@ -60,15 +60,15 @@ final class CoordinatedProjectPanelsTests: XCTestCase {
 
     func testPanelsSurviveProjectChangesAndShowingWithoutAServer() throws {
         let model = try model()
-        let project = try coordinatedProject()
+        let project = try project()
         for id in ProjectPanelRegistry.panelIds {
             let panel = try XCTUnwrap(ProjectPanelRegistry.makePanel(id: id, model: model, callbacks: ProjectPanelCallbacks()))
             panel.view.frame = NSRect(x: 0, y: 0, width: 320, height: 600)
-            panel.projectDidChange(nil)
+            panel.currentRepositoryDidChange(nil)
             panel.didShow()
-            panel.projectDidChange(project)
+            panel.currentRepositoryDidChange(project)
             panel.view.layoutSubtreeIfNeeded()
-            panel.projectDidChange(nil)
+            panel.currentRepositoryDidChange(nil)
             panel.didHide()
             panel.didShow()
             panel.focusContent()
@@ -79,18 +79,18 @@ final class CoordinatedProjectPanelsTests: XCTestCase {
     func testPanelsShowNoProjectForAnOrdinaryFolder() throws {
         let model = try model()
         let threads = ProjectThreadsPanelContent(model: model, callbacks: ProjectPanelCallbacks())
-        threads.projectDidChange(model.currentProject)
+        threads.currentRepositoryDidChange(model.currentRepository)
         XCTAssertNil(threads.target)
         XCTAssertEqual(threads.messageText, "No project open")
         let context = ProjectContextPanelContent(model: model, callbacks: ProjectPanelCallbacks())
-        context.projectDidChange(nil)
+        context.currentRepositoryDidChange(nil)
         XCTAssertEqual(context.messageText, "No project open")
         let settings = ProjectSettingsPanelContent(model: model, callbacks: ProjectPanelCallbacks())
-        settings.projectDidChange(nil)
+        settings.currentRepositoryDidChange(nil)
         XCTAssertEqual(settings.messageText, "No project open")
 
-        let project = try coordinatedProject()
-        threads.projectDidChange(project)
+        let project = try project()
+        threads.currentRepositoryDidChange(project)
         XCTAssertEqual(threads.target?.id, project.id)
         XCTAssertEqual(threads.messageText, "Loading…")
     }
@@ -168,10 +168,10 @@ final class CoordinatedProjectPanelsTests: XCTestCase {
     }
 
     func testContextFooterTitleShowsTotalSize() {
-        let config = CoordinatedProjectConfig(project: ProjectId(), name: "Launch")
+        let config = ProjectConfig(project: ProjectId(), name: "Launch")
         XCTAssertEqual(ProjectContextRules.footerTitle(nil), "Context")
-        XCTAssertEqual(ProjectContextRules.footerTitle(CoordinatedProjectSnapshot(revision: 1, config: config)), "Context")
-        let title = ProjectContextRules.footerTitle(CoordinatedProjectSnapshot(revision: 1, config: config, totalBytes: 42_000))
+        XCTAssertEqual(ProjectContextRules.footerTitle(ProjectSnapshot(revision: 1, config: config)), "Context")
+        let title = ProjectContextRules.footerTitle(ProjectSnapshot(revision: 1, config: config, totalBytes: 42_000))
         XCTAssertTrue(title.hasPrefix("Context · "), title)
         XCTAssertTrue(title.contains("42"), title)
     }
@@ -197,7 +197,7 @@ final class CoordinatedProjectPanelsTests: XCTestCase {
         XCTAssertEqual(ProjectModelRules.selected(choices, kind: .claude, id: nil)?.id, "claude")
         XCTAssertNil(ProjectModelRules.selected(choices, kind: nil, id: nil))
 
-        let project = ProjectId()
+        let project = RepositoryId()
         let pick = ProjectModelRules.providerUpdate(project, role: .threads, choice: choices[1])
         XCTAssertEqual(pick.threadProvider, .claude)
         XCTAssertEqual(pick.threadProviderID, "claude-work")

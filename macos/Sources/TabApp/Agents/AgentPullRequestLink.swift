@@ -5,7 +5,7 @@ import Foundation
 /// Links with their own label, and links in code spans, stay ordinary links.
 @MainActor
 enum AgentPullRequestLink {
-    /// github.com, plus the host of the project's `origin` remote for GitHub Enterprise.
+    /// github.com, plus the host of the repository's `origin` remote for GitHub Enterprise.
     static func hosts(origin: String?) -> Set<String> {
         var hosts: Set<String> = ["github.com"]
         if let host = originHost(origin) { hosts.insert(host) }

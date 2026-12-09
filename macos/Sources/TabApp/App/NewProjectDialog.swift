@@ -2,10 +2,10 @@ import AppKit
 import TabCore
 import TabProtocol
 
-/// New Project: a coordinated project's name, icon, what it is for and, when
+/// New Project: a project's name, icon, what it is for and, when
 /// more than this Mac could keep it, its computer, as a sheet.
 @MainActor
-final class NewCoordinatedProjectDialog: NSObject {
+final class NewProjectDialog: NSObject {
     /// The icons a project can start with; the first is the default.
     static let icons: [AppIcon] = [
         .layers, .sparkles, .brain, .lightbulb, .star, .globe, .code, .cpu, .database, .listTodo, .folder, .terminal,
@@ -18,7 +18,7 @@ final class NewCoordinatedProjectDialog: NSObject {
                                          width: 340, height: 84, multiline: true)
     private let host = PopUp(items: [], selected: "", label: "Computer")
     private var iconButtons: [(icon: AppIcon, button: ChromeButton)] = []
-    private var icon: AppIcon = NewCoordinatedProjectDialog.icons[0]
+    private var icon: AppIcon = NewProjectDialog.icons[0]
     private let spinner = NSProgressIndicator()
     private let error = makeLabel("", font: AppFont.footnote)
     private let cancel = PillButton("Cancel")
@@ -26,11 +26,11 @@ final class NewCoordinatedProjectDialog: NSObject {
     /// Where the project goes when no picker shows.
     private let defaultHost: ServerId
     private var creating = false
-    private static var open: NewCoordinatedProjectDialog?
+    private static var open: NewProjectDialog?
 
     static func present(model: AppModel, on window: NSWindow?) {
         guard let window, open == nil else { return }
-        let dialog = NewCoordinatedProjectDialog(model: model)
+        let dialog = NewProjectDialog(model: model)
         open = dialog
         window.beginSheet(dialog.panel) { _ in open = nil }
     }
@@ -39,7 +39,7 @@ final class NewCoordinatedProjectDialog: NSObject {
         self.model = model
         panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 480, height: 320), styleMask: [.titled], backing: .buffered, defer: true)
         let hosts = model.availableProjectHosts
-        let current = model.currentProject.serverId
+        let current = model.currentRepository.serverId
         defaultHost = hosts.first { $0.id == current && $0.ready }?.id ?? .local
         super.init()
         panel.appearance = AppTheme.shared.nsAppearance
@@ -130,15 +130,15 @@ final class NewCoordinatedProjectDialog: NSObject {
             panel.makeFirstResponder(name.field)
             return fail("Enter a name.")
         }
-        guard projectName.count <= CoordinatedProjectConfig.maxName else { return fail("Use a shorter name.") }
+        guard projectName.count <= ProjectConfig.maxName else { return fail("Use a shorter name.") }
         let description = summary.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard description.utf8.count <= CoordinatedProjectConfig.maxDescription else { return fail("Shorten what you want to work on.") }
-        let request = CoordinatedProjectCreate(name: projectName, icon: icon.rawValue, description: description)
+        guard description.utf8.count <= ProjectConfig.maxDescription else { return fail("Shorten what you want to work on.") }
+        let request = ProjectCreate(name: projectName, icon: icon.rawValue, description: description)
         let server = targetHost
         error.isHidden = true
         setCreating(true)
         Task {
-            switch await model.createCoordinatedProject(request, on: server) {
+            switch await model.createProject(request, on: server) {
             case .success:
                 if !model.rightSidebarVisible {
                     model.selectRightPanel(ProjectRightPanelId.threads)

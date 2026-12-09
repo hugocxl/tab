@@ -9,7 +9,7 @@ final class AgentConversationImageActionsTests: XCTestCase {
 
     private func surface() -> AgentPaneView {
         let surface = AgentPaneView()
-        surface.render(.init(session: SessionId(), project: ProjectId(), provider: .codex, status: .idle, revision: 1, items: [
+        surface.render(.init(session: SessionId(), repository: RepositoryId(), provider: .codex, status: .idle, revision: 1, items: [
             .init(id: "user", kind: .user, text: "See attached", attachments: [
                 .init(id: "notes", name: "notes.txt", mimeType: "text/plain", byteCount: 5),
                 .init(id: "image", name: "attached.png", mimeType: "image/png", byteCount: png.count)]),

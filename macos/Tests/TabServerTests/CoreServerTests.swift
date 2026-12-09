@@ -8,7 +8,7 @@ final class CoreServerTests: XCTestCase {
     func testStopRefusesWhileTerminalsRunUnlessForced() throws {
         let server = try CoreTestServer()
         let client = try server.connect()
-        let info = try client.createSession(project: try client.home(), directory: server.root.path)
+        let info = try client.createSession(repository: try client.home(), directory: server.root.path)
         XCTAssertEqual(try client.request(.stopServer(force: false)), .serverBusy)
         XCTAssertEqual(try client.request(.stopServerIfIdle), .serverBusy)
         XCTAssertTrue(try client.sessions().contains { $0.id == info.id })
@@ -55,7 +55,7 @@ final class CoreServerTests: XCTestCase {
         XCTAssertEqual(try phone.request(.restartServer).errorCode, .unauthorized)
         XCTAssertEqual(try phone.request(.writeServerSettings(ServerSettingsDoc())).errorCode, .unauthorized)
         XCTAssertEqual(try phone.request(.describeInfrastructure(Infrastructure(computers: []))).errorCode, .unauthorized)
-        XCTAssertEqual(try phone.request(.exec(ExecRequest(job: 1, project: home, argv: ["/bin/echo"]))).errorCode,
+        XCTAssertEqual(try phone.request(.exec(ExecRequest(job: 1, repository: home, argv: ["/bin/echo"]))).errorCode,
                        .unauthorized)
         XCTAssertEqual(try phone.request(.readRemoteAccess).errorCode, .unauthorized)
         XCTAssertEqual(try phone.request(.ping), .pong, "the phone is served without a hello")
@@ -67,7 +67,7 @@ final class CoreServerTests: XCTestCase {
         let server = try CoreTestServer()
         let client = try server.connect()
         XCTAssertEqual(try client.request(.unknown("fromTheFuture")).errorCode, .unsupported)
-        XCTAssertEqual(try client.request(.git(GitRequest(project: try client.home(), action: .summary))).errorCode,
+        XCTAssertEqual(try client.request(.git(GitRequest(repository: try client.home(), action: .summary))).errorCode,
                        .unsupported, "a server without Git says so")
     }
 
@@ -119,12 +119,12 @@ final class CoreServerTests: XCTestCase {
     func testActivityEventsAreOnePerSessionAndClaimedOnce() {
         let activity = Activity()
         let session = SessionId()
-        let project = ProjectId()
-        activity.update(AgentActivity(session: session, project: project, provider: .claude, state: .working),
+        let repository = RepositoryId()
+        activity.update(AgentActivity(session: session, repository: repository, provider: .claude, state: .working),
                         completed: false)
-        activity.update(AgentActivity(session: session, project: project, provider: .claude, state: .blocked),
+        activity.update(AgentActivity(session: session, repository: repository, provider: .claude, state: .blocked),
                         completed: false)
-        activity.update(AgentActivity(session: session, project: project, provider: .claude, state: .idle),
+        activity.update(AgentActivity(session: session, repository: repository, provider: .claude, state: .idle),
                         completed: true)
         let events = activity.snapshot().events
         XCTAssertEqual(events.map(\.kind), [.completed], "a newer event replaces the session's unread one")
@@ -138,9 +138,9 @@ final class CoreServerTests: XCTestCase {
     func testActivityKeepsTurnStartWhileWorkingOrBlocked() {
         let activity = Activity()
         let session = SessionId()
-        let project = ProjectId()
+        let repository = RepositoryId()
         func update(_ state: AgentState) -> UInt64? {
-            activity.update(AgentActivity(session: session, project: project, provider: .claude, state: state,
+            activity.update(AgentActivity(session: session, repository: repository, provider: .claude, state: state,
                                           workingSince: 1), completed: false)
             return activity.snapshot().agents.first?.workingSince
         }

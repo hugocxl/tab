@@ -44,7 +44,7 @@ public protocol PaneContentController: AnyObject {
     func commitClose() async -> Bool
     /// The pane is on screen again, or for the first time.
     func didShow()
-    /// The pane left the screen: another project, a zoomed sibling, or closed.
+    /// The pane left the screen: another repository, a zoomed sibling, or closed.
     func didHide()
     /// Buttons for the header, shown on the active or hovered card.
     var headerActions: [PaneAction] { get }
@@ -92,13 +92,13 @@ protocol PanePrewarming: AnyObject {
 @MainActor
 public struct PaneContext {
     public let pane: Pane
-    public let project: Project
+    public let repository: Repository
     public unowned let model: AppModel
 
-    /// The pane's project folder on its server.
-    public var directory: ServerPath { project.directory }
+    /// The pane's repository folder on its server.
+    public var directory: ServerPath { repository.directory }
     /// The connection for Git, files and search on the pane's server.
-    public var sideClient: ServerAPI? { model.sideClient(for: project.id) }
+    public var sideClient: ServerAPI? { model.sideClient(for: repository.id) }
 }
 
 /// Maps each pane to the controller that shows it, creating controllers on
@@ -206,7 +206,7 @@ final class PlaceholderPaneController: PaneContentController {
             detail = simulator.name ?? "No simulator"
         case .terminal, .agent:
             titleText = kind.name
-            detail = context.project.directory.rawValue
+            detail = context.repository.directory.rawValue
         }
         title = context.pane.title.isEmpty ? kind.name : context.pane.title
         view = PlaceholderView(title: titleText, detail: detail)

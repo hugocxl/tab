@@ -20,7 +20,7 @@ public final class ExplorerPluginFactory: TabPluginFactory {
 @MainActor
 public final class ExplorerPlugin: TabPlugin {
     public let id: PluginId = .explorer
-    private weak var panelContent: ProjectPanelContent<FilesPanelController>?
+    private weak var panelContent: RepositoryPanelContent<FilesPanelController>?
 
     public init() {}
 
@@ -33,10 +33,10 @@ public final class ExplorerPlugin: TabPlugin {
             shortcut: .toggleFiles,
             order: 10
         ) { [weak self] model in
-            let content = ProjectPanelContent<FilesPanelController>(
+            let content = RepositoryPanelContent<FilesPanelController>(
                 panelId: "files",
-                make: { [weak model] project in
-                    guard let host = model?.projectHost(project.id) else { return nil }
+                make: { [weak model] repository in
+                    guard let host = model?.repositoryHost(repository.id) else { return nil }
                     let controller = FilesPanelController(host: host)
                     controller.drawsCard = false
                     return (controller, host)
@@ -49,23 +49,23 @@ public final class ExplorerPlugin: TabPlugin {
         }
         context.registerSidebarPanel(panel)
 
-        context.onFilesChanged { [weak self] project, changes in
-            self?.panelContent?.controller(for: project)?.filesChanged(changes)
+        context.onFilesChanged { [weak self] repository, changes in
+            self?.panelContent?.controller(for: repository)?.filesChanged(changes)
         }
 
         context.onReconnected { [weak self, weak model = context.model] server in
             guard let model, let panelContent = self?.panelContent else { return }
-            let projects = Set(model.state.projects.filter { $0.serverId == server }.map(\.id))
-            for project in projects {
-                panelContent.controller(for: project)?.reconnected()
+            let repositories = Set(model.state.repositories.filter { $0.serverId == server }.map(\.id))
+            for repository in repositories {
+                panelContent.controller(for: repository)?.reconnected()
             }
         }
 
-        context.onUpdateFilesRoot { [weak self, weak model = context.model] project in
-            guard project.home, let model,
-                  let controller = self?.panelContent?.controller(for: project.id) else { return }
-            let supported = model.sideClient(for: project.id)?.supports(.fileRoots) ?? false
-            controller.show(root: supported ? model.newPaneDirectory(in: project) : nil)
+        context.onUpdateFilesRoot { [weak self, weak model = context.model] repository in
+            guard repository.home, let model,
+                  let controller = self?.panelContent?.controller(for: repository.id) else { return }
+            let supported = model.sideClient(for: repository.id)?.supports(.fileRoots) ?? false
+            controller.show(root: supported ? model.newPaneDirectory(in: repository) : nil)
         }
     }
 

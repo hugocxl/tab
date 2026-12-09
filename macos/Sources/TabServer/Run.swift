@@ -12,7 +12,7 @@ public struct ServerConfiguration: Sendable {
     public var log: URL
     /// Files uploaded for sessions.
     public var uploads: URL
-    /// The Home project's folder.
+    /// The Home repository's folder.
     public var homeDirectory: String
 
     public init(dirs: TabDirs, socket: URL? = nil, settings: URL? = nil, log: URL? = nil, uploads: URL? = nil,

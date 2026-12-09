@@ -24,10 +24,10 @@ final class AgentConversationClipboardTests: XCTestCase {
 
     func testCitationActionAcceptsOnlyCurrentConversation() throws {
         let surface = AgentPaneView()
-        let project = ProjectId(), session = SessionId()
-        surface.citationEnvironmentId = project.description
+        let repository = RepositoryId(), session = SessionId()
+        surface.citationEnvironmentId = repository.description
         surface.citationThreadId = session.description
-        let citation = AgentAssistantCitation(environmentId: project.description, threadId: session.description,
+        let citation = AgentAssistantCitation(environmentId: repository.description, threadId: session.description,
                                              messageId: "answer", text: "Before", start: 0, end: 6, prefix: "", suffix: " bold.")
         XCTAssertTrue(surface.actions.cite(citation))
         let prompt = AgentComposerCitation.prompt(from: surface.composer.attributedString())
@@ -40,9 +40,9 @@ final class AgentConversationClipboardTests: XCTestCase {
         var wrongScope = citation
         wrongScope.threadId = SessionId().description
         XCTAssertFalse(surface.actions.cite(wrongScope))
-        var wrongProject = citation
-        wrongProject.environmentId = ProjectId().description
-        XCTAssertFalse(surface.actions.cite(wrongProject))
+        var wrongRepository = citation
+        wrongRepository.environmentId = RepositoryId().description
+        XCTAssertFalse(surface.actions.cite(wrongRepository))
         surface.composer.isEditable = false
         XCTAssertFalse(surface.actions.cite(citation))
         XCTAssertEqual(AgentComposerCitation.prompt(from: surface.composer.attributedString()), prompt)

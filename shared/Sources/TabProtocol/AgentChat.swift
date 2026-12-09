@@ -277,8 +277,8 @@ public struct AgentChatActivity: Codable, Hashable, Sendable {
 public struct AgentChatSnapshot: Codable, Hashable, Sendable {
     /// The conversation's ID, chosen by the client that creates it.
     public var session: SessionId
-    /// The project the conversation belongs to.
-    public var project: ProjectId
+    /// The repository the conversation belongs to.
+    public var repository: RepositoryId
     /// The kind of agent that runs it.
     public var provider: AgentChatProvider
     /// The server's `AgentProviderConfig` the conversation runs, when not `provider`'s built-in one.
@@ -348,7 +348,7 @@ public struct AgentChatSnapshot: Codable, Hashable, Sendable {
     public var nativePermissionMode: AgentNativePermissionMode?
 
     /// A snapshot; the rest start empty.
-    public init(session: SessionId, project: ProjectId, provider: AgentChatProvider,
+    public init(session: SessionId, repository: RepositoryId, provider: AgentChatProvider,
                 providerSession: String? = nil, model: String? = nil,
                 reasoningEffort: AgentReasoningEffort? = nil,
                 accessMode: AgentAccessMode? = .standard,
@@ -357,7 +357,7 @@ public struct AgentChatSnapshot: Codable, Hashable, Sendable {
                 turns: [AgentChatTurn]? = nil,
                 status: AgentChatStatus = .idle, revision: UInt64 = 0, items: [AgentChatItem] = []) {
         self.session = session
-        self.project = project
+        self.repository = repository
         self.provider = provider
         self.providerSession = providerSession
         self.model = model
@@ -372,7 +372,7 @@ public struct AgentChatSnapshot: Codable, Hashable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case commandDescriptors, resetID, session, project, provider, providerID, providerSession, model, commands, resolvedModel, contextUsage, subagents, reasoningEffort, accessMode, planMode, queuedPrompts, queuePaused, turns, status, revision, items, omittedItems, activity, parent, autoResume, statusNote, attention, providerTitle, nativePermissionMode
+        case commandDescriptors, resetID, session, provider, providerID, providerSession, model, commands, resolvedModel, contextUsage, subagents, reasoningEffort, accessMode, planMode, queuedPrompts, queuePaused, turns, status, revision, items, omittedItems, activity, parent, autoResume, statusNote, attention, providerTitle, nativePermissionMode, repository
     }
 
     /// Optional fields that are missing, and newer optional ones that fail to decode, stay nil, so snapshots from older and newer builds load.
@@ -382,7 +382,7 @@ public struct AgentChatSnapshot: Codable, Hashable, Sendable {
         queuePaused = try c.decodeIfPresent(Bool.self, forKey: .queuePaused)
         planMode = try c.decodeIfPresent(Bool.self, forKey: .planMode)
         session = try c.decode(SessionId.self, forKey: .session)
-        project = try c.decode(ProjectId.self, forKey: .project)
+        repository = try c.decode(RepositoryId.self, forKey: .repository)
         provider = try c.decode(AgentChatProvider.self, forKey: .provider)
         providerID = try c.decodeIfPresent(String.self, forKey: .providerID)
         providerSession = try c.decodeIfPresent(String.self, forKey: .providerSession)
@@ -416,7 +416,7 @@ public enum AgentChatRequest: Codable, Hashable, Sendable {
     /// Idempotent: a pane chooses and persists its session ID before connecting.
     /// Provider and `options` seed new conversations only; reconnect returns the server's
     /// selected provider. A server without `Feature.agentLineage` ignores `options`.
-    case create(session: SessionId, project: ProjectId, provider: AgentChatProvider, options: AgentStartOptions? = nil)
+    case create(session: SessionId, repository: RepositoryId, provider: AgentChatProvider, options: AgentStartOptions? = nil)
     case read(session: SessionId)
     /// Archives the previous conversation and resets this pane in place, while idle.
     case clear(session: SessionId, archive: SessionId, expectedRevision: UInt64)
@@ -461,10 +461,10 @@ public enum AgentChatRequest: Codable, Hashable, Sendable {
     case close(session: SessionId)
     /// Idempotent: a new conversation `session` that starts with everything `from`
     /// said so far, with its provider, model, effort and access, and continues on its
-    /// own from the next message. It works in `project`, such as a worktree of
-    /// `from`'s, or else in `from`'s project; a server that predates `project`
+    /// own from the next message. It works in `repository`, such as a worktree of
+    /// `from`'s, or else in `from`'s repository; a server that predates `repository`
     /// ignores it.
-    case fork(session: SessionId, from: SessionId, project: ProjectId? = nil)
+    case fork(session: SessionId, from: SessionId, repository: RepositoryId? = nil)
     /// Interrupts `session`'s turn and holds its queue, as Stop does, and with
     /// `descendants` also every open conversation it started, those started, and so on.
     /// Replies with `session`'s snapshot. Only servers with `Feature.agentLineage` know it.

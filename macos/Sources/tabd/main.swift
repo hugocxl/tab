@@ -48,14 +48,14 @@ do {
 
 do {
     let server = try Server(configuration: configuration)
-    let git = GitService(projects: server, events: server)
+    let git = GitService(repositories: server, events: server)
     git.writeText = { [server] instructions, input, directory in
         try server.writeText(instructions: instructions, input: input, directory: directory)
     }
     server.install(ServerServices(
         git: git,
         worktreeGuard: git.operationGuard,
-        files: FilesService(projects: server, events: server),
+        files: FilesService(repositories: server, events: server),
         detector: AgentDetector(),
         remote: RemoteAccess(dirs: configuration.dirs, server: server.info, events: server),
         simulators: SimulatorService(events: server)))
