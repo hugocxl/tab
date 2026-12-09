@@ -112,6 +112,14 @@ public final class PluginManager {
         for id in model.settings.plugins.installed {
             guard activePlugins[id] == nil else { continue }
             guard installer.isBundlePresent(id) else {
+                if installer.removeLegacyBundles(id) {
+                    Log.app.info("Reinstalling renamed plugin \(id.rawValue)")
+                    states[id] = .installing
+                    Task { [weak self] in
+                        await self?.updateInstalledPlugin(id)
+                    }
+                    continue
+                }
                 Log.app.warning("Installed plugin bundle missing on disk: \(id.rawValue)")
                 states[id] = .notInstalled
                 continue

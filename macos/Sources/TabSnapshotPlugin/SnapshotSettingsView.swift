@@ -3,13 +3,13 @@ import SwiftUI
 import TabApp
 import TabCore
 
-/// Settings → Plugins → QuickShot: the capture shortcut, where captures go
+/// Settings → Plugins → Snapshot: the capture shortcut, where captures go
 /// and the permissions they need.
-struct QuickShotSettingsView: View {
+struct SnapshotSettingsView: View {
     let store: SettingsStore
-    let config: QuickShotConfig
-    @ObservedObject var status: QuickShotStatus
-    let plugin: QuickShotPlugin
+    let config: SnapshotConfig
+    @ObservedObject var status: SnapshotStatus
+    let plugin: SnapshotPlugin
     @Environment(\.settingsTheme) private var theme
     @State private var recordError: String?
 
@@ -17,8 +17,8 @@ struct QuickShotSettingsView: View {
         Form {
             Section {
                 Picker("Capture with", selection: binding(\.trigger)) {
-                    Text("Left ⌘ + Right ⌘").tag(QuickShotConfig.Trigger.commandKeys)
-                    Text("Custom shortcut").tag(QuickShotConfig.Trigger.shortcut)
+                    Text("Left ⌘ + Right ⌘").tag(SnapshotConfig.Trigger.commandKeys)
+                    Text("Custom shortcut").tag(SnapshotConfig.Trigger.shortcut)
                 }
                 .listRowBackground(theme?.card)
                 if config.trigger == .shortcut {
@@ -26,7 +26,7 @@ struct QuickShotSettingsView: View {
                         ShortcutRecorderField(
                             chord: config.shortcut,
                             placeholder: "Click to record",
-                            label: "QuickShot shortcut",
+                            label: "Snapshot shortcut",
                             onRecord: record,
                             onError: { recordError = $0 }
                         )
@@ -49,13 +49,13 @@ struct QuickShotSettingsView: View {
 
             Section {
                 Picker("Copy to clipboard", selection: binding(\.clipboard)) {
-                    Text("File path").tag(QuickShotConfig.Clipboard.path)
-                    Text("Image").tag(QuickShotConfig.Clipboard.image)
+                    Text("File path").tag(SnapshotConfig.Clipboard.path)
+                    Text("Image").tag(SnapshotConfig.Clipboard.image)
                 }
                 .listRowBackground(theme?.card)
                 Picker("Save to", selection: binding(\.destination)) {
-                    Text("Desktop").tag(QuickShotConfig.Destination.desktop)
-                    Text("Temporary folder, deleted after 24 hours").tag(QuickShotConfig.Destination.temporary)
+                    Text("Desktop").tag(SnapshotConfig.Destination.desktop)
+                    Text("Temporary folder, deleted after 24 hours").tag(SnapshotConfig.Destination.temporary)
                 }
                 .listRowBackground(theme?.card)
                 Toggle("Play shutter sound", isOn: binding(\.playsSound))
@@ -69,7 +69,7 @@ struct QuickShotSettingsView: View {
                 }
                 .listRowBackground(theme?.card)
             } header: {
-                header("Capture", detail: "QuickShot saves the display under the pointer as a full-resolution PNG.")
+                header("Capture", detail: "Snapshot saves the display under the pointer as a full-resolution PNG.")
             }
 
             Section {
@@ -133,17 +133,17 @@ struct QuickShotSettingsView: View {
         .listRowBackground(theme?.card)
     }
 
-    /// Accepts a chord that has a modifier, a key QuickShot can listen for,
+    /// Accepts a chord that has a modifier, a key Snapshot can listen for,
     /// and no Tab command already bound to it.
     private func record(_ chord: KeyChord) -> String? {
-        if let problem = QuickShotShortcutRules.problem(with: chord, keymap: store.settings.keymap) { return problem }
+        if let problem = SnapshotShortcutRules.problem(with: chord, keymap: store.settings.keymap) { return problem }
         var next = config
         next.shortcut = chord
         save(next)
         return nil
     }
 
-    private func binding<Value>(_ keyPath: WritableKeyPath<QuickShotConfig, Value>) -> Binding<Value> {
+    private func binding<Value>(_ keyPath: WritableKeyPath<SnapshotConfig, Value>) -> Binding<Value> {
         Binding(
             get: { config[keyPath: keyPath] },
             set: { value in
@@ -154,14 +154,14 @@ struct QuickShotSettingsView: View {
         )
     }
 
-    private func save(_ next: QuickShotConfig) {
+    private func save(_ next: SnapshotConfig) {
         guard next != config else { return }
-        store.updatePluginConfig(.quickshot, next)
+        store.updatePluginConfig(.snapshot, next)
     }
 }
 
-/// Which recorded chords can trigger QuickShot.
-enum QuickShotShortcutRules {
+/// Which recorded chords can trigger Snapshot.
+enum SnapshotShortcutRules {
     static func problem(with chord: KeyChord, keymap: Keymap) -> String? {
         let modifiers = chord.modifiers
         guard !modifiers.intersection([.command, .control, .option]).isEmpty else {
@@ -171,7 +171,7 @@ enum QuickShotShortcutRules {
             return "Shortcuts with fn can't be used system-wide."
         }
         guard KeyCodes.virtualKeyCode(for: chord.key) != nil else {
-            return "QuickShot can't listen for \(chord.display)."
+            return "Snapshot can't listen for \(chord.display)."
         }
         if keymap.action(for: chord) != nil {
             return "Tab already uses \(chord.display)."

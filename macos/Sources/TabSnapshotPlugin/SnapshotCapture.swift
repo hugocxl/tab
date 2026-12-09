@@ -3,7 +3,7 @@ import ImageIO
 import ScreenCaptureKit
 import UniformTypeIdentifiers
 
-enum QuickShotError: LocalizedError {
+enum SnapshotError: LocalizedError {
     case displayUnavailable
     case folderUnavailable
     case writeFailed
@@ -20,26 +20,26 @@ enum QuickShotError: LocalizedError {
 }
 
 /// A finished capture.
-struct QuickShot {
+struct CapturedSnapshot {
     let url: URL
     let image: CGImage
     let screen: NSScreen
 }
 
 /// Captures the display under the pointer to a PNG.
-enum QuickShotCapture {
-    static let filePrefix = "QuickShot-"
+enum SnapshotCapture {
+    static let filePrefix = "Snapshot-"
 
     static var temporaryFolder: URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("QuickShot", isDirectory: true)
+        FileManager.default.temporaryDirectory.appendingPathComponent("Snapshot", isDirectory: true)
     }
 
-    static func folder(for destination: QuickShotConfig.Destination) throws -> URL {
+    static func folder(for destination: SnapshotConfig.Destination) throws -> URL {
         let folder: URL
         switch destination {
         case .desktop:
             guard let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first else {
-                throw QuickShotError.folderUnavailable
+                throw SnapshotError.folderUnavailable
             }
             folder = desktop
         case .temporary:
@@ -50,13 +50,13 @@ enum QuickShotCapture {
     }
 
     @MainActor
-    static func captureDisplayUnderPointer(to destination: QuickShotConfig.Destination) async throws -> QuickShot {
+    static func captureDisplayUnderPointer(to destination: SnapshotConfig.Destination) async throws -> CapturedSnapshot {
         guard let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main,
               let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
-        else { throw QuickShotError.displayUnavailable }
+        else { throw SnapshotError.displayUnavailable }
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         guard let display = content.displays.first(where: { $0.displayID == number.uint32Value }) else {
-            throw QuickShotError.displayUnavailable
+            throw SnapshotError.displayUnavailable
         }
         let filter = SCContentFilter(display: display, excludingWindows: [])
         let configuration = SCStreamConfiguration()
@@ -68,23 +68,23 @@ enum QuickShotCapture {
         let url = folder.appendingPathComponent("\(filePrefix)\(timestamp()).png")
         // Encoding a full-resolution PNG takes long enough to stall a frame.
         try await Task.detached(priority: .userInitiated) { try writePNG(image, to: url) }.value
-        return QuickShot(url: url, image: image, screen: screen)
+        return CapturedSnapshot(url: url, image: image, screen: screen)
     }
 
     static func writePNG(_ image: CGImage, to url: URL) throws {
         guard let destination = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else {
-            throw QuickShotError.writeFailed
+            throw SnapshotError.writeFailed
         }
         CGImageDestinationAddImage(destination, image, nil)
         guard CGImageDestinationFinalize(destination) else {
             try? FileManager.default.removeItem(at: url)
-            throw QuickShotError.writeFailed
+            throw SnapshotError.writeFailed
         }
     }
 
     /// Puts the capture on the clipboard as its path or as the image.
     @MainActor
-    static func copy(_ shot: QuickShot, as clipboard: QuickShotConfig.Clipboard) throws {
+    static func copy(_ shot: CapturedSnapshot, as clipboard: SnapshotConfig.Clipboard) throws {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         let written: Bool
@@ -95,7 +95,7 @@ enum QuickShotCapture {
             let image = NSImage(cgImage: shot.image, size: .zero)
             written = pasteboard.writeObjects([image, shot.url as NSURL])
         }
-        guard written else { throw QuickShotError.clipboardUnavailable(shot.url) }
+        guard written else { throw SnapshotError.clipboardUnavailable(shot.url) }
     }
 
     /// Deletes this plugin's PNGs older than a day from the temporary folder,

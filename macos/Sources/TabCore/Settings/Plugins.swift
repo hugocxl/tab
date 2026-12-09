@@ -20,7 +20,8 @@ public struct PluginId: RawRepresentable, Hashable, Codable, Sendable, CustomStr
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
-        rawValue = try container.decode(String.self)
+        let raw = try container.decode(String.self)
+        rawValue = Self.renamed[raw]?.rawValue ?? raw
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -36,8 +37,19 @@ public struct PluginId: RawRepresentable, Hashable, Codable, Sendable, CustomStr
     public static let usage = PluginId("usage")
     /// The commit graph plugin.
     public static let gitGraph = PluginId("git-graph")
-    /// The QuickShot screenshot-to-clipboard plugin.
-    public static let quickshot = PluginId("quickshot")
+    /// The Snapshot screenshot-to-clipboard plugin.
+    public static let snapshot = PluginId("snapshot")
+
+    /// Retired ids still found in saved settings and installed bundles, mapped to
+    /// the plugin that replaced them. Only add entries; never remove one.
+    public static let renamed: [String: PluginId] = [
+        "quickshot": .snapshot,
+    ]
+
+    /// Ids this plugin was saved under before it was renamed.
+    public var legacyIds: [String] {
+        Self.renamed.filter { $0.value == self }.map(\.key).sorted()
+    }
 }
 
 /// Catalog metadata for a plugin available to install in Tab.
@@ -117,13 +129,13 @@ public enum PluginCatalog {
         panelIds: ["gitGraph"]
     )
 
-    public static let quickshot = PluginDescriptor(
-        id: .quickshot,
-        name: "QuickShot",
+    public static let snapshot = PluginDescriptor(
+        id: .snapshot,
+        name: "Snapshot",
         summary: "Capture the screen under your pointer from any app with a shortcut, ready to paste into a terminal or agent.",
         iconName: "image",
-        bundleName: "TabQuickShotPlugin",
-        principalClass: "TabQuickShotPluginFactory",
+        bundleName: "TabSnapshotPlugin",
+        principalClass: "TabSnapshotPluginFactory",
         panelIds: []
     )
 
@@ -133,7 +145,7 @@ public enum PluginCatalog {
         diff,
         usage,
         gitGraph,
-        quickshot,
+        snapshot,
     ]
 
     public static func descriptor(for id: PluginId) -> PluginDescriptor? {
@@ -202,7 +214,12 @@ public struct PluginSettings: Codable, Equatable, Sendable {
         let raw = try container.value(.installed, [PluginId]())
         var seen: Set<PluginId> = []
         installed = raw.filter { seen.insert($0).inserted }
-        config = try container.value(.config, [String: PluginConfigValue]())
+        var config = try container.value(.config, [String: PluginConfigValue]())
+        for (legacy, id) in PluginId.renamed {
+            guard let value = config.removeValue(forKey: legacy) else { continue }
+            if config[id.rawValue] == nil { config[id.rawValue] = value }
+        }
+        self.config = config
     }
 
     public func isInstalled(_ id: PluginId) -> Bool {

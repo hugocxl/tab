@@ -31,6 +31,21 @@ public struct PluginInstaller: Sendable {
         FileManager.default.fileExists(atPath: dirs.pluginBundle(id).path)
     }
 
+    /// Removes bundles installed under `id`'s retired ids (`quickshot.bundle` for
+    /// Snapshot) and reports whether there were any, so the caller installs the
+    /// plugin again under its current id.
+    @discardableResult
+    public func removeLegacyBundles(_ id: PluginId) -> Bool {
+        var found = false
+        for legacy in id.legacyIds {
+            let url = dirs.pluginBundle(PluginId(rawValue: legacy))
+            guard FileManager.default.fileExists(atPath: url.path) else { continue }
+            found = true
+            try? FileManager.default.removeItem(at: url)
+        }
+        return found
+    }
+
     /// The `TabPluginVersion` recorded in an installed bundle's `Info.plist`, if any.
     public func installedBundleVersion(_ id: PluginId) -> String? {
         bundleVersion(at: dirs.pluginBundle(id))

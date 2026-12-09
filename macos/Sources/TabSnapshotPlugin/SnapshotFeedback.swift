@@ -3,7 +3,7 @@ import QuartzCore
 import TabApp
 
 /// Where the thumbnail sits: the lower right of the visible screen.
-struct QuickShotPreviewLayout {
+struct SnapshotPreviewLayout {
     let frame: CGRect
 
     init(screen: CGRect, visible: CGRect, imageSize: CGSize) {
@@ -20,7 +20,7 @@ struct QuickShotPreviewLayout {
 /// The shutter sound, the capture flying into a corner, and a thumbnail that
 /// opens the PNG when clicked and fades away on its own.
 @MainActor
-final class QuickShotFeedback: NSObject {
+final class SnapshotFeedback: NSObject {
     private let theme: AppTheme
     private var panel: NSPanel?
     private var presentation: Task<Void, Never>?
@@ -62,9 +62,9 @@ final class QuickShotFeedback: NSObject {
         sound?.play()
     }
 
-    func show(_ shot: QuickShot) {
+    func show(_ shot: CapturedSnapshot) {
         dismiss()
-        let layout = QuickShotPreviewLayout(
+        let layout = SnapshotPreviewLayout(
             screen: shot.screen.frame, visible: shot.screen.visibleFrame,
             imageSize: CGSize(width: shot.image.width, height: shot.image.height)
         )
@@ -91,7 +91,7 @@ final class QuickShotFeedback: NSObject {
             do {
                 try await Task.sleep(nanoseconds: delay)
                 guard let self, !Task.isCancelled else { return }
-                if (panel?.contentView as? QuickShotPreviewView)?.isHovered == true { return }
+                if (panel?.contentView as? SnapshotPreviewView)?.isHovered == true { return }
                 let panel = panel
                 NSAnimationContext.runAnimationGroup({ context in
                     context.duration = 0.22
@@ -190,9 +190,9 @@ final class QuickShotFeedback: NSObject {
         panel.orderFrontRegardless()
     }
 
-    private func showPreview(_ shot: QuickShot, frame: CGRect, fadeIn: Bool) {
+    private func showPreview(_ shot: CapturedSnapshot, frame: CGRect, fadeIn: Bool) {
         let panel = makePanel(frame: frame, interactive: true)
-        let view = QuickShotPreviewView(image: shot.image, size: frame.size, fileURL: shot.url, background: theme.floating)
+        let view = SnapshotPreviewView(image: shot.image, size: frame.size, fileURL: shot.url, background: theme.floating)
         view.onOpen = { [weak self] in self?.dismiss() }
         view.onExit = { [weak self] in self?.scheduleFadeOut(after: 800_000_000) }
         panel.contentView = view
@@ -213,7 +213,7 @@ final class QuickShotFeedback: NSObject {
 }
 
 @MainActor
-private final class QuickShotPreviewView: NSView {
+private final class SnapshotPreviewView: NSView {
     private let fileURL: URL
     var onOpen: (() -> Void)?
     var onExit: (() -> Void)?

@@ -1,11 +1,11 @@
 import Foundation
 import TabCore
 
-/// QuickShot's settings, saved in `settings.json` → `plugins.config.quickshot`.
-public struct QuickShotConfig: Codable, Equatable, Sendable {
+/// Snapshot's settings, saved in `settings.json` → `plugins.config.snapshot`.
+public struct SnapshotConfig: Codable, Equatable, Sendable {
     /// What starts a capture.
     public enum Trigger: String, Codable, CaseIterable, Sendable {
-        /// Left and right Command pressed together, as in the Quickshot app.
+        /// Left and right Command pressed together, as in the Snapshot app.
         case commandKeys
         /// A recorded key chord, such as `ctrl-alt-cmd-s`.
         case shortcut
@@ -57,7 +57,7 @@ public struct QuickShotConfig: Codable, Equatable, Sendable {
     /// defaults, so newer or hand-edited files still load.
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        let defaults = QuickShotConfig()
+        let defaults = SnapshotConfig()
         trigger = (try? container.decodeIfPresent(Trigger.self, forKey: .trigger)) ?? defaults.trigger
         shortcut = (try? container.decodeIfPresent(KeyChord.self, forKey: .shortcut)) ?? nil
         destination = (try? container.decodeIfPresent(Destination.self, forKey: .destination)) ?? defaults.destination
@@ -67,8 +67,8 @@ public struct QuickShotConfig: Codable, Equatable, Sendable {
     }
 
     /// The saved configuration in `settings`, or the defaults.
-    public static func current(in settings: Settings) -> QuickShotConfig {
-        settings.plugins.decodeConfig(QuickShotConfig.self, for: .quickshot) ?? QuickShotConfig()
+    public static func current(in settings: Settings) -> SnapshotConfig {
+        settings.plugins.decodeConfig(SnapshotConfig.self, for: .snapshot) ?? SnapshotConfig()
     }
 
     /// How the active trigger reads in Settings and messages.

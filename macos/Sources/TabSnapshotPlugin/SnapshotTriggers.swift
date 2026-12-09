@@ -4,7 +4,7 @@ import IOKit.hidsystem
 import TabCore
 
 /// Whether the active trigger can fire from any app.
-public enum QuickShotTriggerStatus: Equatable, Sendable {
+public enum SnapshotTriggerStatus: Equatable, Sendable {
     case starting
     case ready
     /// macOS pauses keyboard listeners while a password field has Secure Keyboard Entry.
@@ -58,7 +58,7 @@ struct CommandChordDetector {
 final class CommandKeysMonitor {
     private var worker: CommandKeysWorker?
 
-    func start(onPress: @escaping @MainActor () -> Void, onStatus: @escaping @MainActor (QuickShotTriggerStatus) -> Void) {
+    func start(onPress: @escaping @MainActor () -> Void, onStatus: @escaping @MainActor (SnapshotTriggerStatus) -> Void) {
         guard worker == nil else { return }
         let worker = CommandKeysWorker(
             onPress: { Task { @MainActor in onPress() } },
@@ -84,16 +84,16 @@ private final class CommandKeysWorker: @unchecked Sendable {
     private static let rightCommandKey: CGKeyCode = 54
 
     private let onPress: @Sendable () -> Void
-    private let onStatus: @Sendable (QuickShotTriggerStatus) -> Void
+    private let onStatus: @Sendable (SnapshotTriggerStatus) -> Void
     private let controlLock = NSLock()
     private var loop: CFRunLoop?
     private var stopped = false
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
     private var detector = CommandChordDetector()
-    private var lastStatus: QuickShotTriggerStatus?
+    private var lastStatus: SnapshotTriggerStatus?
 
-    init(onPress: @escaping @Sendable () -> Void, onStatus: @escaping @Sendable (QuickShotTriggerStatus) -> Void) {
+    init(onPress: @escaping @Sendable () -> Void, onStatus: @escaping @Sendable (SnapshotTriggerStatus) -> Void) {
         self.onPress = onPress
         self.onStatus = onStatus
     }
@@ -126,7 +126,7 @@ private final class CommandKeysWorker: @unchecked Sendable {
                 controlLock.unlock()
             }
         }
-        thread.name = "QuickShot keyboard monitor"
+        thread.name = "Snapshot keyboard monitor"
         thread.qualityOfService = .userInteractive
         thread.start()
     }
@@ -222,7 +222,7 @@ private final class CommandKeysWorker: @unchecked Sendable {
         report(IsSecureEventInputEnabled() ? .secureInput : .ready)
     }
 
-    private func report(_ status: QuickShotTriggerStatus) {
+    private func report(_ status: SnapshotTriggerStatus) {
         if lastStatus == .secureInput && status == .ready { synchronizeKeys() }
         guard lastStatus != status else { return }
         lastStatus = status
@@ -269,7 +269,7 @@ final class GlobalShortcut {
     func register(_ chord: KeyChord, onPress: @escaping @MainActor () -> Void) -> String? {
         unregister()
         guard let keyCode = KeyCodes.virtualKeyCode(for: chord.key) else {
-            return "\(chord.display) uses a key QuickShot can't listen for."
+            return "\(chord.display) uses a key Snapshot can't listen for."
         }
         guard !chord.modifiers.contains(.function) else {
             return "Shortcuts with fn can't be used system-wide."

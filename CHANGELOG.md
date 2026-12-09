@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.202.0 - 2026-12-09
+
+### Changed
+
+- The QuickShot plugin is now called Snapshot, and existing installs keep it with their settings.
+
 ## 0.201.0 - 2026-12-09
 
 ### Changed

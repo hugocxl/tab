@@ -4,24 +4,24 @@ import SwiftUI
 import TabApp
 import TabCore
 
-/// Principal class loaded dynamically from `quickshot.bundle`.
-@objc(TabQuickShotPluginFactory)
+/// Principal class loaded dynamically from `snapshot.bundle`.
+@objc(TabSnapshotPluginFactory)
 @MainActor
-public final class QuickShotPluginFactory: TabPluginFactory {
+public final class SnapshotPluginFactory: TabPluginFactory {
     public required init() {
         super.init()
     }
 
     public override func makePlugin() -> any TabPlugin {
-        QuickShotPlugin()
+        SnapshotPlugin()
     }
 }
 
 /// What the configuration page shows live: whether the trigger is armed and
 /// which permissions macOS has granted.
 @MainActor
-public final class QuickShotStatus: ObservableObject {
-    @Published public internal(set) var trigger: QuickShotTriggerStatus = .starting
+public final class SnapshotStatus: ObservableObject {
+    @Published public internal(set) var trigger: SnapshotTriggerStatus = .starting
     @Published public internal(set) var screenRecordingAllowed = CGPreflightScreenCaptureAccess()
     @Published public internal(set) var inputMonitoringAllowed = CGPreflightListenEventAccess()
     @Published public internal(set) var lastCapture: String?
@@ -34,19 +34,19 @@ public final class QuickShotStatus: ObservableObject {
     }
 }
 
-/// QuickShot: a system-wide shortcut that captures the display under the
+/// Snapshot: a system-wide shortcut that captures the display under the
 /// pointer to a PNG and puts its path, or the image, on the clipboard.
 @MainActor
-public final class QuickShotPlugin: TabPlugin {
-    public let id: PluginId = .quickshot
-    public let status = QuickShotStatus()
-    public private(set) var config = QuickShotConfig()
+public final class SnapshotPlugin: TabPlugin {
+    public let id: PluginId = .snapshot
+    public let status = SnapshotStatus()
+    public private(set) var config = SnapshotConfig()
 
     private weak var model: AppModel?
-    private var feedback: QuickShotFeedback?
+    private var feedback: SnapshotFeedback?
     private let commandKeys = CommandKeysMonitor()
     private let shortcut = GlobalShortcut()
-    private var armedTrigger: (QuickShotConfig.Trigger, KeyChord?)?
+    private var armedTrigger: (SnapshotConfig.Trigger, KeyChord?)?
     private var capturing = false
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
 
@@ -54,15 +54,15 @@ public final class QuickShotPlugin: TabPlugin {
 
     public func activate(context: PluginContext) {
         model = context.model
-        feedback = QuickShotFeedback(theme: context.model.theme)
-        apply(QuickShotConfig.current(in: context.model.settings))
+        feedback = SnapshotFeedback(theme: context.model.theme)
+        apply(SnapshotConfig.current(in: context.model.settings))
         context.onSettingsChanged { [weak self] settings in
-            self?.apply(QuickShotConfig.current(in: settings))
+            self?.apply(SnapshotConfig.current(in: settings))
         }
         context.registerSettingsView { [weak self] store in
             guard let self else { return AnyView(EmptyView()) }
-            return AnyView(QuickShotSettingsView(
-                store: store, config: QuickShotConfig.current(in: store.settings), status: status, plugin: self
+            return AnyView(SnapshotSettingsView(
+                store: store, config: SnapshotConfig.current(in: store.settings), status: status, plugin: self
             ))
         }
         observe(NotificationCenter.default, NSApplication.didBecomeActiveNotification) { [weak self] in
@@ -88,7 +88,7 @@ public final class QuickShotPlugin: TabPlugin {
 
     // MARK: Configuration
 
-    func apply(_ next: QuickShotConfig) {
+    func apply(_ next: SnapshotConfig) {
         config = next
         let trigger = (next.trigger, next.trigger == .shortcut ? next.shortcut : nil)
         guard armedTrigger.map({ $0.0 != trigger.0 || $0.1 != trigger.1 }) ?? true else { return }
@@ -146,9 +146,9 @@ public final class QuickShotPlugin: TabPlugin {
             guard let self else { return }
             defer { capturing = false }
             do {
-                let shot = try await QuickShotCapture.captureDisplayUnderPointer(to: config.destination)
+                let shot = try await SnapshotCapture.captureDisplayUnderPointer(to: config.destination)
                 status.screenRecordingAllowed = true
-                try QuickShotCapture.copy(shot, as: config.clipboard)
+                try SnapshotCapture.copy(shot, as: config.clipboard)
                 status.lastCapture = shot.url.path
                 if config.playsSound { feedback?.playSound() }
                 if config.showsPreview { feedback?.show(shot) }
@@ -163,25 +163,25 @@ public final class QuickShotPlugin: TabPlugin {
         let failure = error as NSError
         if failure.domain == SCStreamErrorDomain && failure.code == SCStreamError.Code.userDeclined.rawValue {
             status.screenRecordingAllowed = false
-            model?.presenter?.showToast("QuickShot needs Screen Recording. Allow Tab in System Settings → Privacy & Security.", error: true)
+            model?.presenter?.showToast("Snapshot needs Screen Recording. Allow Tab in System Settings → Privacy & Security.", error: true)
             return
         }
-        Log.app.error("QuickShot capture failed: \(error.localizedDescription)")
-        model?.presenter?.showToast("QuickShot: \(error.localizedDescription)", error: true)
+        Log.app.error("Snapshot capture failed: \(error.localizedDescription)")
+        model?.presenter?.showToast("Snapshot: \(error.localizedDescription)", error: true)
     }
 
     private func removeExpiredCaptures() {
         do {
-            try QuickShotCapture.removeExpiredCaptures()
+            try SnapshotCapture.removeExpiredCaptures()
         } catch {
-            Log.app.warning("QuickShot couldn't remove old captures: \(error.localizedDescription)")
+            Log.app.warning("Snapshot couldn't remove old captures: \(error.localizedDescription)")
         }
     }
 
     /// Shows the folder captures are saved to.
     func revealFolder() {
         do {
-            NSWorkspace.shared.open(try QuickShotCapture.folder(for: config.destination))
+            NSWorkspace.shared.open(try SnapshotCapture.folder(for: config.destination))
         } catch {
             report(error)
         }

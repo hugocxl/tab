@@ -212,7 +212,7 @@ public enum SettingsCatalog {
         SettingItem("agent-provider-integration", "Tab integration", "Installs Tab's skill and session hooks into this provider's config folder so it works smoothly in Tab.", .agents, "Integration", subpage: .agentProvider),
         SettingItem("agent-provider-remove", "Remove provider", "Its conversations stay in their panes but can't continue.", .agents, "Removal", subpage: .agentProvider),
         // Plugins
-        SettingItem("plugins", "Plugins", "Install, uninstall and configure optional plugins such as Explorer, Diff View and QuickShot.", .plugins, "Plugins"),
+        SettingItem("plugins", "Plugins", "Install, uninstall and configure optional plugins such as Explorer, Diff View and Snapshot.", .plugins, "Plugins"),
         // Notifications
         SettingItem("notification-position", "Notification position", "Where the window shows updates, connection problems and confirmations.", .notifications, "In-App Notifications"),
         SettingItem("activity-tabs", "Show activity in tabs", "Sidebar cards and pane headers show what programs and agents are doing.", .notifications, "Program Activity"),
