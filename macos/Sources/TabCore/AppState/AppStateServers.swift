@@ -23,14 +23,18 @@ struct ServerState: Codable, Equatable, Sendable {
     init() {}
 
     enum CodingKeys: String, CodingKey {
-        case identity, catalogRevision, tabs, legacyTabs, pendingTabs, repositoryIntents
+        // Saved under the names from before folders were called repositories; `renamed…` is
+        // what versions 0.200 to 0.204 wrote, still read.
+        case identity, catalogRevision, tabs, legacyTabs, pendingTabs
+        case repositoryIntents = "projectIntents", renamedRepositoryIntents = "repositoryIntents"
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         identity = try container.decodeIfPresent(ServerId.self, forKey: .identity)
         catalogRevision = try container.value(.catalogRevision, 0)
-        repositoryIntents = try container.value(.repositoryIntents, [])
+        repositoryIntents = try container.decodeIfPresent([RepositoryIntent].self, forKey: .repositoryIntents)
+            ?? container.value(.renamedRepositoryIntents, [])
         tabs = try container.decodeIfPresent(TabsSnapshot.self, forKey: .tabs)
         legacyTabs = try container.value(.legacyTabs, [])
         pendingTabs = try container.value(.pendingTabs, [])

@@ -26,6 +26,11 @@ public struct ExecRequest: Hashable, Codable, Sendable {
         self.stdin = stdin
         self.timeoutMs = timeoutMs
     }
+
+    /// The wire keeps the names this field was first sent with.
+    private enum CodingKeys: String, CodingKey {
+        case job, repository = "project", argv, shell, cwd, env, stdin, timeoutMs
+    }
 }
 
 public struct ExecResult: Hashable, Codable, Sendable {

@@ -25,6 +25,9 @@ final class TabStore: @unchecked Sendable {
 
         init() {}
 
+        // Saved under the name from before folders were called repositories.
+        private enum CodingKeys: String, CodingKey { case version, revision, repositories = "projects", receipts }
+
         init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             version = try container.decode(Int.self, forKey: .version)
@@ -51,7 +54,7 @@ final class TabStore: @unchecked Sendable {
         var state = State()
         if let url, let data = try? Data(contentsOf: url) {
             do {
-                state = try JSONDecoder().decode(State.self, from: data)
+                state = try JSONDecoder().decode(State.self, from: RenamedKeys.restore(data))
             } catch {
                 throw ServiceError(.persistenceFailed, "\(url.path) is damaged: \(error.localizedDescription)")
             }

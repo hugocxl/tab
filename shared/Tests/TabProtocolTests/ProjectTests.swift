@@ -27,11 +27,11 @@ final class ProjectTests: XCTestCase {
         roundTrip(descriptor)
         XCTAssertTrue(descriptor.isProject)
         XCTAssertFalse(RepositoryDescriptor(directory: "/p/x", name: "X", kind: .worktree).isProject)
-        XCTAssertEqual(RepositoryKind(rawValue: "project"), .project)
+        XCTAssertEqual(RepositoryKind(rawValue: "coordinated"), .project)
         XCTAssertTrue(RepositoryKind.project.isKnown)
         XCTAssertNoThrow(try RepositoryMutation.create(descriptor).validate())
         XCTAssertTrue(Feature.all.contains(.projects))
-        XCTAssertEqual(Topic(rawValue: "projects"), .projects)
+        XCTAssertEqual(Topic(rawValue: "coordinatedProjects"), .projects)
         roundTrip(EventBody.changed(topic: .projects, revision: 7))
     }
 

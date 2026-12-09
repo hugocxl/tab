@@ -7,13 +7,40 @@ import TabCore
 /// panes; the rest are added. The layouts go to this computer's server the
 /// next time the app connects, as tabs kept from before servers kept them.
 enum BackupStateMerge {
+    /// Backups made by versions 0.200 to 0.204 name repositories as those versions' `state.json`
+    /// did. Every other version's, and this one's, keep the names from before the rename.
+    static func restoreSavedNames(_ root: inout [String: Any]) {
+        func rename(_ object: inout [String: Any], _ renamed: String, _ saved: String) {
+            guard let value = object.removeValue(forKey: renamed) else { return }
+            if object[saved] == nil { object[saved] = value }
+        }
+        rename(&root, "repositories", "projects")
+        if var window = root["window"] as? [String: Any] {
+            rename(&window, "currentRepository", "currentProject")
+            root["window"] = window
+        }
+        if var workspaces = root["workspaces"] as? [[String: Any]] {
+            for index in workspaces.indices { rename(&workspaces[index], "repositories", "projects") }
+            root["workspaces"] = workspaces
+        }
+        if var servers = root["servers"] as? [String: Any] {
+            for (id, value) in servers {
+                guard var server = value as? [String: Any] else { continue }
+                rename(&server, "repositoryIntents", "projectIntents")
+                servers[id] = server
+            }
+            root["servers"] = servers
+        }
+    }
+
     static func merge(imported: Data, current: Data?) throws -> Data {
         let current = try current ?? AppStateStore.encode(AppState.bootstrap())
         guard var target = try JSONSerialization.jsonObject(with: current) as? [String: Any],
-              let source = try JSONSerialization.jsonObject(with: imported) as? [String: Any]
+              var source = try JSONSerialization.jsonObject(with: imported) as? [String: Any]
         else { return current }
-        var repositories = target["repositories"] as? [[String: Any]] ?? []
-        let incoming = source["repositories"] as? [[String: Any]] ?? []
+        restoreSavedNames(&source)
+        var repositories = target["projects"] as? [[String: Any]] ?? []
+        let incoming = source["projects"] as? [[String: Any]] ?? []
         let local = ServerId.local.description
         var repositoryIds: [String: String] = [:]
         var added = Set<String>()
@@ -48,7 +75,7 @@ enum BackupStateMerge {
         }
         var servers = target["servers"] as? [String: Any] ?? [:]
         var server = servers[local] as? [String: Any] ?? [:]
-        var intents = server["repositoryIntents"] as? [[String: Any]] ?? []
+        var intents = server["projectIntents"] as? [[String: Any]] ?? []
         for repository in repositories where (repository["id"] as? String).map(added.contains) == true {
             let descriptor = try JSONDecoder().decode(RepositoryDescriptor.self, from: JSONSerialization.data(withJSONObject: repository))
             let intent = RepositoryIntent(mutation: .create(descriptor))
@@ -58,20 +85,20 @@ enum BackupStateMerge {
         guard intents.count <= AppState.maximumRepositoryIntents else {
             throw AppError.invalidState("too many restored repositories; reconnect before importing more repositories")
         }
-        server["repositoryIntents"] = intents
+        server["projectIntents"] = intents
         servers[local] = server
         target["servers"] = servers
-        target["repositories"] = repositories
+        target["projects"] = repositories
         target["terminalFontSizes"] = fontSizes
         var workspaces = target["workspaces"] as? [[String: Any]] ?? []
         for var workspace in source["workspaces"] as? [[String: Any]] ?? [] {
-            let members = workspace["repositories"] as? [String] ?? []
-            workspace["repositories"] = members.compactMap { repositoryIds[$0] }
+            let members = workspace["projects"] as? [String] ?? []
+            workspace["projects"] = members.compactMap { repositoryIds[$0] }
             let id = workspace["id"] as? String
             if let index = workspaces.firstIndex(where: { ($0["id"] as? String) == id }) {
                 let remoteIds = Set(repositories.filter { ($0["serverId"] as? String) != local }.compactMap { $0["id"] as? String })
-                let remote = (workspaces[index]["repositories"] as? [String] ?? []).filter(remoteIds.contains)
-                workspace["repositories"] = (workspace["repositories"] as? [String] ?? []) + remote
+                let remote = (workspaces[index]["projects"] as? [String] ?? []).filter(remoteIds.contains)
+                workspace["projects"] = (workspace["projects"] as? [String] ?? []) + remote
                 workspaces[index] = workspace
             } else {
                 workspaces.append(workspace)
@@ -130,7 +157,7 @@ enum BackupStateMerge {
         let encoded = try AppStateStore.encode(state)
         guard var root = try JSONSerialization.jsonObject(with: encoded) as? [String: Any] else { return encoded }
         let local = ServerId.local.description
-        var repositories = (root["repositories"] as? [[String: Any]] ?? []).filter { ($0["serverId"] as? String) == local }
+        var repositories = (root["projects"] as? [[String: Any]] ?? []).filter { ($0["serverId"] as? String) == local }
         for index in repositories.indices {
             guard let id = (repositories[index]["id"] as? String).flatMap(RepositoryId.init(string:)),
                   let shown = state.repository(id)?.tabs,
@@ -150,13 +177,13 @@ enum BackupStateMerge {
             }
             repositories[index]["tabs"] = tabs
         }
-        root["repositories"] = repositories
+        root["projects"] = repositories
         let panes = Set(repositories.flatMap { $0["tabs"] as? [[String: Any]] ?? [] }.flatMap { $0["panes"] as? [[String: Any]] ?? [] }.compactMap { $0["id"] as? String })
         root["terminalFontSizes"] = terminalFontSizes.filter { panes.contains($0.key) }
         root["servers"] = [String: Any]()
         root["paneTitles"] = nil
         var window = root["window"] as? [String: Any] ?? [:]
-        window["currentRepository"] = state.home.id.description
+        window["currentProject"] = state.home.id.description
         window["activePane"] = nil
         window["focusHistory"] = [Any]()
         window["selectedTab"] = [String: Any]()
@@ -166,8 +193,8 @@ enum BackupStateMerge {
         let ids = Set(repositories.compactMap { $0["id"] as? String })
         if var workspaces = root["workspaces"] as? [[String: Any]] {
             for index in workspaces.indices {
-                let members = workspaces[index]["repositories"] as? [String] ?? []
-                workspaces[index]["repositories"] = members.filter(ids.contains)
+                let members = workspaces[index]["projects"] as? [String] ?? []
+                workspaces[index]["projects"] = members.filter(ids.contains)
             }
             root["workspaces"] = workspaces
         }

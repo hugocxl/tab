@@ -87,11 +87,11 @@ final class AgentPaneStateTests: XCTestCase {
         let content = try XCTUnwrap(state.pane(pane)?.content)
         try state.setPaneTitle(pane, "Codex")
         var legacy = try state.legacyJSON()
-        var repositories = try XCTUnwrap(legacy["repositories"] as? [[String: Any]])
+        var repositories = try XCTUnwrap(legacy["projects"] as? [[String: Any]])
         var tabs = try XCTUnwrap(repositories[0]["tabs"] as? [[String: Any]])
         tabs[0]["customTitle"] = "My task"
         repositories[0]["tabs"] = tabs
-        legacy["repositories"] = repositories
+        legacy["projects"] = repositories
         let restored = try decodeState(legacy)
         XCTAssertEqual(restored.pane(pane)?.title, "Agent")
         XCTAssertEqual(restored.pane(pane)?.content, content)

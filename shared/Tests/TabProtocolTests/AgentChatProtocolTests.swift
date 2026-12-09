@@ -196,7 +196,7 @@ final class AgentChatProtocolTests: XCTestCase {
     func testAForkWithoutARepositoryReadsTheSameOnEitherSide() throws {
         let fork = SessionId(), source = SessionId()
         let encoded = try JSONEncoder().encode(AgentChatRequest.fork(session: fork, from: source))
-        XCTAssertFalse(String(decoding: encoded, as: UTF8.self).contains("repository"), "Older servers see what they know")
+        XCTAssertFalse(String(decoding: encoded, as: UTF8.self).contains("project"), "Older servers see what they know")
         let older = #"{"fork":{"session":"\#(fork)","from":"\#(source)"}}"#
         XCTAssertEqual(try JSONDecoder().decode(AgentChatRequest.self, from: Data(older.utf8)),
                        .fork(session: fork, from: source))

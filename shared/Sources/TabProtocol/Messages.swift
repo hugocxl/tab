@@ -110,6 +110,11 @@ public struct CreateSession: Hashable, Codable, Sendable {
         self.pane = pane
         self.input = input
     }
+
+    /// The wire keeps the names this field was first sent with.
+    private enum CodingKeys: String, CodingKey {
+        case repository = "project", operation, directory, size, command, environment, pane, input
+    }
 }
 
 /// A color as `#rrggbb` in JSON.
@@ -229,7 +234,7 @@ public enum Topic: OpenEnum {
         case .simulators: "simulators"
         case .tabs: "tabs"
         case .agentProviders: "agentProviders"
-        case .projects: "projects"
+        case .projects: "coordinatedProjects"
         case .unknown(let value): value
         }
     }
@@ -423,9 +428,9 @@ public enum RequestBody: Hashable, Codable, Sendable {
         case "writeInput": self = .writeInput(session: try c("session"), bytes: try c("bytes"))
         case "reportAgentState": self = .reportAgentState(try c("report"))
         case "readCatalog": self = .readCatalog(after: try c("after"), revision: try c("revision"))
-        case "mutateRepository": self = .mutateRepository(try c("intent"))
-        case "listRepositorySessions":
-            self = .listRepositorySessions(repository: try c("repository"), after: try c("after"), revision: try c("revision"))
+        case "mutateProject": self = .mutateRepository(try c("intent"))
+        case "listProjectSessions":
+            self = .listRepositorySessions(repository: try c("project"), after: try c("after"), revision: try c("revision"))
         case "listFolders": self = .listFolders(try c("path"))
         case "readTabs": self = .readTabs
         case "mutateTabs": self = .mutateTabs(try c("intent"))
@@ -454,7 +459,7 @@ public enum RequestBody: Hashable, Codable, Sendable {
         case "readRemoteAccess": self = .readRemoteAccess
         case "registerPush": self = .registerPush(try? c("registration"))
         case "automation": self = .automation(try c("request"))
-        case "project": self = .project(try c("request"))
+        case "coordinatedProject": self = .project(try c("request"))
         case "writeRemoteAccess": self = .writeRemoteAccess(try c("settings"))
         case "startPairing": self = .startPairing(hosts: try c("hosts"))
         case "cancelPairing": self = .cancelPairing
@@ -577,7 +582,7 @@ public enum RequestBody: Hashable, Codable, Sendable {
             try c(after, "after")
             try c(revision, "revision")
         case .mutateRepository(let intent):
-            var c = try TaggedEncoding(encoder, "mutateRepository")
+            var c = try TaggedEncoding(encoder, "mutateProject")
             try c(intent, "intent")
         case .readTabs:
             try TaggedEncoding(encoder, "readTabs")
@@ -585,8 +590,8 @@ public enum RequestBody: Hashable, Codable, Sendable {
             var c = try TaggedEncoding(encoder, "mutateTabs")
             try c(intent, "intent")
         case .listRepositorySessions(let repository, let after, let revision):
-            var c = try TaggedEncoding(encoder, "listRepositorySessions")
-            try c(repository, "repository")
+            var c = try TaggedEncoding(encoder, "listProjectSessions")
+            try c(repository, "project")
             try c(after, "after")
             try c(revision, "revision")
         case .listFolders(let path):
@@ -655,7 +660,7 @@ public enum RequestBody: Hashable, Codable, Sendable {
             var c = try TaggedEncoding(encoder, "automation")
             try c(request, "request")
         case .project(let request):
-            var c = try TaggedEncoding(encoder, "project")
+            var c = try TaggedEncoding(encoder, "coordinatedProject")
             try c(request, "request")
         case .writeRemoteAccess(let settings):
             var c = try TaggedEncoding(encoder, "writeRemoteAccess")
@@ -829,10 +834,10 @@ public enum ReplyBody: Hashable, Codable, Sendable {
         case "inputWritten": self = .inputWritten
         case "agentStateReported": self = .agentStateReported
         case "catalog": self = .catalog(try c("page"))
-        case "repositoryMutated": self = .repositoryMutated(revision: try c("revision"))
+        case "projectMutated": self = .repositoryMutated(revision: try c("revision"))
         case "tabs": self = .tabs(try c("tabs"))
         case "tabsMutated": self = .tabsMutated(revision: try c("revision"))
-        case "repositorySessions": self = .repositorySessions(try c("page"))
+        case "projectSessions": self = .repositorySessions(try c("page"))
         case "folders": self = .folders(try c("names"))
         case "serverSettings": self = .serverSettings(try c("settings"))
         case "serverSettingsWritten": self = .serverSettingsWritten
@@ -852,7 +857,7 @@ public enum ReplyBody: Hashable, Codable, Sendable {
         case "activityAcknowledged": self = .activityAcknowledged
         case "pushRegistered": self = .pushRegistered
         case "automation": self = .automation(try c("reply"))
-        case "project": self = .project(try c("reply"))
+        case "coordinatedProject": self = .project(try c("reply"))
         case "activityClaimed": self = .activityClaimed(try c("events"))
         case "authenticated": self = .authenticated
         case "paired": self = .paired(try c("paired"))
@@ -943,7 +948,7 @@ public enum ReplyBody: Hashable, Codable, Sendable {
             var c = try TaggedEncoding(encoder, "catalog")
             try c(page, "page")
         case .repositoryMutated(let revision):
-            var c = try TaggedEncoding(encoder, "repositoryMutated")
+            var c = try TaggedEncoding(encoder, "projectMutated")
             try c(revision, "revision")
         case .tabs(let tabs):
             var c = try TaggedEncoding(encoder, "tabs")
@@ -952,7 +957,7 @@ public enum ReplyBody: Hashable, Codable, Sendable {
             var c = try TaggedEncoding(encoder, "tabsMutated")
             try c(revision, "revision")
         case .repositorySessions(let page):
-            var c = try TaggedEncoding(encoder, "repositorySessions")
+            var c = try TaggedEncoding(encoder, "projectSessions")
             try c(page, "page")
         case .folders(let names):
             var c = try TaggedEncoding(encoder, "folders")
@@ -996,7 +1001,7 @@ public enum ReplyBody: Hashable, Codable, Sendable {
             var c = try TaggedEncoding(encoder, "automation")
             try c(reply, "reply")
         case .project(let reply):
-            var c = try TaggedEncoding(encoder, "project")
+            var c = try TaggedEncoding(encoder, "coordinatedProject")
             try c(reply, "reply")
         case .activityClaimed(let events):
             var c = try TaggedEncoding(encoder, "activityClaimed")
@@ -1068,9 +1073,9 @@ public enum EventBody: Hashable, Codable, Sendable {
         case "sessionMetadata": self = .sessionMetadata(session: try c("session"), metadata: try c("metadata"))
         case "progress": self = .progress(session: try c("session"), progress: try c("progress"))
         case "sessionEnded": self = .sessionEnded(session: try c("session"), reason: try c("reason"))
-        case "gitChanged": self = .gitChanged(repository: try c("repository"))
-        case "branchCommandsFailed": self = .branchCommandsFailed(repository: try c("repository"), message: try c("message"))
-        case "filesChanged": self = .filesChanged(repository: try c("repository"), changes: try c("changes"))
+        case "gitChanged": self = .gitChanged(repository: try c("project"))
+        case "branchCommandsFailed": self = .branchCommandsFailed(repository: try c("project"), message: try c("message"))
+        case "filesChanged": self = .filesChanged(repository: try c("project"), changes: try c("changes"))
         case "serverRestarting": self = .serverRestarting
         case "fatal": self = .fatal(try c("error"))
         default: self = .unknown(c.type)
@@ -1101,14 +1106,14 @@ public enum EventBody: Hashable, Codable, Sendable {
             try c(reason, "reason")
         case .gitChanged(let repository):
             var c = try TaggedEncoding(encoder, "gitChanged")
-            try c(repository, "repository")
+            try c(repository, "project")
         case .branchCommandsFailed(let repository, let message):
             var c = try TaggedEncoding(encoder, "branchCommandsFailed")
-            try c(repository, "repository")
+            try c(repository, "project")
             try c(message, "message")
         case .filesChanged(let repository, let changes):
             var c = try TaggedEncoding(encoder, "filesChanged")
-            try c(repository, "repository")
+            try c(repository, "project")
             try c(changes, "changes")
         case .serverRestarting: try TaggedEncoding(encoder, "serverRestarting")
         case .fatal(let error):

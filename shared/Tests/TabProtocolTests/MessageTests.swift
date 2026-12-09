@@ -95,7 +95,7 @@ final class MessageTests: XCTestCase {
     }
 
     func testRequestWithUnreadableBodyKeepsItsIdForTheErrorReply() throws {
-        let json = #"{"type":"request","id":8,"body":{"type":"git","request":{"repository":"03000000-0000-4000-8000-000000000003","action":{"type":"rebaseInteractive"}}}}"#
+        let json = #"{"type":"request","id":8,"body":{"type":"git","request":{"project":"03000000-0000-4000-8000-000000000003","action":{"type":"rebaseInteractive"}}}}"#
         let message = try WireJSON.decode(Message.self, from: Data(json.utf8))
         XCTAssertEqual(message, .request(RequestId(8), .unknown("git")))
     }
@@ -123,7 +123,7 @@ final class MessageTests: XCTestCase {
         XCTAssertEqual(String(decoding: try WireJSON.encode(reply), as: UTF8.self),
                        #"{"code":"quotaExceeded","message":"m"}"#)
         let agent = try WireJSON.decode(AgentActivity.self, from: Data("""
-            {"session":"03000000-0000-4000-8000-000000000003","repository":"01000000-0000-4000-8000-000000000001",
+            {"session":"03000000-0000-4000-8000-000000000003","project":"01000000-0000-4000-8000-000000000001",
              "provider":"newAgent","state":"thinking"}
             """.utf8))
         XCTAssertEqual(agent.provider, .unknown("newAgent"))

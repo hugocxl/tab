@@ -308,7 +308,7 @@ public final class AppModel {
         // `bootstrap` only fails without a home folder; decode a minimal one.
         let home = RepositoryId()
         let json = """
-        {"version":1,"repositories":[{"id":"\(home)","home":true,"name":"Home","serverId":"\(ServerId.local)","directory":"/","tabs":[]}],"window":{"currentRepository":"\(home)"}}
+        {"version":1,"projects":[{"id":"\(home)","home":true,"name":"Home","serverId":"\(ServerId.local)","directory":"/","tabs":[]}],"window":{"currentProject":"\(home)"}}
         """
         return (try? AppStateStore.decode(Data(json.utf8)))!
     }

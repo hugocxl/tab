@@ -67,12 +67,12 @@ final class Preferences {
     /// The tab list groups its cards under their repositories, as the desktop
     /// sidebar's Repositories layout does, instead of one Open Tabs list.
     var groupsByRepository: Bool {
-        didSet { defaults.set(groupsByRepository, forKey: "tabs.groupsByRepository") }
+        didSet { defaults.set(groupsByRepository, forKey: "tabs.groupsByProject") }
     }
 
     /// Repositories whose tabs the grouped list hides under their header.
     var collapsedRepositories: Set<RepositoryId> {
-        didSet { defaults.set(collapsedRepositories.map(\.uuid.uuidString), forKey: "tabs.collapsedRepositories") }
+        didSet { defaults.set(collapsedRepositories.map(\.uuid.uuidString), forKey: "tabs.collapsedProjects") }
     }
 
     @ObservationIgnored private var schemes: [String: ColorScheme] = [:]
@@ -85,8 +85,8 @@ final class Preferences {
         appearance = defaults.string(forKey: "appearance").flatMap(Appearance.init) ?? .system
         keyboardLayout = defaults.string(forKey: "terminal.keyboardLayout").flatMap(KeyboardLayout.init)
             ?? (UIDevice.current.userInterfaceIdiom == .pad ? .compact : .full)
-        groupsByRepository = defaults.bool(forKey: "tabs.groupsByRepository")
-        collapsedRepositories = Set((defaults.stringArray(forKey: "tabs.collapsedRepositories") ?? [])
+        groupsByRepository = defaults.bool(forKey: "tabs.groupsByProject")
+        collapsedRepositories = Set((defaults.stringArray(forKey: "tabs.collapsedProjects") ?? [])
             .compactMap(UUID.init(uuidString:)).map(RepositoryId.init(uuid:)))
     }
 

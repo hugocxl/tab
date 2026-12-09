@@ -173,7 +173,7 @@ public struct BackupArchive: Equatable, Sendable {
     public var repositoryCount: Int {
         guard let data = files["state.json"],
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let repositories = root["repositories"] as? [Any]
+              let repositories = (root["projects"] ?? root["repositories"]) as? [Any]
         else { return 0 }
         return repositories.count
     }

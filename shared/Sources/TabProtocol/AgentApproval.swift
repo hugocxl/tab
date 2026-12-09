@@ -230,6 +230,11 @@ public struct AgentSavedConversation: Codable, Hashable, Sendable, Identifiable 
         self.updatedAt = updatedAt; self.closedAt = closedAt; self.archived = archived
         self.retention = retention; self.expiresAt = expiresAt; self.needsReview = needsReview
     }
+
+    /// The wire keeps the names this field was first sent with.
+    private enum CodingKeys: String, CodingKey {
+        case session, repository = "project", provider, title, updatedAt, closedAt, archived, retention, expiresAt, needsReview
+    }
 }
 
 /// What a permanent delete removed. Checkpoint snapshots another conversation still

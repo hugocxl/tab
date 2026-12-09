@@ -15,6 +15,11 @@ public struct AgentComposerContextRequest: Hashable, Codable, Sendable {
         self.provider = provider
         self.forceRefresh = forceRefresh
     }
+
+    /// The wire keeps the names this field was first sent with.
+    private enum CodingKeys: String, CodingKey {
+        case repository = "project", provider, forceRefresh
+    }
 }
 
 /// A skill the provider offers in a repository, for the composer's suggestions.

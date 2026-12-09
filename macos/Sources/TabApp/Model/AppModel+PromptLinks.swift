@@ -25,7 +25,8 @@ extension AppModel {
             let (clean, stripped) = Self.visible(raw)
             guard !clean.isEmpty else { return nil }
             prompt = String(clean.prefix(Self.maxPromptCharacters))
-            repository = value("repository").flatMap { $0.isEmpty ? nil : $0 }
+            // Links made before folders were called repositories say `project`.
+            repository = (value("repository") ?? value("project")).flatMap { $0.isEmpty ? nil : $0 }
             provider = value("provider")?.lowercased() == "codex" ? .codex : .claude
             strippedInvisible = stripped
         }

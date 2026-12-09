@@ -29,7 +29,7 @@ public enum ErrorCode: OpenEnum, Error {
     /// The code's wire string.
     public var rawValue: String {
         switch self {
-        case .unknownRepository: "unknownRepository"
+        case .unknownRepository: "unknownProject"
         case .catalogChanged: "catalogChanged"
         case .unknownSession: "unknownSession"
         case .unknownChannel: "unknownChannel"

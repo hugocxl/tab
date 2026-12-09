@@ -62,7 +62,7 @@ public struct Settings: Codable, Equatable, Sendable {
     public static func decode(_ data: Data, path: String = "settings.json") throws -> Settings {
         if data.allSatisfy({ $0 == 0x20 || $0 == 0x0A || $0 == 0x0D || $0 == 0x09 }) { return Settings() }
         do {
-            return try JSONDecoder().decode(Settings.self, from: data)
+            return try JSONDecoder().decode(Settings.self, from: SettingsLegacyNames.modernize(data))
         } catch {
             throw SettingsError(path, SettingsJSON.describe(error))
         }

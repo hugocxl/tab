@@ -396,6 +396,11 @@ public struct RepositoryTabs: Codable, Hashable, Sendable {
         self.repository = repository
         self.tabs = tabs
     }
+
+    /// The wire keeps the names this field was first sent with.
+    private enum CodingKeys: String, CodingKey {
+        case repository = "project", tabs
+    }
 }
 
 /// Every tab a server keeps.
@@ -415,6 +420,11 @@ public struct TabsSnapshot: Codable, Hashable, Sendable {
 
     public func tabs(_ repository: RepositoryId) -> [Tab] {
         repositories.first { $0.repository == repository }?.tabs ?? []
+    }
+
+    /// The wire keeps the names this field was first sent with.
+    private enum CodingKeys: String, CodingKey {
+        case revision, applied, repositories = "projects"
     }
 }
 
@@ -456,7 +466,7 @@ public enum TabMutation: Hashable, Codable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try TaggedDecoding(decoder)
         switch c.type {
-        case "createTab": self = .createTab(repository: try c("repository"), tab: try c("tab"), after: try c("after"))
+        case "createTab": self = .createTab(repository: try c("project"), tab: try c("tab"), after: try c("after"))
         case "closeTab": self = .closeTab(try c("tab"), keepSessions: try c("keepSessions"))
         case "insertPane": self = .insertPane(try c("pane"), anchor: try c("anchor"), edge: try c("edge"))
         case "removePane": self = .removePane(try c("pane"), keepSession: try c("keepSession"))
@@ -468,7 +478,7 @@ public enum TabMutation: Hashable, Codable, Sendable {
         case "setRatio": self = .setRatio(try c("tab"), split: try c("split"), ratio: try c("ratio"))
         case "equalize": self = .equalize(try c("tab"))
         case "updatePane": self = .updatePane(try c("pane"), content: try c("content"))
-        case "adoptTabs": self = .adoptTabs(repository: try c("repository"), tabs: try c("tabs"))
+        case "adoptTabs": self = .adoptTabs(repository: try c("project"), tabs: try c("tabs"))
         default: throw unknownCase(c.type, decoder)
         }
     }
@@ -477,7 +487,7 @@ public enum TabMutation: Hashable, Codable, Sendable {
         switch self {
         case let .createTab(repository, tab, after):
             var c = try TaggedEncoding(encoder, "createTab")
-            try c(repository, "repository")
+            try c(repository, "project")
             try c(tab, "tab")
             try c(after, "after")
         case let .closeTab(tab, keepSessions):
@@ -526,7 +536,7 @@ public enum TabMutation: Hashable, Codable, Sendable {
             try c(content, "content")
         case let .adoptTabs(repository, tabs):
             var c = try TaggedEncoding(encoder, "adoptTabs")
-            try c(repository, "repository")
+            try c(repository, "project")
             try c(tabs, "tabs")
         }
     }

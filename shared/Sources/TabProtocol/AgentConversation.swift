@@ -4,6 +4,9 @@ import Foundation
 /// snapshot. A server that predates one of them can't decode it and replies
 /// `unsupported`, so clients fall back or say the server needs an update.
 public enum AgentConversationRequest: Codable, Hashable, Sendable {
+    // The wire keeps the name `repository` was first sent with.
+    private enum ForkCodingKeys: String, CodingKey { case session, from, repository = "project", at }
+
     /// The steps of the agent the tool call `toolUseID` started.
     case subagentSteps(session: SessionId, toolUseID: String)
     /// Puts files a turn changed back as they were before it: `paths` of the turn's

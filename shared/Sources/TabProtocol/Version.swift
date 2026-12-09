@@ -94,7 +94,7 @@ public struct Feature: RawRepresentable, Hashable, Codable, Sendable {
 
     /// The server keeps projects (`RepositoryKind.project`), answers
     /// `RequestBody.project` and sends `changed(topic: .projects)`.
-    public static let projects = Feature(rawValue: "projects")
+    public static let projects = Feature(rawValue: "coordinatedProjects")
 
     /// Features this build's server supports.
     public static let all: [Feature] = [.terminalInput, .sessionEnvironment, .fileSearch, .fileByteRanges, .pullRequestPreview,

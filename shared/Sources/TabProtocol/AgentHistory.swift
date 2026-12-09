@@ -10,6 +10,11 @@ public struct AgentHistoryRequest: Hashable, Codable, Sendable {
     public init(repository: RepositoryId) {
         self.repository = repository
     }
+
+    /// The wire keeps the names this field was first sent with.
+    private enum CodingKeys: String, CodingKey {
+        case repository = "project"
+    }
 }
 
 /// One conversation a provider CLI saved on the server.
@@ -112,5 +117,10 @@ public struct AgentHistoryImport: Hashable, Codable, Sendable {
         try AgentHistoryEntry.validate(providerSession: providerSession)
         // It names a provider that exists, which may predate the ASCII rule for new IDs.
         if let providerID, !AgentProviderConfig.isSavedID(providerID) { throw .badRequest }
+    }
+
+    /// The wire keeps the names this field was first sent with.
+    private enum CodingKeys: String, CodingKey {
+        case session, repository = "project", provider, providerSession, providerID
     }
 }

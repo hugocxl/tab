@@ -58,7 +58,8 @@ struct CatalogState: Codable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case version, server, home, revision, sessions, deleting, discarding, cancelled, receipts, repositories
+        // Saved under the name from before folders were called repositories.
+        case version, server, home, revision, sessions, deleting, discarding, cancelled, receipts, repositories = "projects"
         case creations, closes
     }
 

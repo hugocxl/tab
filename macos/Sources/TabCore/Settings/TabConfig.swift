@@ -190,6 +190,8 @@ public struct TabConfig: Equatable, Sendable {
         let base = (repositoryDirectory as NSString).lastPathComponent
         let path = template
             .replacingOccurrences(of: "{repository-name}", with: sanitizedComponent(repositoryName, fallback: "repository"))
+            // The name the token had before folders were called repositories.
+            .replacingOccurrences(of: "{project-name}", with: sanitizedComponent(repositoryName, fallback: "repository"))
             .replacingOccurrences(of: "{base-dir}", with: sanitizedComponent(base, fallback: "repository"))
             .replacingOccurrences(of: "{branch}", with: sanitizedComponent(branch, fallback: "branch"))
         return resolve(repositoryDirectory, path, home: home)

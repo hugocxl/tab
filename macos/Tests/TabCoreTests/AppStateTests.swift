@@ -54,11 +54,11 @@ final class AppStateTests: XCTestCase {
         let valid = try state.legacyJSON()
         func mutateTab(_ change: (inout [String: Any]) -> Void) throws -> [String: Any] {
             var object = valid
-            var repositories = try XCTUnwrap(object["repositories"] as? [[String: Any]])
+            var repositories = try XCTUnwrap(object["projects"] as? [[String: Any]])
             var tabs = try XCTUnwrap(repositories[0]["tabs"] as? [[String: Any]])
             change(&tabs[0])
             repositories[0]["tabs"] = tabs
-            object["repositories"] = repositories
+            object["projects"] = repositories
             return object
         }
         let stray = PaneId().description
@@ -274,9 +274,9 @@ final class AppStateTests: XCTestCase {
         tabs[2].zoomed = focused
         let subtrees = tabs.map(\.layout)
         var stored = try state.legacyJSON()
-        var repositories = try XCTUnwrap(stored["repositories"] as? [[String: Any]])
+        var repositories = try XCTUnwrap(stored["projects"] as? [[String: Any]])
         repositories[1]["tabs"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(tabs))
-        stored["repositories"] = repositories
+        stored["projects"] = repositories
         var window = try XCTUnwrap(stored["window"] as? [String: Any])
         var selected = try XCTUnwrap(window["selectedTab"] as? [String: Any])
         selected[repository.description] = tabs[2].id.description
@@ -329,7 +329,7 @@ final class AppStateTests: XCTestCase {
             let survivor = mixed ? try state.splitPane(retired, edge: .right) : nil
             try state.focusPane(retired)
             var json = try state.legacyJSON()
-            var repositories = try XCTUnwrap(json["repositories"] as? [[String: Any]])
+            var repositories = try XCTUnwrap(json["projects"] as? [[String: Any]])
             for p in repositories.indices {
                 var tabs = try XCTUnwrap(repositories[p]["tabs"] as? [[String: Any]])
                 for t in tabs.indices {
@@ -342,7 +342,7 @@ final class AppStateTests: XCTestCase {
                 }
                 repositories[p]["tabs"] = tabs
             }
-            json["repositories"] = repositories
+            json["projects"] = repositories
             let restored = try JSONDecoder().decode(AppState.self, from: JSONSerialization.data(withJSONObject: json))
             XCTAssertNil(restored.pane(retired))
             if let survivor {
@@ -379,9 +379,9 @@ final class AppStateTests: XCTestCase {
         let parent = try state.addRepository(server: .local, directory: currentDirectory)
         let child = try state.addRepository(server: .local, directory: currentDirectory + "/Sources")
         var stored = try jsonObject(state)
-        var repositories = try XCTUnwrap(stored["repositories"] as? [[String: Any]])
+        var repositories = try XCTUnwrap(stored["projects"] as? [[String: Any]])
         repositories[2]["parentId"] = parent.description
-        stored["repositories"] = repositories
+        stored["projects"] = repositories
         state = try decodeState(stored)
         let tab = try state.openTerminalTab(child)
         XCTAssertEqual(try state.openTerminalTab(child), tab)
@@ -451,7 +451,7 @@ final class AppStateTests: XCTestCase {
         XCTAssertThrowsError(try state.renameRepository(repository, to: "Gone"))
         XCTAssertThrowsError(try state.moveRepository(repository, to: 1))
         let json = try jsonObject(state)
-        XCTAssertNil((json["repositories"] as? [[String: Any]])?[1]["status"])
+        XCTAssertNil((json["projects"] as? [[String: Any]])?[1]["status"])
         var loaded = try decodeState(json)
         XCTAssertEqual(loaded.currentRepository.status, .missing)
         XCTAssertEqual(try loaded.removeRepository(repository), [session])
@@ -785,16 +785,16 @@ final class AppStateTests: XCTestCase {
         XCTAssertEqual(try decodeState(foreignFocus).activePane, state.home.tabs[0].panes[0].id,
                        "focus on a pane the server no longer keeps moves to the selected tab")
         var mismatchedTab = try state.legacyJSON()
-        var repositories = mismatchedTab["repositories"] as? [[String: Any]] ?? []
+        var repositories = mismatchedTab["projects"] as? [[String: Any]] ?? []
         var tabs = repositories[0]["tabs"] as? [[String: Any]] ?? []
         tabs[0]["layout"] = ["leaf": PaneId().description]
         repositories[0]["tabs"] = tabs
-        mismatchedTab["repositories"] = repositories
+        mismatchedTab["projects"] = repositories
         invalid.append(mismatchedTab)
         var badId = valid
-        repositories = valid["repositories"] as? [[String: Any]] ?? []
+        repositories = valid["projects"] as? [[String: Any]] ?? []
         repositories[0]["id"] = "invalid"
-        badId["repositories"] = repositories
+        badId["projects"] = repositories
         invalid.append(badId)
         for object in invalid {
             let data = try JSONSerialization.data(withJSONObject: object)
@@ -841,7 +841,7 @@ final class AppStateTests: XCTestCase {
 
         var dangling = try jsonObject(state)
         var workspaces = try XCTUnwrap(dangling["workspaces"] as? [[String: Any]])
-        workspaces[0]["repositories"] = [repository.description, state.home.id.description, RepositoryId().description]
+        workspaces[0]["projects"] = [repository.description, state.home.id.description, RepositoryId().description]
         dangling["workspaces"] = workspaces
         var window = try XCTUnwrap(dangling["window"] as? [String: Any])
         window["workspace"] = WorkspaceId().description

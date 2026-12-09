@@ -97,6 +97,11 @@ public struct AgentAutomation: Codable, Hashable, Sendable, Identifiable {
         }
         try schedule.validate()
     }
+
+    /// The wire keeps the names this field was first sent with.
+    private enum CodingKeys: String, CodingKey {
+        case id, name, repository = "project", prompt, provider, schedule, enabled, lastRun, lastSession, nextRun
+    }
 }
 
 /// Lists and changes the server's automations. Servers without `Feature.automations`

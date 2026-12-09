@@ -50,11 +50,21 @@ public struct WindowState: Codable, Equatable, Sendable {
         zoomed = [:]
     }
 
+    enum CodingKeys: String, CodingKey {
+        // Saved under the name from before folders were called repositories.
+        case activePane, focusHistory, currentRepository = "currentProject", selectedTab, bounds, workspace
+        case remoteServers, newTerminalInWorktree, zoomed
+    }
+
+    /// What versions 0.200 to 0.204 wrote, still read.
+    private enum RenamedKeys: String, CodingKey { case currentRepository }
+
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         activePane = try container.decodeIfPresent(PaneId.self, forKey: .activePane)
         focusHistory = try container.value(.focusHistory, [])
-        currentRepository = try container.decode(RepositoryId.self, forKey: .currentRepository)
+        currentRepository = try container.decodeIfPresent(RepositoryId.self, forKey: .currentRepository)
+            ?? decoder.container(keyedBy: RenamedKeys.self).decode(RepositoryId.self, forKey: .currentRepository)
         selectedTab = try container.value(.selectedTab, [:])
         bounds = try container.decodeIfPresent(WindowBounds.self, forKey: .bounds)
         workspace = try container.decodeIfPresent(WorkspaceId.self, forKey: .workspace)
@@ -87,7 +97,8 @@ public struct Workspace: Codable, Equatable, Sendable, Identifiable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(WorkspaceId.self, forKey: .id)
         name = try container.decode(String.self, forKey: .name)
-        repositories = try container.value(.repositories, [])
+        repositories = try container.decodeIfPresent(Set<RepositoryId>.self, forKey: .repositories)
+            ?? container.value(.renamedRepositories, [])
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -98,6 +109,8 @@ public struct Workspace: Codable, Equatable, Sendable, Identifiable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, repositories
+        // Saved under the names from before folders were called repositories; `renamed…` is
+        // what versions 0.200 to 0.204 wrote, still read.
+        case id, name, repositories = "projects", renamedRepositories = "repositories"
     }
 }

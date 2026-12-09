@@ -31,6 +31,8 @@ struct BranchCommandRunner: Sendable {
     static func variables(repository: String, directory: String, branch: String,
                           worktree: RepositoryDescriptor? = nil) -> [String: String] {
         var variables = ["TAB_REPOSITORY_PATH": repository, "TAB_BRANCH": branch, "TAB_BRANCH_PATH": directory]
+        // The name commands written before folders were called repositories use.
+        variables["TAB_PROJECT_PATH"] = repository
         if let worktree {
             variables["TAB_WORKTREE_ID"] = worktree.id.description
             variables["TAB_WORKTREE_NAME"] = worktree.name
