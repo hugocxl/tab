@@ -233,6 +233,8 @@ public final class Server: @unchecked Sendable {
         // Registry agents whose install was cut short leave unpack folders; they go now.
         let registryAgents = AcpRegistryInstaller(root: dirs.root.appendingPathComponent("acp-agents", isDirectory: true))
         DispatchQueue.global(qos: .utility).async { registryAgents.cleanupLeftovers() }
+        // OpenCode's shared servers, started for conversations and model lists alike, are noted too.
+        Task { await OpenCodeServerManager.shared.setDefaultLedger(ledger) }
         DispatchQueue.global(qos: .utility).async { AgentProcessLedger.endOrphans(in: ledger.directory) }
         // Asked once, in the background, so the first agent starts with the user's shell PATH,
         // proxy and certificate variables.

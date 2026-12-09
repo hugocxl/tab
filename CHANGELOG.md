@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.198.3 - 2026-12-09
+
+### Changed
+
+- OpenCode uses its native HTTP and SSE server for shared sessions, variants, steering, rewind and forks.
+
 ## 0.198.2 - 2026-12-09
 
 ### Changed

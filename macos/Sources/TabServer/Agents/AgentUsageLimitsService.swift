@@ -637,6 +637,14 @@ final class AgentUsageLimitsProbe: @unchecked Sendable {
         var environment = AgentLaunchEnvironment.withoutSessionMarkers(AgentProviderLaunch.environment(config, base: AgentProcess.environment()))
         if provider == .claude { environment = ClaudeProbe.environment(environment) }
         if provider == .codex { try? AgentProviderLaunch.prepareShadowHome(config) }
+        if provider == .openCode {
+            // A running or external server answers itself, and 1.x reads OpenCode Go's.
+            switch await OpenCodeUsageLimits.read(config, environment: environment) {
+            case .limits(let limits): return limits
+            case .leaveOut: return nil
+            case .useCLI: break
+            }
+        }
         guard let executable = try? AgentProviderLaunch.executable(config, environment: environment) else {
             return AgentUsageLimits(provider: provider, failure: "\(provider.name) isn't installed on this computer.")
         }

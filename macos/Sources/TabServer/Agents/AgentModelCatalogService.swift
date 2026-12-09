@@ -26,6 +26,8 @@ actor AgentModelCatalogService {
     }
     private var cached: [Key: (Date, AgentModelCatalogReply)] = [:]
     private var pending: [Key: Refresh] = [:]
+    /// The OpenCode catalog changes its servers had announced when each catalog was read.
+    private var openCodeStamps: [Key: Int] = [:]
 
     init(home: URL, environment: @escaping @Sendable @autoclosure () -> [String: String] = AgentProcess.environment(),
          launch: AgentProcess.Launch? = nil, timeout: TimeInterval = AgentModelCatalogService.defaultTimeout,
@@ -68,7 +70,9 @@ actor AgentModelCatalogService {
         let directory = try projectDirectory(request.project)
         let provider = request.provider
         let key = Key(project: request.project, provider: config.id)
-        if !request.forceRefresh, let cached = cached[key], now().timeIntervalSince(cached.0) < Self.freshness(cached.1) { return cached.1 }
+        // An OpenCode server that announced a changed catalog, such as a new skill, is read again.
+        let announced = provider == .openCode && openCodeStamps[key].map { $0 != OpenCodeCatalogInvalidation.stamp } == true
+        if !request.forceRefresh, !announced, let cached = cached[key], now().timeIntervalSince(cached.0) < Self.freshness(cached.1) { return cached.1 }
         if let pending = pending[key] {
             if !request.forceRefresh, let cached = cached[key], !cached.1.models.isEmpty { return cached.1 }
             return await completeRefresh(pending, key: key)
@@ -103,8 +107,15 @@ actor AgentModelCatalogService {
             : nil
         let favorites = config.models.favorites
         let hidden = Set(config.models.hidden)
+        if provider == .openCode { openCodeStamps[key] = OpenCodeCatalogInvalidation.stamp }
         let task = Task.detached { [launchEnvironment] () -> AgentModelCatalogReply in
             do {
+                // OpenCode lists its models, with their variants, from its own server; a CLI
+                // without one is asked over ACP below.
+                if provider == .openCode, override == nil,
+                   let models = await OpenCodeModelDiscovery.discover(config, environment: launchEnvironment, directory: directory.path) {
+                    return .init(models: models, source: "opencode-server")
+                }
                 let arguments: [String]
                 switch provider.spec.wire {
                 case .codexAppServer:
@@ -768,5 +779,25 @@ private final class AcpModelDiscovery: @unchecked Sendable {
         }
         let listed = Array(models.prefix(AgentModelCatalogReply.maxModels))
         continuation.resume(returning: .init(models: listed, source: listed.isEmpty ? nil : "live"))
+    }
+}
+
+/// OpenCode's models from its server: the configured external one, or the shared one of
+/// its CLI, which stays up a short while for the conversation likely to follow.
+enum OpenCodeModelDiscovery {
+    /// Nil when this OpenCode has no server to ask, so the caller asks over ACP.
+    static func discover(_ config: AgentProviderConfig, environment: [String: String], directory: String,
+                         manager: OpenCodeServerManager = .shared) async -> [AgentModelDescriptor]? {
+        do {
+            let executable = OpenCodeServerManager.externalEndpoint(environment) != nil ? ""
+                : try AgentProviderLaunch.executable(config, environment: environment).path
+            let lease = try await manager.lease(executable: executable, configDirectory: environment["OPENCODE_CONFIG_DIR"],
+                                                arguments: config.arguments, environment: environment, ledger: nil)
+            defer { lease.release() }
+            let models = try await OpenCodeCatalog.read(lease.client, directory: directory)
+            return models.isEmpty ? nil : models
+        } catch {
+            return nil
+        }
     }
 }

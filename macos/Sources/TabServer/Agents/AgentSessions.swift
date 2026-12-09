@@ -91,6 +91,25 @@ extension AgentSessions {
         AgentNativePermissionMode.available(for: provider).contains(mode) || (provider == .codex && mode == .auto)
     }
 
+    /// The runtime a conversation of `provider` runs: OpenCode on its own server, or over
+    /// ACP where its CLI has none; other ACP agents over ACP; Claude and Codex natively.
+    static func defaultRuntime(_ provider: AgentChatProvider, directory: String, resume: String?,
+                               onEvent: @escaping @Sendable (AgentRuntimeEvent) -> Void) -> any AgentSessionRuntime {
+        if provider == .openCode {
+            return OpenCodeRuntime(provider: provider, directory: directory, resumeSession: resume, onEvent: onEvent)
+        }
+        if provider.spec.wire == .acp {
+            return AcpAgentRuntime(provider: provider, directory: directory, resumeSession: resume, onEvent: onEvent)
+        }
+        return AgentRuntime(provider: provider, directory: directory, resumeSession: resume, onEvent: onEvent)
+    }
+
+    /// Whether `provider` forks a conversation at an earlier turn: Claude and Codex, and
+    /// OpenCode on its own server, which records where each turn began.
+    static func forksAtTurns(_ provider: AgentChatProvider) -> Bool {
+        provider == .claude || provider == .codex || provider == .openCode
+    }
+
     /// Whether two provider IDs name the same provider of `kind`; nil is its built-in one.
     static func sameProvider(_ a: String?, _ b: String?, kind: AgentChatProvider) -> Bool {
         (a ?? kind.rawValue) == (b ?? kind.rawValue)
@@ -405,11 +424,7 @@ final class AgentSessions: @unchecked Sendable {
          restartResumeStagger: TimeInterval = 0.15,
          checkpointStore: AgentCheckpointStore = AgentCheckpointStore(),
          clock: @escaping @Sendable () -> Date = { Date() },
-         factory: @escaping Factory = { provider, directory, resume, callback in
-             provider.spec.wire == .acp
-                 ? AcpAgentRuntime(provider: provider, directory: directory, resumeSession: resume, onEvent: callback)
-                 : AgentRuntime(provider: provider, directory: directory, resumeSession: resume, onEvent: callback)
-         }) throws {
+         factory: @escaping Factory = { AgentSessions.defaultRuntime($0, directory: $1, resume: $2, onEvent: $3) }) throws {
         self.root = root
         self.checkpointStore = checkpointStore
         subagentStore = AgentSubagentStore(root: root, writer: writer)
@@ -2039,7 +2054,7 @@ final class AgentSessions: @unchecked Sendable {
         guard !stopping else { throw ServiceError(.badRequest, "The server is stopping") }
         try refuseUnreadable(id)
         let ceiling = try admitChild(of: caller)
-        guard source.snapshot.provider == .claude || source.snapshot.provider == .codex else {
+        guard Self.forksAtTurns(source.snapshot.provider) else {
             throw ServiceError(.badRequest, "\(source.snapshot.provider.name) can fork a conversation only at its latest message.")
         }
         guard let index = source.snapshot.items.firstIndex(where: { $0.id == at && $0.kind == .user && !$0.isProviderTurn }) else {
@@ -2793,7 +2808,9 @@ final class AgentSessions: @unchecked Sendable {
         let turns = entry.snapshot.turns ?? []
         let removed = Set(turns[turnIndex...].map(\.userItemID))
         let first = !entry.snapshot.items[..<cut].contains { $0.kind == .user && !$0.isProviderTurn }
-        let usesHandoff = entry.snapshot.provider.spec.wire == .acp
+        // OpenCode on its own server forks its session at the turn; over ACP it can't.
+        let nativePoint = entry.snapshot.provider == .openCode && !first ? entry.turnForkPoints[at] : nil
+        let usesHandoff = entry.snapshot.provider.spec.wire == .acp && nativePoint == nil
         let point = (first || usesHandoff) ? nil : entry.turnForkPoints[at]
         let handoffTitle = (usesHandoff && !first) ? providers(entry.snapshot.providerID, entry.snapshot.provider).title : nil
         var archived = entry.snapshot

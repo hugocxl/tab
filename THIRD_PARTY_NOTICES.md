@@ -61,6 +61,10 @@ Tab includes rules and rendering adapted from T3 Code:
   (`ClaudeTaskList.swift`, `ClaudeTaskOutputTail.swift`, `ClaudeAutoMemoryRollback.swift`,
   `ClaudeWorkflowProgress.swift`, `ClaudeSessionTranscript.swift`, `ClaudeSkills.swift`,
   `ClaudeCodeModelRoutes.swift`).
+- OpenCode's HTTP/SSE v1 and v2 server integration, shared server lifecycle, model
+  variant catalog, permission/question replies and usage-limit fallback
+  (`OpenCodeClient.swift`, `OpenCodeServerManager.swift`, `OpenCodeRuntime.swift`,
+  `OpenCodeUsageLimits.swift`).
 
 Source: https://github.com/pingdotgg/t3code
 Reference revision: `e5909e53c32a9d5b51caf6352d1f17fd73e86db7` (Antigravity ports:
