@@ -2177,6 +2177,7 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
             reasoningEffort = result.reasoningEffort
             selectionEdited = false
         }
+        reconcileSelectionProvider()
         let shown = displayed(result)
         surface.render(shown.snapshot, itemsUnchanged: itemsUnchanged, unchangedLead: shown.unchangedLead)
         announcer.observe(result, in: surface)
@@ -2525,8 +2526,38 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
 
     private func descriptor(for choice: AgentModelSelection) -> AgentModelDescriptor? {
         guard let model = choice.model else { return nil }
-        let models = modelCatalogs[choice.providerKey] ?? []
+        let models = catalog(for: choice)
         return models.first { $0.id == model } ?? models.first { $0.resolvedModel == model }
+    }
+
+    /// The models of the choice's provider. One the menu doesn't list, such as the built-in
+    /// provider a conversation started on, names its models as another account of its kind does.
+    private func catalog(for choice: AgentModelSelection) -> [AgentModelDescriptor] {
+        if let models = modelCatalogs[choice.providerKey], !models.isEmpty { return models }
+        return providers.lazy.filter { $0.kind == choice.provider }
+            .compactMap { self.modelCatalogs[$0.id] }.first { !$0.isEmpty } ?? []
+    }
+
+    /// The effort a model starts at: the one its provider reports as its default, else Auto,
+    /// which leaves it to the provider.
+    private func defaultEffort(for choice: AgentModelSelection) -> AgentReasoningEffort? {
+        guard let model = descriptor(for: choice), let effort = model.defaultReasoningEffort,
+              model.reasoningEfforts.contains(effort) else { return nil }
+        return effort
+    }
+
+    /// Moves a conversation that hasn't started off a provider the user hasn't configured or
+    /// has turned off, such as the built-in one the server created it on or one a draft saved
+    /// before accounts, to a configured provider of its kind, so the menu shows its models
+    /// and efforts and the first message runs on an account the user chose.
+    private func reconcileSelectionProvider() {
+        guard !providers.isEmpty, let snapshot, snapshot.providerSession == nil, !switchingHandsOff,
+              !providers.contains(where: { $0.id == selection.providerKey && $0.enabled }),
+              let preferred = providers.first(where: { $0.enabled && $0.kind == selection.provider })
+                  ?? providers.first(where: \.enabled) ?? providers.first else { return }
+        let sameKind = preferred.kind == selection.provider
+        selection = AgentModelSelection(provider: preferred.kind, providerID: preferred.id, model: sameKind ? selection.model : nil)
+        if !sameKind { reasoningEffort = nil }
     }
 
     private func modelTitle(_ choice: AgentModelSelection) -> String {
@@ -2570,12 +2601,7 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
                 self.providersLoaded = true
                 self.providers = state.settings.providers
                 self.providerHealth = Dictionary(state.health.map { ($0.provider, $0) }, uniquingKeysWith: { _, last in last })
-                if !self.providers.isEmpty, self.snapshot?.providerSession == nil, !self.selectionEdited,
-                   !self.providers.contains(where: { $0.id == self.selection.providerKey && $0.enabled }),
-                   let preferred = self.providers.first(where: { $0.enabled && $0.kind == self.selection.provider })
-                       ?? self.providers.first(where: \.enabled) ?? self.providers.first {
-                    self.selection = AgentModelSelection(provider: preferred.kind, providerID: preferred.id, model: nil)
-                }
+                self.reconcileSelectionProvider()
                 self.menuState = nil
                 self.updateControls()
                 self.warnIfUnavailable()
@@ -2661,7 +2687,7 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
 
     var effectiveModel: String? {
         selection.model ?? (selection.provider == snapshot?.provider ? snapshot?.resolvedModel : nil)
-            ?? modelCatalogs[selection.providerKey]?.first(where: \.isDefault)?.id
+            ?? catalog(for: selection).first(where: \.isDefault)?.id
     }
 
     /// The providers the model menu lists: only enabled configured providers, plus the
@@ -2762,7 +2788,10 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
         let trimmed = model?.trimmingCharacters(in: .whitespacesAndNewlines)
         let chosen = AgentModelSelection(provider: provider, providerID: key, model: trimmed?.isEmpty == false ? trimmed : nil)
         guard chosen != selection else { return applyModel(chosen) }
-        let restarts = snapshot != nil && !isCurrentProvider(key)
+        // Claude takes a new effort in place but goes back to its default only by restarting.
+        let resetsClaudeEffort = provider == .claude && defaultEffort(for: chosen) == nil
+            && snapshot?.provider == .claude && snapshot?.reasoningEffort != nil
+        let restarts = snapshot != nil && (!isCurrentProvider(key) || resetsClaudeEffort)
         guard switchingHandsOff, !isCurrentProvider(key), key != selection.providerKey else {
             return confirmingRestart(restarts) { [weak self] in self?.applyModel(chosen) }
         }
@@ -2795,9 +2824,13 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
     }
 
     private func applyModel(_ chosen: AgentModelSelection) {
+        // Another model starts at its own default effort; choosing the current one keeps the effort.
+        let changed = chosen.providerKey != selection.providerKey
+            || (descriptor(for: chosen)?.id ?? chosen.model) != (selectedModelDescriptor?.id ?? effectiveModel)
         selection = chosen
         lastSubmission = nil; saveDraft()
         composerCoordinator.invalidate()
+        if changed { reasoningEffort = defaultEffort(for: chosen) }
         if let effort = reasoningEffort, !supportedEfforts.contains(effort) { reasoningEffort = nil }
         selectionEdited = true
         persistSelection()

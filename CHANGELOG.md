@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.199.1 - 2026-12-09
+
+### Fixed
+
+- New agent panes show the model and account they'll use, and a new model starts at its default effort.
+
 ## 0.199.0 - 2026-12-09
 
 ### Added
