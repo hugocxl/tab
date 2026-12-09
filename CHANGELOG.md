@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.201.0 - 2026-12-09
+
+### Changed
+
+- The Mac agent guide explains why Tab for Mac keeps its original bundle ID.
+
 ## 0.200.2 - 2026-12-09
 
 ### Fixed
