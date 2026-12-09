@@ -57,7 +57,7 @@ enum AgentMarkdown {
             return true
         }
         let listIndents = suppliesAll ? suppliedListIndents
-            : AgentListLayout.indents(blocks, font: AgentFont.system(compact ? 12 : 14, weight: .regular)).merging(suppliedListIndents) { _, supplied in supplied }
+            : AgentListLayout.indents(blocks, font: AgentFont.body(compact ? 12 : 14)).merging(suppliedListIndents) { _, supplied in supplied }
         let context = AgentMarkdownRenderCache.Context(palette: theme.palette, scheme: theme.scheme, fileLinks: fileLinks, references: references,
                                                        compact: compact, lineBreaks: lineBreaks, rawHTML: rawHTML, listIndents: listIndents,
                                                        scale: AgentTextScale.factor)
@@ -91,7 +91,7 @@ enum AgentMarkdown {
                 }
                 text = content
             case .paragraph(let content):
-                text = inline(content, theme: theme, font: AgentFont.system(compact ? 12 : 14, weight: .regular), color: compact ? colors.muted : nil, fileLinks: fileLinks, references: references, lineBreaks: lineBreaks, rawHTML: rawHTML)
+                text = inline(content, theme: theme, font: AgentFont.body(compact ? 12 : 14), color: compact ? colors.muted : nil, fileLinks: fileLinks, references: references, lineBreaks: lineBreaks, rawHTML: rawHTML)
             case .heading(let level, let content):
                 let size: CGFloat = level == 1 ? 20 : level == 2 ? 18 : level == 3 ? 16 : 14
                 paragraph.paragraphSpacingBefore = blockIndex == 0 ? 0 : 20
@@ -100,7 +100,7 @@ enum AgentMarkdown {
                 text = inline(content, theme: theme, font: AgentFont.system(size, weight: .semibold), color: level == 6 ? colors.muted : colors.heading, fileLinks: fileLinks, references: references, lineBreaks: lineBreaks, rawHTML: rawHTML)
             case .list(let marker, let content, let depth, let structure):
                 paragraph.headIndent = listIndents[blockIndex] ?? CGFloat(depth + 1) * 20
-                let markerFont = marker.hasSuffix(".") ? NSFont.monospacedDigitSystemFont(ofSize: AgentTextScale.size(compact ? 12 : 14), weight: .regular) : AgentFont.system(compact ? 12 : 14, weight: .regular)
+                let markerFont = marker.hasSuffix(".") ? NSFont.monospacedDigitSystemFont(ofSize: AgentTextScale.size(compact ? 12 : 14), weight: AgentFont.bodyWeight) : AgentFont.body(compact ? 12 : 14)
                 let markerWidth = ((marker + " ") as NSString).size(withAttributes: [.font: markerFont]).width
                 paragraph.firstLineHeadIndent = paragraph.headIndent - markerWidth
                 paragraph.tabStops = [NSTextTab(textAlignment: .natural, location: paragraph.headIndent)]
@@ -121,13 +121,13 @@ enum AgentMarkdown {
                     // must not enlarge the line through a fallback symbol font.
                     item.addAttributes([.agentTaskCheckbox: state, .foregroundColor: NSColor.clear, .font: AgentFont.system(1), .agentMarkdownLineFont: markerFont], range: NSRange(location: 0, length: 1))
                 }
-                item.append(inline(content, theme: theme, font: AgentFont.system(compact ? 12 : 14, weight: .regular), color: compact ? colors.muted : nil, fileLinks: fileLinks, references: references, lineBreaks: lineBreaks, rawHTML: rawHTML))
+                item.append(inline(content, theme: theme, font: AgentFont.body(compact ? 12 : 14), color: compact ? colors.muted : nil, fileLinks: fileLinks, references: references, lineBreaks: lineBreaks, rawHTML: rawHTML))
                 text = item
             case .math(let latex):
                 paragraph.alignment = .center
                 paragraph.minimumLineHeight = 0
                 paragraph.maximumLineHeight = 0
-                let math = NSMutableAttributedString(string: "\u{E000}", attributes: [.font: AgentFont.system(compact ? 12 : 14, weight: .regular), .foregroundColor: colors.body])
+                let math = NSMutableAttributedString(string: "\u{E000}", attributes: [.font: AgentFont.body(compact ? 12 : 14), .foregroundColor: colors.body])
                 AgentMarkdownMath.substitute(["\u{E000}": AgentMarkdownMath.Span(latex: latex, display: true)], in: math, theme: theme)
                 text = math
             case .code, .diagram:
@@ -160,7 +160,7 @@ enum AgentMarkdown {
             case .listBlock(let marker, let source, let depth, _):
                 paragraph.firstLineHeadIndent = CGFloat(depth) * 18
                 paragraph.headIndent = CGFloat(depth) * 18 + 20
-                let nested = NSMutableAttributedString(string: marker + "  ", attributes: [.font: AgentFont.system(14, weight: .regular), .foregroundColor: colors.muted])
+                let nested = NSMutableAttributedString(string: marker + "  ", attributes: [.font: AgentFont.body(14), .foregroundColor: colors.muted])
                 nested.append(render(AgentResponseParser.parse(source, parseRawHTML: rawHTML), theme: theme, fileLinks: fileLinks, references: references, lineBreaks: lineBreaks, rawHTML: rawHTML))
                 text = nested
             case .details(let summary, let source, _):
@@ -235,12 +235,12 @@ enum AgentMarkdown {
         paragraph.lineSpacing = monospaced ? 3 : 5
         paragraph.lineBreakMode = .byWordWrapping
         return NSAttributedString(string: source, attributes: [
-            .font: monospaced ? AgentFont.mono(12) : AgentFont.system(14, weight: .regular),
+            .font: monospaced ? AgentFont.mono(12) : AgentFont.body(14),
             .foregroundColor: muted ? theme.fgMuted : theme.fg, .paragraphStyle: paragraph,
         ])
     }
 
-    static func inline(_ text: String, theme: AppTheme, font: NSFont = AgentFont.system(14, weight: .regular), color: NSColor? = nil,
+    static func inline(_ text: String, theme: AppTheme, font: NSFont = AgentFont.body(14), color: NSColor? = nil,
                        fileLinks: Bool = false, references: [String: String] = [:], lineBreaks: Bool = false, normalizeWhitespace: Bool = true,
                        rawHTML: Bool = false) -> NSAttributedString {
         let colors = AgentMarkdownPalette(theme: theme)

@@ -6,6 +6,7 @@ import XCTest
 @MainActor
 final class AgentInlineCodeLayoutTests: XCTestCase {
     func testInlineCodeBoxesMatchBrowserWithoutChangingSelection() throws {
+        AgentFont.bodyWeight = .light; defer { AgentFont.bodyWeight = .regular } // The browser oracle was measured with light body text.
         struct Fixture: Decodable {
             struct Code: Decodable { let text: String; let x: Double; let width: Double; let textX: Double; let y: Double; let height: Double; let ascent: Double; let descent: Double }
             let source: String; let text: String; let codes: [Code]
@@ -79,6 +80,7 @@ final class AgentInlineCodeLayoutTests: XCTestCase {
     }
 
     func testWrappedCodeGlyphPositionsMatchBrowser() throws {
+        AgentFont.bodyWeight = .light; defer { AgentFont.bodyWeight = .regular } // The browser oracle was measured with light body text.
         struct Fixture: Decodable {
             struct Character: Decodable { let text: String; let x: Double; let y: Double }
             struct Fragment: Decodable { let x: Double; let y: Double; let width: Double; let height: Double }

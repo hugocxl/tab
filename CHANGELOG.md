@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.200.2 - 2026-12-09
+
+### Fixed
+
+- Agent conversations ship with their new regular-weight text.
+
 ## 0.200.1 - 2026-12-09
 
 ### Changed

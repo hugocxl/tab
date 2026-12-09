@@ -14,6 +14,7 @@ final class AgentTableCodeWrapTests: XCTestCase {
     }
 
     func testCellCodePositionsAndLineBreaksMatchBrowser() throws {
+        AgentFont.bodyWeight = .light; defer { AgentFont.bodyWeight = .regular } // The browser oracle was measured with light body text.
         _ = NSApplication.shared
         let fixtures = try JSONDecoder().decode([Fixture].self, from: Data(Self.oracle.utf8))
         for fixture in fixtures {

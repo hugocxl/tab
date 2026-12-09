@@ -38,6 +38,15 @@ enum AgentTextScale {
 
 /// Agent conversation fonts at the current text scale.
 enum AgentFont {
+    /// Weight of conversation body text. Tests whose browser oracle was measured
+    /// with light body text set it to `.light` for their duration.
+    nonisolated(unsafe) static var bodyWeight: NSFont.Weight = .regular
+
+    /// Conversation body text: paragraphs, list items and table cells.
+    static func body(_ size: CGFloat) -> NSFont {
+        system(size, weight: bodyWeight)
+    }
+
     static func system(_ size: CGFloat, weight: NSFont.Weight = .regular) -> NSFont {
         AppFont.system(AgentTextScale.size(size), weight: weight)
     }

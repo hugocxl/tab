@@ -511,7 +511,7 @@ final class AgentMessageRow: AgentTimelineRow, NSTextViewDelegate {
         if item.kind == .user {
             let plain = item.text as NSString
             let natural = plain.boundingRect(with: NSSize(width: max(1, width * Self.widthFraction - 28), height: .greatestFiniteMagnitude),
-                options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: AgentFont.system(14, weight: .regular)]).width
+                options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: AgentFont.body(14)]).width
             bubbleWidth = min(width * Self.widthFraction, max(48, ceil(natural) + 28))
             let hasRichBlocks = AgentResponsePart.partition(AgentResponseParser.parse(item.text, parseRawHTML: false)).contains { $0.kind != 0 }
             if hasRichBlocks { bubbleWidth = width * Self.widthFraction }
