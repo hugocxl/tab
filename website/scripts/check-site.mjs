@@ -1,6 +1,6 @@
 // Check the built site in website/_site/: links, anchors, assets and the
 // @hugocxl/design page contract (ds-* markup, recipe order, accent budget, one
-// filled button, icons from @hugocxl/icons only, plain layout only). The design
+// filled button per row, icons from @hugocxl/icons only, plain layout only). The design
 // files, icons and vectors are checked against the @hugocxl packages in node_modules.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import assert from "node:assert/strict";
@@ -88,14 +88,19 @@ for (const name of Object.keys(pages)) {
     "npm https://www.npmjs.com/~hugocxl",
   ]);
   assert.ok(doc.querySelectorAll(".ds-accent").length <= 2, `${name}: accent budget`);
-  assert.ok(doc.querySelectorAll(".ds-button").length <= 1, `${name}: one filled button`);
-  assert.equal(doc.querySelectorAll("main > article.ds-column.ds-opening").length, 1, `${name}: one column`);
+  for (const actions of doc.querySelectorAll(".ds-actions")) {
+    assert.ok(actions.querySelectorAll(".ds-button").length <= 1, `${name}: one filled button per row`);
+  }
+  // The home page is a grid of cards; docs and changelog are one prose column.
+  const layout = pages[name] === "home" ? "main > div.ds-bento" : "main > article.ds-column.ds-opening";
+  assert.equal(doc.querySelectorAll(layout).length, 1, `${name}: ${layout}`);
+  assert.equal(doc.querySelector("main").children.length, 1, `${name}: one block in main`);
   assert.equal(doc.querySelectorAll("main").length, 1, `${name}: one main`);
 
   // Artwork: Stroke icons and vectors only, no glyphs standing in for icons.
   for (const svg of doc.querySelectorAll("svg")) {
     const icon = svg.matches('.ds-icon[data-icon][viewBox="0 0 16 16"][aria-hidden="true"]');
-    const vector = svg.matches('.ds-vector[data-vector][role="img"]') && svg.querySelector(":scope > title") && svg.closest(".ds-media, .ds-grid");
+    const vector = svg.matches('.ds-vector[data-vector][role="img"]') && svg.querySelector(":scope > title") && svg.closest(".ds-media, .ds-grid, .ds-points");
     assert.ok(icon || vector, `${name}: svg that is neither an icon nor a vector`);
     assert.ok(!svg.closest(".ds-accent, h1, h2, h3"), `${name}: artwork in a heading or accent`);
     assert.ok(!svg.hasAttribute("color") && !svg.hasAttribute("xmlns"), `${name}: unprocessed svg`);
@@ -104,8 +109,10 @@ for (const name of Object.keys(pages)) {
     assert.doesNotMatch(element.textContent, glyphs, `${name}: symbol character in "${element.textContent.trim()}"`);
   }
   for (const img of doc.querySelectorAll("img")) {
-    assert.ok(img.getAttribute("alt"), `${name}: image without alt`);
-    assert.ok(img.closest("figure.ds-wide > .ds-media"), `${name}: image outside figure-wide`);
+    // The app icon beside a headline is decorative (empty alt); pictures describe themselves.
+    const icon = img.matches(":is(.ds-tile, .ds-cta) > img[src='assets/favicon.svg']");
+    assert.ok(icon ? img.getAttribute("alt") === "" : img.getAttribute("alt"), `${name}: image alt`);
+    assert.ok(icon || img.closest("figure.ds-wide > .ds-media, .ds-tile > figure"), `${name}: image outside a figure`);
   }
   for (const figure of doc.querySelectorAll("figure.ds-wide")) {
     assert.match(figure.querySelector("figcaption.ds-caption > .ds-label")?.textContent ?? "", /^Fig\. \d{2} \/ \S/, `${name}: caption`);
@@ -155,11 +162,11 @@ const kind = (el) =>
   : el.matches(".ds-button") ? "button"
   : `?${el.tagName}`;
 const recipes = {
-  home: /^hero (figure-wide|figure-grid)( section| figure-wide| figure-grid)*$/,
   docs: /^title( meta)? section( section| figure-wide)*$/,
   changelog: /^title( section)? index$/,
 };
 for (const [name, recipe] of Object.entries(pages)) {
+  if (recipe === "home") continue;
   const doc = docs.get(name);
   const sequence = [...doc.querySelector("main > article").children].map(kind).join(" ");
   assert.match(sequence, recipes[recipe], `${name} (${recipe}) order: ${sequence}`);
@@ -171,15 +178,27 @@ for (const [name, recipe] of Object.entries(pages)) {
   }
 }
 
-// Home: the hero opens with an eyebrow, one accent phrase in the headline, a
-// subhead and the download button beside a secondary button with its arrow.
+// Home (DESIGN.md › App page): a hero tile with the app icon, a two-tone display
+// headline, a muted lead, the download button beside a soft pill to the docs and a
+// platform label; text sections between rows of tiles; the closing row last.
 const home = docs.get("index.html");
-const hero = home.querySelector(".ds-hero");
-assert.deepEqual([...hero.children].map((el) => el.tagName.toLowerCase() + (el.className ? `.${el.className}` : "")), ["p.ds-eyebrow", "h1", "p", "p.ds-actions"], "hero markup");
-assert.equal(home.querySelectorAll(".ds-hero h1 .ds-accent").length, 1);
-assert.equal(home.querySelectorAll(".ds-accent").length, 1, "home accent budget");
+const bento = home.querySelector("main > .ds-bento");
+const blocks = [...bento.children].map((el) =>
+  el.matches(".ds-tile[data-kind=hero]") ? "hero" : el.matches(".ds-tile") ? "tile" : el.matches(".ds-section") ? "section" : el.matches(".ds-cta") ? "cta" : `?${el.tagName}`,
+).join(" ");
+assert.match(blocks, /^hero( tile)+( section( tile)+)+ section cta$/, `home order: ${blocks}`);
+const hero = bento.querySelector(":scope > .ds-tile[data-kind=hero]");
+assert.deepEqual(
+  [...hero.children].map((el) => el.tagName.toLowerCase() + (el.className ? `.${el.className}` : "")),
+  ["img", "h1", "p", "p.ds-actions", "p"],
+  "hero markup",
+);
+assert.equal(hero.querySelectorAll("h1 > .ds-muted").length, 1, "two-tone headline");
+assert.ok(home.querySelectorAll(".ds-accent").length <= 1, "home accent budget");
 assert.equal(hero.querySelector(".ds-actions > .ds-button").getAttribute("href"), "https://github.com/hugocxl/tab/releases/latest");
 assert.ok(hero.querySelector('.ds-actions > a.ds-more[href="docs.html"] > svg.ds-icon[data-icon="arrow-right"]:last-child'), "hero secondary button");
+assert.ok(bento.querySelectorAll(".ds-tile[data-tone=aurora], .ds-tile[data-tone=meadow], .ds-tile[data-tone=peach]").length <= 2, "pastel tones are scarce");
+assert.equal(bento.querySelector(":scope > .ds-cta .ds-button")?.getAttribute("href"), "https://github.com/hugocxl/tab/releases/latest", "closing row downloads");
 
 // Changelog: one row per version in CHANGELOG.md, newest first.
 const changelog = readFileSync("../CHANGELOG.md", "utf8");

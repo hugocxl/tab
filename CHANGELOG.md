@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.206.0 - 2026-12-10
+
+### Changed
+
+- The website has a new look, in light and dark.
+
 ## 0.205.1 - 2026-12-10
 
 ### Changed
