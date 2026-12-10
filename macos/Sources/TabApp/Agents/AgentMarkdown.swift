@@ -234,10 +234,26 @@ enum AgentMarkdown {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = monospaced ? 3 : 5
         paragraph.lineBreakMode = .byWordWrapping
-        return NSAttributedString(string: source, attributes: [
+        let text = NSMutableAttributedString(string: source, attributes: [
             .font: monospaced ? AgentFont.mono(12) : AgentFont.body(14),
             .foregroundColor: muted ? theme.fgMuted : theme.fg, .paragraphStyle: paragraph,
         ])
+        // A blank line parts paragraphs by a short gap, as Markdown's would, not a whole empty line.
+        let gap = NSMutableParagraphStyle()
+        gap.setParagraphStyle(paragraph)
+        gap.lineSpacing = 0
+        gap.minimumLineHeight = 4
+        gap.maximumLineHeight = 4
+        let string = source as NSString
+        var location = 0
+        while location < string.length {
+            let range = string.paragraphRange(for: NSRange(location: location, length: 0))
+            if string.substring(with: range).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                text.addAttribute(.paragraphStyle, value: gap, range: range)
+            }
+            location = NSMaxRange(range)
+        }
+        return text
     }
 
     static func inline(_ text: String, theme: AppTheme, font: NSFont = AgentFont.body(14), color: NSColor? = nil,

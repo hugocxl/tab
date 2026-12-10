@@ -34,6 +34,9 @@ final class AgentToolHeader: NSButton {
     /// left of their edge so the icon lines up with the transcript's text.
     static let leadingInset: CGFloat = 9
     private static let iconWidth: CGFloat = 30
+    /// Where the title starts relative to the transcript's text column, once the row sits
+    /// `leadingInset` left of it.
+    static let textX: CGFloat = iconWidth - leadingInset
 
     private func updateTimestamp() {
         guard let timestamp else { timestampTooltip = nil; return }

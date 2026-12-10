@@ -614,8 +614,9 @@ final class AgentMessageRow: AgentTimelineRow, NSTextViewDelegate {
             timestamp.frame = NSRect(x: 0, y: footerY + 8, width: timestampWidth, height: 18)
             timestamp.alignment = .left
             // The icons' centers sit on the time's x-height, close beside it.
-            copy.frame = NSRect(x: timestampWidth + (timestampWidth > 0 ? -2 : -4), y: footerY + 3, width: 28, height: 24)
-            replyResponse.frame = NSRect(x: copy.frame.maxX, y: footerY + 3, width: 28, height: 24)
+            // Each icon keeps the same gap from the time and from the icon before it.
+            copy.frame = NSRect(x: timestampWidth + (timestampWidth > 0 ? -2 : -6), y: footerY + 3, width: 24, height: 24)
+            replyResponse.frame = NSRect(x: copy.isHidden ? copy.frame.minX : copy.frame.maxX, y: footerY + 3, width: 24, height: 24)
         } else {
             body.frame = NSRect(x: 0, y: 0, width: width, height: bodyHeight)
         }

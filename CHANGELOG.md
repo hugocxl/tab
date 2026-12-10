@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.207.2 - 2026-12-10
+
+### Fixed
+
+- Agent notices line up with tool rows and part paragraphs by short gaps; reply buttons sit evenly.
+
 ## 0.207.1 - 2026-12-10
 
 ### Changed

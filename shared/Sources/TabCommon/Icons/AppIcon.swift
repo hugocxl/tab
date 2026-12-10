@@ -518,7 +518,7 @@ public enum AppIcon: String, CaseIterable, Sendable {
         case .powershell: return "greaterthan.square"
         case .prettier: return "wand.and.rays"
         case .python: return "p.square"
-        case .quote: return "quote.opening"
+        case .quote: return "text.quote"
         case .r: return "r.square"
         case .react: return "atom"
         case .refresh: return "arrow.clockwise"

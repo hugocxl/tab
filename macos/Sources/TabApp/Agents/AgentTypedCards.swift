@@ -698,15 +698,23 @@ final class AgentNoticeRow: AgentCardRow {
         details.setTitleColor(theme.fgDim)
     }
 
+    /// The icon and text sit where a tool row's do, so the transcript keeps one column.
+    private static let textX = AgentToolHeader.textX
+
     override func preferredHeight(for width: CGFloat) -> CGFloat {
-        bodyHeight = body.height(for: max(1, width - 32))
+        bodyHeight = body.height(for: max(1, width - Self.textX))
         return max(24, bodyHeight + 4) + (details.isHidden ? 0 : 26)
     }
 
     override func layoutRow(width: CGFloat) {
-        icon.frame = NSRect(x: 6, y: 4, width: 16, height: 16)
-        body.frame = NSRect(x: 32, y: 1, width: max(1, width - 32), height: bodyHeight)
-        details.frame = NSRect(x: 24, y: body.frame.maxY + 2, width: ceil(details.fittingSize.width) + 4, height: 24)
+        // Centred on the first line, which is the body font's line height.
+        let firstLine = ceil(NSLayoutManager().defaultLineHeight(for: AgentFont.body(14)))
+        icon.frame = NSRect(x: 0, y: 1 + floor((firstLine - 16) / 2), width: 16, height: 16)
+        body.frame = NSRect(x: Self.textX, y: 1, width: max(1, width - Self.textX), height: bodyHeight)
+        // The plain button's title, not its bezel, lines up with the text above it.
+        let size = NSSize(width: ceil(details.fittingSize.width) + 4, height: 24)
+        let titleInset = details.cell.map { $0.titleRect(forBounds: NSRect(origin: .zero, size: size)).minX } ?? 8
+        details.frame = NSRect(x: Self.textX - titleInset, y: body.frame.maxY + 2, width: size.width, height: size.height)
     }
 
     override func captureState() -> AgentTimelineRowState { AgentTimelineRowState(expanded: expanded) }
