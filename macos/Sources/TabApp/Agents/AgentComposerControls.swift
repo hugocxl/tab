@@ -139,7 +139,7 @@ final class AgentComposerTextView: NSTextView {
     var placeholderHint: String {
         let hints = situationHints ?? (planning ? ["Plan changes"]
             : ["Ask anything · @ for context, / for commands", "Ask anything · @ or /", "Ask anything"])
-        let attributes: [NSAttributedString.Key: Any] = [.font: font ?? AppFont.system(14, weight: .light)]
+        let attributes: [NSAttributedString.Key: Any] = [.font: font ?? AppFont.system(14, weight: AgentFont.bodyWeight)]
         let available = max(0, bounds.width - textContainerOrigin.x - textContainerInset.width)
         return hints.first { ($0 as NSString).size(withAttributes: attributes).width <= available } ?? hints[hints.count - 1]
     }
@@ -147,7 +147,7 @@ final class AgentComposerTextView: NSTextView {
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         guard string.isEmpty, !hasMarkedText() else { return }
-        let font = font ?? AppFont.system(14, weight: .light)
+        let font = font ?? AppFont.system(14, weight: AgentFont.bodyWeight)
         let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: placeholderColor]
         let origin = textContainerOrigin
         let available = max(0, bounds.width - origin.x - textContainerInset.width)

@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.208.0 - 2026-12-10
+
+### Changed
+
+- The agent composer writes in the conversation's font weight.
+
 ## 0.207.2 - 2026-12-10
 
 ### Fixed

@@ -440,7 +440,7 @@ extension AgentPaneController {
         if !merge { invalidateDraftImports() }
         let storage = surface.composer.textStorage
         if merge, let storage, !storage.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let separator = NSAttributedString(string: "\n\n", attributes: [.font: AppFont.system(14, weight: .light), .foregroundColor: surface.theme.fg])
+            let separator = NSAttributedString(string: "\n\n", attributes: [.font: AppFont.system(14, weight: AgentFont.bodyWeight), .foregroundColor: surface.theme.fg])
             storage.append(separator)
             storage.append(text)
         } else {

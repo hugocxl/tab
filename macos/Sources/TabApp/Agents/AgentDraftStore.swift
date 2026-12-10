@@ -25,7 +25,7 @@ struct AgentSavedDraft: Codable, Sendable {
     }
     @MainActor
     func attributed(theme: AppTheme) -> NSAttributedString {
-        let value = NSMutableAttributedString(string: text, attributes: [.font: AppFont.system(14, weight: .light), .foregroundColor: theme.fg])
+        let value = NSMutableAttributedString(string: text, attributes: [.font: AppFont.system(14, weight: AgentFont.bodyWeight), .foregroundColor: theme.fg])
         let allowed = Set([NSAttributedString.Key.agentAssistantCitation, .agentAssistantCitationIdentity, .agentThreadMention].map(\.rawValue))
         for span in spans where span.location >= 0 && span.length >= 0 && span.location <= value.length && span.length <= value.length - span.location {
             let range = NSRange(location: span.location, length: span.length)
