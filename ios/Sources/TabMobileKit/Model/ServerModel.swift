@@ -32,6 +32,8 @@ public final class ServerModel: Identifiable {
     /// The server's tabs with this app's pending changes applied.
     public private(set) var board: TabBoard?
     public private(set) var activity = ActivitySnapshot(revision: 0)
+    /// The server's coding agents, each account its own, with what their last checks found.
+    @ObservationIgnored private var agentProviders: AgentProvidersState?
     public private(set) var metadata: [SessionId: SessionMetadata] = [:]
     public private(set) var progress: [SessionId: SessionProgress] = [:]
     /// Branch and base of repositories with open tabs; nil for a folder that isn't
@@ -341,6 +343,7 @@ public final class ServerModel: Identifiable {
         for terminal in terminals.values { terminal.connectionRestored(client) }
         for agent in agents.values { agent.connectionRestored(client) }
         for simulator in simulators.values { simulator.refresh() }
+        refreshAgentProviders()
     }
 
     private func handle(_ event: ClientEvent, attempt: Int) {
@@ -351,7 +354,8 @@ public final class ServerModel: Identifiable {
             case .catalog: Task { try? await readCatalog() }
             case .activity: Task { try? await readActivity() }
             case .simulators: listSimulators()
-            case .sessions, .remoteAccess, .agentProviders, .projects, .unknown: break
+            case .agentProviders: refreshAgentProviders()
+            case .sessions, .remoteAccess, .projects, .unknown: break
             }
         case .agentChatChanged(let session, let revision):
             agents[session]?.changed(revision: revision)
@@ -720,9 +724,20 @@ public final class ServerModel: Identifiable {
     public func agent(_ session: SessionId, repository: RepositoryId, provider: AgentChatProvider) -> AgentChatController {
         if let existing = agents[session] { return existing }
         let controller = AgentChatController(session: session, repository: repository, provider: provider, server: self,
-                                             drafts: drafts)
+                                             drafts: drafts, providers: agentProviders)
         agents[session] = controller
         return controller
+    }
+
+    /// Reads the server's coding agents and their sign-ins for the agent panes' model
+    /// pickers. A server too old to list them leaves the pickers with every kind.
+    func refreshAgentProviders() {
+        guard let client else { return }
+        Task {
+            guard let state = try? await client.agentProviders(), self.client === client else { return }
+            agentProviders = state
+            for agent in agents.values { agent.providersChanged(state) }
+        }
     }
 
     /// The controller for a simulator pane, shared by every view of it.

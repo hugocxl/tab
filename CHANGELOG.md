@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.205.1 - 2026-12-10
+
+### Changed
+
+- The iPhone and iPad model picker lists each agent account on the Mac with its accent color and sign-in.
+
 ## 0.205.0 - 2026-12-09
 
 ### Removed

@@ -53,7 +53,11 @@ final class AgentComposerView: UIView, UITextViewDelegate {
     private let dictation = AgentDictation()
     private var heightConstraint: NSLayoutConstraint!
     private weak var controller: AgentChatController?
-    private var shownProvider: AgentChatProvider?
+    private struct Logo: Equatable {
+        var kind: AgentChatProvider
+        var accent: String?
+    }
+    private var shownLogo: Logo?
     private var shownDraft = -1
     private var shownAttachments: [String] = []
     var onAttach: ((AttachmentSource) -> Void)?
@@ -187,9 +191,9 @@ final class AgentComposerView: UIView, UITextViewDelegate {
         }
         showAttachments(controller.draft.attachments)
         text.isEditable = controller.draftRestored
-        let provider = controller.selection.provider
+        let provider = controller.selectedProvider
         let selected = controller.selectedModel
-        let name = selected?.title ?? provider.name
+        let name = selected?.title ?? provider.title
         let effort = selected?.reasoningEfforts.isEmpty == false
             ? (controller.effort ?? selected?.defaultReasoningEffort)?.title : nil
         var title = AttributedString(name)
@@ -200,12 +204,14 @@ final class AgentComposerView: UIView, UITextViewDelegate {
         }
         title.font = .preferredFont(forTextStyle: .subheadline)
         if model.configuration?.attributedTitle != title { model.configuration?.attributedTitle = title }
-        if provider != shownProvider {
-            shownProvider = provider
+        // The account's accent color rides on the logo, so the one in use is clear.
+        let logo = Logo(kind: provider.kind, accent: provider.accentColor)
+        if logo != shownLogo {
+            shownLogo = logo
             model.configuration?.image = AgentLogo.image(provider, side: 20, scale: AppIcon.inlineScale)
         }
-        model.accessibilityLabel = "Model and reasoning effort"
-        model.accessibilityValue = [provider.name, name, effort].compactMap { $0 }.joined(separator: ", ")
+        model.accessibilityLabel = "Agent, model and reasoning effort"
+        model.accessibilityValue = [provider.title, selected?.title, effort].compactMap { $0 }.joined(separator: ", ")
         plan.isHidden = !controller.planMode
         plan.isEnabled = controller.status == .idle || controller.status == .failed
         refreshPrimary()

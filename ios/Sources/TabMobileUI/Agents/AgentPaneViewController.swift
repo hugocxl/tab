@@ -230,7 +230,7 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate 
         composer.update(controller)
         apply(AgentTranscript.rows(snapshot, expanded: expandedTurns))
         emptyView.isHidden = snapshot == nil || !controller.isEmptyConversation
-        if !emptyView.isHidden { showEmpty(controller.selection.provider) }
+        if !emptyView.isHidden { showEmpty(controller.selectedProvider) }
         let enabled = !controller.busy
         let pending = controller.pendingQuestion
         var changed = question.update(pending, enabled: enabled, saved: pending.flatMap { controller.draft.answers[$0.id] })
@@ -329,12 +329,12 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate 
     }
 
     /// A new conversation: which agent it starts with, and that the menu changes it.
-    private func showEmpty(_ provider: AgentChatProvider) {
+    private func showEmpty(_ provider: AgentProviderConfig) {
         var empty = UIContentUnavailableConfiguration.empty()
         empty.image = AgentLogo.image(provider, side: 44)
         empty.imageProperties.maximumSize = CGSize(width: 44, height: 44)
         empty.text = "New Agent"
-        empty.secondaryText = "\(provider.name) runs on your Mac, in this repository. Choose another agent or model from the menu beside the message."
+        empty.secondaryText = "\(provider.title) runs on your Mac, in this repository. Choose another agent or model from the menu beside the message."
         emptyView.configuration = empty
     }
 

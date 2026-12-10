@@ -18,10 +18,13 @@ public final class AgentChatController {
     public let repository: RepositoryId
     public private(set) var provider: AgentChatProvider
     public private(set) var snapshot: AgentChatSnapshot?
-    /// Each provider's models, as its CLI on the Mac reports them.
-    public private(set) var models: [AgentChatProvider: [AgentModelDescriptor]] = [:]
+    /// The Mac's providers and what their last checks found; nil before the first
+    /// read, and with a Mac too old to list them.
+    public private(set) var providersState: AgentProvidersState?
+    /// Each provider's models by its ID, as its CLI on the Mac reports them.
+    public private(set) var models: [String: [AgentModelDescriptor]] = [:]
     /// The provider and model the next message goes to; nil model is the provider's default.
-    public private(set) var selection: (provider: AgentChatProvider, model: String?)
+    public private(set) var selection: AgentSelection
     public private(set) var effort: AgentReasoningEffort?
     /// A command is on its way; sending again waits for it.
     public private(set) var busy = false
@@ -46,7 +49,7 @@ public final class AgentChatController {
     @ObservationIgnored private var readAgain = false
     @ObservationIgnored private var wanted = false
     /// Providers whose models are being read, so a reconnect doesn't ask twice.
-    @ObservationIgnored private var loadingModels: Set<AgentChatProvider> = []
+    @ObservationIgnored private var loadingModels: Set<String> = []
     /// The server predates queued prompts, so messages go by `send`.
     @ObservationIgnored private var sendsDirectly = false
     /// A message the connection dropped under, sent again as it was once the server is back.
@@ -57,27 +60,100 @@ public final class AgentChatController {
     @ObservationIgnored private static let log = Logger(subsystem: "com.hugocxl.tab", category: "agent")
 
     init(session: SessionId, repository: RepositoryId, provider: AgentChatProvider, server: ServerModel?,
-         drafts: AgentDraftStore?) {
+         drafts: AgentDraftStore?, providers: AgentProvidersState? = nil) {
         self.session = session
         self.repository = repository
         self.provider = provider
         self.server = server
         self.drafts = drafts
-        selection = (provider, nil)
+        providersState = providers
+        selection = AgentSelection(provider: provider)
         restoreDraft()
     }
 
-    /// The provider stays open to change until the conversation starts, as on the desktop.
+    /// The provider stays open to change until the conversation starts.
     public var canChangeProvider: Bool { snapshot?.providerSession == nil }
+
+    // MARK: Providers
+
+    /// The providers the model picker lists, as the Mac's model menu does: the ones
+    /// turned on in its Settings › Agents, each account its own, and the conversation's
+    /// own once it has started. A Mac too old to list them offers every kind.
+    public var providers: [AgentProviderConfig] {
+        guard let providersState else {
+            return AgentChatProvider.allCases.map { AgentProviderConfig(id: $0.rawValue, kind: $0) }
+        }
+        return providersState.settings.providers.filter { $0.enabled || (!canChangeProvider && $0.id == conversationProviderKey) }
+    }
+
+    /// The provider the next message goes to, as the Mac has it set up; its kind's
+    /// built-in one when the Mac doesn't list it.
+    public var selectedProvider: AgentProviderConfig { provider(selection.providerKey, kind: selection.provider) }
+
+    private func provider(_ key: String, kind: AgentChatProvider) -> AgentProviderConfig {
+        providersState?.settings.providers.first { $0.id == key && $0.kind == kind } ?? AgentProviderConfig(id: key, kind: kind)
+    }
+
+    /// Why `provider` can't start a conversation now, as the Mac's last check found.
+    public func unavailability(_ provider: AgentProviderConfig) -> AgentProviderUnavailability? {
+        AgentProviderUnavailability(provider, health: providersState?.health(provider.id), computer: server?.server.name)
+    }
+
+    /// How `provider` is signed in, such as "Claude Max subscription", when its CLI says.
+    public func account(_ provider: AgentProviderConfig) -> String? {
+        guard let account = providersState?.health(provider.id)?.account?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !account.isEmpty else { return nil }
+        return account
+    }
+
+    /// The ID of the provider the conversation runs, a built-in one's being its kind's name.
+    private var conversationProviderKey: String? {
+        snapshot.map { $0.providerID ?? $0.provider.rawValue }
+    }
+
+    /// Whether `provider` can take the next message: any until the conversation starts,
+    /// then only the one it runs.
+    public func canSelect(_ provider: AgentProviderConfig) -> Bool {
+        canChangeProvider || provider.id == conversationProviderKey
+    }
+
+    /// The Mac's providers changed, or were read for the first time.
+    func providersChanged(_ state: AgentProvidersState) {
+        guard state != providersState else { return }
+        providersState = state
+        reconcileSelection()
+        if wanted { loadModels() }
+    }
+
+    /// Reads the Mac's providers again, as when the picker opens: the Mac then checks
+    /// sign-ins that have gone stale.
+    public func refreshProviders() {
+        server?.refreshAgentProviders()
+        loadModels()
+    }
+
+    /// Moves a conversation that hasn't started off a provider the user hasn't added or
+    /// has turned off, such as the built-in one a new pane starts on, to one of its kind
+    /// they have, so the picker shows its models and the first message runs on an
+    /// account they chose.
+    private func reconcileSelection() {
+        guard let all = providersState?.settings.providers, !all.isEmpty, snapshot != nil, canChangeProvider,
+              !all.contains(where: { $0.id == selection.providerKey && $0.enabled }),
+              let preferred = all.first(where: { $0.enabled && $0.kind == selection.provider })
+                  ?? all.first(where: \.enabled) else { return }
+        let sameKind = preferred.kind == selection.provider
+        selection = AgentSelection(provider: preferred.kind, providerID: preferred.id, model: sameKind ? selection.model : nil)
+        if !sameKind { effort = nil }
+    }
 
     /// The model the next message uses: the chosen one, the conversation's, or the default.
     public var effectiveModel: String? {
-        selection.model ?? (selection.provider == snapshot?.provider ? snapshot?.resolvedModel ?? snapshot?.model : nil)
-            ?? models[selection.provider]?.first(where: \.isDefault)?.id
+        selection.model ?? (selection.providerKey == conversationProviderKey ? snapshot?.resolvedModel ?? snapshot?.model : nil)
+            ?? models[selection.providerKey]?.first(where: \.isDefault)?.id
     }
 
     public var selectedModel: AgentModelDescriptor? {
-        models[selection.provider]?.first { $0.id == effectiveModel }
+        models[selection.providerKey]?.first { $0.id == effectiveModel }
     }
 
     public var status: AgentChatStatus { snapshot?.status ?? .idle }
@@ -186,22 +262,25 @@ public final class AgentChatController {
         provider = next.provider
         // The conversation's own provider and model win, unless this pane chose others for its first message.
         if first || !canChangeProvider {
-            selection = (next.provider, next.model)
+            selection = AgentSelection(provider: next.provider, providerID: next.providerID, model: next.model)
             effort = next.reasoningEffort
         }
+        reconcileSelection()
         error = nil
         forgetAnsweredQuestions()
     }
 
     private func loadModels() {
         guard let client = server?.client else { return }
-        for provider in AgentChatProvider.allCases where models[provider] == nil && !loadingModels.contains(provider) {
-            let request = AgentModelCatalogRequest(repository: repository, provider: provider, forceRefresh: false)
-            loadingModels.insert(provider)
+        for provider in providers where models[provider.id] == nil && !loadingModels.contains(provider.id) {
+            let request = AgentModelCatalogRequest(repository: repository, provider: provider.kind, forceRefresh: false,
+                                                   providerID: provider.isBuiltIn ? nil : provider.id)
+            let key = provider.id
+            loadingModels.insert(key)
             Task {
-                defer { loadingModels.remove(provider) }
+                defer { loadingModels.remove(key) }
                 guard let reply = try? await client.agentModelCatalog(request) else { return }
-                models[provider] = reply.models
+                models[key] = reply.models
             }
         }
     }
@@ -233,7 +312,8 @@ public final class AgentChatController {
         let target = isUnused ? session : SessionId()
         let reply = try await client.importAgentHistory(AgentHistoryImport(session: target, repository: repository,
                                                                            provider: entry.provider,
-                                                                           providerSession: entry.providerSession))
+                                                                           providerSession: entry.providerSession,
+                                                                           providerID: entry.providerID))
         guard reply.session == session else { return reply }
         accept(reply)
         return nil
@@ -361,7 +441,7 @@ public final class AgentChatController {
         guard !busy, canSend, !text.isEmpty || !draft.attachments.isEmpty else { return }
         let attachments = draft.attachments
         var prompt = AgentPrompt(text: text, model: selection.model, effort: effort, provider: selection.provider,
-                                 planMode: planMode, attachments: attachments)
+                                 providerID: selection.providerID, planMode: planMode, attachments: attachments)
         // A retry of the same message keeps its id, so the server takes it only once.
         if let previous = draft.submission, previous.text == text, previous.attachments == attachments {
             prompt = previous
@@ -420,14 +500,14 @@ public final class AgentChatController {
     private func legacySend(_ prompt: AgentPrompt) -> AgentChatRequest {
         .send(session: session, text: prompt.text, model: prompt.model, reasoningEffort: prompt.effort,
               provider: prompt.provider == snapshot?.provider ? nil : prompt.provider,
-              attachments: prompt.attachments.isEmpty ? nil : prompt.attachments)
+              attachments: prompt.attachments.isEmpty ? nil : prompt.attachments, providerID: prompt.providerID)
     }
 
-    /// Chooses the provider and model for the next message.
-    public func select(provider: AgentChatProvider, model: String?) {
-        guard canChangeProvider || provider == snapshot?.provider else { return }
-        selection = (provider, model)
-        let supported = models[provider]?.first { $0.id == effectiveModel }?.reasoningEfforts ?? []
+    /// Chooses the provider and model for the next message; nil is the provider's default model.
+    public func select(provider: AgentProviderConfig, model: String?) {
+        guard canSelect(provider) else { return }
+        selection = AgentSelection(provider: provider.kind, providerID: provider.id, model: model)
+        let supported = selectedModel?.reasoningEfforts ?? []
         if let effort, !supported.contains(effort) { self.effort = nil }
     }
 
@@ -543,8 +623,8 @@ public final class AgentChatController {
         guard !busy, canSend, let item = retryableTurnItem else { return }
         let descriptors = item.attachments ?? []
         if descriptors.isEmpty {
-            let prompt = AgentPrompt(text: item.text, model: selection.model, effort: effort,
-                                     provider: selection.provider, planMode: planMode, attachments: [])
+            let prompt = AgentPrompt(text: item.text, model: selection.model, effort: effort, provider: selection.provider,
+                                     providerID: selection.providerID, planMode: planMode, attachments: [])
             run(.schedule(session: session, prompt: prompt, at: resets))
             return
         }
@@ -557,6 +637,7 @@ public final class AgentChatController {
         let model = selection.model
         let effort = self.effort
         let provider = selection.provider
+        let providerID = selection.providerID
         let planMode = self.planMode
         Task { [weak self] in
             var attachments: [AgentChatAttachment] = []
@@ -577,8 +658,8 @@ public final class AgentChatController {
             await MainActor.run {
                 guard let self else { return }
                 self.busy = false
-                let prompt = AgentPrompt(text: item.text, model: model, effort: effort,
-                                         provider: provider, planMode: planMode, attachments: attachments)
+                let prompt = AgentPrompt(text: item.text, model: model, effort: effort, provider: provider,
+                                         providerID: providerID, planMode: planMode, attachments: attachments)
                 self.run(.schedule(session: session, prompt: prompt, at: resets))
             }
         }
@@ -628,6 +709,24 @@ public final class AgentChatController {
             } catch {}
         }
     }
+}
+
+/// The provider and model a message goes to.
+public struct AgentSelection: Equatable, Sendable {
+    public var provider: AgentChatProvider
+    /// The Mac's provider of `provider`'s kind, such as a second account; nil is the kind's built-in one.
+    public var providerID: String?
+    /// Nil is the provider's default model.
+    public var model: String?
+
+    public init(provider: AgentChatProvider, providerID: String? = nil, model: String? = nil) {
+        self.provider = provider
+        self.providerID = providerID == provider.rawValue ? nil : providerID
+        self.model = model
+    }
+
+    /// The provider's ID, a built-in one's being its kind's name.
+    public var providerKey: String { providerID ?? provider.rawValue }
 }
 
 extension ClientError {

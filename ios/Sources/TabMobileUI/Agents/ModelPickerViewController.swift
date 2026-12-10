@@ -3,26 +3,44 @@ import TabMobileKit
 import TabProtocol
 import UIKit
 
-/// The composer's model picker, in a sheet: each agent's models with the
-/// chosen one checked, locked to the conversation's agent once it has
-/// started, then the reasoning effort on a slider and plan mode.
+/// The composer's model picker, in a sheet: the Mac's agents, each account
+/// with its accent color and how it's signed in, then the chosen agent's
+/// models, the reasoning effort on a slider and plan mode. Once the
+/// conversation has started it stays with its agent.
 final class ModelPickerViewController: UITableViewController {
     private let controller: AgentChatController
     private let effortCell = EffortCell()
     private let planSwitch = UISwitch()
-    private var rows: [Row] = []
-    private var showsEffort = false
+    private var content = Content()
 
-    /// One row of the models section: a model, or a note while an agent's
-    /// models are loading or missing.
-    private struct Row: Hashable {
-        var provider: AgentChatProvider
-        var model: AgentModelDescriptor?
-        var note: String?
-        var locked: Bool
+    /// What the agents and models sections show.
+    private struct Content: Equatable {
+        var agents: [AgentRow] = []
+        var models: [ModelRow] = []
+        var agentsFooter: String?
+        var modelsFooter: String?
+        var showsEffort = false
     }
 
-    private enum Section: Int, CaseIterable { case models, options }
+    /// One of the Mac's agents, such as a Claude account.
+    private struct AgentRow: Equatable {
+        var provider: AgentProviderConfig
+        /// How it's signed in, or why it can't run.
+        var detail: String?
+        var unavailable = false
+        var enabled = true
+        var checked = false
+    }
+
+    /// A model of the chosen agent, or a note while they load or are missing.
+    private struct ModelRow: Equatable {
+        var id: String?
+        var title: String
+        var enabled = true
+        var checked = false
+    }
+
+    private enum Section: Int, CaseIterable { case agents, models, options }
 
     init(controller: AgentChatController) {
         self.controller = controller
@@ -46,51 +64,80 @@ final class ModelPickerViewController: UITableViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = "Select Model"
+        title = "Agent and Model"
         navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in
             self?.dismiss(animated: true)
         })
+        tableView.register(UITableViewCell.self, forCellReuseIdentifier: "agent")
         tableView.register(UITableViewCell.self, forCellReuseIdentifier: "model")
         effortCell.slider.addAction(UIAction { [weak self] _ in self?.effortChanged() }, for: .valueChanged)
         planSwitch.addAction(UIAction { [weak self] _ in self?.controller.togglePlanMode() }, for: .valueChanged)
+        // Sign-ins and accounts may have changed on the Mac since the pane opened.
+        controller.refreshProviders()
     }
 
     // MARK: Updates
 
+    private func currentContent() -> Content {
+        let selected = controller.selection.providerKey
+        var next = Content()
+        next.agents = controller.providers.map { provider in
+            let unavailable = controller.unavailability(provider)
+            // An account's own name leaves its kind unsaid; say it when nothing else does.
+            let kind = provider.title == provider.kind.name ? nil : provider.kind.name
+            return AgentRow(provider: provider, detail: unavailable?.badge ?? controller.account(provider) ?? kind,
+                            unavailable: unavailable != nil, enabled: controller.canSelect(provider),
+                            checked: provider.id == selected)
+        }
+        if next.agents.isEmpty {
+            next.agentsFooter = "Add an agent in Settings › Agents on your Mac to choose a model."
+        } else if !controller.canChangeProvider, next.agents.contains(where: { !$0.enabled }) {
+            next.agentsFooter = "This conversation stays with \(controller.selectedProvider.title). Open a new agent pane to use another agent."
+        }
+
+        let provider = controller.selectedProvider
+        let unavailable = controller.unavailability(provider)
+        let current = controller.effectiveModel
+        if let models = controller.models[provider.id], !models.isEmpty {
+            next.models = models.map { ModelRow(id: $0.id, title: $0.title, checked: $0.id == current) }
+            // The conversation's model stays listed when the agent no longer reports it.
+            if let current, !models.contains(where: { $0.id == current }) {
+                next.models.append(ModelRow(id: nil, title: current, enabled: false, checked: true))
+            }
+        } else if !next.agents.isEmpty {
+            let note = !provider.enabled ? "Turned off" : unavailable != nil ? "Models unavailable"
+                : controller.models[provider.id] == nil ? "Loading models…" : "No models reported"
+            next.models = [ModelRow(id: nil, title: note, enabled: false)]
+        }
+        next.modelsFooter = unavailable?.detail
+        next.showsEffort = !(controller.selectedModel?.reasoningEfforts ?? []).isEmpty
+        return next
+    }
+
     override func updateProperties() {
         super.updateProperties()
-        let selection = controller.selection
-        let current = controller.effectiveModel
-        let next = AgentChatProvider.allCases.flatMap { provider -> [Row] in
-            let locked = !controller.canChangeProvider && provider != controller.snapshot?.provider
-            guard let models = controller.models[provider], !models.isEmpty else {
-                let note = controller.models[provider] == nil ? "Loading models…" : "No models reported"
-                return [Row(provider: provider, note: note, locked: locked)]
-            }
-            return models.map { Row(provider: provider, model: $0, locked: locked) }
-        }
-        let efforts = controller.selectedModel?.reasoningEfforts ?? []
-        let sections = next != rows || showsEffort != !efforts.isEmpty
-        rows = next
-        showsEffort = !efforts.isEmpty
+        let next = currentContent()
+        let previous = content
+        content = next
 
-        effortCell.show(efforts: efforts, chosen: controller.effort, default: controller.selectedModel?.defaultReasoningEffort)
+        let model = controller.selectedModel
+        effortCell.show(efforts: model?.reasoningEfforts ?? [], chosen: controller.effort, default: model?.defaultReasoningEffort)
         let free = controller.status == .idle || controller.status == .failed
         planSwitch.isEnabled = free
         if planSwitch.isOn != controller.planMode { planSwitch.setOn(controller.planMode, animated: viewIfLoaded?.window != nil) }
 
-        if sections {
+        guard isViewLoaded else { return }
+        if next.showsEffort != previous.showsEffort || next.agents.isEmpty != previous.agents.isEmpty {
             tableView.reloadData()
             return
         }
-        // Only the check moved: the slider keeps tracking a finger mid-drag.
-        let checked = tableView.indexPathsForVisibleRows?.filter { $0.section == Section.models.rawValue } ?? []
-        for path in checked {
-            let row = rows[path.row]
-            let on = row.provider == selection.provider && row.model?.id == current
-            tableView.cellForRow(at: path)?.accessoryType = on ? .checkmark : .none
+        // Only the agents and models reload: the slider keeps tracking a finger mid-drag.
+        if next != previous {
+            UIView.performWithoutAnimation {
+                tableView.reloadSections([Section.agents.rawValue, Section.models.rawValue], with: .none)
+            }
         }
-        if let plan = tableView.cellForRow(at: IndexPath(row: showsEffort ? 1 : 0, section: Section.options.rawValue)) {
+        if let plan = tableView.cellForRow(at: IndexPath(row: next.showsEffort ? 1 : 0, section: Section.options.rawValue)) {
             configurePlan(plan, free: free)
         }
     }
@@ -105,41 +152,86 @@ final class ModelPickerViewController: UITableViewController {
 
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch Section(rawValue: section) {
-        case .models: rows.count
-        case .options: showsEffort ? 2 : 1
+        case .agents: max(content.agents.count, 1)
+        case .models: content.models.count
+        case .options: content.showsEffort ? 2 : 1
         case nil: 0
         }
     }
 
+    override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+        switch Section(rawValue: section) {
+        case .agents: "Agent"
+        case .models: content.models.isEmpty ? nil : "Model"
+        default: nil
+        }
+    }
+
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-        guard Section(rawValue: section) == .models, let locked = rows.first(where: \.locked) else { return nil }
-        return "This conversation stays with \(controller.selection.provider.name). Open a new agent pane to use \(locked.provider.name)."
+        switch Section(rawValue: section) {
+        case .agents: content.agentsFooter
+        case .models: content.modelsFooter
+        default: nil
+        }
     }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        if Section(rawValue: indexPath.section) == .options {
-            if showsEffort && indexPath.row == 0 { return effortCell }
-            let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
+        switch Section(rawValue: indexPath.section) {
+        case .agents: return agentCell(at: indexPath)
+        case .models: return modelCell(at: indexPath)
+        default: break
+        }
+        if content.showsEffort && indexPath.row == 0 { return effortCell }
+        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
+        cell.selectionStyle = .none
+        cell.accessoryView = planSwitch
+        configurePlan(cell, free: planSwitch.isEnabled)
+        return cell
+    }
+
+    private static let logoSide: CGFloat = 28
+
+    private func agentCell(at indexPath: IndexPath) -> UITableViewCell {
+        let cell = tableView.dequeueReusableCell(withIdentifier: "agent", for: indexPath)
+        guard content.agents.indices.contains(indexPath.row) else {
+            var note = UIListContentConfiguration.cell()
+            note.text = "No agents added"
+            note.textProperties.color = .secondaryLabel
+            cell.contentConfiguration = note
+            cell.contentView.alpha = 1
+            cell.accessoryType = .none
             cell.selectionStyle = .none
-            cell.accessoryView = planSwitch
-            configurePlan(cell, free: planSwitch.isEnabled)
+            cell.accessibilityTraits = .staticText
             return cell
         }
+        let row = content.agents[indexPath.row]
+        var configuration = UIListContentConfiguration.subtitleCell()
+        // The account's accent color rides on the logo, as in the Mac's model menu.
+        configuration.image = AgentLogo.image(row.provider, side: Self.logoSide)
+        configuration.imageProperties.maximumSize = CGSize(width: Self.logoSide, height: Self.logoSide)
+        configuration.imageProperties.reservedLayoutSize = CGSize(width: Self.logoSide, height: Self.logoSide)
+        configuration.imageProperties.tintColor = nil
+        configuration.text = row.provider.title
+        configuration.secondaryText = row.detail
+        configuration.secondaryTextProperties.color = row.unavailable ? .systemOrange : .secondaryLabel
+        cell.contentConfiguration = configuration
+        cell.contentView.alpha = row.enabled ? 1 : 0.4
+        cell.accessoryType = row.checked ? .checkmark : .none
+        cell.selectionStyle = row.enabled ? .default : .none
+        cell.accessibilityTraits = row.enabled ? .button : [.button, .notEnabled]
+        return cell
+    }
+
+    private func modelCell(at indexPath: IndexPath) -> UITableViewCell {
         let cell = tableView.dequeueReusableCell(withIdentifier: "model", for: indexPath)
-        let row = rows[indexPath.row]
-        var content = UIListContentConfiguration.cell()
-        content.image = AgentLogo.image(row.provider, side: 22, scale: AppIcon.inlineScale)
-        content.imageProperties.maximumSize = CGSize(width: 22, height: 22)
-        content.text = row.model?.title ?? row.note
-        let enabled = row.model != nil && !row.locked
-        content.textProperties.color = row.model == nil ? .secondaryLabel : enabled ? .label : .tertiaryLabel
-        content.imageProperties.tintColor = nil
-        cell.contentConfiguration = content
-        cell.contentView.alpha = row.locked ? 0.5 : 1
-        let on = row.provider == controller.selection.provider && row.model?.id == controller.effectiveModel
-        cell.accessoryType = on ? .checkmark : .none
-        cell.selectionStyle = enabled ? .default : .none
-        cell.accessibilityTraits = enabled ? .button : [.button, .notEnabled]
+        let row = content.models[indexPath.row]
+        var configuration = UIListContentConfiguration.cell()
+        configuration.text = row.title
+        configuration.textProperties.color = row.enabled || row.checked ? .label : .secondaryLabel
+        cell.contentConfiguration = configuration
+        cell.accessoryType = row.checked ? .checkmark : .none
+        cell.selectionStyle = row.enabled ? .default : .none
+        cell.accessibilityTraits = row.enabled ? .button : .staticText
         return cell
     }
 
@@ -152,17 +244,30 @@ final class ModelPickerViewController: UITableViewController {
     }
 
     override func tableView(_ tableView: UITableView, shouldHighlightRowAt indexPath: IndexPath) -> Bool {
-        guard Section(rawValue: indexPath.section) == .models else { return false }
-        let row = rows[indexPath.row]
-        return row.model != nil && !row.locked
+        switch Section(rawValue: indexPath.section) {
+        case .agents: content.agents.indices.contains(indexPath.row) && content.agents[indexPath.row].enabled
+        case .models: content.models[indexPath.row].enabled
+        default: false
+        }
     }
 
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        let row = rows[indexPath.row]
-        guard let model = row.model, !row.locked else { return }
-        UISelectionFeedbackGenerator().selectionChanged()
-        controller.select(provider: row.provider, model: model.id)
+        switch Section(rawValue: indexPath.section) {
+        case .agents:
+            guard content.agents.indices.contains(indexPath.row) else { return }
+            let row = content.agents[indexPath.row]
+            guard row.enabled, !row.checked else { return }
+            UISelectionFeedbackGenerator().selectionChanged()
+            // Another agent starts on its own default model.
+            controller.select(provider: row.provider, model: nil)
+        case .models:
+            let row = content.models[indexPath.row]
+            guard row.enabled, let model = row.id else { return }
+            UISelectionFeedbackGenerator().selectionChanged()
+            controller.select(provider: controller.selectedProvider, model: model)
+        default: break
+        }
     }
 }
 
