@@ -381,7 +381,7 @@ final class SidebarViewController: NSViewController {
         view.onHover = { [weak self] in self?.model.prepare(target) }
         // Projects stay; only tabs and checkouts close.
         if !isProject(target) { view.onClose = { [weak self] in self?.model.close(target) } }
-        view.onPaneClick = { [weak self] pane in self?.model.focusPane(pane) }
+        view.onPaneClick = { [weak self] pane in self?.model.selectCardPane(pane, of: target) }
         view.menuProvider = { [weak self, weak view] in self?.cardMenu(card, anchor: view) }
         return view
     }

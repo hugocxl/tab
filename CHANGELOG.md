@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.211.1 - 2026-12-10
+
+### Fixed
+
+- Clicking a thread on a project's sidebar card no longer shows a "pane does not exist" error.
+
 ## 0.211.0 - 2026-12-10
 
 ### Added

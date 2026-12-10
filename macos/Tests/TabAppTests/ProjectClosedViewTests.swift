@@ -16,6 +16,7 @@ final class ProjectClosedViewTests: XCTestCase {
     private var model: AppModel!
     private var project: RepositoryDescriptor!
     private var repository: RepositoryDescriptor!
+    private var presenter: ModelTestPresenter!
 
     override func setUp() async throws {
         let root = URL(fileURLWithPath: try ModelFixtures.folder("projects")).resolvingSymlinksInPath().path
@@ -31,6 +32,9 @@ final class ProjectClosedViewTests: XCTestCase {
             server: identity, home: home.id, revision: 1, repositories: [home, try XCTUnwrap(project), try XCTUnwrap(repository)]
         ))
         let model = ModelFixtures.model(try ModelFixtures.profile(), server: server)
+        let presenter = ModelTestPresenter()
+        model.presenter = presenter
+        self.presenter = presenter
         model.start()
         let ready = await ModelFixtures.wait { model.state.serverIdentity(.local) != nil }
         XCTAssertTrue(ready)
@@ -114,6 +118,24 @@ final class ProjectClosedViewTests: XCTestCase {
         let third = try XCTUnwrap(model.openProjectThread(session: SessionId(), provider: .claude, in: project.id))
         model.closePane(third)
         XCTAssertEqual(projectPanes, [coordinator])
+    }
+
+    /// A project's sidebar card lists its working threads under one row that
+    /// stands for the project, not a pane; clicking them once reported
+    /// "pane <project> does not exist".
+    func testClickingAProjectCardsThreadRowSelectsTheProject() throws {
+        let coordinator = try openCoordinator()
+        model.projectThreads[project.id] = [ProjectThread(id: SessionId(), title: "Research", provider: .claude, status: .working)]
+        let card = ActivityCardData.project(repository: try XCTUnwrap(model.state.repository(project.id)), showsHost: false, model: model)
+        let row = try XCTUnwrap(card.panes.first)
+        XCTAssertNil(model.state.pane(row.id), "the card's row is the project, not a pane")
+        XCTAssertFalse(row.subtasks.isEmpty, "the working thread is listed under the row")
+
+        model.selectRepository(repository.id)
+        model.selectCardPane(row.id, of: .repository(project.id))
+        XCTAssertEqual(presenter.messages, [])
+        XCTAssertEqual(model.currentRepository.id, project.id)
+        XCTAssertEqual(model.activePane, coordinator)
     }
 
     func testProjectOffersOnlyItsOwnTabsAndAIUsage() throws {

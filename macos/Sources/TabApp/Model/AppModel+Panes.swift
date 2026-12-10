@@ -566,6 +566,15 @@ extension AppModel {
         }
     }
 
+    /// A click on a pane row of `target`'s sidebar card, or on a subtask
+    /// under one, focuses that pane. A project's card row stands for the
+    /// project, not a pane, and a pane closed since the card drew is gone,
+    /// so either selects the card instead.
+    public func selectCardPane(_ pane: PaneId, of target: SidebarListing.Target) {
+        guard state.pane(pane) != nil else { return select(target) }
+        focusPane(pane)
+    }
+
     /// Readies a card's tab while hidden, such as when the pointer comes
     /// onto the card, so selecting it shows it at once.
     public func prepare(_ target: SidebarListing.Target) {
