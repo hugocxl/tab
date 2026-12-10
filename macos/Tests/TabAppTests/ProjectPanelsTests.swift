@@ -232,4 +232,32 @@ final class ProjectPanelsTests: XCTestCase {
         XCTAssertEqual(popups.effortPopup.itemTitles, ["Default", "High"])
     }
 
+    func testThreadPopupsOfferAutoAndReportItsChoice() {
+        let popups = ProjectModelPopups()
+        let choices = [ProjectProviderChoice(id: "claude", kind: .claude, title: "Claude"),
+                       ProjectProviderChoice(id: "codex", kind: .codex, title: "Codex")]
+        var autos: [Bool] = []
+        var picked: [String] = []
+        popups.onAuto = { autos.append($0) }
+        popups.onProvider = { picked.append($0.id) }
+
+        popups.update(providers: choices, selected: choices[0], models: [], model: nil, efforts: [], effort: nil, auto: true)
+        XCTAssertEqual(popups.providerPopup.itemTitles, ["Auto", "Claude", "Codex"])
+        XCTAssertEqual(popups.providerPopup.titleOfSelectedItem, "Auto")
+        XCTAssertFalse(popups.modelPopup.isEnabled)
+        XCTAssertFalse(popups.effortPopup.isEnabled)
+
+        popups.providerPopup.selectItem(at: 2)
+        _ = popups.providerPopup.target?.perform(popups.providerPopup.action, with: popups.providerPopup)
+        XCTAssertEqual(picked, ["codex"], "a provider below Auto maps to its own choice")
+
+        popups.update(providers: choices, selected: nil, models: [], model: nil, efforts: [], effort: nil, auto: false)
+        XCTAssertEqual(popups.providerPopup.itemTitles, ["Auto", "Default", "Claude", "Codex"])
+        XCTAssertEqual(popups.providerPopup.titleOfSelectedItem, "Default")
+        popups.providerPopup.selectItem(at: 0)
+        _ = popups.providerPopup.target?.perform(popups.providerPopup.action, with: popups.providerPopup)
+        popups.providerPopup.selectItem(at: 1)
+        _ = popups.providerPopup.target?.perform(popups.providerPopup.action, with: popups.providerPopup)
+        XCTAssertEqual(autos, [true, false])
+    }
 }

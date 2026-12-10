@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.211.0 - 2026-12-10
+
+### Added
+
+- Project threads can run on Auto, where the coordinator picks the provider, model and effort for each task.
+
 ## 0.210.0 - 2026-12-10
 
 ### Changed

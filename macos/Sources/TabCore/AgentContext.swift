@@ -38,15 +38,18 @@ public struct AgentContext: Hashable, Sendable {
             public var memoryFiles: [String]
             /// The names of the files in `files/`.
             public var contextFiles: [String]
+            /// The coordinator picks each thread's provider and model for its task.
+            public var threadAuto: Bool
 
             public init(isCoordinator: Bool, description: String = "", instructions: String = "", memory: String = "",
-                        memoryFiles: [String] = [], contextFiles: [String] = []) {
+                        memoryFiles: [String] = [], contextFiles: [String] = [], threadAuto: Bool = false) {
                 self.isCoordinator = isCoordinator
                 self.description = description
                 self.instructions = instructions
                 self.memory = memory
                 self.memoryFiles = memoryFiles
                 self.contextFiles = contextFiles
+                self.threadAuto = threadAuto
             }
         }
 
@@ -184,7 +187,7 @@ public struct AgentContext: Hashable, Sendable {
 
         - `tab thread new [--title "<title>"] [--provider <id>] [--model <model>] [--effort <effort>] -- "<task>"` \
         starts a thread in this project. A thread sees only its task and the project's shared context below, so \
-        make the task self-contained. Leave out the options to use the project's thread defaults.
+        make the task self-contained. \(threadChoice(info))
         - `tab agent list --children` lists your threads, `tab agent read <id>` reads one, \
         `tab agent send <id> "<message>"` steers one, and `tab agent stop <id>` stops one.
         - When a thread finishes, fails or waits, Tab sends you its report as your next message, so end your turn \
@@ -193,6 +196,18 @@ public struct AgentContext: Hashable, Sendable {
         Keep the project's memory current: record decisions, findings and open questions in `MEMORY.md`, and \
         longer notes as files in `memory/`, both in \(repository.directory). Every thread reads them when it starts.
         """
+    }
+
+    /// How the coordinator chooses what a thread runs: the project's defaults, or its own pick per task.
+    private func threadChoice(_ info: Repository.ProjectInfo) -> String {
+        guard info.threadAuto else { return "Leave out the options to use the project's thread defaults." }
+        return "The user asked you to choose what each thread runs. Before starting threads, run "
+            + "`tab agent providers` to see the providers you can use, with each one's sign-in, usage left and models. "
+            + "For each task, pick the provider, model and effort that fit it: a fast, light model at low effort for "
+            + "simple, mechanical work such as searching, renaming or summarizing; the strongest model at high effort "
+            + "for hard reasoning, design, debugging or large changes; something between for the rest. Skip providers "
+            + "that are signed out or out of usage, spread parallel threads across providers with room, and always "
+            + "pass `--provider`, `--model` and `--effort`."
     }
 
     /// The goal, instructions, memory and files every agent in the project shares.

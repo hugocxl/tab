@@ -62,7 +62,8 @@ extension Server {
         return .project(AgentContext.Repository.ProjectInfo(
             isCoordinator: session == snapshot.config.coordinatorSession, description: snapshot.config.description,
             instructions: snapshot.config.instructions, memory: snapshot.memory,
-            memoryFiles: snapshot.memoryFiles.map(\.name), contextFiles: snapshot.contextFiles.map(\.name)))
+            memoryFiles: snapshot.memoryFiles.map(\.name), contextFiles: snapshot.contextFiles.map(\.name),
+            threadAuto: snapshot.config.threadAuto))
     }
 
     // MARK: Projects
@@ -136,6 +137,7 @@ extension Server {
                 if let model = update.threadModel { config.threadModel = model }
                 if let effort = update.threadEffort { config.threadEffort = effort }
             }
+            if let auto = update.threadAuto { config.threadAuto = auto }
             if let auto = update.autoContinueOnReset { config.autoContinueOnReset = auto }
             if let archived = update.archived { config.archived = archived }
         }

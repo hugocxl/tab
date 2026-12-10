@@ -18,7 +18,7 @@ final class ProjectTests: XCTestCase {
         ProjectConfig(project: project, name: "Beta", icon: "flag", description: "Ship it", instructions: "Be brief.",
                       coordinatorSession: SessionId(), coordinatorProvider: .claude, coordinatorModel: "opus",
                       coordinatorEffort: .high, threadProvider: .codex, threadProviderID: "work",
-                      threadModel: "gpt-5", autoContinueOnReset: true,
+                      threadModel: "gpt-5", threadAuto: true, autoContinueOnReset: true,
                       createdAt: Date(timeIntervalSince1970: 1), updatedAt: Date(timeIntervalSince1970: 2))
     }
 
@@ -43,6 +43,7 @@ final class ProjectTests: XCTestCase {
             .list,
             .read(project: project),
             .update(ProjectUpdate(project: project, name: "Gamma", clearIcon: true, archived: true)),
+            .update(ProjectUpdate(project: project, threadAuto: false)),
             .delete(project: project),
             .listThreads(project: project),
             .createThread(ProjectThreadCreate(project: project, title: "Survey", prompt: "Read the code",
@@ -83,6 +84,7 @@ final class ProjectTests: XCTestCase {
         XCTAssertEqual(minimal.name, "Old")
         XCTAssertEqual(minimal.description, "")
         XCTAssertFalse(minimal.autoContinueOnReset)
+        XCTAssertFalse(minimal.threadAuto)
         XCTAssertFalse(minimal.archived)
         XCTAssertNil(minimal.coordinatorSession)
         // The same through a plain decoder, as the server reads its own files.

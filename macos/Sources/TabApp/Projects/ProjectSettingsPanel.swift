@@ -197,6 +197,7 @@ final class ProjectSettingsSections: NSObject {
             modelsCard.add(makeLabel(title, font: AppFont.bodyMedium, color: theme.fg))
             modelsCard.add(popups)
         }
+        threadPopups.onAuto = { [weak self] on in self?.chooseAuto(on) }
         autoContinue.target = self
         autoContinue.action = #selector(autoContinueChanged)
         autoContinue.controlSize = .small
@@ -337,15 +338,17 @@ final class ProjectSettingsSections: NSObject {
 
         let choices = ProjectModelRules.providers(providers)
         renderPopups(coordinatorPopups, choices: choices, kind: config.coordinatorProvider,
-                     id: config.coordinatorProviderID, model: config.coordinatorModel, effort: config.coordinatorEffort)
+                     id: config.coordinatorProviderID, model: config.coordinatorModel, effort: config.coordinatorEffort,
+                     auto: nil)
         renderPopups(threadPopups, choices: choices, kind: config.threadProvider,
-                     id: config.threadProviderID, model: config.threadModel, effort: config.threadEffort)
+                     id: config.threadProviderID, model: config.threadModel, effort: config.threadEffort,
+                     auto: config.threadAuto)
         autoContinue.state = config.autoContinueOnReset ? .on : .off
         archiveButton.title = config.archived ? "Unarchive Project" : "Archive Project"
     }
 
     private func renderPopups(_ popups: ProjectModelPopups, choices: [ProjectProviderChoice], kind: AgentChatProvider?,
-                              id: String?, model selectedModel: String?, effort: AgentReasoningEffort?) {
+                              id: String?, model selectedModel: String?, effort: AgentReasoningEffort?, auto: Bool?) {
         var shown = choices
         let selected = ProjectModelRules.selected(choices, kind: kind, id: id)
         // A provider the server no longer lists still shows what the project uses.
@@ -354,9 +357,9 @@ final class ProjectSettingsSections: NSObject {
         }
         let current = selected ?? kind.map { kind in shown.first { $0.kind == kind } } ?? nil
         let models = current.flatMap { catalogs[$0.id] } ?? []
-        if let current { loadCatalog(current) }
+        if let current, auto != true { loadCatalog(current) }
         popups.update(providers: shown, selected: current, models: models, model: selectedModel,
-                      efforts: ProjectModelRules.efforts(models, model: selectedModel), effort: effort)
+                      efforts: ProjectModelRules.efforts(models, model: selectedModel), effort: effort, auto: auto)
     }
 
     private func updateDescriptionStatus() {
@@ -405,7 +408,14 @@ final class ProjectSettingsSections: NSObject {
 
     private func chooseProvider(_ choice: ProjectProviderChoice, role: ProjectAgentRole) {
         guard let target else { return }
-        update([ProjectModelRules.providerUpdate(target.id, role: role, choice: choice)], failing: "Couldn't change the provider")
+        var change = ProjectModelRules.providerUpdate(target.id, role: role, choice: choice)
+        if role == .threads { change.threadAuto = false }
+        update([change], failing: "Couldn't change the provider")
+    }
+
+    private func chooseAuto(_ on: Bool) {
+        guard let target, let config = snapshot?.config, config.threadAuto != on else { return }
+        update([ProjectUpdate(project: target.id, threadAuto: on)], failing: on ? "Couldn't turn on Auto" : "Couldn't turn off Auto")
     }
 
     private func chooseModel(_ model: String?, role: ProjectAgentRole) {
@@ -493,12 +503,16 @@ final class ProjectModelPopups: ThemedView {
     var onProvider: ((ProjectProviderChoice) -> Void)?
     var onModel: ((String?) -> Void)?
     var onEffort: ((AgentReasoningEffort?) -> Void)?
+    /// Auto was turned on (the coordinator picks each thread's provider, model and effort), or off
+    /// by choosing Default.
+    var onAuto: ((Bool) -> Void)?
 
     let providerPopup = NSPopUpButton()
     let modelPopup = NSPopUpButton()
     let effortPopup = NSPopUpButton()
     private var providers: [ProjectProviderChoice] = []
     private var providerHasDefault = false
+    private var providerHasAuto = false
     private var models: [AgentModelDescriptor] = []
     private var efforts: [AgentReasoningEffort] = []
 
@@ -531,23 +545,43 @@ final class ProjectModelPopups: ThemedView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
+    /// The provider popup's first choice when `auto` is given.
+    static let autoTitle = "Auto"
+
     /// Lists the choices with the current ones selected. Without a provider, only Default shows.
+    /// A non-nil `auto` offers Auto first, and while it is on, the model and effort read as chosen per task.
     func update(providers: [ProjectProviderChoice], selected: ProjectProviderChoice?, models: [AgentModelDescriptor],
-                model: String?, efforts: [AgentReasoningEffort], effort: AgentReasoningEffort?) {
+                model: String?, efforts: [AgentReasoningEffort], effort: AgentReasoningEffort?, auto: Bool? = nil) {
         self.providers = providers
         self.models = models
         self.efforts = efforts
         // The protocol can't return a project to the default provider, so Default only shows while it has none.
         providerHasDefault = selected == nil
+        providerHasAuto = auto != nil
+        let lead = (providerHasAuto ? 1 : 0) + (providerHasDefault ? 1 : 0)
         providerPopup.removeAllItems()
+        if providerHasAuto {
+            providerPopup.addItem(withTitle: Self.autoTitle)
+            providerPopup.lastItem?.toolTip = "The coordinator picks a provider, model and effort for each task."
+        }
         if providerHasDefault { providerPopup.addItem(withTitle: "Default") }
         for choice in providers { providerPopup.addItem(withTitle: choice.title) }
-        if let selected, let index = providers.firstIndex(of: selected) {
-            providerPopup.selectItem(at: index + (providerHasDefault ? 1 : 0))
-        } else {
+        if auto == true {
             providerPopup.selectItem(at: 0)
+        } else if let selected, let index = providers.firstIndex(of: selected) {
+            providerPopup.selectItem(at: index + lead)
+        } else {
+            providerPopup.selectItem(at: providerHasAuto ? 1 : 0)
         }
-        providerPopup.isEnabled = !providers.isEmpty
+        providerPopup.isEnabled = !providers.isEmpty || providerHasAuto
+        if auto == true {
+            for popup in [modelPopup, effortPopup] {
+                popup.removeAllItems()
+                popup.addItem(withTitle: "Per task")
+                popup.isEnabled = false
+            }
+            return
+        }
 
         modelPopup.removeAllItems()
         modelPopup.addItem(withTitle: "Default")
@@ -582,7 +616,15 @@ final class ProjectModelPopups: ThemedView {
     }
 
     @objc private func providerChanged() {
-        let index = providerPopup.indexOfSelectedItem - (providerHasDefault ? 1 : 0)
+        if providerHasAuto && providerPopup.indexOfSelectedItem == 0 {
+            onAuto?(true)
+            return
+        }
+        if providerHasDefault && providerPopup.indexOfSelectedItem == (providerHasAuto ? 1 : 0) {
+            onAuto?(false)
+            return
+        }
+        let index = providerPopup.indexOfSelectedItem - (providerHasDefault ? 1 : 0) - (providerHasAuto ? 1 : 0)
         guard providers.indices.contains(index) else { return }
         onProvider?(providers[index])
     }

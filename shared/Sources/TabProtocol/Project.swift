@@ -25,6 +25,9 @@ public struct ProjectConfig: Codable, Hashable, Sendable {
     public var threadProviderID: String?
     public var threadModel: String?
     public var threadEffort: AgentReasoningEffort?
+    /// The coordinator picks each new thread's provider, model and effort for its task, from the
+    /// providers the server runs; the thread defaults above apply only when it names none.
+    public var threadAuto: Bool
     /// The coordinator and threads continue by themselves once a usage limit resets.
     public var autoContinueOnReset: Bool
     public var archived: Bool
@@ -36,7 +39,8 @@ public struct ProjectConfig: Codable, Hashable, Sendable {
                 coordinatorProviderID: String? = nil, coordinatorModel: String? = nil,
                 coordinatorEffort: AgentReasoningEffort? = nil, threadProvider: AgentChatProvider? = nil,
                 threadProviderID: String? = nil, threadModel: String? = nil, threadEffort: AgentReasoningEffort? = nil,
-                autoContinueOnReset: Bool = false, archived: Bool = false, createdAt: Date? = nil, updatedAt: Date? = nil) {
+                threadAuto: Bool = false, autoContinueOnReset: Bool = false, archived: Bool = false,
+                createdAt: Date? = nil, updatedAt: Date? = nil) {
         self.project = project
         self.name = name
         self.icon = icon
@@ -51,6 +55,7 @@ public struct ProjectConfig: Codable, Hashable, Sendable {
         self.threadProviderID = threadProviderID
         self.threadModel = threadModel
         self.threadEffort = threadEffort
+        self.threadAuto = threadAuto
         self.autoContinueOnReset = autoContinueOnReset
         self.archived = archived
         self.createdAt = createdAt
@@ -75,6 +80,7 @@ public struct ProjectConfig: Codable, Hashable, Sendable {
         threadProviderID = try c("threadProviderID")
         threadModel = try c("threadModel")
         threadEffort = try c("threadEffort")
+        threadAuto = try c("threadAuto")
         autoContinueOnReset = try c("autoContinueOnReset")
         archived = try c("archived")
         createdAt = try c("createdAt")
@@ -203,6 +209,8 @@ public struct ProjectUpdate: Codable, Hashable, Sendable {
     public var threadEffort: AgentReasoningEffort?
     /// Returns new threads to their provider's default model and effort; wins over `threadModel`.
     public var clearThreadModel: Bool
+    /// Turns the coordinator's choice of each thread's provider and model on or off.
+    public var threadAuto: Bool?
     public var autoContinueOnReset: Bool?
     public var archived: Bool?
 
@@ -211,7 +219,7 @@ public struct ProjectUpdate: Codable, Hashable, Sendable {
                 coordinatorProviderID: String? = nil, coordinatorModel: String? = nil,
                 coordinatorEffort: AgentReasoningEffort? = nil, clearCoordinatorModel: Bool = false,
                 threadProvider: AgentChatProvider? = nil, threadProviderID: String? = nil, threadModel: String? = nil,
-                threadEffort: AgentReasoningEffort? = nil, clearThreadModel: Bool = false,
+                threadEffort: AgentReasoningEffort? = nil, clearThreadModel: Bool = false, threadAuto: Bool? = nil,
                 autoContinueOnReset: Bool? = nil, archived: Bool? = nil) {
         self.project = project
         self.name = name
@@ -229,6 +237,7 @@ public struct ProjectUpdate: Codable, Hashable, Sendable {
         self.threadModel = threadModel
         self.threadEffort = threadEffort
         self.clearThreadModel = clearThreadModel
+        self.threadAuto = threadAuto
         self.autoContinueOnReset = autoContinueOnReset
         self.archived = archived
     }
@@ -251,6 +260,7 @@ public struct ProjectUpdate: Codable, Hashable, Sendable {
         threadModel = try c("threadModel")
         threadEffort = try c("threadEffort")
         clearThreadModel = try c("clearThreadModel")
+        threadAuto = try c("threadAuto")
         autoContinueOnReset = try c("autoContinueOnReset")
         archived = try c("archived")
     }
