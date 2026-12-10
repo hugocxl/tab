@@ -6,7 +6,7 @@ import Foundation
 /// The runtime derives it as the conversation changes and keeps it on the snapshot
 /// (`AgentChatSnapshot.attention`). Requests and questions last until they are answered;
 /// a finished or failed turn lasts until the host marks the conversation seen with
-/// `AgentConversationRequest.markSeen`. Absent from servers that predate it.
+/// `AgentConversationRequest.markSeen`.
 public struct AgentAttention: Codable, Hashable, Sendable {
     /// Unknown reasons from newer backends round-trip; a host treats them as "look at it".
     public struct Reason: RawRepresentable, Codable, Hashable, Sendable {

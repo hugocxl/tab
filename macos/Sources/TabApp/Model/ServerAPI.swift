@@ -8,7 +8,6 @@ import TabProtocol
 public protocol ServerAPI: AnyObject, Sendable {
     /// The server build and identity from the handshake.
     var server: ServerInfo { get }
-    func supports(_ feature: Feature) -> Bool
     /// Control-channel events; finishes after `disconnected`.
     var events: AsyncStream<ClientEvent> { get }
     /// Terminal panes attach through this.
@@ -43,7 +42,7 @@ public protocol ServerAPI: AnyObject, Sendable {
     func tabs() async throws -> TabsSnapshot
     func mutateTabs(_ intent: TabIntent) async throws -> UInt64
     func listFolders(_ path: ServerPath) async throws -> [ServerPath]
-    /// Creates, reads or changes a project; see `Feature.projects`.
+    /// Creates, reads or changes a project.
     func project(_ request: ProjectRequest) async throws -> ProjectReply
     /// Sends `bytes` as a file kept with `session` on the server, and returns its path there.
     func upload(session: SessionId, name: String, bytes: Data) async throws -> ServerPath
@@ -88,8 +87,6 @@ extension ServerClient: ServerAPI {
 }
 
 extension ServerAPI {
-    public func supports(_ feature: Feature) -> Bool { false }
-
     public func describeInfrastructure(_ infrastructure: Infrastructure) async throws {}
 
     public func agentAttachment(_ request: AgentAttachmentRequest) async throws -> AgentAttachmentReply {
@@ -101,7 +98,7 @@ extension ServerAPI {
     }
 
     public func agentConversation(_ request: AgentConversationRequest) async throws -> AgentConversationReply {
-        throw ClientError.server(ErrorReply(code: .unsupported, message: "This server predates this request."))
+        throw ClientError.server(ErrorReply(code: .unsupported, message: "This server doesn't answer this request."))
     }
 
     public func agentModelCatalog(_ request: AgentModelCatalogRequest) async throws -> AgentModelCatalogReply {
@@ -109,11 +106,11 @@ extension ServerAPI {
     }
 
     public func agentUsageLimits(_ request: AgentUsageLimitsRequest) async throws -> AgentUsageLimitsReply {
-        throw ClientError.server(ErrorReply(code: .unsupported, message: "This server predates usage limits."))
+        throw ClientError.server(ErrorReply(code: .unsupported, message: "This server doesn't report usage limits."))
     }
 
     public func agentProviders() async throws -> AgentProvidersState {
-        throw ClientError.server(ErrorReply(code: .unsupported, message: "This server predates agent provider settings."))
+        throw ClientError.server(ErrorReply(code: .unsupported, message: "This server keeps no agent providers."))
     }
 
     public func writeAgentProviders(_ settings: AgentProviderSettings) async throws -> AgentProvidersState {
@@ -129,7 +126,7 @@ extension ServerAPI {
     }
 
     public func probeAgentProvider(_ provider: AgentProviderConfig) async throws -> AgentProviderHealth {
-        throw ClientError.server(ErrorReply(code: .unsupported, message: "This server predates provider probes."))
+        throw ClientError.server(ErrorReply(code: .unsupported, message: "This server doesn't check providers."))
     }
 
     public func agentComposerContext(_ request: AgentComposerContextRequest) async throws -> AgentComposerContextReply {
@@ -149,7 +146,7 @@ extension ServerAPI {
     }
 
     public func project(_ request: ProjectRequest) async throws -> ProjectReply {
-        throw ClientError.server(ErrorReply(code: .unsupported, message: "This server predates projects."))
+        throw ClientError.server(ErrorReply(code: .unsupported, message: "This server keeps no projects."))
     }
 
     public func upload(session: SessionId, name: String, bytes: Data) async throws -> ServerPath {

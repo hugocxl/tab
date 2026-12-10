@@ -18,8 +18,6 @@ final class AgentCheckpointDiffWindow: NSWindowController, NSWindowDelegate, NST
     private var selectionGeneration = 0
     /// Unchanged lines around each change, read from the checkpoint's own files.
     private(set) var context = AgentCheckpointDiffWindow.contextSteps[0]
-    /// The server reads more context; false once one that predates it answered.
-    private var contextSupported = true
     /// Whether the diffs come from a checkpoint, which can show more context.
     var expandsContext = true { didSet { updateContextControl() } }
     /// A comment chosen in the picker, shown once its file's diff arrives.
@@ -128,10 +126,6 @@ final class AgentCheckpointDiffWindow: NSWindowController, NSWindowDelegate, NST
                                                   context: wanted == Self.contextSteps[0] ? nil : wanted))
                 try Task.checkCancellation()
                 guard generation == selectionGeneration, let diff = reply.diff else { return }
-                if wanted != Self.contextSteps[0], reply.context == nil {
-                    contextSupported = false
-                    context = Self.contextSteps[0]
-                }
                 surface.setDiff(diff)
                 updateContextControl()
                 updateReviewMarks()
@@ -144,7 +138,7 @@ final class AgentCheckpointDiffWindow: NSWindowController, NSWindowDelegate, NST
     }
     /// Shows more unchanged lines around the changes, from the checkpoint's own files.
     func showMoreContext() {
-        guard contextSupported, expandsContext, let path = selectedPath,
+        guard expandsContext, let path = selectedPath,
               let next = Self.contextSteps.first(where: { $0 > context }) else { return }
         context = next
         select(path)
@@ -154,10 +148,9 @@ final class AgentCheckpointDiffWindow: NSWindowController, NSWindowDelegate, NST
         let button = surface.moreContext
         let whole = context >= AgentCheckpointRequest.wholeFile
         button.isHidden = surface.rows.document == nil || !expandsContext
-        button.isEnabled = contextSupported && !whole
+        button.isEnabled = !whole
         button.title = whole ? "Whole file" : "More context"
-        button.toolTip = !contextSupported ? "This server can't show more context. Update Tab on it, then restart it."
-            : whole ? "Showing every line of the file as this turn left it" : "Show more unchanged lines around each change, as they were at this turn"
+        button.toolTip = whole ? "Showing every line of the file as this turn left it" : "Show more unchanged lines around each change, as they were at this turn"
         surface.needsLayout = true
     }
 
@@ -197,7 +190,7 @@ final class AgentCheckpointDiffWindow: NSWindowController, NSWindowDelegate, NST
             window?.makeFirstResponder(surface.rows)
             return
         }
-        if contextSupported, expandsContext, context < AgentCheckpointRequest.wholeFile, let path = selectedPath {
+        if expandsContext, context < AgentCheckpointRequest.wholeFile, let path = selectedPath {
             context = AgentCheckpointRequest.wholeFile
             select(path)
             return

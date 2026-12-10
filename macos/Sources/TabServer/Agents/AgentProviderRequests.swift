@@ -373,7 +373,7 @@ enum AgentProviderRequests {
             .init(id: "deny", kind: .decline, title: "Deny", consequence: "Claude doesn't run \(display) and carries on."),
         ]
         // Offered only for the narrow grant the server would keep, and named for it, so every
-        // client, the phone and older apps included, shows exactly what the button allows.
+        // client, the phone included, shows exactly what the button allows.
         // Claude asks hosts not to offer a standing rule for some requests, such as one whose
         // rule would cover more than the request, or one from a plugin's run.
         if request["suppress_always_allow_rule"] as? Bool != true, let grant = AgentRuntime.proposedGrant(request) {

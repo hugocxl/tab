@@ -41,7 +41,7 @@ final class AgentSubagentPaneTests: XCTestCase {
         view.update([running, failed])
         XCTAssertEqual(view.shown.map(\.id), ["a"], "A dismissed agent stays dismissed")
         view.update([running])
-        XCTAssertEqual(view.shown.map(\.id), ["a"], "A server that predates finished agents sends running ones only")
+        XCTAssertEqual(view.shown.map(\.id), ["a"], "A dismissed agent stays dismissed once it leaves the list")
     }
 
     func testRowOpensStepsAndItsMenuStillRevealsTheToolRow() throws {
@@ -62,7 +62,7 @@ final class AgentSubagentPaneTests: XCTestCase {
         XCTAssertEqual(revealed, "tool")
     }
 
-    func testStepsWindowFollowsTheAgentThroughSnapshotsAndExplainsAnOldServer() async throws {
+    func testStepsWindowFollowsTheAgentThroughSnapshots() async throws {
         _ = NSApplication.shared
         let session = SessionId(), repository = RepositoryId()
         var agent = AgentSubagent(id: "a", toolUseID: "tool", description: "Audit", background: true, steps: 1)
@@ -75,8 +75,8 @@ final class AgentSubagentPaneTests: XCTestCase {
         let pane = AgentPaneController(session: session, repository: repository, provider: .claude) { _ in snapshot }
         defer { pane.dispose() }
         pane.conversationRequest = { request in
-            // Incremental reads fall back to full ones, so the snapshot reaches the window.
-            guard case .subagentSteps(_, let id) = request else { throw ClientError.server(ErrorReply(code: .unsupported, message: "")) }
+            if case .readSince = request { return .notADelta }
+            guard case .subagentSteps(_, let id) = request else { throw ModelError("unexpected") }
             reads += 1
             return .subagentSteps(AgentSubagentSteps(toolUseID: id, items: steps))
         }
@@ -95,14 +95,6 @@ final class AgentSubagentPaneTests: XCTestCase {
         XCTAssertEqual(reads, 2, "A step count change reads them again; nothing polls")
         window.close()
         XCTAssertNil(pane.subagentWindows["tool"])
-
-        pane.conversationRequest = { _ in throw ClientError.server(ErrorReply(code: .unsupported, message: "")) }
-        pane.openSubagentSteps(agent)
-        let old = try XCTUnwrap(pane.subagentWindows["tool"])
-        try await wait {
-            self.all(try! XCTUnwrap(old.window?.contentView)).contains { ($0 as? NSTextField)?.stringValue.contains("Update Tab") == true }
-        }
-        old.close()
     }
 
     /// T1: a step that changes in place, and a kept window that rolls over, change the
@@ -297,6 +289,7 @@ final class AgentRevertPaneTests: XCTestCase {
         pane.confirmDestructive = { title, _, _ in asked.append(title); return true }
         var requests: [AgentConversationRequest] = []
         pane.conversationRequest = { request in
+            if case .readSince = request { return .notADelta }
             requests.append(request)
             guard case .revert(_, _, _, let force) = request else { throw ModelError("unexpected") }
             return .revert(force ? AgentRevertReply(reverted: ["a.swift", "b.swift"]) : AgentRevertReply(conflicts: ["b.swift"]))
@@ -317,11 +310,6 @@ final class AgentRevertPaneTests: XCTestCase {
         try await wait { asked == ["Revert “a.swift”?"] }
         try await Task.sleep(for: .milliseconds(30))
         XCTAssertTrue(requests.isEmpty, "Cancelling sends nothing")
-
-        pane.confirmDestructive = { _, _, _ in true }
-        pane.conversationRequest = { _ in throw ClientError.server(ErrorReply(code: .unsupported, message: "")) }
-        pane.revertTurn(checkpoint, paths: nil)
-        try await wait { pane.notice?.text.contains("Update Tab") == true }
     }
 
     func testChangedFilesCardOffersRevertForTheTurnAndEachFile() throws {

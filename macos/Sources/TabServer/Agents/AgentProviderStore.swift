@@ -154,7 +154,7 @@ final class AgentProviderStore: @unchecked Sendable {
     /// Validates, saves, then uses `settings` for conversations that start from now on.
     func write(_ settings: AgentProviderSettings) throws -> AgentProvidersState {
         do {
-            try settings.validate(replacing: self.settings)
+            try settings.validate()
         } catch {
             throw ServiceError(.badRequest, "The agent providers are invalid")
         }

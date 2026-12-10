@@ -80,32 +80,30 @@ final class ProxyTests: XCTestCase {
     func testNewTerminalsFollowTheWholeAppChoiceUnlessThePaneChose() throws {
         let model = ProxyModel(file: folder.appendingPathComponent("proxy.json"))
         let pane = PaneId()
-        XCTAssertFalse(model.creationEnvironment(for: pane, localServer: true, serverSupportsEnvironment: true).proxied)
+        XCTAssertFalse(model.creationEnvironment(for: pane, localServer: true).proxied)
         try model.save(proxy(global: true))
-        let local = model.creationEnvironment(for: pane, localServer: true, serverSupportsEnvironment: true)
+        let local = model.creationEnvironment(for: pane, localServer: true)
         XCTAssertTrue(local.proxied)
         XCTAssertEqual(local.environment["https_proxy"], "http://me:secret@127.0.0.1:8080")
         XCTAssertEqual(local.environment["no_proxy"], "localhost,.corp.example")
-        XCTAssertFalse(model.creationEnvironment(for: pane, localServer: false, serverSupportsEnvironment: true).proxied)
-        XCTAssertFalse(model.creationEnvironment(for: pane, localServer: true, serverSupportsEnvironment: false).proxied)
+        XCTAssertFalse(model.creationEnvironment(for: pane, localServer: false).proxied)
         model.choose(pane, proxy: false)
-        XCTAssertFalse(model.creationEnvironment(for: pane, localServer: true, serverSupportsEnvironment: true).proxied)
+        XCTAssertFalse(model.creationEnvironment(for: pane, localServer: true).proxied)
         try model.save(proxy(global: false))
         model.choose(pane, proxy: true)
-        XCTAssertTrue(model.creationEnvironment(for: pane, localServer: false, serverSupportsEnvironment: true).proxied)
+        XCTAssertTrue(model.creationEnvironment(for: pane, localServer: false).proxied)
         model.forget(pane)
-        XCTAssertFalse(model.creationEnvironment(for: pane, localServer: true, serverSupportsEnvironment: true).proxied)
+        XCTAssertFalse(model.creationEnvironment(for: pane, localServer: true).proxied)
     }
 
     func testTerminalMenuOffersSetUpApplyOrRemove() throws {
         let model = ProxyModel(file: folder.appendingPathComponent("proxy.json"))
-        XCTAssertEqual(model.menuItem(paneUsesProxy: false, canRestart: true, serverSupportsEnvironment: true), .setUp)
+        XCTAssertEqual(model.menuItem(paneUsesProxy: false, canRestart: true), .setUp)
         try model.save(proxy(global: false))
-        XCTAssertEqual(model.menuItem(paneUsesProxy: false, canRestart: true, serverSupportsEnvironment: true), .apply(enabled: true))
-        XCTAssertEqual(model.menuItem(paneUsesProxy: false, canRestart: true, serverSupportsEnvironment: false), .apply(enabled: false))
-        XCTAssertEqual(model.menuItem(paneUsesProxy: true, canRestart: false, serverSupportsEnvironment: true), .remove(enabled: false))
+        XCTAssertEqual(model.menuItem(paneUsesProxy: false, canRestart: true), .apply(enabled: true))
+        XCTAssertEqual(model.menuItem(paneUsesProxy: true, canRestart: false), .remove(enabled: false))
         try model.save(nil)
-        XCTAssertEqual(model.menuItem(paneUsesProxy: true, canRestart: true, serverSupportsEnvironment: true).title, "Remove Proxy")
+        XCTAssertEqual(model.menuItem(paneUsesProxy: true, canRestart: true).title, "Remove Proxy")
     }
 
     func testSSHAndDownloadsUseOnlyAWholeAppProxy() throws {

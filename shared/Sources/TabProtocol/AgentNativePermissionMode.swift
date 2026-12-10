@@ -15,8 +15,7 @@ import Foundation
 /// mode, allows edits whose real location is inside the working folder.
 ///
 /// It is kept on the conversation (`AgentChatSnapshot.nativePermissionMode`) apart from the
-/// access mode, so readers that predate it keep decoding the access mode they know. Only
-/// Claude Code takes one; a CLI that refuses a mode, as an older one refuses `auto`, leaves
+/// access mode. Only Claude Code takes one; a CLI that refuses a mode, as an older one refuses `auto`, leaves
 /// the conversation without it and says why. Unknown modes from newer backends round-trip
 /// in the record but never reach the CLI: the runtime drops them and says so.
 public struct AgentNativePermissionMode: RawRepresentable, Codable, Hashable, Sendable {

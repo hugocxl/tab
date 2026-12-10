@@ -72,9 +72,9 @@ final class CardDetailsTests: XCTestCase {
     // MARK: Pane positions
 
     func testPanePositionsNeedTheFeatureAndAnotherPane() {
-        XCTAssertTrue(ServerModel.panePositions(supported: false, panes: 3).isEmpty)
-        XCTAssertTrue(ServerModel.panePositions(supported: true, panes: 1).isEmpty)
-        let positions = ServerModel.panePositions(supported: true, panes: 2)
+        XCTAssertTrue(ServerModel.panePositions(connected: false, panes: 3).isEmpty)
+        XCTAssertTrue(ServerModel.panePositions(connected: true, panes: 1).isEmpty)
+        let positions = ServerModel.panePositions(connected: true, panes: 2)
         XCTAssertEqual(positions.count, 12)
         XCTAssertEqual(positions.first?.title, "Left Third")
         XCTAssertEqual(positions.last?.title, "Bottom Two Thirds")

@@ -96,19 +96,17 @@ public final class ProxyModel {
 
     /// The environment a new terminal for `pane` starts with, and whether it
     /// includes the proxy, which the shell records on the pane to show the
-    /// proxy icon. A server that can't start terminals with an environment
-    /// gets none.
-    public func creationEnvironment(for pane: PaneId, localServer: Bool,
-                                    serverSupportsEnvironment: Bool) -> (environment: [String: String], proxied: Bool) {
+    /// proxy icon.
+    public func creationEnvironment(for pane: PaneId, localServer: Bool) -> (environment: [String: String], proxied: Bool) {
         let wanted = choices[pane] ?? (localServer && isGlobal)
-        guard wanted, serverSupportsEnvironment, let settings else { return ([:], false) }
+        guard wanted, let settings else { return ([:], false) }
         return (ProxyEnvironment.terminal(settings), true)
     }
 
     /// The terminal menu's way to the proxy for a pane.
-    public func menuItem(paneUsesProxy: Bool, canRestart: Bool, serverSupportsEnvironment: Bool) -> ProxyMenuItem {
+    public func menuItem(paneUsesProxy: Bool, canRestart: Bool) -> ProxyMenuItem {
         if paneUsesProxy { return .remove(enabled: canRestart) }
         guard settings != nil else { return .setUp }
-        return .apply(enabled: canRestart && serverSupportsEnvironment)
+        return .apply(enabled: canRestart)
     }
 }

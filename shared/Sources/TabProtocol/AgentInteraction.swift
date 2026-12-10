@@ -81,10 +81,10 @@ public struct AgentQuestionnaire: Codable, Hashable, Sendable {
         public var secret: Bool
         /// Whether the person must answer before sending.
         public var required: Bool
-        /// A short label the provider gives the question, such as "Auth method"; older builds omit it.
+        /// A short label the provider gives the question, such as "Auth method".
         public var header: String?
         /// Whether a question with options also takes a written answer of the person's own.
-        /// False offers only the options; older builds omit it, and their questions take one.
+        /// False offers only the options; nil takes one, as questions saved by earlier builds do.
         public var allowsCustomAnswer: Bool?
         /// Whether the form offers a written answer beside the options.
         public var takesWrittenAnswer: Bool { options.isEmpty || allowsCustomAnswer != false }

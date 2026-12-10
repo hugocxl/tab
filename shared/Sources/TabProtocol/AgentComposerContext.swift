@@ -50,7 +50,7 @@ public struct AgentComposerContextReply: Hashable, Codable, Sendable {
     public static let maxCatalogBytes = 128 * 1024
     /// The skills, in the order the menu shows them.
     public var skills: [AgentComposerSkill]
-    /// The provider's slash commands; nil from servers that predate it.
+    /// The provider's slash commands.
     public var commands: [AgentCommandDescriptor]?
     /// A line to show when discovery fell back or left something out.
     public var discoveryNotice: String?

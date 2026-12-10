@@ -9,7 +9,7 @@ extension AgentPaneController {
     /// The modes the conversation's provider takes, when its backend offers them; none
     /// otherwise, and then the menu shows no Permissions entry.
     var nativePermissionModes: [AgentNativePermissionMode] {
-        guard serverSupports?(.agentNativePermissionModes) == true, conversationRequest != nil, let snapshot,
+        guard conversationRequest != nil, let snapshot,
               snapshot.status != .closed else { return [] }
         return AgentNativePermissionMode.available(for: snapshot.provider)
     }
@@ -30,8 +30,7 @@ extension AgentPaneController {
             } catch {
                 guard let self, !self.disposed else { return }
                 self.nativeModeTask = nil
-                // A refusal carries its reason; only a backend that predates the request
-                // gets the generic advice.
+                // A refusal carries its reason.
                 var message = ""
                 if case .server(let reply)? = error as? ClientError { message = reply.message }
                 if (error as? ClientError)?.serverCode == .unsupported, !message.isEmpty {

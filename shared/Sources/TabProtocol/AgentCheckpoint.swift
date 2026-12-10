@@ -11,8 +11,7 @@ public struct AgentCheckpointRequest: Codable, Hashable, Sendable {
     /// Where to continue listing the changed files, from a reply's `nextOffset`.
     public var offset: Int
     /// Unchanged lines around each change in `path`'s diff, read from the checkpoint's own
-    /// old and new files; nil for the usual three. Servers that predate it ignore it, and
-    /// their reply's `context` stays nil.
+    /// old and new files; nil for the usual three.
     public var context: Int?
     /// A request; `path` nil lists files, and `context` is optional.
     public init(session: SessionId, checkpoint: String, path: String? = nil, offset: Int = 0, context: Int? = nil) {
@@ -41,7 +40,7 @@ public struct AgentCheckpointReply: Codable, Hashable, Sendable {
     public var path: String?
     /// The file's diff, when one was asked for.
     public var diff: GitDiff?
-    /// The context lines `diff` was read with, when the server honors `context`.
+    /// The context lines `diff` was read with.
     public var context: Int?
     /// A reply; `diff` and `path` are set only for a single file.
     public init(checkpoint: String, files: [AgentTurnCheckpoint.File], totalFiles: Int,

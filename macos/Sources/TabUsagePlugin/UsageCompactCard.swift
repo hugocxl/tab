@@ -71,12 +71,6 @@ final class UsageStore {
             let load: Load
             do {
                 load = .loaded(try await client.agentUsageLimits(.init(forceRefresh: force)), at: Date())
-            } catch let error as ClientError {
-                if case .server(let reply) = error, reply.code == .unsupported {
-                    load = .failed("This server's Tab is too old to report AI usage. Update it to see your limits.")
-                } else {
-                    load = previous.map { .loaded($0, at: .distantPast) } ?? .failed(NativeErrors.friendly(error, folder: false))
-                }
             } catch {
                 load = previous.map { .loaded($0, at: .distantPast) } ?? .failed(NativeErrors.friendly(error, folder: false))
             }

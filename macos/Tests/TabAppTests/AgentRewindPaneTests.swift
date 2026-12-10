@@ -57,7 +57,10 @@ final class AgentRewindPaneTests: XCTestCase {
         _ = NSApplication.shared
         let pane = AgentPaneController(session: session, repository: repository, provider: snapshot.provider) { _ in snapshot }
         addTeardownBlock { pane.dispose() }
-        pane.conversationRequest = { _ in throw ClientError.server(ErrorReply(code: .unsupported, message: "")) }
+        pane.conversationRequest = { request in
+            if case .readSince = request { return .notADelta }
+            throw ModelError("unexpected")
+        }
         pane.refresh()
         try await wait { pane.snapshot != nil }
         return pane
@@ -102,8 +105,9 @@ final class AgentRewindPaneTests: XCTestCase {
         rewound.revision = 8
         rewound.resetID = SessionId()
         pane.conversationRequest = { request in
+            if case .readSince = request { return .notADelta }
             recorder.requests.append(request)
-            guard case .rewind(_, _, _, _, _, let force) = request else { throw ClientError.server(ErrorReply(code: .unsupported, message: "")) }
+            guard case .rewind(_, _, _, _, _, let force) = request else { throw ModelError("unexpected") }
             return .rewound(force ? AgentRewindReply(snapshot: rewound, files: .init(reverted: ["file0.swift", "file1.swift"]))
                                   : AgentRewindReply(snapshot: nil, files: .init(conflicts: ["file1.swift"])))
         }
@@ -157,11 +161,6 @@ final class AgentRewindPaneTests: XCTestCase {
         XCTAssertEqual(pane.surface.composer.string, "Draft")
         XCTAssertTrue(pane.draftAttachments.isEmpty)
         XCTAssertEqual(pane.snapshot?.items.count, 6, "The transcript stays as the server has it")
-
-        pane.conversationRequest = { _ in throw ClientError.server(ErrorReply(code: .unsupported, message: "")) }
-        pane.editFromHere(snapshot.items[4])
-        try await wait { pane.notice?.text.hasPrefix("This server can't rewind") == true }
-        XCTAssertEqual(pane.surface.composer.string, "Draft")
     }
 
     func testEditFromHereIsOfferedOnlyWhereTheConversationCanBeRewound() async throws {
@@ -179,12 +178,6 @@ final class AgentRewindPaneTests: XCTestCase {
             return XCTFail("Antigravity should support Edit from Here")
         }
         XCTAssertEqual(agyPlan.messages, ["Message 2", "Message 3"])
-
-        let older = try await pane(conversation(rewindable: nil))
-        older.chooseEditMode = { _, unavailable in offered.append(unavailable); return .asNewPrompt }
-        older.chooseEdit(try XCTUnwrap(older.snapshot?.items[0]))
-        try await wait { older.surface.composer.string == "Message 1" }
-        XCTAssertEqual(offered.last, "This server can't rewind a conversation. Update Tab on it, then restart it.")
 
         // Without a checkpoint for every removed turn, files can only be kept.
         let unrecorded = conversation(recorded: false)

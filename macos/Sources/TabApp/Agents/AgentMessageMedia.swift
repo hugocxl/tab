@@ -65,13 +65,11 @@ final class AgentAttachmentCache {
         "\(attachment.id.utf8.count):\(attachment.id)\(attachment.name.utf8.count):\(attachment.name):\(attachment.mimeType):\(attachment.byteCount)"
     }
 
-    /// Whether another attempt may succeed: not a cancellation, nor a server that can't
-    /// serve previews, nor bytes that don't match.
+    /// Whether another attempt may succeed: not a cancellation, nor bytes that don't match.
     private static func isTransient(_ error: Error) -> Bool {
         switch error {
         case is CancellationError, is ModelError: return false
-        case ClientError.unsupported, ClientError.versionUnsupported, ClientError.invalid, ClientError.unexpectedReply: return false
-        case ClientError.server(let reply): return reply.code != .unsupported
+        case ClientError.versionUnsupported, ClientError.invalid, ClientError.unexpectedReply: return false
         default: return true
         }
     }

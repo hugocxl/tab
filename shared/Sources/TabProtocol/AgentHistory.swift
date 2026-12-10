@@ -23,7 +23,6 @@ public struct AgentHistoryEntry: Hashable, Codable, Sendable, Identifiable {
     /// When it last changed.
     public var updatedAt: Date
     /// The provider, such as `claude-work`, whose folder saved it, which continues it.
-    /// Nil from servers that read only each kind's default folder.
     public var providerID: String?
 
     /// A key unique across providers, from the provider's ID and session.
@@ -57,7 +56,6 @@ public struct AgentHistoryReply: Hashable, Codable, Sendable {
     /// Older conversations were left out.
     public var truncated: Bool
     /// Tab's own conversations for the repository that no pane shows, newest first.
-    /// Absent from servers that predate reopening them.
     public var conversations: [AgentSavedConversation]?
 
     public init(entries: [AgentHistoryEntry], truncated: Bool = false, conversations: [AgentSavedConversation]? = nil) {
@@ -110,7 +108,6 @@ public struct AgentHistoryImport: Hashable, Codable, Sendable {
     /// Throws `.badRequest` when the provider session isn't a plain identifier or the provider ID is invalid.
     public func validate() throws(ErrorCode) {
         try AgentHistoryEntry.validate(providerSession: providerSession)
-        // It names a provider that exists, which may predate the ASCII rule for new IDs.
-        if let providerID, !AgentProviderConfig.isSavedID(providerID) { throw .badRequest }
+        if let providerID, !AgentProviderConfig.isValidID(providerID) { throw .badRequest }
     }
 }

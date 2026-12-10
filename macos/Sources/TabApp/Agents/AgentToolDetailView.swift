@@ -738,8 +738,8 @@ enum AgentToolText {
 @MainActor
 enum AgentToolRowPresentation {
     /// The tool's lifecycle as the row shows it. A finished item whose tool still
-    /// says running never got its result: older servers left a stopped turn's tools
-    /// that way, so it reads as interrupted rather than running forever.
+    /// says running never got its result: conversations saved by earlier builds keep a
+    /// stopped turn's tools that way, so it reads as interrupted rather than running forever.
     static func status(_ item: AgentChatItem) -> AgentToolActivity.Status {
         let status = item.tool?.status ?? (item.isComplete ? .completed : .running)
         return item.isComplete && status == .running ? .interrupted : status

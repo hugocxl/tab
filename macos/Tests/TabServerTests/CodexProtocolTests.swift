@@ -9,7 +9,7 @@ final class CodexProtocolTests: XCTestCase {
     // MARK: Shadow homes
 
     /// A catalog Codex keeps for one originator holds the account's own models, as
-    /// `models_cache.json` does: it is never shared, and a link an earlier build made goes.
+    /// `models_cache.json` does: it is never shared.
     func testOriginatorModelCachesStayWithTheirAccount() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("codex-shadow-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -19,8 +19,6 @@ final class CodexProtocolTests: XCTestCase {
         for name in ["models_cache.tab.json", "models_cache.codex_cli_rs.json", "config.toml"] {
             try "{}".write(to: shared.appendingPathComponent(name), atomically: true, encoding: .utf8)
         }
-        try FileManager.default.createSymbolicLink(atPath: shadow.appendingPathComponent("models_cache.tab.json").path,
-                                                   withDestinationPath: shared.appendingPathComponent("models_cache.tab.json").path)
         try CodexShadowHome.prepare(shared: shared, shadow: shadow)
         let fm = FileManager.default
         XCTAssertNil(try? fm.destinationOfSymbolicLink(atPath: shadow.appendingPathComponent("models_cache.tab.json").path))

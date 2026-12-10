@@ -247,16 +247,12 @@ enum Repositories {
         return root
     }
 
-    /// `root`'s settings; none from a server too old to read them.
+    /// `root`'s branch settings.
     static func branchSettings(_ root: RepositoryDescriptor, client: ServerClient) async throws -> BranchSettings {
-        do {
-            guard case .branchSettings(let settings) = try await client.git(GitRequest(repository: root.id,
-                                                                                    action: .branchSettings))
-            else { throw CLIError("unexpected settings reply") }
-            return settings
-        } catch ClientError.server(let reply) where reply.code == .unsupported {
-            return BranchSettings()
-        }
+        guard case .branchSettings(let settings) = try await client.git(GitRequest(repository: root.id,
+                                                                                action: .branchSettings))
+        else { throw CLIError("unexpected settings reply") }
+        return settings
     }
 
     /// `directory`, else where the settings put a worktree on `branch`, in

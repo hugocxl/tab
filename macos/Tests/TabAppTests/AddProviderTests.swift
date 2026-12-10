@@ -242,7 +242,7 @@ final class AddProviderTests: XCTestCase {
         XCTAssertEqual(sheet.resultDetail, "Needs sign-in. Claude Code isn't signed in here.")
         XCTAssertEqual(sheet.resultSignInCommand, AgentChatProvider.claude.spec.signInCommand)
 
-        status = AgentSignIn(replacing: nil).presentation(.builtIn(.claude), follows: true)
+        status = AgentSignIn(replacing: nil).presentation(.builtIn(.claude))
         sheet.resultChanged()
         XCTAssertEqual(sheet.resultTitle, "Claude Code was added. Waiting for sign-in…")
         XCTAssertNil(sheet.resultSignInCommand, "the sign-in under way isn't offered again")
@@ -330,7 +330,7 @@ final class AddProviderTests: XCTestCase {
 
     /// An install that finishes from Settings refreshes what depends on the CLI being there,
     /// such as AI usage, as a saved change does.
-    func testAFinishedInstallTellsAgentPanesAndPlugins() async throws {
+    func testAFinishedInstallIsReadWhenTheServerSaysItsProvidersChanged() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("tab-providers-install-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -346,15 +346,17 @@ final class AddProviderTests: XCTestCase {
 
         store.maintainAgentProvider("codex", action: .install)
         try await Task.sleep(nanoseconds: 100_000_000)
-        XCTAssertEqual(host.changedProviders, [], "nothing changes while it runs")
+        XCTAssertEqual(store.agentProviders?.maintenance.first?.isRunning, true)
         var finished = running
         finished.status = .succeeded
         finished.finishedAt = Date()
         host.providers.maintenance = [finished]
-        for _ in 0..<150 where host.changedProviders.isEmpty {
+        // The server's `changed(topic: .agentProviders)` event, as the window forwards it.
+        store.agentProvidersChanged(on: .local)
+        for _ in 0..<150 where store.agentProviders?.maintenance.first?.isRunning != false {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
-        XCTAssertEqual(host.changedProviders, [.local])
+        XCTAssertEqual(store.agentProviders?.maintenance.first?.status, .succeeded)
     }
 
     func testPortableCopyDropsMachineSpecificStandardCLIPathsAndKeepsCustomOnes() {

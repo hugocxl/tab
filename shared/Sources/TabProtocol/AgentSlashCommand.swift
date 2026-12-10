@@ -85,7 +85,7 @@ public struct AgentSlashCommand: Equatable, Sendable {
     }
 }
 
-/// Provider metadata is optional so older servers can continue sending command names.
+/// A provider's slash command. Its metadata is optional: some providers report names only.
 public struct AgentCommandDescriptor: Codable, Hashable, Sendable {
     /// The command's name, without the slash.
     public var name: String

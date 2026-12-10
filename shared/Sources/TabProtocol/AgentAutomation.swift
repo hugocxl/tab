@@ -99,8 +99,7 @@ public struct AgentAutomation: Codable, Hashable, Sendable, Identifiable {
     }
 }
 
-/// Lists and changes the server's automations. Servers without `Feature.automations`
-/// reply `unsupported`.
+/// Lists and changes the server's automations.
 public enum AgentAutomationRequest: Codable, Hashable, Sendable {
     case list
     case add(AgentAutomation)

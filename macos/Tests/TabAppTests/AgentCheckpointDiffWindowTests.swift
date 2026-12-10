@@ -68,7 +68,7 @@ final class AgentCheckpointDiffWindowTests: XCTestCase {
     }
 
     /// A 40-line file whose line 20 changed, and a deleted 8-line file, as a checkpoint recorded
-    /// them; only the context asked for comes back. `honorsContext` false is an older server.
+    /// them; only the context asked for comes back. `honorsContext` false gives the usual lines whatever is asked.
     private final class HistoricalCheckpoint {
         var requests: [AgentCheckpointRequest] = []
         var honorsContext = true
@@ -120,7 +120,7 @@ final class AgentCheckpointDiffWindowTests: XCTestCase {
                            source: "recorded", text: text)
     }
 
-    func testMoreContextComesFromTheCheckpointAndAnOlderServerSaysItCant() async throws {
+    func testMoreContextComesFromTheCheckpoint() async throws {
         let checkpoint = HistoricalCheckpoint()
         let (controller, rows, parts) = try await window(checkpoint)
         XCTAssertEqual(rows.document?.rows.filter { $0.kind == .context }.count, 6)
@@ -134,14 +134,6 @@ final class AgentCheckpointDiffWindowTests: XCTestCase {
         try await wait { parts.moreContext.title == "Whole file" }
         XCTAssertFalse(parts.moreContext.isEnabled)
         XCTAssertEqual(rows.document?.rows.first?.text, " line 1", "Lines come from the recorded file, not the working copy")
-
-        let older = HistoricalCheckpoint()
-        older.honorsContext = false
-        let (_, olderRows, olderParts) = try await window(older)
-        olderParts.moreContext.perform()
-        try await wait { olderParts.moreContext.isEnabled == false }
-        XCTAssertEqual(olderParts.moreContext.toolTip, "This server can't show more context. Update Tab on it, then restart it.")
-        XCTAssertEqual(olderRows.document?.rows.filter { $0.kind == .context }.count, 6)
     }
 
     func testSavedCommentsAreDrawnOnTheirSideAndRangeInUnifiedAndSplit() async throws {

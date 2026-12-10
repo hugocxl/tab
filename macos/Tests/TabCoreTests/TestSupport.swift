@@ -80,8 +80,8 @@ extension AppState {
         try confirmTabs(server) { XCTAssertTrue(TabReducer.bind(session, to: pane, proxy: proxy, in: &$0)) }
     }
 
-    /// `state.json` as a build from before servers kept tabs wrote it: each
-    /// repository with its tabs, titles and zoom.
+    /// `state.json` as a restored backup leaves it: each repository with its
+    /// tabs, titles and zoom.
     func legacyJSON() throws -> [String: Any] {
         var object = try jsonObject(self)
         var repositories = try XCTUnwrap(object["repositories"] as? [[String: Any]])

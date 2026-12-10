@@ -630,8 +630,9 @@ final class AgentConversationArchiveFindTests: XCTestCase {
                 let found = (start..<end).filter { AgentTranscriptSearch.mayMatch(query, item: archive[$0]) }
                 return .archiveSearch(AgentArchiveSearchPage(query: query, items: found.map { archive[$0] }, positions: found,
                                                              start: start, end: end, total: archive.count))
+            case .readSince: return .notADelta
             default:
-                throw ClientError.server(ErrorReply(code: .unsupported, message: ""))
+                throw ModelError("unexpected")
             }
         }
     }
@@ -704,7 +705,7 @@ final class AgentConversationArchiveFindTests: XCTestCase {
         XCTAssertEqual(pane.surface.findBar?.counter, "1 of 1")
     }
 
-    func testFailedUnsupportedPartialAndStoppedSearchesDescribeTheirScope() async throws {
+    func testFailedPartialAndStoppedSearchesDescribeTheirScope() async throws {
         let server = Server()
         server.searchError = ModelError("Archive unreadable")
         var pane = try await pane(server)
@@ -712,14 +713,6 @@ final class AgentConversationArchiveFindTests: XCTestCase {
         try await wait { if case .failed = pane.surface.archiveFind.state { return true }; return false }
         XCTAssertEqual(pane.surface.findBar?.counter, "No results · loaded only")
         XCTAssertEqual(pane.surface.findBar?.scope?.hasPrefix("Searched only the loaded messages; searching earlier messages failed"), true)
-        pane.dispose()
-
-        server.searchError = ClientError.server(ErrorReply(code: .unsupported, message: ""))
-        pane = try await self.pane(server)
-        find("Latest", in: pane)
-        try await wait { pane.surface.archiveFind.state == .unsupported }
-        XCTAssertEqual(pane.surface.findBar?.counter, "1 of 2 · loaded only", "Loaded matches still count")
-        XCTAssertEqual(pane.surface.findBar?.scope?.contains("can't search earlier messages"), true)
         pane.dispose()
 
         server.searchError = nil

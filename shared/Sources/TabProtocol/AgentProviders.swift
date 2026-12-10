@@ -65,13 +65,6 @@ public struct AgentProviderConfig: Hashable, Codable, Sendable, Identifiable {
     /// Whether it is the one a kind comes with, not an added one such as a second account.
     public var isBuiltIn: Bool { kind.hasBuiltIn && id == kind.rawValue }
 
-    /// A built-in provider as older builds added it by themselves: nothing set but whether it is on.
-    var isUnchangedBuiltIn: Bool {
-        var unchanged = AgentProviderConfig.builtIn(kind)
-        unchanged.enabled = enabled
-        return isBuiltIn && self == unchanged
-    }
-
     /// The name the app shows: the chosen one, else the kind's.
     public var title: String {
         let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -130,8 +123,7 @@ public struct AgentProviderConfig: Hashable, Codable, Sendable, Identifiable {
         text.count == 7 && text.first == "#" && text.dropFirst().allSatisfy(\.isHexDigit)
     }
 
-    /// Whether `id` can name a new provider: 1 to 64 ASCII letters, digits, `-` and `_`.
-    /// Providers saved before this rule may have other letters; see `isSavedID(_:)`.
+    /// Whether `id` can name a provider: 1 to 64 ASCII letters, digits, `-` and `_`.
     public static func isValidID(_ id: String) -> Bool {
         !id.isEmpty && id.utf8.count <= 64
             && id.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.contains($0) && $0.isASCII || $0 == "-" || $0 == "_" }
@@ -141,7 +133,7 @@ public struct AgentProviderConfig: Hashable, Codable, Sendable, Identifiable {
         case id, kind, name, enabled, executable, home, shadowHome, accentColor, arguments, environment, autoCompactTokens, models
     }
 
-    /// Reads a provider, filling every missing optional field with its default so records from older builds load.
+    /// Reads a provider, filling every missing optional field with its default so saved records load.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
@@ -263,41 +255,26 @@ public struct AgentProviderSettings: Hashable, Codable, Sendable {
         normalize()
     }
 
-    /// 2 since providers are only ever added by the user. Older builds wrote none and
-    /// filled the list with every built-in kind.
-    static let revision = 2
+    private enum CodingKeys: String, CodingKey { case providers, healthCheckInterval }
 
-    private enum CodingKeys: String, CodingKey { case providers, healthCheckInterval, revision }
-
-    /// Reads settings from a file, ignoring providers it can't read, dropping repeated IDs, and, for a file older builds wrote, keeping only providers the person changed.
+    /// Reads settings from a file, ignoring providers it can't read and dropping repeated IDs.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         providers = (try? c.decodeIfPresent(LossyProviders.self, forKey: .providers))?.providers ?? []
         healthCheckInterval = try c.decodeIfPresent(Int.self, forKey: .healthCheckInterval) ?? Self.defaultHealthCheckInterval
         normalize()
-        if (try? c.decodeIfPresent(Int.self, forKey: .revision)) == nil { dropSeededProviders() }
     }
 
-    /// Writes the providers with the current revision, so later reads know not to drop any.
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(providers, forKey: .providers)
         try c.encode(healthCheckInterval, forKey: .healthCheckInterval)
-        try c.encode(Self.revision, forKey: .revision)
     }
 
     /// Drops repeated IDs.
     private mutating func normalize() {
         var seen = Set<String>()
         providers = providers.filter { seen.insert($0.id).inserted }
-    }
-
-    /// Older builds, and older apps saving to this server, list every built-in kind whether
-    /// the user added it or not. Such a list keeps only the providers the user changed.
-    private mutating func dropSeededProviders() {
-        let ids = Set(providers.map(\.id))
-        guard AgentChatProvider.builtIn.allSatisfy({ ids.contains($0.rawValue) }) else { return }
-        providers.removeAll(where: \.isUnchangedBuiltIn)
     }
 
     /// The provider with `id`, nil when there is none.
@@ -307,7 +284,7 @@ public struct AgentProviderSettings: Hashable, Codable, Sendable {
     }
 
     /// The provider a conversation runs: `id`'s, or the first configured provider of `kind`,
-    /// falling back to a default configuration for legacy conversations.
+    /// falling back to a default configuration for conversations saved without a provider ID.
     public func provider(_ id: String?, kind: AgentChatProvider) -> AgentProviderConfig {
         if let found = provider(id), found.kind == kind { return found }
         if id == nil, let first = providers.first(where: { $0.kind == kind }) { return first }
@@ -471,8 +448,8 @@ public struct AgentProviderHealth: Hashable, Codable, Sendable {
     public var message: String?
     /// When the check ran.
     public var checkedAt: Date
-    /// The overall state, from what the check found. Servers that predate it send none,
-    /// and it is worked out from the other fields.
+    /// The overall state, from what the check found. A saved check without one has it
+    /// worked out from the other fields.
     public var status: AgentProviderStatus
     /// The CLI the check ran.
     public var executablePath: String?
@@ -521,7 +498,7 @@ public struct AgentProviderHealth: Hashable, Codable, Sendable {
         case status, executablePath, versionAdvisory, installCommand, canInstall, signInCommand
     }
 
-    /// Reads a check, working out `status` from the other fields when an older backend sent none.
+    /// Reads a check, working out `status` from the other fields when a saved one has none.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         provider = try c.decode(String.self, forKey: .provider)
@@ -608,8 +585,7 @@ public struct AgentProvidersState: Hashable, Codable, Sendable {
     public var health: [AgentProviderHealth]
     /// The latest install or update of each provider that has had one since the server started.
     public var maintenance: [AgentProviderMaintenance]
-    /// The kinds of provider the server can run. Servers that predate it run only the
-    /// original two, and the providers of other kinds this build adds are left out.
+    /// The kinds of provider the server can run; providers of other kinds are left out.
     public var kinds: [AgentChatProvider]
 
     /// The state of a backend's providers; `kinds` defaults to every kind this build knows.
@@ -624,15 +600,13 @@ public struct AgentProvidersState: Hashable, Codable, Sendable {
 
     private enum CodingKeys: String, CodingKey { case settings, health, maintenance, kinds }
 
-    /// Reads the state; kinds a newer backend names that this build doesn't know are left out with their providers, and a backend that names none runs only the original two.
+    /// Reads the state, leaving out the providers of kinds the server doesn't run.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         settings = try c.decode(AgentProviderSettings.self, forKey: .settings)
-        health = try c.decodeIfPresent([AgentProviderHealth].self, forKey: .health) ?? []
-        maintenance = try c.decodeIfPresent([AgentProviderMaintenance].self, forKey: .maintenance) ?? []
-        // A kind a newer server names but this build doesn't know is left out.
-        let names = try c.decodeIfPresent([String].self, forKey: .kinds)
-        kinds = names.map { $0.compactMap(AgentChatProvider.init(rawValue:)) } ?? AgentChatProvider.original
+        health = try c.decode([AgentProviderHealth].self, forKey: .health)
+        maintenance = try c.decode([AgentProviderMaintenance].self, forKey: .maintenance)
+        kinds = try c.decode([AgentChatProvider].self, forKey: .kinds)
         settings.providers.removeAll { !kinds.contains($0.kind) }
     }
 
@@ -650,50 +624,25 @@ public struct AgentProvidersState: Hashable, Codable, Sendable {
 }
 
 extension AgentProviderSettings {
-    /// Throws `.badRequest` when there are too many providers, one repeats an ID, or the interval is outside 0 to a day.
-    /// It checks settings as saved: an ID an earlier Tab accepted, with non-ASCII letters or
-    /// digits, still passes so its providers file loads. Check edited settings with `validate(replacing:)`.
+    /// Throws `.badRequest` when there are too many providers, one repeats an ID or is invalid, or the interval is outside 0 to a day.
     public func validate() throws(ErrorCode) {
         guard providers.count <= Self.maxProviders, (0 ... 86_400).contains(healthCheckInterval) else { throw .badRequest }
         var ids = Set<String>()
         for provider in providers {
             guard ids.insert(provider.id).inserted else { throw .badRequest }
-            try provider.validate(acceptingSavedID: true)
+            try provider.validate()
         }
-    }
-
-    /// Throws as `validate()` does, and when a provider not in `previous` has an ID
-    /// `AgentProviderConfig.isValidID(_:)` refuses: new IDs meet the ASCII rule, while one
-    /// saved under the older rule keeps working until the person removes it.
-    public func validate(replacing previous: AgentProviderSettings) throws(ErrorCode) {
-        try validate()
-        let saved = Set(previous.providers.map(\.id))
-        guard providers.allSatisfy({ AgentProviderConfig.isValidID($0.id) || saved.contains($0.id) }) else { throw .badRequest }
     }
 }
 
 extension AgentProviderConfig {
     /// Throws `.badRequest` when an ID, path, argument, color, environment or model setting is outside what a backend accepts.
-    /// The ID must pass `isValidID(_:)`, as a provider being added must.
     public func validate() throws(ErrorCode) {
-        try validate(acceptingSavedID: false)
-    }
-
-    /// Whether `id` passed the rule Tab applied to saved providers before IDs were held
-    /// to ASCII: 1 to 64 Unicode letters, digits, `-` and `_`. Still no path separators, dots
-    /// or controls, so such an ID is as safe in file names and arguments; it is only less
-    /// portable, which is why new ones are refused.
-    public static func isSavedID(_ id: String) -> Bool {
-        !id.isEmpty && id.utf8.count <= 64
-            && id.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.contains($0) || $0 == "-" || $0 == "_" }
-    }
-
-    func validate(acceptingSavedID: Bool) throws(ErrorCode) {
         func text(_ value: String?, max: Int = Limits.maxPathBytes) -> Bool {
             guard let value else { return true }
             return value.utf8.count <= max && !value.utf8.contains(0)
         }
-        guard acceptingSavedID ? Self.isSavedID(id) : Self.isValidID(id),
+        guard Self.isValidID(id),
               text(name, max: 128), text(executable), text(home), text(shadowHome),
               accentColor.map(Self.isAccentColor) ?? true,
               arguments.count <= 64, arguments.allSatisfy({ text($0) }),

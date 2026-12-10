@@ -64,8 +64,7 @@ public final class ExplorerPlugin: TabPlugin {
         context.onUpdateFilesRoot { [weak self, weak model = context.model] repository in
             guard repository.home, let model,
                   let controller = self?.panelContent?.controller(for: repository.id) else { return }
-            let supported = model.sideClient(for: repository.id)?.supports(.fileRoots) ?? false
-            controller.show(root: supported ? model.newPaneDirectory(in: repository) : nil)
+            controller.show(root: model.newPaneDirectory(in: repository))
         }
     }
 

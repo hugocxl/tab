@@ -61,10 +61,7 @@ struct AgentRewindPlan: Equatable {
         guard let index = turns.firstIndex(where: { $0.userItemID == item.id }) else {
             return .failure(.init("This message's turn is no longer kept, so the conversation can't be rewound to it."))
         }
-        guard let rewindable = turns[index].rewindable else {
-            return .failure(.init("This server can't rewind a conversation. Update Tab on it, then restart it."))
-        }
-        guard rewindable else { return .failure(.init("\(snapshot.provider.name) can't continue from before this message.")) }
+        guard turns[index].rewindable == true else { return .failure(.init("\(snapshot.provider.name) can't continue from before this message.")) }
         if snapshot.status == .working || snapshot.status == .waiting || snapshot.queuedPrompts?.isEmpty == false
             || snapshot.subagents?.contains(where: { $0.status == .running }) == true {
             return .failure(.init("Stop active work and remove queued prompts before editing from here."))

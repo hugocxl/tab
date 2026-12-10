@@ -304,7 +304,7 @@ public final class SourceControlController: NSViewController, NSTableViewDataSou
                 self.updateCommitButton()
                 self.messageField.focus()
             case .success:
-                self.host?.showToast("The server can't draft commit messages. Update Tab on it.", style: .error)
+                self.host?.showToast("The server gave an unexpected reply.", style: .error)
             case .failure(let error):
                 self.host?.showToast(NativeErrors.friendly(error, folder: true), style: .error)
             }
@@ -334,7 +334,7 @@ public final class SourceControlController: NSViewController, NSTableViewDataSou
                 if case .failure(let error) = result {
                     self.host?.showToast(NativeErrors.friendly(error, folder: true), style: .error)
                 } else {
-                    self.host?.showToast("The server can't draft pull requests. Update Tab on it.", style: .error)
+                    self.host?.showToast("The server gave an unexpected reply.", style: .error)
                 }
                 return
             }

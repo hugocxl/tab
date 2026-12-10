@@ -1,14 +1,14 @@
 import XCTest
 @testable import TabProtocol
 
-/// Messages and screens encoded by protocol version 1, kept in
-/// `Fixtures/v1`. Every later build must still read them. A missing fixture
-/// is written from the current encoder; set `TAB_UPDATE_FIXTURES=1` to
-/// rewrite them all (only while version 1 is unreleased).
+/// Messages and screens as protocol version 2 encodes them, kept in
+/// `Fixtures/v2`: a change to their shape fails here, and needs a new
+/// protocol version. A missing fixture is written from the current encoder;
+/// set `TAB_UPDATE_FIXTURES=1` to rewrite them all (only while version 2 is unreleased).
 final class FixtureTests: XCTestCase {
     private static let directory = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent()
-        .appendingPathComponent("Fixtures/v1")
+        .appendingPathComponent("Fixtures/v2")
 
     private struct Fixture {
         let name: String
@@ -80,7 +80,7 @@ final class FixtureTests: XCTestCase {
         }),
     ]
 
-    func testVersionOneFixturesStillDecode() throws {
+    func testVersionTwoFixturesDecode() throws {
         let update = ProcessInfo.processInfo.environment["TAB_UPDATE_FIXTURES"] == "1"
         try FileManager.default.createDirectory(at: Self.directory, withIntermediateDirectories: true)
         for fixture in Self.fixtures {

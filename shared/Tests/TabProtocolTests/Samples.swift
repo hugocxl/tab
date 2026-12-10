@@ -221,7 +221,7 @@ enum Samples {
     ]
 
     static let requests: [RequestBody] = [
-        .hello(Hello(versions: [.v1], client: .desktop, clientId: client,
+        .hello(Hello(versions: [.v2], client: .desktop, clientId: client,
                      build: BuildInfo(version: "1.0.0"))),
         .ping, .listSessions,
         .createSession(CreateSession(repository: repository, operation: operation, directory: directory, size: size,
@@ -294,10 +294,9 @@ enum Samples {
     )
 
     static let replies: [ReplyBody] = [
-        .hello(HelloReply(version: .v1,
-                          server: ServerInfo(build: BuildInfo(version: "1.0.0"), instance: 77, server: server),
-                          features: Feature.all)),
-        .versionUnsupported(supported: [.v1]), .pong,
+        .hello(HelloReply(version: .v2,
+                          server: ServerInfo(build: BuildInfo(version: "1.0.0"), instance: 77, server: server))),
+        .versionUnsupported(supported: [.v2]), .pong,
         .error(ErrorReply(code: .unknownSession, message: "gone")),
         .sessions([SessionInfo(repository: repository, id: session, directory: directory)]),
         .sessionCreated(SessionInfo(repository: repository, id: session, directory: directory)),

@@ -23,33 +23,6 @@ final class AgentProviderSettingsTests: XCTestCase {
         XCTAssertTrue(AgentProviderSettings().providers.isEmpty)
     }
 
-    func testProvidersOlderBuildsAddedByThemselvesAreDroppedAndChangedOnesKept() throws {
-        // Older builds listed every built-in kind, added or not, and wrote no revision.
-        let builtIns = AgentChatProvider.builtIn.map { kind -> String in
-            switch kind {
-            case .claude: #"{"id": "claude", "kind": "claude", "arguments": ["--chrome"]}"#
-            case .gemini: #"{"id": "gemini", "kind": "gemini", "enabled": false}"#
-            default: #"{"id": "\#(kind.rawValue)", "kind": "\#(kind.rawValue)", "enabled": true}"#
-            }
-        }
-        let legacy = #"{"providers": [\#((builtIns + [#"{"id": "claude-personal", "kind": "claude", "name": "Personal"}"#]).joined(separator: ","))]}"#
-        let migrated = try JSONDecoder().decode(AgentProviderSettings.self, from: Data(legacy.utf8))
-        XCTAssertEqual(migrated.providers.map(\.id), ["claude", "claude-personal"],
-                       "only the providers the user changed or added survive")
-
-        // Saved again, the list is the user's own and nothing is dropped any more.
-        let saved = try JSONEncoder().encode(migrated)
-        XCTAssertEqual(try JSONDecoder().decode(AgentProviderSettings.self, from: saved), migrated)
-        let explicit = AgentProviderSettings(providers: AgentChatProvider.builtIn.map { .builtIn($0) })
-        XCTAssertEqual(try JSONDecoder().decode(AgentProviderSettings.self, from: JSONEncoder().encode(explicit)).providers.count,
-                       AgentChatProvider.builtIn.count, "providers added by hand with nothing changed stay")
-
-        // A list without every built-in kind was the user's own already.
-        let partial = #"{"providers": [{"id": "claude", "kind": "claude"}, {"id": "codex", "kind": "codex"}]}"#
-        XCTAssertEqual(try JSONDecoder().decode(AgentProviderSettings.self, from: Data(partial.utf8)).providers.map(\.id),
-                       ["claude", "codex"])
-    }
-
     func testAccountsThatSignInFromTheSamePlaceAreOneAccount() {
         let claude = AgentProviderConfig(id: "claude", kind: .claude)
         XCTAssertEqual(claude.signInFolder, "~/.claude")
@@ -73,38 +46,6 @@ final class AgentProviderSettingsTests: XCTestCase {
         XCTAssertFalse(AgentProviderConfig(id: "acp", kind: .acp, executable: "qwen")
             .sharesSignIn(with: AgentProviderConfig(id: "acp-2", kind: .acp, executable: "goose")))
         XCTAssertFalse(claude.sharesSignIn(with: codex))
-    }
-
-    func testAnOlderServersStateOffersOnlyTheKindsItRuns() throws {
-        let checked = Date().timeIntervalSinceReferenceDate
-        let old = """
-        {"settings": {"providers": [{"id": "claude", "kind": "claude"}, {"id": "codex", "kind": "codex"}]},
-         "health": [{"provider": "claude", "installed": true, "auth": "signedOut", "checkedAt": \(checked)}]}
-        """
-        let state = try WireJSON.decode(AgentProvidersState.self, from: Data(old.utf8))
-        XCTAssertEqual(state.kinds, AgentChatProvider.original)
-        XCTAssertEqual(state.settings.providers.map(\.kind), [.claude, .codex])
-        XCTAssertEqual(state.health("claude")?.status, .error, "a status an older server didn't send comes from what it did")
-        XCTAssertTrue(state.maintenance.isEmpty)
-
-        let newer = """
-        {"settings": {"providers": [{"id": "claude", "kind": "claude"}, {"id": "gemini", "kind": "gemini"}]},
-         "kinds": ["claude", "gemini", "future-agent"],
-         "health": [{"provider": "gemini", "installed": true, "auth": "signedIn", "status": "future-status", "checkedAt": \(checked),
-                     "versionAdvisory": {"status": "future", "latestVersion": "1.0.0"}}],
-         "maintenance": [{"provider": "gemini", "action": "update", "command": "npm i", "status": "future", "startedAt": \(checked)}]}
-        """
-        let decoded = try WireJSON.decode(AgentProvidersState.self, from: Data(newer.utf8))
-        XCTAssertEqual(decoded.kinds, [.claude, .gemini], "a kind this build doesn't know is left out")
-        XCTAssertEqual(decoded.settings.providers.map(\.id), ["claude", "gemini"])
-        XCTAssertEqual(decoded.health("gemini")?.status, .warning)
-        XCTAssertEqual(decoded.health("gemini")?.versionAdvisory?.status, .unknown)
-        XCTAssertEqual(decoded.maintenance("gemini")?.status, .failed, "an unknown outcome never reads as running")
-
-        let state2 = AgentProvidersState(settings: AgentProviderSettings(), maintenance: [
-            AgentProviderMaintenance(provider: "gemini", action: .install, command: "brew install gemini-cli", status: .running, startedAt: Date()),
-        ])
-        XCTAssertEqual(try WireJSON.decode(AgentProvidersState.self, from: WireJSON.encode(state2)), state2)
     }
 
     func testAConversationResolvesConfiguredProviderAndFallsBackWhenRemoved() {

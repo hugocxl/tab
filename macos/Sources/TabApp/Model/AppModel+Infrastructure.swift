@@ -34,7 +34,7 @@ extension AppModel {
                 do {
                     try await main.describeInfrastructure(received)
                 } catch {
-                    // A server that predates it still works, without telling its agents.
+                    // The server still works, without telling its agents.
                     Log.app.debug("server \(server.description, privacy: .public) kept no infrastructure: \(String(describing: error), privacy: .public)")
                 }
             }

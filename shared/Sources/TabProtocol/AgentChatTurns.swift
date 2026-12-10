@@ -41,16 +41,16 @@ public struct AgentChatTurn: Codable, Hashable, Sendable {
     public var waited: TimeInterval?
     /// What the turn used and why it stopped, when the provider reports it.
     public var usage: AgentTurnUsage?
-    /// Where recording the turn's file changes stands; nil from servers that predate it,
+    /// Where recording the turn's file changes stands; nil in turns saved before it,
     /// where `checkpoint` alone says the changes are ready.
     public var checkpointStatus: AgentTurnCheckpointStatus?
     /// The server can rewind the conversation to before this turn's message and continue
     /// the provider from there. Nil or false: Edit from Here is unavailable.
     public var rewindable: Bool?
-    /// The turn stopped at a usage or rate limit; absent from servers that predate it.
+    /// The turn stopped at a usage or rate limit.
     public var rateLimit: AgentRateLimitStop?
     /// Why the turn failed, typed, when its outcome is `failed` and the runtime knows;
-    /// absent from older backends and transcripts.
+    /// absent from transcripts saved before it.
     public var failure: AgentTurnFailure?
 
     /// A turn that started at `startedAt`; the rest is filled in as it runs.
@@ -211,10 +211,10 @@ public struct AgentTurnCheckpointStatus: Codable, Hashable, Sendable {
 }
 
 extension AgentChatTurn {
-    /// What a client shows for the turn's file changes, from this server's status or, from
-    /// an older server, from whether a checkpoint arrived.
+    /// What a client shows for the turn's file changes, from the turn's status or, for a
+    /// turn saved without one, from whether it has a checkpoint.
     public enum CheckpointPhase: Equatable, Sendable {
-        /// An older server that hasn't sent a checkpoint: it may be recording or unavailable.
+        /// A turn saved without a status or a checkpoint: nothing says what happened to its changes.
         case unknown
         case capturing
         case unchanged

@@ -57,7 +57,6 @@ final class AgentSubagentsView: ThemedView {
     /// Reuses each agent's row, so progress updates leave its spinner running.
     func update(_ subagents: [AgentSubagent]) {
         latest = subagents
-        // A server that predates finished agents sends running ones only.
         dismissed.formIntersection(subagents.map(\.id))
         stopping.formIntersection(subagents.filter { $0.status == .running && $0.stopRequested != true }.map(\.id))
         let visible = subagents.filter { $0.status == .running } + subagents.filter { $0.status != .running && !dismissed.contains($0.id) }

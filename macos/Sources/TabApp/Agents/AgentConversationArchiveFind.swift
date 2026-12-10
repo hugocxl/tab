@@ -16,8 +16,6 @@ struct AgentConversationArchiveFind: Equatable {
         /// The search stopped before the archive's start, such as on a reconnect.
         case cancelled
         case failed(String)
-        /// The server predates archive search.
-        case unsupported
     }
 
     /// Archived candidates a search keeps before it stops; refining the query finds the rest.
@@ -42,7 +40,7 @@ struct AgentConversationArchiveFind: Equatable {
         case .searching: return " · searching"
         case .complete: return notKept > 0 ? " · partial" : ""
         case .limited: return " · partial"
-        case .cancelled, .failed, .unsupported: return " · loaded only"
+        case .cancelled, .failed: return " · loaded only"
         }
     }
 
@@ -58,7 +56,6 @@ struct AgentConversationArchiveFind: Equatable {
             return "Stopped after \(Self.maximumCandidates) earlier messages that may match, \(scanned) of \(earlier) searched. Refine the search to find the rest."
         case .cancelled: return "Searched only the loaded messages and \(scanned) of \(earlier); the search of earlier messages stopped." + lost
         case .failed(let message): return "Searched only the loaded messages; searching earlier messages failed: \(message)"
-        case .unsupported: return "Searched only the loaded messages. This server can't search earlier messages; update Tab on it, then restart it."
         }
     }
 }
@@ -189,9 +186,7 @@ extension AgentPaneController {
                 let client = error as? ClientError
                 switch client {
                 case .disconnected?, .timeout?: self.surface.archiveFind.state = .cancelled
-                case .unsupported?: self.surface.archiveFind.state = .unsupported
-                default:
-                    self.surface.archiveFind.state = client?.serverCode == .unsupported ? .unsupported : .failed(error.localizedDescription)
+                default: self.surface.archiveFind.state = .failed(error.localizedDescription)
                 }
                 self.surface.findArchiveDidChange()
             }

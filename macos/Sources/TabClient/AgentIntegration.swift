@@ -425,14 +425,11 @@ struct HookDocument {
     }
 
     /// The `tab` and its arguments, for a command Tab wrote; `nil` for others.
-    /// Commands of older builds count too, so installing replaces them.
     static func parse(_ command: String) -> (program: URL, arguments: [String])? {
         guard let words = try? Executable.commandArguments(command), words.count >= 2,
               (words[0] as NSString).lastPathComponent == Executable.cli else { return nil }
         let arguments = Array(words.dropFirst())
-        let current = arguments.count >= 2 && arguments[0] == "integrations" && ["context", "report"].contains(arguments[1])
-        let older = ["agent-context", "agent-event"].contains(arguments[0])
-        guard current || older else { return nil }
+        guard arguments.count >= 2, arguments[0] == "integrations", ["context", "report"].contains(arguments[1]) else { return nil }
         return (URL(fileURLWithPath: words[0]), arguments)
     }
 }

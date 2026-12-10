@@ -78,7 +78,7 @@ public struct AgentUsageLimits: Hashable, Codable, Sendable {
     /// The kind of agent the account signs in to.
     public var provider: AgentChatProvider
     /// The provider configuration the limits belong to, such as `claude-work`, when the
-    /// server has several of one kind. Nil from servers that read one per kind.
+    /// server has several of one kind.
     public var providerId: String?
     /// The configuration's own name, such as "Side repository", when it has one.
     public var providerName: String?
@@ -107,22 +107,6 @@ public struct AgentUsageLimits: Hashable, Codable, Sendable {
         self.checkedAt = checkedAt
     }
 
-    private enum CodingKeys: String, CodingKey {
-        case provider, providerId, providerName, plan, account, windows, failure, checkedAt
-    }
-
-    /// Reads limits; missing optional fields take their defaults, so older servers' replies load.
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        provider = try container.decode(AgentChatProvider.self, forKey: .provider)
-        providerId = try container.decodeIfPresent(String.self, forKey: .providerId)
-        providerName = try container.decodeIfPresent(String.self, forKey: .providerName)
-        plan = try container.decodeIfPresent(String.self, forKey: .plan)
-        account = try container.decodeIfPresent(String.self, forKey: .account)
-        windows = try container.decodeIfPresent([AgentUsageWindow].self, forKey: .windows) ?? []
-        failure = try container.decodeIfPresent(String.self, forKey: .failure)
-        checkedAt = try container.decodeIfPresent(Date.self, forKey: .checkedAt) ?? Date()
-    }
 }
 
 /// How much of each provider account's usage limits is used, by provider.

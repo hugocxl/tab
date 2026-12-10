@@ -4,7 +4,7 @@ import TabProtocol
 
 /// One agent's own steps, its tool calls and text, in a nested transcript. The pane
 /// reads them again when its snapshot says the agent's steps changed (their content
-/// revision, or their count from a server that predates revisions) or the agent finished,
+/// revision, or their count for an agent saved without one) or the agent finished,
 /// so a running agent's window follows it without polling; reads that come in while one
 /// is in flight become one more read. Steps older than the newest the server keeps load
 /// in pages above them. A background shell's one step is its command and the end of its
@@ -29,7 +29,7 @@ final class AgentSubagentStepsWindow: NSWindowController, NSWindowDelegate {
     private(set) var items: [AgentChatItem] = []
     /// The step count the shown items were read at.
     private(set) var loadedSteps: Int?
-    /// The content revision the shown items were read at, from a server that sends one.
+    /// The content revision the shown items were read at, when the agent has one.
     private(set) var loadedRevision: UInt64?
     /// How many reads went to the server.
     private(set) var fetchCount = 0
@@ -82,7 +82,7 @@ final class AgentSubagentStepsWindow: NSWindowController, NSWindowDelegate {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     /// Takes the agent's latest listing and reads its steps again when they changed: a
-    /// new content revision, a new count from a server without revisions, or the agent
+    /// new content revision, a new count for an agent without revisions, or the agent
     /// finishing.
     func update(_ subagent: AgentSubagent) {
         let state = subagent.status == .running ? "running" : subagent.status.rawValue
@@ -195,9 +195,6 @@ final class AgentSubagentStepsWindow: NSWindowController, NSWindowDelegate {
                 }
                 if let latest = self.latest { self.show(latest) }
             } catch is CancellationError {
-            } catch let error as ClientError where error.serverCode == .unsupported {
-                self?.earlierUnavailable = true
-                if let latest = self?.latest { self?.show(latest) }
             } catch {
                 self?.showMessage(error.localizedDescription)
             }

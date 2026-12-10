@@ -33,8 +33,6 @@ public final class SimulatorController {
         case failed(String)
         /// The server isn't connected; the pane carries on when it is.
         case offline
-        /// The server's Tab is too old to share its simulators.
-        case unsupported
     }
 
     public nonisolated let pane: PaneId
@@ -88,12 +86,8 @@ public final class SimulatorController {
     /// after a `simulators` change or a reconnect. The server model lists
     /// once for all its simulator panes.
     public func refresh() {
-        guard let client = server?.client else {
+        guard server?.client != nil else {
             phase = .offline
-            return
-        }
-        guard client.supports(.simulators) else {
-            phase = .unsupported
             return
         }
         server?.listSimulators()
@@ -153,10 +147,6 @@ public final class SimulatorController {
     func fail(_ error: Error) {
         if server?.client == nil {
             connectionLost()
-            return
-        }
-        if let error = error as? ClientError, error.serverCode == .unsupported {
-            phase = .unsupported
             return
         }
         phase = .failed(Self.describe(error))

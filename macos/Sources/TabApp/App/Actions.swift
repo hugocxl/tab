@@ -21,7 +21,7 @@ final class Actions {
     /// worktrees or other panes.
     static let closedViewBlocked: Set<ShortcutId> = [
         .toggleFiles, .toggleSourceControl, .goToFile, .findInFiles, .newWorktree, .switchWorktree,
-        .splitRight, .splitDown, .newTab, .newAgent, .newClaudeAgent, .newCodexAgent,
+        .splitRight, .splitDown, .newTab, .newAgent,
         .newTabInRepository, .newAgentInRepository, .existingTerminals, .closeTab,
         .newAgentPane, .newBrowserPane, .newSimulatorPane, .newAgentPaneBelow, .newBrowserPaneBelow, .newSimulatorPaneBelow,
     ]
@@ -46,7 +46,7 @@ final class Actions {
            agent.performConversationShortcut(id) { return true }
         switch id {
         case .newTab: model.newTerminal()
-        case .newAgent, .newClaudeAgent, .newCodexAgent: model.newAgent()
+        case .newAgent: model.newAgent()
         case .newHomeTab: model.newHomeTerminal()
         case .newTabInRepository: window?.openPalette(.newInRepository(.terminal))
         case .newAgentInRepository: window?.openPalette(.newInRepository(.agent))

@@ -69,7 +69,6 @@ final class ClientTests: XCTestCase {
         defer { client.close() }
         XCTAssertEqual(client.version, .current)
         XCTAssertEqual(client.server, FakeServer.serverInfo)
-        XCTAssertTrue(client.supports(.terminalInput))
         try await client.ping()
     }
 

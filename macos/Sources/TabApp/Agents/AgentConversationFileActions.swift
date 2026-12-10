@@ -1,5 +1,4 @@
 import AppKit
-import CryptoKit
 import ImageIO
 import TabClient
 import TabCore
@@ -16,13 +15,12 @@ enum AgentConversationFileActions {
         var directory: String
     }
     typealias Read = @MainActor (FilesRequest) async throws -> FilesReply
-    static let maximumAssetBytes = min(64 * 1024 * 1024, Limits.maxFileBytes)
 
     struct Metadata: Equatable {
         var isDirectory: Bool
         var byteLength: UInt64
         var mimeType: String?
-        /// Unknown when the repository’s server predates modification times.
+        /// Unknown when the server couldn't read it.
         var modified: Date? = nil
     }
 
@@ -44,7 +42,7 @@ enum AgentConversationFileActions {
     /// Writes `contents` to `relativePath` under `cwd` (the repository root by default)
     /// and returns the path the server confirmed.
     static func writeRepositoryFile(_ relativePath: String, contents: String, cwd: String? = nil, scope: Scope,
-                                    createParents: Bool = false, read: Read) async throws -> String {
+                                    read: Read) async throws -> String {
         try Task.checkCancellation()
         let base = cwd ?? scope.directory
         guard try resolve(base, scope: scope) == "", !relativePath.isEmpty, !relativePath.hasPrefix("/"),
@@ -53,7 +51,7 @@ enum AgentConversationFileActions {
         }
         let resolved = try resolve(relativePath, scope: scope, baseDirectory: base)
         guard !resolved.isEmpty,
-              case .path(let path) = try await read(.init(repository: scope.repository, action: .write(path: ServerPath(resolved), content: contents, createParents: createParents))),
+              case .path(let path) = try await read(.init(repository: scope.repository, action: .write(path: ServerPath(resolved), content: contents, createParents: true))),
               !(try resolve(path.rawValue, scope: scope)).isEmpty else {
             throw ModelError("The repository’s server did not confirm the saved plan path.")
         }
@@ -93,9 +91,9 @@ enum AgentConversationFileActions {
     }
 
     /// An image, video, audio, HTML or PDF file of the repository. `session`, when the
-    /// request names one, must be this conversation. `ranged` streams large files.
+    /// request names one, must be this conversation.
     static func media(_ path: String, cwd: String? = nil, session: SessionId? = nil, scope: Scope,
-                      ranged: Bool, read: @escaping Read) async throws -> Media {
+                      read: @escaping Read) async throws -> Media {
         try Task.checkCancellation()
         if let session, session != scope.session { throw ModelError("This media request belongs to another conversation.") }
         let resolved = try resolve(path, scope: scope, baseDirectory: cwd)
@@ -106,7 +104,7 @@ enum AgentConversationFileActions {
         guard mime.hasPrefix("image/") || mime.hasPrefix("audio/") || mime.hasPrefix("video/") || ["application/pdf", "text/html"].contains(mime) else {
             throw ModelError("Only images, video, audio, HTML, and PDF files can be previewed.")
         }
-        let loaded = try await resource(resolved, size: info.size, mimeType: mime, scope: scope, ranged: ranged, read: read)
+        let loaded = try await resource(resolved, mimeType: mime, scope: scope, read: read)
         var pixelSize: CGSize?
         if mime.hasPrefix("image/"), let source = CGImageSourceCreateWithData(loaded.header as CFData, nil),
            let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
@@ -117,35 +115,25 @@ enum AgentConversationFileActions {
                      revision: loaded.resource.revision, resource: loaded.resource, pixelSize: pixelSize)
     }
 
-    /// A revision-pinned resource for `relative`. Ranged reads fetch only the first
-    /// chunk now; otherwise the whole file is read, within the server's read limit.
-    static func resource(_ relative: String, size: UInt64, mimeType: String, scope: Scope, ranged: Bool,
+    /// A revision-pinned resource for `relative`, read in ranges: only the first chunk now.
+    static func resource(_ relative: String, mimeType: String, scope: Scope,
                          read: @escaping Read) async throws -> (resource: AgentConversationRangedResource, header: Data) {
         let path = ServerPath(relative), repository = scope.repository
-        if ranged {
-            guard case .byteRange(let first) = try await read(FilesRequest(repository: repository, action: .readRange(path: path, offset: 0, length: UInt32(FileByteRange.maximumChunkBytes), expectedRevision: nil))),
-                  first.offset == 0, first.bytes.count <= FileByteRange.maximumChunkBytes else {
-                throw ModelError("The repository’s server returned invalid media metadata.")
-            }
-            try Task.checkCancellation()
-            let total = first.totalSize, revision = first.revision
-            let resource = AgentConversationRangedResource(length: total, mimeType: mimeType, revision: revision, read: { offset, length in
-                guard case .byteRange(let chunk) = try await read(FilesRequest(repository: repository, action: .readRange(path: path, offset: offset, length: length, expectedRevision: revision))),
-                      chunk.offset == offset, chunk.totalSize == total, chunk.revision == revision,
-                      chunk.bytes.count == Int(min(UInt64(length), total - min(offset, total))) else {
-                    throw ModelError("This media file changed; refresh its preview.")
-                }
-                return chunk.bytes
-            })
-            return (resource, first.bytes)
-        }
-        guard size <= UInt64(maximumAssetBytes) else { throw ModelError("This media file exceeds the repository server’s \(maximumAssetBytes / 1024 / 1024) MiB file read limit.") }
-        guard case .bytes(let file) = try await read(FilesRequest(repository: repository, action: .readBytes(path))), file.bytes.count <= maximumAssetBytes else {
-            throw ModelError("The repository’s server returned invalid media bytes.")
+        guard case .byteRange(let first) = try await read(FilesRequest(repository: repository, action: .readRange(path: path, offset: 0, length: UInt32(FileByteRange.maximumChunkBytes), expectedRevision: nil))),
+              first.offset == 0, first.bytes.count <= FileByteRange.maximumChunkBytes else {
+            throw ModelError("The repository’s server returned invalid media metadata.")
         }
         try Task.checkCancellation()
-        let revision = SHA256.hash(data: file.bytes).map { String(format: "%02x", $0) }.joined()
-        return (AgentConversationRangedResource(data: file.bytes, mimeType: mimeType, revision: revision), file.bytes)
+        let total = first.totalSize, revision = first.revision
+        let resource = AgentConversationRangedResource(length: total, mimeType: mimeType, revision: revision, read: { offset, length in
+            guard case .byteRange(let chunk) = try await read(FilesRequest(repository: repository, action: .readRange(path: path, offset: offset, length: length, expectedRevision: revision))),
+                  chunk.offset == offset, chunk.totalSize == total, chunk.revision == revision,
+                  chunk.bytes.count == Int(min(UInt64(length), total - min(offset, total))) else {
+                throw ModelError("This media file changed; refresh its preview.")
+            }
+            return chunk.bytes
+        })
+        return (resource, first.bytes)
     }
 
     static func resolve(_ path: String, scope: Scope, baseDirectory: String? = nil) throws -> String {

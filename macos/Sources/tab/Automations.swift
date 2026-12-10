@@ -6,7 +6,6 @@ import TabProtocol
 /// `automation`: prompts the server sends to a new agent on a schedule.
 enum Automations {
     static func run(_ command: CLIAutomation, client: ServerClient, target: Target, json: Bool) async throws {
-        guard client.supports(.automations) else { throw CLIError("this server can't run automations; update Tab on it") }
         switch command {
         case .list:
             try await list(try await client.automation(.list), client: client, json: json)

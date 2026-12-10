@@ -64,9 +64,6 @@ enum Manage {
 
     /// Asks `client`'s server to restart keeping its terminals, and waits for it to go.
     static func restart(_ client: ServerClient, force: Bool) async throws {
-        guard client.supports(.restartKeepingTerminals) else {
-            throw CLIError("this server can't keep its terminals through a restart; update Tab on it, or use tab server stop")
-        }
         if let work = try await client.restartServerKeepingTerminals(onlyWhenIdle: !force) {
             throw CLIError("the server is working (\(describe(work))); use --force to stop it")
         }
@@ -97,7 +94,6 @@ enum Manage {
             "protocol": .int(Int64(hello.version.rawValue)),
             "server": .string(hello.server.server.description),
             "instance": .string(String(hello.server.instance)),
-            "features": .array(hello.features.map { .string($0.rawValue) }),
         ])
     }
 

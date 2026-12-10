@@ -9,7 +9,7 @@ Monorepo for Tab: a native terminal workspace for the Mac and its iPhone and iPa
 | `ios/`     | iPhone and iPad client of `tabd` (UIKit, iOS 27+, App Store)          | `ios/AGENTS.md`    |
 | `website/` | Website and docs at hugocxl.github.io/tab (static, GitHub Pages)      | —                  |
 
-Read the project's `AGENTS.md` before changing it. Both apps depend on `shared/` by path, so they always build against the same protocol and client; protocol changes there are append-only. Root `scripts/` holds only repo-wide tooling.
+Read the project's `AGENTS.md` before changing it. Both apps depend on `shared/` by path, so they always build against the same protocol and client. Every part speaks one protocol version: a breaking change bumps `ProtocolVersion` and regenerates the fixtures, and no code reads peers or data from older builds. Root `scripts/` holds only repo-wide tooling.
 
 ## Commands
 

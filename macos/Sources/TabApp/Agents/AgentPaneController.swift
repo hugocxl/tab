@@ -73,7 +73,7 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
     /// Archived items loaded above the retained ones; see `AgentEarlierTimeline`.
     private(set) var earlier = AgentEarlierTimeline()
     var earlierItems: [AgentChatItem] { earlier.items }
-    /// The server can't page its archive: it predates paging, or kept nothing.
+    /// The server kept nothing of the conversation's earlier messages.
     private var earlierUnavailable = false
     private(set) var earlierTask: Task<Void, Never>?
     /// Find's search of the server's archive, and loading an archived match to show it.
@@ -81,8 +81,6 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
     var archiveRevealTask: Task<Void, Never>?
     /// Speaks approvals, failures and finished turns to VoiceOver.
     let announcer = AgentConversationAnnouncer()
-    /// This connection's server can't answer incremental reads; it gets full ones.
-    private var readSinceUnsupported = false
     private(set) var subagentWindows: [String: AgentSubagentStepsWindow] = [:]
     /// The failure whose banner the person closed, by `failureKey`; the next failure has another key.
     var dismissedFailure: String?
@@ -141,14 +139,12 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
     lazy var composerCoordinator = AgentComposerCoordinator(surface: surface)
     /// A provider's models as its menu offers them: the user's order, hidden ones left out.
     var loadModelCatalog: ((AgentProviderConfig, Bool) async throws -> AgentModelCatalogReply)?
-    /// The server's providers with their last checks; servers that predate provider settings throw, leaving the built-in ones.
+    /// The server's providers with their last checks.
     var loadProviders: (() async throws -> AgentProvidersState)?
     /// Runs a command, such as a provider's sign-in, in a new terminal beside the pane.
     var openTerminal: ((String) -> Void)?
     /// Opens Settings › Agents on the pane's computer so the user can add or configure providers.
     var openAgentSettings: ((String?) -> Void)?
-    /// Whether the conversation's server has `feature`; nil without a server, as in tests.
-    var serverSupports: ((Feature) -> Bool)?
     /// Opens Settings › Agents on the pane's computer with the Add Provider dialog.
     var addAgentProvider: (() -> Void)?
     /// Opens a provider's page in Settings › Agents on the pane's computer, to install or update its CLI.
@@ -174,7 +170,6 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
     /// The revision last marked seen, and the request doing it.
     var markedSeenRevision: UInt64?
     var markSeenTask: Task<Void, Never>?
-    var markSeenUnsupported = false
     var visibilityObservers: [NSObjectProtocol] = []
     /// Replaces the window checks of `conversationIsSeen`, for tests and hosts that know better.
     var isVisibleToPerson: (() -> Bool)?
@@ -434,10 +429,6 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
         openAgentSettings = { [weak model] provider in
             model?.showAgentProvidersAction?(server(), provider)
         }
-        serverSupports = { [weak model] feature in
-            guard let model, let repository = model.state.paneRepository(pane), let client = model.sideClient(for: repository) else { return false }
-            return client.supports(feature)
-        }
         addAgentProvider = { [weak model] in
             model?.addAgentProviderAction?(server())
         }
@@ -687,22 +678,21 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
     }
 
     /// Sends the failed or stopped turn's prompt again through the normal submit path, as
-    /// a new prompt with its own identity, attachments and all. With `at`, the server holds
-    /// it until then. When a retry is already scheduled, Retry sends that one now instead,
-    /// so the prompt goes once.
-    func retryLastTurn(at date: Date? = nil) {
-        if date == nil, let scheduled = snapshot?.scheduledRetry {
+    /// a new prompt with its own identity, attachments and all. When a retry is already
+    /// scheduled, Retry sends that one now instead, so the prompt goes once.
+    func retryLastTurn() {
+        if let scheduled = snapshot?.scheduledRetry {
             guard !disposed, commandTask == nil else { return }
             run(.deliverQueued(session: session, id: scheduled.id, expectedRevision: scheduled.revision))
             return
         }
         guard let item = retryableTurnItem else { return }
-        resend(item, at: date)
+        resend(item)
     }
 
     /// Sends `item`'s prompt again as a new prompt, attachments and all, to the provider
     /// and model chosen now (`providerID` included).
-    func resend(_ item: AgentChatItem, at date: Date? = nil) {
+    func resend(_ item: AgentChatItem) {
         guard !disposed, retryTask == nil, commandTask == nil, created, canSend else { return }
         let descriptors = item.attachments ?? []
         let fetch = surface.fetchAttachment
@@ -728,8 +718,7 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
                                      attachments: attachments)
             self.composerCoordinator.dismiss()
             self.surface.scrollToEnd()
-            if let date { self.run(.schedule(session: self.session, prompt: prompt, at: date)) }
-            else { self.run(.submit(session: self.session, prompt: prompt)) }
+            self.run(.submit(session: self.session, prompt: prompt))
         }
         updateControls()
     }
@@ -742,7 +731,7 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
 
     /// Auto-Resume has the server continue this conversation each time a usage limit stops
     /// it, starting with this stop; while on, or with a resume scheduled, the same button
-    /// cancels it. A server that predates auto-resume schedules this prompt again instead.
+    /// cancels it.
     func toggleResumeAtReset() {
         guard !disposed, commandTask == nil else { return }
         if snapshot?.autoResume == true {
@@ -754,12 +743,7 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
             return
         }
         guard let resets = rateLimitStop?.resetsAt, resets > Date() else { return }
-        run(.setAutoResume(session: session, enabled: true), onFailure: { [weak self] error in
-            guard let self else { return }
-            guard (error as? ClientError)?.serverCode == .unsupported else { return self.showError(error) }
-            // The reply's task still holds the pane's command slot until it returns.
-            Task { @MainActor [weak self] in self?.retryLastTurn(at: resets) }
-        })
+        run(.setAutoResume(session: session, enabled: true))
     }
 
     /// Asks before a destructive action; nil asks with a sheet on the pane's window.
@@ -810,8 +794,6 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
                 }
                 guard !self.disposed else { return }
                 self.showNotice(AgentRevertAvailability.outcome(reply), kind: .info)
-            } catch let error as ClientError where error.serverCode == .unsupported {
-                self.showNotice("This server can't revert a turn's changes. Update Tab on it, then restart it.", kind: .warning)
             } catch {
                 guard !self.disposed else { return }
                 self.showNotice("Couldn't revert: " + error.localizedDescription, kind: .warning)
@@ -971,10 +953,6 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
                     guard self.earlier.accept(result, before: before, resetID: resetID, omittedWhenRequested: omitted) else { return }
                 }
                 if let current = self.snapshot { self.surface.render(self.displayed(current).snapshot) }
-            } catch let error as ClientError where error.serverCode == .unsupported {
-                self?.earlierUnavailable = true
-                self?.updateEarlierLoader()
-                self?.showNotice("This server can't show earlier messages. Update Tab on it, then restart it.", kind: .warning)
             } catch is CancellationError {
             } catch { self?.showComposerError(error.localizedDescription) }
         }
@@ -989,14 +967,10 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
         let descriptor = AgentChatAttachmentDescriptor(id: "output", name: name, mimeType: "text/plain", byteCount: bytes)
         mediaPreview?.close(); filePreview?.close()
         let preview = AgentFilePreviewWindow(item: item, attachment: descriptor, fetch: { item, _ in
-            do {
-                guard case .toolOutput(let output) = try await request(.toolOutput(session: session, item: item)) else {
-                    throw ModelError("The server sent an unexpected reply.")
-                }
-                return Data(output.text.utf8)
-            } catch let error as ClientError where error.serverCode == .unsupported {
-                throw ModelError("This server can't show a tool's whole output. Update Tab on it, then restart it.")
+            guard case .toolOutput(let output) = try await request(.toolOutput(session: session, item: item)) else {
+                throw ModelError("The server sent an unexpected reply.")
             }
+            return Data(output.text.utf8)
         }, theme: surface.theme)
         filePreview = preview
         preview.showWindow(nil)
@@ -1011,8 +985,6 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
                 guard case .forked(let snapshot) = try await request(body) else { throw ModelError("The server sent an unexpected reply.") }
                 guard let self, !self.disposed else { return }
                 self.showConversation?(snapshot)
-            } catch let error as ClientError where error.serverCode == .unsupported {
-                self?.showNotice("This server can't fork from an earlier message. Update Tab on it, then restart it.", kind: .warning)
             } catch {
                 self?.showNotice("Couldn't fork: " + error.localizedDescription, kind: .warning)
             }
@@ -1167,8 +1139,6 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
                     self.showNotice(files == 0 ? "Rewound. The message is in the composer; the earlier conversation is in history."
                         : "Rewound and restored \(files == 1 ? "1 file" : "\(files) files"). The message is in the composer.", kind: .info)
                 }
-            } catch let error as ClientError where error.serverCode == .unsupported {
-                self.showNotice("This server can't rewind a conversation. Update Tab on it, then restart it. Nothing was changed.", kind: .warning)
             } catch {
                 guard !self.disposed else { return }
                 self.showNotice("Couldn't edit from here: " + error.localizedDescription, kind: .warning)
@@ -1214,8 +1184,6 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
                     throw ModelError("The server sent an unexpected reply.")
                 }
                 self?.accept(snapshot, generation: generation)
-            } catch let error as ClientError where error.serverCode == .unsupported {
-                self?.showNotice("This server can't record a turn's changes again. Update Tab on it, then restart it.", kind: .warning)
             } catch {
                 guard let self, !self.disposed else { return }
                 self.showNotice("Couldn't record the changes: " + error.localizedDescription, kind: .warning)
@@ -1230,18 +1198,14 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
         if let existing = subagentWindows[toolUseID] { existing.update(agent); existing.showWindow(nil); return }
         let session = session
         let window = AgentSubagentStepsWindow(subagent: agent, toolUseID: toolUseID, theme: surface.theme) { [weak self] id in
-            do {
-                guard case .subagentSteps(let steps) = try await request(.subagentSteps(session: session, toolUseID: id)) else {
-                    throw ModelError("The server sent an unexpected reply.")
-                }
-                // A server that can't read a shell's output still has its tool row.
-                if steps.items.isEmpty, agent.agentType == "Shell", let item = self?.snapshot?.items.last(where: { $0.id == id }) {
-                    return AgentSubagentSteps(toolUseID: id, items: [item])
-                }
-                return steps
-            } catch let error as ClientError where error.serverCode == .unsupported {
-                throw ModelError("This server can't show an agent's steps. Update Tab on it, then restart it.")
+            guard case .subagentSteps(let steps) = try await request(.subagentSteps(session: session, toolUseID: id)) else {
+                throw ModelError("The server sent an unexpected reply.")
             }
+            // A shell whose output can't be read still has its tool row.
+            if steps.items.isEmpty, agent.agentType == "Shell", let item = self?.snapshot?.items.last(where: { $0.id == id }) {
+                return AgentSubagentSteps(toolUseID: id, items: [item])
+            }
+            return steps
         } fetchEarlier: { id, before in
             guard case .earlier(let page) = try await request(.subagentEarlier(session: session, toolUseID: id, before: before,
                                                                                 limit: AgentEarlierItems.maxItems)) else {
@@ -1273,7 +1237,7 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
 
     /// Called only after every pane in the closing group has approved its close.
     func commitClose() async -> Bool {
-        // Don't strand an unused pane when the server is offline or predates agent panes.
+        // Don't strand an unused pane when the server is offline.
         // An in-flight create must finish before close, or it could create an orphan later.
         while !created, let pending = refreshTask { await pending.value }
         guard created else { return true }
@@ -1338,7 +1302,6 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
     func connectionChanged() {
         guard !disposed else { return }
         connectionGeneration &+= 1
-        readSinceUnsupported = false
         approvalToken = nil
         modelCatalogTask?.cancel()
         modelCatalogTask = nil
@@ -2034,11 +1997,7 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
     }
 
     private func showHistoryError(_ error: Error, doing action: String) {
-        if (error as? ClientError)?.serverCode == .unsupported {
-            showComposerError("This server can't \(action). Update Tab on it first.")
-        } else {
-            showComposerError("Couldn't \(action): \(error.localizedDescription)")
-        }
+        showComposerError("Couldn't \(action): \(error.localizedDescription)")
     }
 
     func stop() {
@@ -2116,28 +2075,19 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
                 }
             } catch {
                 guard !Task.isCancelled, !self.disposed, generation == self.connectionGeneration else { return }
-                if let onFailure { onFailure(error) }
-                else if case .clear = command, (error as? ClientError)?.serverCode == .unsupported {
-                    self.showComposerError("Update Tab on this server to clear a conversation in place. Your conversation is unchanged.")
-                } else { self.showError(error) }
+                if let onFailure { onFailure(error) } else { self.showError(error) }
             }
         }
         updateControls()
     }
 
     /// The conversation from only what changed since the snapshot this pane holds, or nil
-    /// when a full read is needed: nothing held yet, a reconnect, a server that predates
-    /// incremental reads, or a reply that doesn't fit what this pane holds.
+    /// when a full read is needed: nothing held yet, a reconnect, or a reply that doesn't
+    /// fit what this pane holds.
     private func readSince() async throws -> (AgentChatSnapshot, itemsUnchanged: Bool)? {
-        guard created, !needsAuthoritativeSnapshot, !readSinceUnsupported, let base = snapshot,
+        guard created, !needsAuthoritativeSnapshot, let base = snapshot,
               let conversationRequest else { return nil }
-        let reply: AgentConversationReply
-        do {
-            reply = try await conversationRequest(.readSince(session: session, revision: base.revision))
-        } catch let error as ClientError where error.serverCode == .unsupported {
-            readSinceUnsupported = true
-            return nil
-        }
+        let reply = try await conversationRequest(.readSince(session: session, revision: base.revision))
         guard case .delta(let delta) = reply, let applied = delta.applied(to: base),
               (try? applied.validate()) != nil else { return nil }
         return (applied, delta.snapshot.items.isEmpty && delta.itemIDs.count == base.items.count
@@ -2197,11 +2147,6 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
     }
 
     func showError(_ error: Error) {
-        // Refreshing can't fix an old server, and the next snapshot shouldn't hide that.
-        if (error as? ClientError)?.serverCode == .unsupported {
-            showNotice("This server does not support that action. Update Tab on the server, then reconnect. Your draft is retained.", kind: .warning)
-            return
-        }
         errorMessage = error.localizedDescription
         updateControls()
     }
@@ -2461,8 +2406,7 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
             return snapshot?.turns?.last?.outcome == .interrupted ? "Interrupted" : "Turn failed · Change the model or try again"
         case .idle:
             if latestFailure != nil, rateLimitStop == nil { return failureBanner ?? "" }
-            // A turn that failed without a typed failure, as an older server reports one,
-            // says it failed, not that it was stopped.
+            // A turn that failed without a typed failure says it failed, not that it was stopped.
             guard retryableTurnItem != nil else { return "" }
             return snapshot?.turns?.last?.outcome == .failed ? "Turn failed · Change the model or try again" : "Stopped"
         // The first read: `progressStatus` says so once it takes a moment.

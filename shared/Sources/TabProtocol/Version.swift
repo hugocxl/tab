@@ -1,7 +1,7 @@
 import Foundation
 
-/// The protocol's version. It changes only for a breaking change; additive
-/// fields and cases keep it.
+/// The protocol's version. Both sides must speak the same one: a change to
+/// the protocol that a peer of the previous build can't follow gets a new one.
 public struct ProtocolVersion: RawRepresentable, Hashable, Comparable, Codable, Sendable, CustomStringConvertible {
     public var rawValue: UInt16
     public init(rawValue: UInt16) { self.rawValue = rawValue }
@@ -9,9 +9,9 @@ public struct ProtocolVersion: RawRepresentable, Hashable, Comparable, Codable, 
     public var description: String { String(rawValue) }
     public static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
 
-    public static let v1 = ProtocolVersion(1)
+    public static let v2 = ProtocolVersion(2)
     /// The version this build speaks.
-    public static let current = v1
+    public static let current = v2
     /// Every version this build speaks.
     public static let supported: [ProtocolVersion] = [current]
 
@@ -19,89 +19,6 @@ public struct ProtocolVersion: RawRepresentable, Hashable, Comparable, Codable, 
     public static func negotiate(_ peer: [ProtocolVersion]) -> ProtocolVersion? {
         supported.filter(peer.contains).max()
     }
-}
-
-/// Something a server can do that a client checks before offering it. Add
-/// one only when a client must change its UI for servers without it; names
-/// are permanent.
-public struct Feature: RawRepresentable, Hashable, Codable, Sendable {
-    public var rawValue: String
-    public init(rawValue: String) { self.rawValue = rawValue }
-
-    /// Server-side key encoding, paste framing, focus reports and screen clearing.
-    public static let terminalInput = Feature(rawValue: "terminalInput")
-    /// New sessions start with the environment their request names.
-    public static let sessionEnvironment = Feature(rawValue: "sessionEnvironment")
-    /// File list and content search on the server.
-    public static let fileSearch = Feature(rawValue: "fileSearch")
-
-    /// Bounded, revision-checked file chunks for conversation audio/video.
-    public static let fileByteRanges = Feature(rawValue: "fileByteRanges")
-
-    /// Read-only metadata for an in-message GitHub pull-request card.
-    public static let pullRequestPreview = Feature(rawValue: "pullRequestPreview")
-
-    /// Existing file writes may safely create missing workspace parent directories.
-    public static let fileWriteParents = Feature(rawValue: "fileWriteParents")
-
-    /// Agents' hooks report their state with `reportAgentState`.
-    public static let agentStateReports = Feature(rawValue: "agentStateReports")
-
-    /// TCP tunnels to the server's network, for remote browser panes.
-    public static let tunnels = Feature(rawValue: "tunnels")
-
-    /// The server lists, controls and streams its simulators and emulators.
-    public static let simulators = Feature(rawValue: "simulators")
-
-    /// File requests and watches may name an absolute `root` folder.
-    public static let fileRoots = Feature(rawValue: "fileRoots")
-
-    /// Tab changes may place a pane along a whole tab edge with `positionPane`.
-    public static let panePositioning = Feature(rawValue: "panePositioning")
-
-    /// Git requests may ask for `graph`: every branch's commits in date order.
-    public static let gitGraph = Feature(rawValue: "gitGraph")
-
-    /// Agent conversations record the agent that started them (`AgentChatSnapshot.parent`
-    /// and `AgentActivity.parent`), never get more access than it, take `AgentStartOptions`,
-    /// stop with their parent (`AgentChatRequest.stop`), and report back to it.
-    public static let agentLineage = Feature(rawValue: "agentLineage")
-
-    /// `restartServerKeepingTerminals`: the server restarts only when no work runs, if asked,
-    /// and the next server reopens every terminal in its pane, in its folder with its output.
-    public static let restartKeepingTerminals = Feature(rawValue: "restartKeepingTerminals")
-
-    /// Paired phones may `registerPush`, and the server pushes their notifications
-    /// through APNs when it has push credentials.
-    public static let mobilePush = Feature(rawValue: "mobilePush")
-
-    /// Git requests may ask the server's coding agent to `draftCommitMessage` and `draftPullRequest`.
-    public static let gitDrafts = Feature(rawValue: "gitDrafts")
-
-    /// `automation` requests: prompts the server sends to new agents on a schedule.
-    public static let automations = Feature(rawValue: "automations")
-
-    /// Conversations take `setNativePermissionMode`: a provider's own permission mode,
-    /// such as Claude Code's Accept edits, beside the access mode.
-    public static let agentNativePermissionModes = Feature(rawValue: "agentNativePermissionModes")
-
-    /// Conversations take `stopTask`, which stops one background task or agent.
-    public static let agentTaskStop = Feature(rawValue: "agentTaskStop")
-
-    /// The server sends `changed(topic: .agentProviders)` when its coding agents or their
-    /// checks change, so clients read them again instead of asking on a timer.
-    public static let agentProviderEvents = Feature(rawValue: "agentProviderEvents")
-
-    /// The server keeps projects (`RepositoryKind.project`), answers
-    /// `RequestBody.project` and sends `changed(topic: .projects)`.
-    public static let projects = Feature(rawValue: "projects")
-
-    /// Features this build's server supports.
-    public static let all: [Feature] = [.terminalInput, .sessionEnvironment, .fileSearch, .fileByteRanges, .pullRequestPreview,
-                                        .fileWriteParents, .agentStateReports, .tunnels, .simulators, .fileRoots,
-                                        .panePositioning, .gitGraph, .agentLineage, .restartKeepingTerminals,
-                                        .mobilePush, .gitDrafts, .automations, .agentNativePermissionModes, .agentTaskStop,
-                                        .agentProviderEvents, .projects]
 }
 
 /// What kind of program a client is.
@@ -208,14 +125,13 @@ public struct BuildInfo: Hashable, Codable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case version, compatibility, `protocol`, protocolVersions
+        case version, compatibility, `protocol`
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         version = try container.decode(String.self, forKey: .version)
-        protocolVersions = try container.decodeIfPresent([ProtocolVersion].self, forKey: .protocol)
-            ?? container.decodeIfPresent([ProtocolVersion].self, forKey: .protocolVersions) ?? []
+        protocolVersions = try container.decodeIfPresent([ProtocolVersion].self, forKey: .protocol) ?? []
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -238,9 +154,9 @@ public struct ServerInfo: Hashable, Codable, Sendable {
     public var instance: UInt64
     public var server: ServerId
     /// The previous server of this profile stopped without ending its
-    /// sessions, such as in a crash; older servers leave it out.
+    /// sessions, such as in a crash.
     public var previousStopUnclean: Bool?
-    /// The computer the server runs on; older servers leave it out.
+    /// The computer the server runs on.
     public var machine: MachineInfo?
 
     public init(build: BuildInfo, instance: UInt64, server: ServerId, previousStopUnclean: Bool? = nil,

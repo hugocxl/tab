@@ -127,10 +127,7 @@ extension SettingsModel {
             }
         })
         b.row("restart-server", b.button("Restart Server", enabled: !store.serverBusy && (store.host?.canRestartServer ?? false), help: store.host?.canRestartServer == false ? "Wait for the current update to finish." : nil) { [weak self] in
-            let keeps = self?.store.host?.serverKeepsTerminals == true
-            self?.confirm("Restart the server?", keeps
-                ? "Terminals reopen where they were, with their output. Programs running in them stop, and working agents pick up where they left off."
-                : "Every terminal session on this Mac ends and the server starts again. Saved terminal records are kept.", "Restart Server") {
+            self?.confirm("Restart the server?", "Terminals reopen where they were, with their output. Programs running in them stop, and working agents pick up where they left off.", "Restart Server") {
                 self?.store.controlServer(restart: true)
             }
         })
@@ -174,7 +171,7 @@ extension SettingsModel {
         case (.failed(let message), _): return ("Not listening: \(message)", true)
         case (.disabled, true): return ("Starting", false)
         case (.disabled, false): return ("Off", false)
-        case (.unknown, _): return ("Update Tab to see this status", false)
+        case (.unknown, _): return ("Unknown", false)
         }
     }
 

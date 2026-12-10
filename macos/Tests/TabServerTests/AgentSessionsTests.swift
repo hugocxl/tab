@@ -1718,28 +1718,6 @@ final class AgentSessionsTests: XCTestCase {
         XCTAssertFalse(snapshot.items.contains { $0.id == "trimmed" })
     }
 
-    func testOlderSnapshotsWithDuplicatedToolBodiesStillLoad() async throws {
-        let root = try root()
-        let session = SessionId(), repository = RepositoryId()
-        let body = String(repeating: "o", count: 2048)
-        var snapshot = AgentChatSnapshot(session: session, repository: repository, provider: .claude, status: .idle, revision: 4)
-        snapshot.items = [AgentChatItem(id: "u", kind: .user, text: "read"),
-                          AgentChatItem(id: "t", kind: .tool, text: "Read", detail: body,
-                                        tool: AgentToolActivity(name: "Read", category: .read, output: body, status: .completed)),
-                          AgentChatItem(id: "todo", kind: .tool, text: "Updated plan", detail: #"{"steps":[]}"#,
-                                        workContext: .init(itemType: "todo_list"))]
-        let saved: [String: Any] = ["snapshot": try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(snapshot))),
-                                    "directory": root.path]
-        try JSONSerialization.data(withJSONObject: saved).write(to: root.appendingPathComponent(session.description + ".json"))
-        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in FakeAgentRuntime(callback) })
-        defer { sessions.shutdown() }
-        let loaded = try await sessions.handle(.read(session: session))
-        XCTAssertEqual(loaded.items.first { $0.id == "t" }?.tool?.output, body)
-        XCTAssertNil(loaded.items.first { $0.id == "t" }?.detail)
-        XCTAssertEqual(loaded.items.first { $0.id == "todo" }?.detail, #"{"steps":[]}"#, "Typed cards keep their detail")
-        XCTAssertNil(loaded.omittedItems)
-    }
-
     /// An incremental read applied to the client's snapshot gives exactly the full read,
     /// through appends, streamed text and items trimmed away.
     func testIncrementalReadsMatchFullReadsThroughAppendsStreamingAndTrims() async throws {
@@ -2614,20 +2592,12 @@ extension AgentSessionsTests {
         let closed = try await sessions.handle(.close(session: id))
         XCTAssertEqual(closed.status, .closed)
         sessions.shutdown()
-        // A record an older build closed: no close date, no retention, an old file date.
-        let legacy = SessionId()
-        let legacySnapshot = AgentChatSnapshot(session: legacy, repository: repository, provider: .codex, status: .closed,
-                                               items: [AgentChatItem(kind: .user, text: "Legacy question")])
-        let legacyFile = storage.appendingPathComponent(legacy.description + ".json")
-        try JSONSerialization.data(withJSONObject: ["snapshot": try JSONSerialization.jsonObject(with: JSONEncoder().encode(legacySnapshot)),
-                                                    "directory": directory]).write(to: legacyFile)
-        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_000_000_000)], ofItemAtPath: legacyFile.path)
 
         clock.advance(days: 45)
         let restarted = try AgentSessions(root: storage, repositoryDirectory: { _ in directory }, clock: { clock.now }, factory: factory)
         defer { restarted.shutdown() }
         let listed = restarted.savedConversations(repository: repository)
-        XCTAssertEqual(Set(listed.map(\.session)), [id, legacy], "Closed conversations stay listed however old")
+        XCTAssertEqual(listed.map(\.session), [id], "Closed conversations stay listed however old")
         XCTAssertEqual(listed.first { $0.session == id }?.title, "Change this file")
         XCTAssertNil(listed.first { $0.session == id }?.expiresAt)
         guard case .conversation(let reopened) = try await restarted.conversation(.reopen(session: id)) else { return XCTFail("No conversation") }
@@ -2645,7 +2615,6 @@ extension AgentSessionsTests {
         XCTAssertFalse(restarted.savedConversations(repository: repository).contains { $0.session == id })
         let next = try await restarted.handle(.send(session: id, text: "Carry on", model: nil))
         XCTAssertEqual(next.items.filter { $0.kind == .user }.map(\.text), ["Change this file", "Carry on"])
-        _ = try await restarted.handle(.read(session: legacy))
     }
 
     func testCloseKeepsUncertainDeliveryForReviewAndReopenNeverResendsIt() async throws {

@@ -117,10 +117,9 @@ final class NewTabViewController: UICollectionViewController {
         }, for: .valueChanged)
     }
 
-    /// One segment per kind the Mac opens, rebuilt when that changes.
+    /// One segment per kind the Mac opens.
     private func updateKindControl() {
-        var kinds: [MobilePaneKind] = [.terminal, .agent(.claude)]
-        if form.server.sharesSimulators { kinds.append(.simulator) }
+        let kinds: [MobilePaneKind] = [.terminal, .agent(.claude), .simulator]
         if kinds != kindsShown {
             kindsShown = kinds
             kindControl.removeAllSegments()
@@ -427,7 +426,7 @@ final class NewTabViewController: UICollectionViewController {
         func kind(on server: ServerModel) -> MobilePaneKind {
             switch kind {
             case "agent": .agent(provider)
-            case "simulator" where server.sharesSimulators: .simulator
+            case "simulator": .simulator
             default: .terminal
             }
         }

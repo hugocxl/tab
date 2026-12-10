@@ -35,7 +35,7 @@ public enum GitAction: Hashable, Codable, Sendable {
     case log(maxCount: UInt32, skip: UInt32)
     /// Commits of every local branch, remote branch and tag plus HEAD, in
     /// date order with children before their parents, for a commit graph.
-    /// Replies with `log`; servers without `Feature.gitGraph` lack it.
+    /// Replies with `log`.
     case graph(maxCount: UInt32, skip: UInt32)
     case status(local: Bool)
     case repoInfo
@@ -52,11 +52,10 @@ public enum GitAction: Hashable, Codable, Sendable {
     /// Inspects the repository's worktree before removing it.
     case inspectRemoval
     /// The worktree `open` (or with `teardown`, `close`) commands from
-    /// `settings.json`, for clients older than `branchSettings`.
+    /// `settings.json`, for a client that asks the user before they run, as the iPhone app does.
     case worktreeHooks(teardown: Bool)
     /// The repository's branch settings: its `.config/tab/settings.json` over
-    /// the user's `~/.config/tab/settings.json`. Older servers reply
-    /// `unsupported`.
+    /// the user's `~/.config/tab/settings.json`.
     case branchSettings
     case pullRequest(GitPullRequestAction)
     /// Replaces this connection's working tree watch with the repository's.
@@ -77,12 +76,11 @@ public enum GitAction: Hashable, Codable, Sendable {
     /// Pushes the current branch to the destination its preview reported.
     case publishBranch(branch: String, destination: GitPushDestination)
     /// Asks the server's coding agent to write a commit message for the staged
-    /// changes, or for every change when nothing is staged. Replies `draft`;
-    /// servers without `Feature.gitDrafts` reply `unsupported`.
+    /// changes, or for every change when nothing is staged. Replies `draft`.
     case draftCommitMessage
     /// Asks the server's coding agent to write a pull request's title and
     /// description for the branch's commits against `base` (else the default
-    /// branch). Replies `draft`; servers without `Feature.gitDrafts` reply `unsupported`.
+    /// branch). Replies `draft`.
     case draftPullRequest(base: String?)
 
     public init(from decoder: Decoder) throws {
@@ -344,12 +342,11 @@ public enum WorktreeAction: Hashable, Codable, Sendable {
 public struct WorktreeOptions: Hashable, Codable, Sendable {
     /// The new repository's name.
     public var name: String?
-    /// Commands an older client asks the server to run; `runCommands`
-    /// replaces it.
+    /// Commands the client asks the server to run, once the user approved them, as the
+    /// iPhone app does; `runCommands` has the server read them itself.
     public var hooks: [WorktreeHook]?
     /// Fetch the base branch from its remote first and start from the
-    /// remote's copy when there is one. Older servers ignore it and start
-    /// from the local branch.
+    /// remote's copy when there is one.
     public var fetchBase: Bool?
     /// Run the worktree's `open` commands after creating it, or its `close`
     /// commands before removing it, from `settings.json`. Unset leaves them
@@ -364,7 +361,7 @@ public struct WorktreeOptions: Hashable, Codable, Sendable {
     }
 }
 
-/// A command as older clients see it in `worktreeHooks`.
+/// A command as a client sees it in `worktreeHooks`.
 public struct WorktreeHook: Hashable, Codable, Sendable {
     public var command: String
     public var name: String?
@@ -432,7 +429,7 @@ public struct BranchSettings: Hashable, Codable, Sendable {
     /// Runs after a worktree is created, and before it is removed.
     public var worktreeCommands: BranchCommands
     /// Paths in the repository's folder a new worktree gets as copy-on-write
-    /// clones before its commands run. Older servers leave it out.
+    /// clones before its commands run.
     public var worktreeClones: [String]
 
     public init(defaultBranch: String? = nil, defaultBranchCommands: BranchCommands = BranchCommands(),
@@ -468,7 +465,7 @@ public struct WorktreeRemoval: Hashable, Codable, Sendable {
     public var branch: String?
     /// Up to 50 paths Git ignores that removing the worktree deletes, such
     /// as `.env`; a folder Git ignores whole ends in `/`, such as
-    /// `node_modules/`. Nil from servers that don't report them.
+    /// `node_modules/`. Nil when they weren't read.
     public var ignoredPaths: [String]?
 
     public init(directory: ServerPath, device: UInt64, inode: UInt64, dirty: Bool, status: Data = Data(),

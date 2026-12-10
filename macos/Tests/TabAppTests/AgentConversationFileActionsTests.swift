@@ -41,11 +41,15 @@ final class AgentConversationFileActionsTests: XCTestCase {
 
     func testWorkspaceMediaIsScopedAndRejectsCrossConversationBeforeRead() async throws {
         let image = try XCTUnwrap(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aZ1sAAAAASUVORK5CYII="))
-        let media = try await AgentConversationFileActions.media("/workspace/pixel.png", session: scope.session, scope: scope, ranged: false,
+        let media = try await AgentConversationFileActions.media("/workspace/pixel.png", session: scope.session, scope: scope,
             read: { request in
                 switch request.action {
                 case .stat(let path): return .info(FileInfo(name: ServerPath("pixel.png"), path: path, isDirectory: false, size: UInt64(image.count)))
-                case .readBytes(let path): XCTAssertEqual(path.rawValue, "pixel.png"); return .bytes(FileBytes(path: path, bytes: image))
+                case .readRange(let path, let offset, let length, _):
+                    XCTAssertEqual(path.rawValue, "pixel.png")
+                    let start = min(Int(offset), image.count)
+                    return .byteRange(FileByteRange(path: path, offset: offset, totalSize: UInt64(image.count), revision: "r1",
+                                                    bytes: image.subdata(in: start..<min(image.count, start + Int(length)))))
                 default: throw ModelError("Unexpected read")
                 }
             })
@@ -57,24 +61,13 @@ final class AgentConversationFileActionsTests: XCTestCase {
         let bytes = try await media.resource.read(0, UInt32(image.count))
         XCTAssertEqual(bytes, image)
         do {
-            _ = try await AgentConversationFileActions.media("pixel.png", session: SessionId(), scope: scope, ranged: false,
+            _ = try await AgentConversationFileActions.media("pixel.png", session: SessionId(), scope: scope,
                 read: { _ in XCTFail("A foreign conversation cannot read project bytes"); throw ModelError("Unexpected read") })
             XCTFail("Expected scope rejection")
         } catch {}
     }
 
-    func testLargeMediaIsRejectedBeforeFetchingBytes() async throws {
-        var reads = 0
-        do {
-            _ = try await AgentConversationFileActions.media("large.mp4", scope: scope, ranged: false,
-                read: { request in
-                    reads += 1
-                    guard case .stat(let path) = request.action else { XCTFail("Oversized media must not fetch bytes"); throw ModelError("Unexpected read") }
-                    return .info(FileInfo(name: ServerPath("large.mp4"), path: path, isDirectory: false, size: UInt64(AgentConversationFileActions.maximumAssetBytes + 1)))
-                })
-            XCTFail("Expected size rejection")
-        } catch {}
-        XCTAssertEqual(reads, 1)
+    func testPathsOutsideTheRepositoryAreRefused() {
         XCTAssertThrowsError(try AgentConversationFileActions.resolve("../private", scope: scope))
         XCTAssertThrowsError(try AgentConversationFileActions.resolve("/workspace-other/private", scope: scope))
     }
@@ -82,7 +75,7 @@ final class AgentConversationFileActionsTests: XCTestCase {
     func testLargeMediaUsesBoundedRevisionPinnedRangesAndNeverReadsWholeFile() async throws {
         let size: UInt64 = 250 * 1024 * 1024
         var requests: [FilesAction] = []
-        let media = try await AgentConversationFileActions.media("large.mp4", scope: scope, ranged: true,
+        let media = try await AgentConversationFileActions.media("large.mp4", scope: scope,
             read: { request in
                 requests.append(request.action)
                 switch request.action {
@@ -105,7 +98,7 @@ final class AgentConversationFileActionsTests: XCTestCase {
     func testProposedPlanSaveUsesExistingScopedWriteAndReturnsRelativePath() async throws {
         let markdown = "# Proposed plan\n\n- Preserve 🐈 exactly.\n"
         var writes = 0
-        let path = try await AgentConversationFileActions.writeRepositoryFile("plan.md", contents: markdown, cwd: scope.directory, scope: scope, createParents: true,
+        let path = try await AgentConversationFileActions.writeRepositoryFile("plan.md", contents: markdown, cwd: scope.directory, scope: scope,
             read: { request in
                 XCTAssertEqual(request.repository, self.scope.repository)
                 guard case .write(let path, let contents, let createParents) = request.action else { throw ModelError("Unexpected plan request") }

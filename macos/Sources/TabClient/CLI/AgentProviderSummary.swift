@@ -185,7 +185,7 @@ public struct AgentProviderSummary: Hashable, Sendable {
         if let own = limits.first(where: { $0.providerId == config.id }) { return own }
         let sharing = Set(providers.filter { $0.id != config.id && $0.sharesSignIn(with: config) }.map(\.id))
         if let shared = limits.first(where: { $0.providerId.map(sharing.contains) ?? false }) { return shared }
-        // Servers that read one account per kind name no provider.
+        // A reading that names no provider is the kind's built-in one's.
         return limits.first { $0.providerId == nil && $0.provider == config.kind && config.isBuiltIn }
     }
 

@@ -5,7 +5,7 @@ import TabCore
 /// computer's repositories with their layouts but no sessions. Existing repositories
 /// stay; a backed-up repository whose folder is already one gets the backup's
 /// panes; the rest are added. The layouts go to this computer's server the
-/// next time the app connects, as tabs kept from before servers kept them.
+/// next time the app connects, as `AppState` hands over the tabs it loads.
 enum BackupStateMerge {
     static func merge(imported: Data, current: Data?) throws -> Data {
         let current = try current ?? AppStateStore.encode(AppState.bootstrap())

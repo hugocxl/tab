@@ -6,9 +6,6 @@ import TabCore
 public protocol ProxyHost: AnyObject {
     /// The window the Set Up Proxy… sheet attaches to.
     var proxyWindow: NSWindow? { get }
-    /// Whether this computer's server can start terminals with the proxy's
-    /// environment (`Feature.sessionEnvironment`).
-    var localServerSupportsProxy: Bool { get }
     /// Ends `pane`'s terminal and starts a new one in its place and folder,
     /// asking first if a program runs. The new terminal's environment comes
     /// from `ProxyModel.creationEnvironment(for:…)`, and its pane shows the
@@ -67,7 +64,7 @@ public final class ProxyController {
     /// Shows the Set Up Proxy… sheet on the host's window.
     public func showSetUp() {
         guard sheet == nil, let host else { return }
-        let sheet = ProxySheet(model: model, oldServer: !host.localServerSupportsProxy) { [weak self] outcome in
+        let sheet = ProxySheet(model: model) { [weak self] outcome in
             self?.finish(outcome)
         }
         self.sheet = sheet
@@ -119,7 +116,7 @@ final class ProxySheet: NSObject, NSWindowDelegate {
     private let errorNote = NoteLabel("", error: true)
     private let globalNote = NoteLabel("")
 
-    init(model: ProxyModel, oldServer: Bool, completion: @escaping (Outcome) -> Void) {
+    init(model: ProxyModel, completion: @escaping (Outcome) -> Void) {
         self.model = model
         self.completion = completion
         let current = model.settings ?? ProxySettings(bypass: ProxySettings.defaultBypass)
@@ -135,7 +132,7 @@ final class ProxySheet: NSObject, NSWindowDelegate {
         window.title = "Proxy"
         window.appearance = AppTheme.shared.nsAppearance
         window.delegate = self
-        build(saved: model.settings != nil, oldServer: oldServer)
+        build(saved: model.settings != nil)
     }
 
     func present(on parent: NSWindow?) {
@@ -147,7 +144,7 @@ final class ProxySheet: NSObject, NSWindowDelegate {
         parent.beginSheet(window)
     }
 
-    private func build(saved: Bool, oldServer: Bool) {
+    private func build(saved: Bool) {
         let background = ThemedBackground(color: { $0.raised })
         let title = makeLabel("Proxy", font: AppFont.title)
         let type = PopUp(items: [PopUp.Item(id: ProxyKind.http.rawValue, title: "HTTP"),
@@ -167,11 +164,7 @@ final class ProxySheet: NSObject, NSWindowDelegate {
         ])
         errorNote.isHidden = true
         updateGlobalNote()
-        var views: [NSView] = [title, card, globalNote]
-        if oldServer {
-            views.append(NoteLabel("This computer's server is from an older Tab and starts terminals without the proxy. Restart the server to update it."))
-        }
-        views.append(errorNote)
+        var views: [NSView] = [title, card, globalNote, errorNote]
         let cancel = PillButton("Cancel") { [weak self] in self?.close(.cancelled) }
         let save = PillButton("Save", style: .primary) { [weak self] in self?.save() }
         var footerViews: [NSView] = []

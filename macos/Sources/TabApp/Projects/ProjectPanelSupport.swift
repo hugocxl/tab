@@ -94,16 +94,7 @@ enum ProjectFormat {
 
     /// A server error without its protocol code.
     static func error(_ error: Error) -> String {
-        if isUnsupported(error) { return "This computer's Tab doesn't support projects yet. Update it and try again." }
-        return NativeErrors.friendly(error, folder: false)
-    }
-
-    static func isUnsupported(_ error: Error) -> Bool {
-        switch error as? ClientError {
-        case .invalid(.unsupported), .unsupported: return true
-        case .server(let reply): return reply.code == .unsupported
-        default: return false
-        }
+        NativeErrors.friendly(error, folder: false)
     }
 }
 

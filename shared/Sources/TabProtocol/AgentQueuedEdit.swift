@@ -2,8 +2,7 @@ import Foundation
 
 /// A queued prompt's new text, settings and attachments, applied at once against the
 /// revision the client edited. Attachments the server already holds are named by ID and
-/// keep their bytes there; only new ones travel. A server that predates it can't decode
-/// `AgentChatRequest.editQueuedPrompt` and replies `unsupported`, leaving the prompt as it was.
+/// keep their bytes there; only new ones travel.
 public struct AgentQueuedEdit: Codable, Hashable, Sendable {
     public var text: String
     /// Replacement settings, or nil to keep the prompt's own.

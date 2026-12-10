@@ -80,8 +80,6 @@ public protocol SettingsHost: AnyObject {
     var serverRestarting: Bool { get }
     var canRestartServer: Bool { get }
     var serverRestartFailure: String? { get }
-    /// Whether a restart keeps the server's terminals in their panes.
-    var serverKeepsTerminals: Bool { get }
     /// What happens to an outdated server, such as when it restarts by itself.
     var serverUpdateDetail: String? { get }
     /// Starts the local server or reconnects to it.
@@ -137,10 +135,8 @@ public protocol SettingsHost: AnyObject {
     func checkAgentProviders(on server: ServerId) async throws -> AgentProvidersState
     /// Starts installing or updating a provider's CLI on `server`.
     func maintainAgentProvider(_ id: String, action: AgentProviderMaintenance.Action, on server: ServerId) async throws -> AgentProvidersState
-    /// Checks `provider` on `server`, saved or not, without changing anything; servers that predate it throw.
+    /// Checks `provider` on `server`, saved or not, without changing anything.
     func probeAgentProvider(_ provider: AgentProviderConfig, on server: ServerId) async throws -> AgentProviderHealth
-    /// Whether `server` says when its providers change, so nothing needs to ask again on a timer.
-    func agentProviderEvents(on server: ServerId) -> Bool
     /// Tells agent panes and plugins, such as AI usage, that `server`'s providers changed
     /// without a save from Settings, as when an install or update finished there.
     func agentProvidersDidChange(on server: ServerId)
@@ -187,7 +183,6 @@ public extension SettingsHost {
     var serverRestarting: Bool { false }
     var canRestartServer: Bool { true }
     var serverRestartFailure: String? { nil }
-    var serverKeepsTerminals: Bool { false }
     var serverUpdateDetail: String? { nil }
     var updaterSummary: UpdaterSummary { UpdaterSummary(detail: "\(Release.appName) \(Release.version)") }
     func performUpdaterAction(_ action: UpdaterSummary.Action) {}
@@ -306,9 +301,6 @@ public final class PreviewSettingsHost: SettingsHost {
     public func checkAgentProviders(on server: ServerId) async throws -> AgentProvidersState { providers(server) }
     public private(set) var changedProviders: [ServerId] = []
     public func agentProvidersDidChange(on server: ServerId) { changedProviders.append(server) }
-    /// Whether the fake server announces provider changes.
-    public var providerEvents = false
-    public func agentProviderEvents(on server: ServerId) -> Bool { providerEvents }
     /// What `probeAgentProvider` finds, by provider ID; others aren't installed.
     public var probes: [String: AgentProviderHealth] = [:]
     public func probeAgentProvider(_ provider: AgentProviderConfig, on server: ServerId) async throws -> AgentProviderHealth {
@@ -346,9 +338,4 @@ public final class PreviewSettingsHost: SettingsHost {
         if let state { return state }
         return try AppStateStore.encode(AppState.bootstrap())
     }
-}
-
-extension SettingsHost {
-    /// A host that doesn't say is asked again while an install or update runs.
-    public func agentProviderEvents(on server: ServerId) -> Bool { false }
 }

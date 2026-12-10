@@ -44,12 +44,6 @@ final class AgentMessageMediaTests: XCTestCase {
         let retried = try await cache.data(item: "message", attachment: other.descriptor)
         XCTAssertEqual(retried, other.data)
         XCTAssertEqual(calls, 3)
-        // A server that can't serve previews is asked once.
-        calls = 0
-        cache.fetch = { _, _ in calls += 1; throw ClientError.server(ErrorReply(code: .unsupported, message: "")) }
-        let old = AgentChatAttachment(name: "old.png", mimeType: "image/png", data: Data([4]))
-        do { _ = try await cache.data(item: "message", attachment: old.descriptor); XCTFail("Expected unsupported") } catch {}
-        XCTAssertEqual(calls, 1)
     }
 
     func testAnimatedGIFRetainsFramesAndPlaysInTileAndPreview() async throws {

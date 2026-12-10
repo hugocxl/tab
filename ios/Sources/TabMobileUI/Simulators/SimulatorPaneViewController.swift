@@ -132,7 +132,7 @@ final class SimulatorPaneViewController: UIViewController {
         rotateButton.isHidden = !live
         keyboardButton.isHidden = !live
         cancelButton.isHidden = phase != .picking || !controller.canCancelChoosing
-        moreButton.isHidden = phase == .picking || phase == .unsupported
+        moreButton.isHidden = phase == .picking
         view.bringSubviewToFront(controls)
     }
 
@@ -176,11 +176,6 @@ final class SimulatorPaneViewController: UIViewController {
             configuration.image = UIImage(systemName: "wifi.exclamationmark")
             configuration.text = "Reconnect to \(server.server.name)"
             configuration.secondaryText = "Its simulators show here once it is connected."
-        case .unsupported:
-            configuration = .empty()
-            configuration.image = UIImage(systemName: "iphone.slash")
-            configuration.text = "Update Tab on \(server.server.name)"
-            configuration.secondaryText = "Its version of Tab doesn't share simulators with this app."
         }
         message.configuration = configuration
     }

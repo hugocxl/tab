@@ -17,7 +17,7 @@ public struct Repository: Codable, Equatable, Sendable, Identifiable {
     public var directory: ServerPath
     public var kind: RepositoryKind?
     public var parentId: RepositoryId?
-    /// The tabs shown, from its server; read from an old `state.json` only.
+    /// The tabs shown, from its server; read from `state.json` only after a backup is restored.
     public internal(set) var tabs: [Tab]
     /// Checked on disk for this computer's repositories; never saved.
     public internal(set) var status: RepositoryStatus = .available
@@ -36,7 +36,7 @@ public struct Repository: Codable, Equatable, Sendable, Identifiable {
         directory = try container.decode(ServerPath.self, forKey: .directory)
         kind = try container.decodeIfPresent(RepositoryKind.self, forKey: .kind)
         parentId = try container.decodeIfPresent(RepositoryId.self, forKey: .parentId)
-        tabs = try container.value(.tabs, [SavedTab]()).compactMap(\.tab)
+        tabs = try container.value(.tabs, [SavedTab]()).map(\.tab)
     }
 
     public func encode(to encoder: Encoder) throws {

@@ -248,7 +248,7 @@ public enum SettingsCatalog {
         // Server
         SettingItem("server", "Local server", "View the version and connection status of the local server that keeps your terminal sessions running.", .server, "Connection"),
         SettingItem("stop-server", "Stop Server", "End all sessions on this device and stop the server. A confirmation is required.", .server, "Server control"),
-        SettingItem("restart-server", "Restart Server", "Start the server again. Terminals reopen where they were on servers that support it; otherwise every session ends. Saved terminal records are preserved.", .server, "Server control"),
+        SettingItem("restart-server", "Restart Server", "Start the server again. Terminals reopen where they were, with their output.", .server, "Server control"),
         // Mobile
         SettingItem("mobile-access", "Allow mobile devices", "Let paired phones reach this device's server over the local network or a VPN. A paired phone gets full terminal access.", .mobile, "Access"),
         SettingItem("mobile-port", "Port", "Network port phones connect to, from 1024 to 65535.", .mobile, "Access"),

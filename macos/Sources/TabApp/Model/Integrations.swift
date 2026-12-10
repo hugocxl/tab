@@ -33,8 +33,7 @@ extension AppModel {
 
     /// The environment of a new terminal: the proxy when it applies.
     func creationEnvironment(_ pane: PaneId, server: ServerId) -> (environment: [String: String], proxied: Bool) {
-        let supports = connections[server]?.main?.supportsSessionEnvironment ?? false
-        return proxy.creationEnvironment(for: pane, localServer: server.isLocal, serverSupportsEnvironment: supports)
+        proxy.creationEnvironment(for: pane, localServer: server.isLocal)
     }
 }
 
@@ -109,10 +108,6 @@ extension AppModel: RemoteServersHost {
 extension AppModel: ProxyHost {
     public var proxyWindow: NSWindow? { presenter?.window }
 
-    public var localServerSupportsProxy: Bool {
-        connections[.local]?.main?.supportsSessionEnvironment ?? true
-    }
-
     public func restartTerminal(_ pane: PaneId) {
         Task {
             defer { proxy.forget(pane) }
@@ -152,18 +147,6 @@ extension AppModel: ProxyHost {
     }
 }
 
-extension ServerAPI {
-    /// Whether the server can start terminals with an environment.
-    var supportsSessionEnvironment: Bool {
-        (self as? ServerClient)?.supports(.sessionEnvironment) ?? true
-    }
-
-    /// Whether a restart can keep the server's terminals in their panes.
-    var keepsTerminalsThroughRestarts: Bool {
-        (self as? ServerClient)?.supports(.restartKeepingTerminals) ?? false
-    }
-}
-
 // MARK: Updates
 
 extension AppModel: UpdaterHost {
@@ -179,7 +162,7 @@ extension AppModel: UpdaterHost {
         connections[.local]?.activity.agents.filter { $0.state == .working || $0.state == .blocked }.count ?? 0
     }
 
-    public var localServerKeepsTerminals: Bool { connections[.local]?.main?.keepsTerminalsThroughRestarts ?? false }
+    public var localServerKeepsTerminals: Bool { connections[.local]?.main != nil }
 
     public func endAllSessions() async throws {
         guard let main = connections[.local]?.main else { throw ModelError("This Mac's server is not running.") }

@@ -325,9 +325,9 @@ final class AgentUsageLimitsServiceTests: XCTestCase {
 
     /// Replies from servers before accounts decode, and the new fields survive a round trip.
     func testAccountFieldsAreOptionalOnTheWire() throws {
-        let old = try JSONDecoder().decode(AgentUsageLimits.self, from: Data(#"{"provider":"claude","windows":[]}"#.utf8))
-        XCTAssertNil(old.providerId)
-        XCTAssertNil(old.account)
+        let bare = try JSONDecoder().decode(AgentUsageLimits.self, from: JSONEncoder().encode(AgentUsageLimits(provider: .claude, checkedAt: checkedAt)))
+        XCTAssertNil(bare.providerId)
+        XCTAssertNil(bare.account)
         let new = AgentUsageLimits(provider: .codex, providerId: "codex-2", providerName: "Work", plan: "Plus",
                                    account: "me@example.com", checkedAt: checkedAt)
         XCTAssertEqual(try JSONDecoder().decode(AgentUsageLimits.self, from: JSONEncoder().encode(new)), new)

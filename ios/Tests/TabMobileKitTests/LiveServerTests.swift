@@ -58,7 +58,6 @@ final class LiveServerTests: XCTestCase {
     /// can choose that one and watch itself.
     func testSimulatorTabStreamsAndTakesInput() async throws {
         let server = try await connectedServer()
-        guard server.sharesSimulators else { throw XCTSkip("this tabd doesn't share simulators") }
 
         let tab = try server.newTab(.simulator, size: Size(cols: 80, rows: 24))
         let pane = try XCTUnwrap(server.tab(tab)?.tab.panes.first)

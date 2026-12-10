@@ -23,7 +23,7 @@ public struct AgentApprovalDecision: Codable, Hashable, Sendable, Identifiable {
         /// Refuses this request; the agent carries on without it.
         public static let decline = Kind(rawValue: "decline")
         /// Refuses this request and matching ones from now on, such as ACP's `reject_always`.
-        /// A plain Deny never picks it. Clients that predate it show its title like any decision.
+        /// A plain Deny never picks it.
         public static let declineAlways = Kind(rawValue: "declineAlways")
         /// Refuses this request and stops the response.
         public static let cancel = Kind(rawValue: "cancel")
@@ -72,7 +72,7 @@ public struct AgentRequestOrigin: Codable, Hashable, Sendable {
 
 /// What a pending approval asks for and the decisions the provider offered. It stays on
 /// the transcript row once answered, with `outcome`, so history shows what was chosen.
-/// Absent from servers that predate it; clients then offer Allow and Deny.
+/// Without one, clients offer Allow and Deny.
 public struct AgentApprovalRequest: Codable, Hashable, Sendable {
     public struct Field: Codable, Hashable, Sendable {
         public var label: String
@@ -121,11 +121,10 @@ public struct AgentApprovalRequest: Codable, Hashable, Sendable {
     public var origin: AgentRequestOrigin?
     public var outcome: Outcome?
     /// The transcript item of the tool call the request is about, such as `acp-tool:<toolCallId>`,
-    /// when the provider names one. Absent from servers that predate it.
+    /// when the provider names one.
     public var toolItemID: String?
     /// The edits the tool call would make, as the provider previewed them, so the card can
-    /// show the diff before the user decides. At most `maxFileChanges`. Absent from servers
-    /// that predate it.
+    /// show the diff before the user decides. At most `maxFileChanges`.
     public var fileChanges: [AgentToolActivity.FileChange]?
 
     public init(kind: String, summary: String? = nil, requested: [Field] = [], decisions: [AgentApprovalDecision],

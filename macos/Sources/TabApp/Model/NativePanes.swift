@@ -65,10 +65,6 @@ public final class RepositoryHost: FilesPanelHost, SourceControlHost, GitGraphHo
         model.gitChanged(repository)
     }
 
-    // MARK: Git Graph
-
-    public var supportsGitGraph: Bool { model.sideClient(for: repository)?.supports(.gitGraph) ?? false }
-
     // MARK: Editor and diff
 
     public var codeFont: NSFont { NativeStyle.codeFont(model.terminalSettings) }

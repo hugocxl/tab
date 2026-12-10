@@ -1,7 +1,6 @@
 import Foundation
 
-/// Headless coding agents an agent pane runs. Builds that predate a kind can't read
-/// conversations or panes of it; see `AgentProvidersState.kinds`.
+/// Headless coding agents an agent pane runs; see `AgentProvidersState.kinds`.
 public enum AgentChatProvider: String, Codable, Hashable, Sendable, CaseIterable {
     case claude, codex
     /// Google's Antigravity CLI, `agy`: Google's coding agent for personal and Google AI accounts.
@@ -16,11 +15,8 @@ public enum AgentChatProvider: String, Codable, Hashable, Sendable, CaseIterable
     case kiro
     /// Any other agent that speaks the Agent Client Protocol, set up by hand.
     case acp
-    /// Earendil's Pi coding agent, `pi --mode rpc`. Builds that predate it leave it out.
+    /// Earendil's Pi coding agent, `pi --mode rpc`.
     case pi
-
-    /// The kinds every server knows, including those that predate the others.
-    public static let original: [AgentChatProvider] = [.claude, .codex]
 
     /// The name a person sees for the kind of agent, from its `spec`.
     public var name: String { spec.name }
@@ -151,11 +147,11 @@ public struct AgentChatItem: Codable, Hashable, Sendable, Identifiable {
     public var approval: AgentApprovalRequest?
 
     /// On an error notice: what failed, typed, with its person-facing message (also the
-    /// item's `text`), diagnostic and recovery. Absent from notices that predate it.
+    /// item's `text`), diagnostic and recovery. Absent from notices saved before it.
     public var failure: AgentTurnFailure?
     /// On a pending Claude approval: exactly what Always Allow grants, such as one command
     /// or one file, for the button and its help to name. Nil where only Allow once is
-    /// possible, and on approvals from backends that predate scoped grants.
+    /// possible, and where the runtime proposes no scoped grant.
     public var grant: AgentApprovalGrant?
 
     /// A row; only `kind` and `text` are required.
@@ -182,7 +178,7 @@ public struct AgentChatItem: Codable, Hashable, Sendable, Identifiable {
 extension AgentChatItem {
     /// `workContext.itemType` of the user-kind row that opens a turn the provider began
     /// itself, such as Claude answering a background agent that finished. Its text says
-    /// why; nobody typed it. Builds that predate it show it as a user message.
+    /// why; nobody typed it.
     public static let providerTurnType = "provider_turn"
 
     /// Whether the row opens a turn the provider began on its own.
@@ -190,14 +186,13 @@ extension AgentChatItem {
 
     /// `workContext.itemType` of the user-kind row that opens a turn on a report from an
     /// agent this conversation started: it finished, failed, or waits for the user. The
-    /// server wrote it; nobody typed it. Builds that predate it show it as a user message.
+    /// server wrote it; nobody typed it.
     public static let agentReportType = "agent_report"
 
     public var isAgentReport: Bool { kind == .user && workContext?.itemType == Self.agentReportType }
 
     /// `workContext.itemType` of the user-kind row that opens the turn carrying on work the
-    /// server stopping cut short. The server wrote it; nobody typed it. Builds that predate
-    /// it show it as a user message.
+    /// server stopping cut short. The server wrote it; nobody typed it.
     public static let restartResumeType = "restart_resume"
 
     /// Whether the row opens work carried on after the runtime restarted.
@@ -319,32 +314,31 @@ public struct AgentChatSnapshot: Codable, Hashable, Sendable {
     /// The transcript, oldest first, without the `omittedItems` removed from its start.
     public var items: [AgentChatItem]
     /// Items the server removed from the start of the transcript to keep it within its
-    /// bounds, over the conversation's life. Absent from servers that predate it.
+    /// bounds, over the conversation's life.
     public var omittedItems: Int?
     /// What holds the provider up now, if anything the transcript doesn't show.
     public var activity: AgentChatActivity?
     /// The agent conversation that started this one, as the server saw the caller; nil
     /// when the user started it. Stopping the parent with `stop` stops this one too, and
-    /// this one reports back to it. Absent from servers without `Feature.agentLineage`.
+    /// this one reports back to it.
     public var parent: SessionId?
     /// The user asked this conversation to continue by itself whenever a usage limit
-    /// stops it, once the limit resets. Absent from servers that predate it.
+    /// stops it, once the limit resets.
     public var autoResume: Bool?
     /// A one-line status the agent posted about its work with `tab agent status`,
-    /// such as "tests pass; opening the PR". Absent from servers that predate it.
+    /// such as "tests pass; opening the PR".
     public var statusNote: String?
 
     /// How long a status note may be, in characters.
     public static let maxStatusNote = 200
 
     /// Why the conversation wants the person's attention, if it does; see `AgentAttention`.
-    /// Absent from servers that predate it.
     public var attention: AgentAttention?
     /// The title the provider gave its conversation, such as an ACP agent's
-    /// `session_info_update`; nil until it gives one, and from servers that predate it.
+    /// `session_info_update`; nil until it gives one.
     public var providerTitle: String?
     /// The provider's own permission mode, such as Claude Code's `acceptEdits`, beside
-    /// `accessMode`; nil for the provider's default, and from servers that predate it.
+    /// `accessMode`; nil for the provider's default.
     public var nativePermissionMode: AgentNativePermissionMode?
 
     /// A snapshot; the rest start empty.
@@ -375,7 +369,7 @@ public struct AgentChatSnapshot: Codable, Hashable, Sendable {
         case commandDescriptors, resetID, session, provider, providerID, providerSession, model, commands, resolvedModel, contextUsage, subagents, reasoningEffort, accessMode, planMode, queuedPrompts, queuePaused, turns, status, revision, items, omittedItems, activity, parent, autoResume, statusNote, attention, providerTitle, nativePermissionMode, repository
     }
 
-    /// Optional fields that are missing, and newer optional ones that fail to decode, stay nil, so snapshots from older and newer builds load.
+    /// Optional fields that are missing, and ones that fail to decode, stay nil, so snapshots saved by other builds load.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         queuedPrompts = try c.decodeIfPresent([AgentQueuedPrompt].self, forKey: .queuedPrompts)
@@ -415,7 +409,7 @@ public struct AgentChatSnapshot: Codable, Hashable, Sendable {
 public enum AgentChatRequest: Codable, Hashable, Sendable {
     /// Idempotent: a pane chooses and persists its session ID before connecting.
     /// Provider and `options` seed new conversations only; reconnect returns the server's
-    /// selected provider. A server without `Feature.agentLineage` ignores `options`.
+    /// selected provider.
     case create(session: SessionId, repository: RepositoryId, provider: AgentChatProvider, options: AgentStartOptions? = nil)
     case read(session: SessionId)
     /// Archives the previous conversation and resets this pane in place, while idle.
@@ -427,31 +421,29 @@ public enum AgentChatRequest: Codable, Hashable, Sendable {
     case moveQueued(session: SessionId, id: String, beforeID: String, expectedRevision: UInt64)
     case resumeQueue(session: SessionId)
     /// Replaces a queued prompt's text, settings and attachments together, against
-    /// `expectedRevision`. Older servers reply `unsupported` and keep the prompt as it was.
+    /// `expectedRevision`.
     case editQueuedPrompt(session: SessionId, id: String, expectedRevision: UInt64, edit: AgentQueuedEdit)
     case answer(session: SessionId, request: String, answers: [String: [String]], cancelled: Bool)
     /// Answers a pending request with one of the decisions its `AgentApprovalRequest`
-    /// offered, and a form's answers for a submit decision. Servers that predate it
-    /// reply `unsupported`; they never offer decisions, so clients use `approve`.
+    /// offered, and a form's answers for a submit decision. A request that offers no
+    /// decisions takes `approve`.
     case decide(session: SessionId, request: String, decision: String, answers: [String: [String]]? = nil)
     /// Accepts `prompt` like `submit`, but the server delivers it no earlier than `at`,
     /// such as when a usage limit resets. Remove or deliver it like a queued prompt.
-    /// Idempotent by prompt ID. Servers that predate it reply `unsupported`.
+    /// Idempotent by prompt ID.
     case schedule(session: SessionId, prompt: AgentPrompt, at: Date)
     /// Turns automatic resuming on or off for this conversation. While on, every turn a
     /// usage limit stops is told to continue when the limit resets, and turning it on during
     /// such a stop schedules that now. Turning it off cancels a resume waiting for a reset.
-    /// Servers that predate it reply `unsupported`.
     case setAutoResume(session: SessionId, enabled: Bool)
 
     /// Nil model/effort explicitly restore provider defaults; nil provider keeps the current provider.
     /// `providerID` names one of the server's `AgentProviderConfig`s of `provider`'s kind;
-    /// nil keeps the conversation's, or the kind's built-in one. Older servers ignore it.
+    /// nil keeps the conversation's, or the kind's built-in one.
     case send(session: SessionId, text: String, model: String?, reasoningEffort: AgentReasoningEffort? = nil,
               provider: AgentChatProvider? = nil, attachments: [AgentChatAttachment]? = nil, providerID: String? = nil)
     /// `always` also lets the same tool run without asking for the rest of the
-    /// conversation; `reason` tells the agent why it was denied. A server that predates
-    /// them ignores both and answers this request once.
+    /// conversation; `reason` tells the agent why it was denied.
     case approve(session: SessionId, request: String, allow: Bool, always: Bool? = nil, reason: String? = nil)
     /// Updates host approvals immediately; native provider sandbox policy changes on the next turn.
     case setAccess(session: SessionId, mode: AgentAccessMode)
@@ -462,16 +454,14 @@ public enum AgentChatRequest: Codable, Hashable, Sendable {
     /// Idempotent: a new conversation `session` that starts with everything `from`
     /// said so far, with its provider, model, effort and access, and continues on its
     /// own from the next message. It works in `repository`, such as a worktree of
-    /// `from`'s, or else in `from`'s repository; a server that predates `repository`
-    /// ignores it.
+    /// `from`'s, or else in `from`'s repository.
     case fork(session: SessionId, from: SessionId, repository: RepositoryId? = nil)
     /// Interrupts `session`'s turn and holds its queue, as Stop does, and with
     /// `descendants` also every open conversation it started, those started, and so on.
-    /// Replies with `session`'s snapshot. Only servers with `Feature.agentLineage` know it.
+    /// Replies with `session`'s snapshot.
     case stop(session: SessionId, descendants: Bool)
     /// `read`, by the agent that started `session`, to take in what it did: a report on it
-    /// still queued to that agent is withdrawn, as this reply carries the news. Only servers
-    /// with `Feature.agentLineage` know it.
+    /// still queued to that agent is withdrawn, as this reply carries the news.
     case collect(session: SessionId)
 }
 

@@ -689,9 +689,9 @@ public final class ServerModel: Identifiable {
 
     // MARK: Activity
 
-    /// Tells the Mac where to push this device's notifications. Older Macs can't push.
+    /// Tells the Mac where to push this device's notifications.
     private func sendPushRegistration() {
-        guard let client, status == .connected, client.supports(.mobilePush), let pushRegistration else { return }
+        guard let client, status == .connected, let pushRegistration else { return }
         Task { try? await client.registerPush(pushRegistration) }
     }
 
@@ -730,7 +730,7 @@ public final class ServerModel: Identifiable {
     }
 
     /// Reads the server's coding agents and their sign-ins for the agent panes' model
-    /// pickers. A server too old to list them leaves the pickers with every kind.
+    /// pickers. Until it answers, the pickers list every kind.
     func refreshAgentProviders() {
         guard let client else { return }
         Task {
@@ -773,10 +773,6 @@ public final class ServerModel: Identifiable {
             } while simulatorsDirty
         }
     }
-
-    /// Whether the server shares its simulators: always while offline, so
-    /// the choice stays put until it says otherwise.
-    public var sharesSimulators: Bool { client?.supports(.simulators) ?? true }
 
     /// Tells simulator panes what the tabs now say they show.
     private func followSimulatorPanes() {

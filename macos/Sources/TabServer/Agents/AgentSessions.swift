@@ -183,7 +183,7 @@ final class AgentSessions: @unchecked Sendable {
     final class Entry: @unchecked Sendable {
         var resetting = false
         var archived = false
-        /// When the conversation was closed; nil while open and for records older builds closed.
+        /// When the conversation was closed; nil while open.
         var closedAt: Date?
         var retention = AgentConversationRetention.keep
         var inbox = AgentPromptInbox()
@@ -455,8 +455,7 @@ final class AgentSessions: @unchecked Sendable {
                 guard named == saved.snapshot.session else {
                     throw AgentRuntimeError("The record belongs to conversation \(saved.snapshot.session).")
                 }
-                // Only a retention the user chose deletes a closed conversation. Records
-                // older builds closed carry no close date or choice and are kept.
+                // Only a retention the user chose deletes a closed conversation.
                 if Self.expired(saved, at: started) {
                     writer.async { _ = self.deleteConversationFiles(saved) }
                     continue
@@ -493,8 +492,6 @@ final class AgentSessions: @unchecked Sendable {
                 entry.reportedOutcome = saved.reportedOutcome
                 entry.resumeAfterRestart = saved.resumeAfterRestart == true && !entry.archived
                     && entry.snapshot.status == .failed
-                // Snapshots saved before tool bodies were stored once still carry both copies.
-                for index in entry.snapshot.items.indices { Self.dropDuplicateDetail(&entry.snapshot.items[index]) }
                 bound(entry)
                 let archivedCheckpointIDs = recoverClearedCheckpoints(entry.snapshot)
                 let checkpointDirectory = root.appendingPathComponent("checkpoints", isDirectory: true)

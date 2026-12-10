@@ -27,10 +27,9 @@ extension AppModel {
         }
     }
 
-    /// Whether `server` is connected and keeps projects.
+    /// Whether `server` is connected, so it can take projects.
     func keepsProjects(_ server: ServerId) -> Bool {
-        guard connectionState(server).isReady, let main = connections[server]?.main else { return false }
-        return main.supports(.projects)
+        connectionState(server).isReady && connections[server]?.main != nil
     }
 
     public func projectSnapshot(for project: ProjectId) -> ProjectSnapshot? {
@@ -42,7 +41,7 @@ extension AppModel {
     /// Reads `server`'s projects and their threads again. A read
     /// already underway gives way to this one.
     public func refreshProjects(on server: ServerId) {
-        guard let main = connections[server]?.main, main.supports(.projects) else { return }
+        guard let main = connections[server]?.main else { return }
         projectsRefreshTasks[server]?.cancel()
         projectsRefreshTasks[server] = Task { [weak self] in
             defer { if !Task.isCancelled { self?.projectsRefreshTasks[server] = nil } }
@@ -103,9 +102,6 @@ extension AppModel {
                                          on server: ServerId) async -> Result<RepositoryDescriptor, ModelError> {
         guard let main = connections[server]?.main, connectionState(server).isReady else {
             return .failure(ModelError("\(projectHostName(for: server)) isn’t connected."))
-        }
-        guard main.supports(.projects) else {
-            return .failure(ModelError("Update the server on \(projectHostName(for: server)) to create projects."))
         }
         do {
             guard case .created(let descriptor, let snapshot) = try await main.project(.create(create)) else {

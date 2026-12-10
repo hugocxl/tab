@@ -129,22 +129,9 @@ final class AgentIntegrationTests: XCTestCase {
         XCTAssertNotNil(HookDocument.parse("'/Applications/Tab Dev.app/Contents/MacOS/tab' integrations context"))
         XCTAssertEqual(HookDocument.parse("/x/tab integrations report codex idle")?.arguments,
                        ["integrations", "report", "codex", "idle"])
-        XCTAssertEqual(HookDocument.parse("/x/tab agent-event codex idle")?.arguments, ["agent-event", "codex", "idle"])
+        XCTAssertNil(HookDocument.parse("/x/tab agent-event codex idle"))
         XCTAssertNil(HookDocument.parse("/usr/local/bin/other integrations context"))
         XCTAssertNil(HookDocument.parse("/x/tab integrations install"))
         XCTAssertNil(HookDocument.parse("tab session list"))
-    }
-
-    func testAnOlderSingleHookInstallIsUpgradedByRefresh() throws {
-        let file = home.appendingPathComponent(".claude/settings.json")
-        let old = Executable.commandLine([integrations().cli.path, "agent-context"])
-        try JSONSerialization.data(withJSONObject: ["hooks": ["SessionStart": [["hooks": [["type": "command", "command": old]]]]]])
-            .write(to: file)
-        XCTAssertEqual(integrations().status(.claude).hook, .outdated)
-
-        try integrations().refresh()
-
-        XCTAssertEqual(integrations().status(.claude).hook, .installed)
-        XCTAssertEqual(try HookDocument.read(file).tabHooks.count, TabHook.all(for: .claude).count)
     }
 }

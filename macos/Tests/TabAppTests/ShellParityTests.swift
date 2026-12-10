@@ -84,8 +84,8 @@ final class ShellParityTests: XCTestCase {
         let created = await ModelFixtures.wait { model.state.pane(replacement)?.content.session != nil }
         XCTAssertTrue(created)
         XCTAssertTrue(model.state.pane(replacement)?.proxy == true)
-        XCTAssertFalse(model.proxy.creationEnvironment(for: pane, localServer: true, serverSupportsEnvironment: true).proxied)
-        XCTAssertFalse(model.proxy.creationEnvironment(for: replacement, localServer: true, serverSupportsEnvironment: true).proxied)
+        XCTAssertFalse(model.proxy.creationEnvironment(for: pane, localServer: true).proxied)
+        XCTAssertFalse(model.proxy.creationEnvironment(for: replacement, localServer: true).proxied)
     }
 
     func testCancelledRestartDropsThePendingProxyChoice() async throws {
@@ -95,7 +95,7 @@ final class ShellParityTests: XCTestCase {
         model.proxy.choose(absent, proxy: true)
         model.restartTerminal(absent)
         let cleared = await ModelFixtures.wait {
-            !model.proxy.creationEnvironment(for: absent, localServer: true, serverSupportsEnvironment: true).proxied
+            !model.proxy.creationEnvironment(for: absent, localServer: true).proxied
         }
         XCTAssertTrue(cleared)
     }
@@ -110,7 +110,7 @@ final class ShellParityTests: XCTestCase {
         model.proxy.choose(pane, proxy: true)
         model.restartTerminal(pane)
         let cleared = await ModelFixtures.wait {
-            refusing.asked && !model.proxy.creationEnvironment(for: pane, localServer: true, serverSupportsEnvironment: true).proxied
+            refusing.asked && !model.proxy.creationEnvironment(for: pane, localServer: true).proxied
         }
         XCTAssertTrue(cleared)
         XCTAssertEqual(model.activePane, pane)

@@ -339,7 +339,7 @@ final class AddProviderSheet: SheetWindow {
         return detected[kind]
     }
 
-    /// An older server can't check providers it hasn't saved; the dialog keeps to what it detects itself.
+    /// The server couldn't be asked; the dialog keeps to what it detects itself.
     private func probeUnavailable() {
         probe = nil
         draftProbe?.cancel()

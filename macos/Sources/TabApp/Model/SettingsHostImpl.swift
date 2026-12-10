@@ -62,7 +62,6 @@ public final class SettingsHostImpl: SettingsHost {
     public var canRestartServer: Bool { model.updater.canRestartServer }
     public var serverRestarting: Bool { model.updater.status == .restartingServer }
     public var serverRestartFailure: String? { model.updater.serverRestartFailure }
-    public var serverKeepsTerminals: Bool { model.localServerKeepsTerminals }
     public var serverUpdateDetail: String? { model.updater.serverUpdateDetail }
 
     public func connectServer() {
@@ -91,9 +90,6 @@ public final class SettingsHostImpl: SettingsHost {
         let state = try await client(server).writeAgentProviders(settings)
         agentProvidersDidChange(on: server)
         return state
-    }
-    public func agentProviderEvents(on server: ServerId) -> Bool {
-        (try? client(server))?.supports(.agentProviderEvents) ?? false
     }
     public func agentProvidersDidChange(on server: ServerId) {
         model.notify(.settings)
@@ -130,7 +126,7 @@ public final class SettingsHostImpl: SettingsHost {
         _ = try local()
         guard canRestartServer else { throw ModelError("Wait for the current update to finish, then restart the server.") }
         // The person confirmed in Settings, which said what happens.
-        model.updater.handle(serverKeepsTerminals ? .restartServerStoppingWork : .endTerminalsAndRestartServer)
+        model.updater.handle(.restartServerStoppingWork)
     }
 
     // MARK: Mobile

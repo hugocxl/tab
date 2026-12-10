@@ -166,26 +166,17 @@ final class AgentEntryPointTests: XCTestCase {
         XCTAssertFalse(second === controller())
     }
 
-    func testGenericActionIsTheOnlyAgentMenuAndPaletteEntryWithLegacyBindingsStillWorking() throws {
+    func testGenericActionIsTheOnlyAgentMenuAndPaletteEntry() throws {
         let items = ShortcutCatalog.menus(appName: "Tab").flatMap(\.items)
         XCTAssertTrue(items.contains(.shortcut(.newAgent, title: "New Agent")))
         let model = AppModel(dirs: try ModelFixtures.profile(), connectorFactory: { _, _ in nil })
         model.panes.register(.agent) { EntryTestController(title: $0.pane.title) }
         let commands = PaletteSource(model: model).rootCommands()
         XCTAssertEqual(commands.filter { $0.id == ShortcutId.newAgent.rawValue }.map(\.title), ["New Agent"])
-        for id in [ShortcutId.newAgent, .newClaudeAgent, .newCodexAgent] {
-            XCTAssertTrue(ShortcutCatalog.keymapActions.contains(id))
-            XCTAssertTrue(id.definition.keys.isEmpty)
-            if id != .newAgent {
-                XCTAssertFalse(items.contains {
-                    if case .shortcut(let command, _) = $0 { return command == id }
-                    return false
-                })
-                XCTAssertFalse(commands.contains { $0.id == id.rawValue })
-            }
-            XCTAssertTrue(Actions(model: model).perform(id))
-        }
-        XCTAssertEqual(model.state.home.tabs.flatMap(\.panes).map(\.title), ["Agent", "Agent", "Agent"])
+        XCTAssertTrue(ShortcutCatalog.keymapActions.contains(.newAgent))
+        XCTAssertTrue(ShortcutId.newAgent.definition.keys.isEmpty)
+        XCTAssertTrue(Actions(model: model).perform(.newAgent))
+        XCTAssertEqual(model.state.home.tabs.flatMap(\.panes).map(\.title), ["Agent"])
     }
 
     func testExplicitLegacyProviderSeedDoesNotChangeGenericPaneOrSidebarIdentity() throws {

@@ -191,7 +191,6 @@ extension AgentPaneController {
     /// so read the queue before asking the user what to do with the edit.
     private func queuedEditFailed(_ edit: AgentQueuedPromptEdit, _ error: Error) {
         let generation = connectionGeneration
-        let unsupported = (error as? ClientError)?.serverCode == .unsupported
         Task { [weak self] in
             guard let self else { return }
             let latest: AgentChatSnapshot
@@ -205,9 +204,7 @@ extension AgentPaneController {
             guard self.composerWork.queueEdits[edit.promptID] != nil else { return }
             let prompt = latest.queuedPrompts?.first { $0.id == edit.promptID }
             let reason: String
-            if unsupported {
-                reason = "This server can't change a queued prompt's attachments. Update Tab on it, then restart it."
-            } else if let prompt {
+            if let prompt {
                 reason = prompt.state == .delivering ? "The prompt started sending before the edit arrived."
                     : prompt.revision != edit.baseRevision ? "The prompt changed elsewhere before the edit arrived."
                     : error.localizedDescription

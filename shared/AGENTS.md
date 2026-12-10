@@ -23,6 +23,6 @@ A change is finished only when the root `scripts/validate.sh shared macos ios` p
 ## Why & Invariants
 
 - **Platform-neutral:** Foundation and `os` only — no AppKit, UIKit, processes, sockets or Keychain. Each app brings its own transport (Unix socket and SSH on the Mac, pinned TLS on iOS) and platform code; when shared code needs one, take it as a parameter. Keep `#if os(...)` to constants such as the log subsystem, and put app-only additions in an extension in that app (as `TabCore` extends `Release` and `Log`).
-- **Protocol & state compatibility:** old and new builds of both apps talk to each other, and an App Store build can lag the Mac by months, so the protocol and JSON `Codable` types only grow (ignore unknown keys, reply `unsupported` to unknown requests; bump `ProtocolVersion` only for breaking changes). `Tests/TabProtocolTests/Fixtures` are frozen: never edit or delete one.
+- **One protocol version:** the Mac app, `tabd`, the CLI and the iOS app all speak `ProtocolVersion.current`; a peer on another version is refused at the handshake. A breaking change bumps `ProtocolVersion`, moves `Tests/TabProtocolTests/Fixtures` to the new version's folder and regenerates them (`TAB_UPDATE_FIXTURES=1`). No feature flags, fallbacks or decoders for peers or data from older builds.
 - **Public API:** everything the apps use is `public`; keep the rest `internal` and test it here with `@testable import`.
 - **Dependencies:** none beyond Apple frameworks.

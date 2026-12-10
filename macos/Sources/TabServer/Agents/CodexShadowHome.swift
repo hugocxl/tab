@@ -50,13 +50,6 @@ enum CodexShadowHome {
             where !isPrivate(name) && !localEntries.contains(name) {
                 names.insert(name)
             }
-            // A link an earlier build made to the shared home's own catalog or lock is removed,
-            // so this account keeps its own.
-            let own = Set(privateEntries).union((try? fileManager.contentsOfDirectory(atPath: shadow.path))?.filter(isPrivate) ?? [])
-            for name in own.sorted() where name != "auth.json" {
-                let path = shadow.appendingPathComponent(name).path
-                if (try? fileManager.destinationOfSymbolicLink(atPath: path)) != nil { try fileManager.removeItem(atPath: path) }
-            }
             for name in names.sorted() { try link(name, shared: shared, shadow: shadow, fileManager: fileManager) }
         } catch let failure as Failure {
             throw failure

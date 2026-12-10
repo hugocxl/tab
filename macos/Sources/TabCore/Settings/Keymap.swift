@@ -22,16 +22,6 @@ public struct Keymap: Equatable, Sendable, Codable {
         return bindings
     }()
 
-    /// Actions that no longer exist; older files that bind them, or removed
-    /// custom commands (`command.<id>`), still load.
-    static let retired: Set<String> = [
-        "toggle_composer", "composer.submit", "composer.insert", "composer.close", "composer.voice",
-        "project_colors.previous_color", "project_colors.next_color",
-        "project_colors.choose_color", "project_colors.dismiss_colors", "open_configuration",
-        "toggle_agents_panel", "toggle_agent_sessions",
-        "toggle_voice_recording", "voice.finish", "voice.cancel", "voice.pause",
-    ]
-
     public func chord(_ action: ShortcutId) -> KeyChord? { bindings[action.rawValue] }
 
     /// The rebindable action `chord` runs.
@@ -76,9 +66,6 @@ public struct Keymap: Equatable, Sendable, Codable {
     /// The keymap for a user's changes, refusing unknown actions, invalid keys
     /// and keys bound twice where both apply.
     public static func fromOverrides(_ overrides: [String: String]) throws -> Keymap {
-        let overrides = overrides.filter {
-            !retired.contains($0.key) && !$0.key.hasPrefix("extension.") && !$0.key.hasPrefix("command.")
-        }
         var keymap = Keymap()
         keymap.overrides = overrides
         var explicit: [String: KeyChord] = [:]

@@ -319,8 +319,7 @@ extension ServerClient {
         guard case .serverSettingsWritten = reply else { throw unexpected(reply) }
     }
 
-    /// Tells the server about the user's computers, for its agents. Servers
-    /// that predate it reply `unsupported`.
+    /// Tells the server about the user's computers, for its agents.
     public func describeInfrastructure(_ infrastructure: Infrastructure) async throws {
         let reply = try await request(.describeInfrastructure(infrastructure))
         guard case .infrastructureDescribed = reply else { throw unexpected(reply) }
@@ -386,12 +385,8 @@ extension ServerClient {
 
     /// Restarts the server, reopening every terminal in its pane on the next
     /// one. With `onlyWhenIdle` it returns the work that keeps it running
-    /// instead of restarting; `nil` means the server is restarting. Throws
-    /// `unsupported` when the server predates `Feature.restartKeepingTerminals`.
+    /// instead of restarting; `nil` means the server is restarting.
     public func restartServerKeepingTerminals(onlyWhenIdle: Bool) async throws -> ServerWork? {
-        guard supports(.restartKeepingTerminals) else {
-            throw ClientError.unsupported("This server can't restart while keeping its terminals.")
-        }
         let reply = try await request(.restartServerKeepingTerminals(onlyWhenIdle: onlyWhenIdle))
         switch reply {
         case .serverRestarting: return nil
@@ -471,8 +466,7 @@ extension ServerClient {
         return result
     }
 
-    /// Creates, reads or changes a project. Servers without
-    /// `Feature.projects` reply `unsupported`.
+    /// Creates, reads or changes a project.
     public func project(_ change: ProjectRequest) async throws -> ProjectReply {
         let reply = try await request(.project(change))
         guard case .project(let result) = reply else { throw unexpected(reply) }

@@ -40,11 +40,10 @@ extension Tab {
     }
 }
 
-/// A tab as `state.json` kept it before servers kept tabs, with this app's
-/// titles and zoom. Panes of the retired management type are dropped, and a
-/// tab holding only those is `nil`.
+/// A tab as a restored backup puts it in `state.json`, with this app's titles
+/// and zoom.
 struct SavedTab: Decodable {
-    let tab: Tab?
+    let tab: Tab
 
     private enum Keys: String, CodingKey {
         case id, customTitle, color, pinned, panes, layout, zoomed, createdAt
@@ -53,23 +52,13 @@ struct SavedTab: Decodable {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: Keys.self)
         let saved = try container.decode([SavedPane].self, forKey: .panes)
-        if !saved.isEmpty && saved.allSatisfy({ $0.pane == nil }) {
-            tab = nil
-            return
-        }
-        var layout = try container.decode(Layout<PaneId>.self, forKey: .layout)
-        var zoomed = try container.decodeIfPresent(PaneId.self, forKey: .zoomed)
-        for retired in saved where retired.pane == nil {
-            layout.remove(retired.id)
-            if zoomed == retired.id { zoomed = nil }
-        }
         var tab = Tab(id: try container.decode(TabId.self, forKey: .id),
-                      panes: saved.compactMap(\.pane), layout: layout)
+                      panes: saved.map(\.pane), layout: try container.decode(Layout<PaneId>.self, forKey: .layout))
         tab.customTitle = try container.decodeIfPresent(String.self, forKey: .customTitle)
         tab.color = try container.decodeIfPresent(TabColor.self, forKey: .color)
         tab.pinned = try container.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
         tab.createdAt = try container.decodeIfPresent(Date.self, forKey: .createdAt)
-        tab.zoomed = zoomed
+        tab.zoomed = try container.decodeIfPresent(PaneId.self, forKey: .zoomed)
         tab.sanitizeTitles()
         do {
             try tab.validate()
@@ -80,22 +69,14 @@ struct SavedTab: Decodable {
     }
 }
 
-/// A saved pane with its title; `pane` is `nil` for the retired management pane.
+/// A saved pane with its title.
 private struct SavedPane: Decodable {
-    let id: PaneId
-    let pane: Pane?
+    let pane: Pane
 
-    private enum Keys: String, CodingKey { case id, title, content }
-    private enum ContentKeys: String, CodingKey { case type }
+    private enum Keys: String, CodingKey { case title }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: Keys.self)
-        id = try container.decode(PaneId.self, forKey: .id)
-        let content = try container.nestedContainer(keyedBy: ContentKeys.self, forKey: .content)
-        guard try content.decode(String.self, forKey: .type) != "servers" else {
-            pane = nil
-            return
-        }
         var pane = try Pane(from: decoder)
         if let title = try container.decodeIfPresent(String.self, forKey: .title) { pane.title = title }
         self.pane = pane

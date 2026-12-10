@@ -12,7 +12,6 @@ enum Threads {
         defer { client.close() }
         try await target.explaining {
             _ = try await client.identify(.cli)
-            try requireSupport(client)
             switch command {
             case .new(let selector, let title, let provider, let model, let effort, let prompt):
                 let project = try await project(selector, client: client, target: target)
@@ -25,13 +24,6 @@ enum Threads {
                 guard case .threads(let threads) = reply else { throw CLIError("invalid reply from the server") }
                 Output.list(threads.map(record), columns: ["id", "name", "status", "provider", "model", "title"], json: json)
             }
-        }
-    }
-
-    /// Refuses a server that predates projects.
-    static func requireSupport(_ client: ServerClient) throws {
-        guard client.supports(.projects) else {
-            throw CLIError("this Tab server has no projects; update Tab")
         }
     }
 

@@ -129,8 +129,6 @@ public final class AppModel {
     var replaying: Set<ServerId> = []
     /// Servers whose tab changes are being sent now.
     var sendingTabs: Set<ServerId> = []
-    /// Servers too old to keep tabs, already reported.
-    var outdatedTabServers: Set<ServerId> = []
     var shownPanes: Set<PaneId> = []
     var deliveredNotifications: [ServerId: Set<UInt64>] = [:]
     /// Server starts whose unclean predecessor was already reported, by instance.

@@ -211,7 +211,7 @@ final class ModelFakeServer: ServerAPI, TerminalBackend, @unchecked Sendable {
     }
     func restartServer() async throws {}
     func restartServerKeepingTerminals(onlyWhenIdle: Bool) async throws -> ServerWork? {
-        throw ClientError.unsupported("This server can't restart while keeping its terminals.")
+        nil
     }
 
     func remoteAccess() async throws -> RemoteAccessState {
@@ -331,4 +331,10 @@ extension AppState {
         guard let server = paneServer(pane) else { throw AppError.unknownPane(pane) }
         try confirmTabs(server) { _ = TabReducer.bind(session, to: pane, proxy: proxy, in: &$0) }
     }
+}
+
+extension AgentConversationReply {
+    /// An answer to `readSince` that fits nothing a pane holds, so a fake that keeps no
+    /// deltas has the pane read the whole conversation.
+    static var notADelta: AgentConversationReply { .earlier(AgentEarlierItems(items: [], start: 0, total: 0)) }
 }

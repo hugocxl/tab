@@ -71,12 +71,10 @@ public struct HelloReply: Hashable, Codable, Sendable {
     /// The version both sides speak from now on.
     public var version: ProtocolVersion
     public var server: ServerInfo
-    public var features: [Feature]
 
-    public init(version: ProtocolVersion, server: ServerInfo, features: [Feature] = Feature.all) {
+    public init(version: ProtocolVersion, server: ServerInfo) {
         self.version = version
         self.server = server
-        self.features = features
     }
 }
 
@@ -209,11 +207,9 @@ public enum Topic: OpenEnum {
     /// A tab, pane or layout changed.
     case tabs
     /// The server's coding agents changed, or what its checks found of them did, as when a
-    /// sign-in or an install finished; read `readAgentProviders` again. Sent by servers with
-    /// `Feature.agentProviderEvents`.
+    /// sign-in or an install finished; read `readAgentProviders` again.
     case agentProviders
     /// A project's settings, memory, files or threads changed; read them again.
-    /// Sent by servers with `Feature.projects`.
     case projects
     case unknown(String)
 
@@ -281,7 +277,7 @@ public enum RequestBody: Hashable, Codable, Sendable {
     case cancelCreation(OperationId)
     /// Writes bytes to a session's terminal (CLI `send`).
     case writeInput(session: SessionId, bytes: Data)
-    /// An agent's own hook says what it is doing; see `Feature.agentStateReports`.
+    /// An agent's own hook says what it is doing.
     case reportAgentState(AgentStateReport)
 
     // Catalog
@@ -299,10 +295,9 @@ public enum RequestBody: Hashable, Codable, Sendable {
     case readServerSettings
     case writeServerSettings(ServerSettingsDoc)
     /// The user's computers, which the server keeps for its agents; replies
-    /// `infrastructureDescribed`. Servers that predate it reply `unsupported`.
+    /// `infrastructureDescribed`.
     case describeInfrastructure(Infrastructure)
     /// The server's coding agents and their last checks; replies `agentProviders`.
-    /// Servers that predate it reply `unsupported`.
     case readAgentProviders
     /// Replaces the server's coding agents; replies `agentProviders`.
     case writeAgentProviders(AgentProviderSettings)
@@ -310,11 +305,9 @@ public enum RequestBody: Hashable, Codable, Sendable {
     case checkAgentProviders
     /// Starts installing or updating a provider's CLI; replies `agentProviders` at once,
     /// with the run in `maintenance`, which later reads follow until it finishes.
-    /// Servers that predate it reply `unsupported`.
     case maintainAgentProvider(id: String, action: AgentProviderMaintenance.Action)
     /// Checks a provider that may not be saved yet, such as one the Add Provider dialog is
-    /// filling in, without changing anything; replies `agentProviderHealth`. Servers that
-    /// predate it reply `unsupported`.
+    /// filling in, without changing anything; replies `agentProviderHealth`.
     case probeAgentProvider(AgentProviderConfig)
     /// Refused with `serverBusy` while terminals run, unless `force`.
     case stopServer(force: Bool)
@@ -323,8 +316,7 @@ public enum RequestBody: Hashable, Codable, Sendable {
     /// Restarts the server, reopening every terminal in its pane on the next
     /// server, in its folder with its output. With `onlyWhenIdle` it replies
     /// `serverWorking` instead while programs or agents work; otherwise
-    /// running programs stop. Replies `serverRestarting`. Servers without
-    /// `Feature.restartKeepingTerminals` reply `unsupported`.
+    /// running programs stop. Replies `serverRestarting`.
     case restartServerKeepingTerminals(onlyWhenIdle: Bool)
 
     // Git, files, exec, uploads
@@ -350,18 +342,15 @@ public enum RequestBody: Hashable, Codable, Sendable {
     case cancelPairing
     case revokeDevice(DeviceId)
     /// A paired phone tells where to push its notifications; `nil` stops
-    /// them. Only paired phones may send it. Servers without
-    /// `Feature.mobilePush` reply `unsupported`.
+    /// them. Only paired phones may send it.
     case registerPush(PushRegistration?)
 
     // Automations
     /// Lists or changes the prompts the server sends to new agents on a schedule.
-    /// Servers without `Feature.automations` reply `unsupported`.
     case automation(AgentAutomationRequest)
 
     // Projects
     /// Creates, reads and changes projects, their files and threads.
-    /// Servers without `Feature.projects` reply `unsupported`.
     case project(ProjectRequest)
 
     // Tunnels

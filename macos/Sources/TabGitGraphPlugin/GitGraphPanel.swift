@@ -166,7 +166,7 @@ public final class GitGraphController: NSViewController, NSTableViewDataSource, 
     // MARK: Loading
 
     private var graphAction: (UInt32, UInt32) -> GitAction {
-        host?.supportsGitGraph == true ? { .graph(maxCount: $0, skip: $1) } : { .log(maxCount: $0, skip: $1) }
+        { .graph(maxCount: $0, skip: $1) }
     }
 
     /// Reads the summary and the first pages again, keeping the rows when

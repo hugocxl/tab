@@ -31,10 +31,8 @@ final class AgentFailureAdoptionTests: XCTestCase {
 
         func controller() -> AgentPaneController {
             let pane = AgentPaneController(session: session, repository: repository, provider: snapshot.provider) { [self] in try await request($0) }
-            pane.serverSupports = { _ in true }
             pane.conversationRequest = { [self] request in
-                // Incremental reads aren't offered, so snapshots come whole.
-                if case .readSince = request { throw ClientError.server(ErrorReply(code: .unsupported, message: "")) }
+                if case .readSince = request { return .notADelta }
                 conversation.append(request)
                 switch request {
                 case .stopTask(_, let task):
@@ -47,7 +45,7 @@ final class AgentFailureAdoptionTests: XCTestCase {
                     snapshot.revision += 1
                     return .snapshot(snapshot)
                 default:
-                    throw ClientError.server(ErrorReply(code: .unsupported, message: ""))
+                    throw ModelError("unexpected")
                 }
             }
             return pane

@@ -1,7 +1,7 @@
 import Foundation
 
 // Each server keeps its repositories' tabs. A repository's `tabs` here are what its
-// server last sent, the tabs this app kept before servers kept them, and this
+// server last sent, the tabs a restored backup brought, and this
 // app's changes still on their way, applied in that order with the reducer
 // the server runs, so they look here as they will there.
 extension AppState {
@@ -103,8 +103,8 @@ extension AppState {
         materializeTabs(server)
     }
 
-    /// The tabs this app kept for `server` before servers kept them, as the
-    /// changes that hand them over.
+    /// The tabs a restored backup brought for `server`, as the changes that
+    /// hand them over.
     public func legacyTabIntents(_ server: ServerId) -> [TabMutation] {
         (servers[server]?.legacyTabs ?? []).map { .adoptTabs(repository: $0.repository, tabs: $0.tabs) }
     }
@@ -118,8 +118,8 @@ extension AppState {
 
     // MARK: Showing tabs
 
-    /// Recomputes `server`'s tabs from its snapshot, the tabs kept from
-    /// before, and the changes on their way, then repairs selection and focus.
+    /// Recomputes `server`'s tabs from its snapshot, a restored backup's tabs,
+    /// and the changes on their way, then repairs selection and focus.
     mutating func materializeTabs(_ server: ServerId, repair: Bool = true) {
         guard let home = serverHome(server)?.id else { return }
         let state = servers[server] ?? ServerState()

@@ -9,8 +9,7 @@ public struct AgentModelCatalogRequest: Hashable, Codable, Sendable {
     /// Asks the provider again instead of answering from what it last said.
     public var forceRefresh: Bool
     /// One of the server's providers of `provider`'s kind; nil is the kind's built-in one.
-    /// The reply lists its models in the user's order with custom ones added; servers
-    /// that predate it list the built-in provider's models as reported.
+    /// The reply lists its models in the user's order with custom ones added.
     public var providerID: String?
     /// Also lists the models the user hid from the menu, as Settings does.
     public var includeHidden: Bool
@@ -23,20 +22,6 @@ public struct AgentModelCatalogRequest: Hashable, Codable, Sendable {
         self.forceRefresh = forceRefresh
         self.providerID = providerID
         self.includeHidden = includeHidden
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case provider, forceRefresh, providerID, includeHidden, repository
-    }
-
-    /// Reads a request, with the parts older clients leave out defaulting to false or nil.
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        repository = try container.decode(RepositoryId.self, forKey: .repository)
-        provider = try container.decode(AgentChatProvider.self, forKey: .provider)
-        forceRefresh = try container.decodeIfPresent(Bool.self, forKey: .forceRefresh) ?? false
-        providerID = try container.decodeIfPresent(String.self, forKey: .providerID)
-        includeHidden = try container.decodeIfPresent(Bool.self, forKey: .includeHidden) ?? false
     }
 }
 

@@ -43,7 +43,7 @@ final class AgentConversationAnnouncer {
                 }
             }
         } else if snapshot.status == .failed, let failure {
-            // A server that predates turns still marks the failure with an error notice.
+            // A conversation saved without turns still marks the failure with an error notice.
             result.append(("failed:" + failure.id, failureText(failure)))
         }
         return result

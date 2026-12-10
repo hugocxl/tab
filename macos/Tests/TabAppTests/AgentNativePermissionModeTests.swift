@@ -23,14 +23,14 @@ final class AgentNativePermissionModeTests: XCTestCase {
         var snapshot: AgentChatSnapshot { lock.withLock { _snapshot } }
         var asked: [AgentConversationRequest] { lock.withLock { _asked } }
 
-        /// A pane on this backend; `supported` says whether its server takes native modes.
+        /// A pane on this backend.
         @MainActor
-        func controller(supported: Bool = true) -> AgentPaneController {
+        func controller() -> AgentPaneController {
             let pane = AgentPaneController(session: session, repository: repository, provider: snapshot.provider) { [self] _ in snapshot }
-            pane.serverSupports = { supported && $0 == .agentNativePermissionModes }
             pane.conversationRequest = { [self] request in
                 lock.withLock { _asked.append(request) }
-                guard case .setNativePermissionMode(_, let mode) = request else { throw ClientError.server(ErrorReply(code: .unsupported, message: "")) }
+                if case .readSince = request { return .notADelta }
+                guard case .setNativePermissionMode(_, let mode) = request else { throw ModelError("unexpected") }
                 if mode == .auto, policyIsOn {
                     throw ClientError.server(ErrorReply(code: .unsupported, message: "Not available while the app's permission policy is on."))
                 }
@@ -97,21 +97,12 @@ final class AgentNativePermissionModeTests: XCTestCase {
         try await wait { pane.snapshot?.nativePermissionMode == nil && pane.nativeModeTask == nil }
     }
 
-    func testOtherProvidersAndOlderBackendsOfferNoPermissionsEntry() async throws {
+    func testOtherProvidersOfferNoPermissionsEntry() async throws {
         let codex = Backend(provider: .codex)
         let pane = codex.controller()
         defer { pane.dispose() }
         pane.refresh()
         try await wait { pane.snapshot != nil }
         XCTAssertNil(pane.nativePermissionMenuItem(theme: AppTheme(systemIsDark: false)), "Codex has none")
-
-        let older = Backend(provider: .claude)
-        let old = older.controller(supported: false)
-        defer { old.dispose() }
-        old.refresh()
-        try await wait { old.snapshot != nil }
-        XCTAssertNil(old.nativePermissionMenuItem(theme: AppTheme(systemIsDark: false)),
-                     "A server without the feature is never sent the request")
-        XCTAssertTrue(older.asked.isEmpty)
     }
 }

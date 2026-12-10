@@ -251,9 +251,7 @@ final class PaletteSource: PaletteDataSource {
                             (.focusPaneRight, "Focus Pane Right"), (.focusPaneUp, "Focus Pane Up"), (.focusPaneDown, "Focus Pane Down")] {
             command(id, title, .panes, disabled: missing || paneCount < 2)
         }
-        // Older servers reject the change, so only a connected one that offers it is checked.
-        let positioningUnsupported = model.client(for: repository).map { !$0.supports(.panePositioning) } ?? false
-        let positioningOff = missing || paneCount < 2 || positioningUnsupported || !model.state.canEditTabs(current.serverId)
+        let positioningOff = missing || paneCount < 2 || !model.state.canEditTabs(current.serverId)
         for (edge, label) in [(Direction.left, "Left"), (.right, "Right"), (.up, "Top"), (.down, "Bottom")] {
             for (name, fraction, share) in [("Third", "1/3", 1.0 / 3), ("Half", "1/2", 0.5), ("Two Thirds", "2/3", 2.0 / 3)] {
                 let pane = model.activePane

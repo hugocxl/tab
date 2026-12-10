@@ -6,7 +6,7 @@ public struct FilesRequest: Hashable, Codable, Sendable {
     /// The repository whose folder the paths are relative to.
     public var repository: RepositoryId
     /// An absolute folder that stands in for the repository's, such as one the host opened
-    /// outside any repository. Servers that predate it ignore it.
+    /// outside any repository.
     public var root: ServerPath?
     /// What to do with the files.
     public var action: FilesAction
@@ -52,7 +52,7 @@ public enum FilesAction: Hashable, Codable, Sendable {
     /// Find in Files with `rg`.
     case searchContent(ContentSearchQuery)
 
-    /// Reads an action by its `type` tag; an unknown tag throws, as a newer client's action can't be performed.
+    /// Reads an action by its `type` tag; an unknown tag throws.
     public init(from decoder: Decoder) throws {
         let c = try TaggedDecoding(decoder)
         switch c.type {
@@ -142,7 +142,7 @@ public struct FileEntry: Hashable, Codable, Sendable {
     /// Ignored by Git.
     public var isIgnored: Bool
 
-    /// An entry; `isIgnored` defaults to false, as from servers that don't report it.
+    /// An entry; `isIgnored` defaults to false.
     public init(name: ServerPath, path: ServerPath, isDirectory: Bool, isIgnored: Bool = false) {
         self.name = name
         self.path = path
@@ -161,7 +161,7 @@ public struct FileInfo: Hashable, Codable, Sendable {
     public var isDirectory: Bool
     /// Its size in bytes; a folder's is what the file system reports.
     public var size: UInt64
-    /// Last modification, in seconds since 1970. Older servers omit it.
+    /// Last modification, in seconds since 1970, when the file system gives one.
     public var modifiedAt: Double?
 
     /// What is known about the file at `path`.

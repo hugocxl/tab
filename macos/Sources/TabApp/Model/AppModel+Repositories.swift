@@ -441,8 +441,6 @@ extension AppModel {
             guard case .branchSettings(let settings) = try await side.git(GitRequest(repository: parent, action: .branchSettings))
             else { return .failure(ModelError("The server gave an unexpected reply.")) }
             return .success(settings)
-        } catch ClientError.server(let reply) where reply.code == .unsupported {
-            return .success(BranchSettings())
         } catch {
             return .failure(ModelError(error.message))
         }

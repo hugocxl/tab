@@ -219,11 +219,6 @@ final class UsagePluginTests: XCTestCase {
         XCTAssertEqual(UsageMath.tone(window("d", used: 63, minutes: nil, resetsIn: nil), lowThreshold: 30), .fine)
     }
 
-    func testOldServerSaysItCannotReportUsage() async throws {
-        let (controller, _) = makePanel(nil)
-        try await settle { controller.messageText.contains("too old") }
-    }
-
     /// Renders the panel to a PNG for visual review. Runs only with `TAB_SNAPSHOT_DIR` set.
     func testRenderUsagePanel() async throws {
         guard let output = ProcessInfo.processInfo.environment["TAB_SNAPSHOT_DIR"] else {

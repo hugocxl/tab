@@ -448,7 +448,7 @@ public enum TabMutation: Hashable, Codable, Sendable {
     case equalize(TabId)
     /// Changes what a pane shows: a browser's page, a simulator.
     case updatePane(PaneId, content: PaneContent)
-    /// Adds tabs an app kept before its server kept them. Home gets them as
+    /// Adds tabs an app restored from a backup. Home gets them as
     /// they are; another repository's tabs merge into its one tab. Panes the
     /// server already has are left out.
     case adoptTabs(repository: RepositoryId, tabs: [Tab])

@@ -57,7 +57,6 @@ public final class NewTabForm {
     public func choose(server next: ServerModel) {
         guard next !== server, let home = next.home else { return }
         server = next
-        if case .simulator = kind, !next.sharesSimulators { kind = .terminal }
         choose(location: home)
     }
 

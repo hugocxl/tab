@@ -381,7 +381,7 @@ final class AgentConversationRepositoryActions {
     /// Reads the repository identity once per repository server connection.
     func refreshRepositoryMetadata() {
         guard metadataTask == nil, let repositoryID = bindObservedScope(), let model,
-              let client = model.sideClient(for: repositoryID), client.supports(.pullRequestPreview) else { return }
+              let client = model.sideClient(for: repositoryID) else { return }
         let key = repositoryID.description + ":" + String(client.server.instance)
         guard metadataKey != key else { return }
         metadataKey = key
@@ -398,7 +398,7 @@ final class AgentConversationRepositoryActions {
             } catch let error as ClientError {
                 switch error {
                 case .disconnected, .timeout, .transport, .remote: self.metadataKey = nil
-                default: break // Non-Git repositories and older servers have no repository identity.
+                default: break // Non-Git repositories have no repository identity.
                 }
             } catch {} // Missing repository identity keeps pull-request links ordinary links.
         }
@@ -419,18 +419,17 @@ final class AgentConversationRepositoryActions {
     func workspaceMedia(_ path: String, cwd: String?) async throws -> AgentConversationFileActions.Media {
         let context = try context(), client = context.client
         return try await AgentConversationFileActions.media(path, cwd: cwd, scope: context.scope,
-                                                            ranged: client.supports(.fileByteRanges), read: { try await client.files($0) })
+                                                            read: { try await client.files($0) })
     }
 
     func writeRepositoryFile(_ relativePath: String, contents: String, cwd: String?) async throws -> String {
         let context = try context()
         return try await AgentConversationFileActions.writeRepositoryFile(relativePath, contents: contents, cwd: cwd, scope: context.scope,
-            createParents: context.client.supports(.fileWriteParents), read: { try await context.client.files($0) })
+            read: { try await context.client.files($0) })
     }
 
     func pullRequestPreview(_ url: URL) async throws -> GitPullRequestPreview {
         let context = try context()
-        guard context.client.supports(.pullRequestPreview) else { throw ModelError("Update this repository’s server to enable inline pull-request previews.") }
         guard let target = AgentConversationPullRequestPreview.target(from: url) else { throw ModelError("This is not a pull-request link.") }
         return try await AgentConversationPullRequestPreview.perform(target, repository: context.scope.repository, request: { try await context.client.git($0) })
     }
@@ -512,8 +511,8 @@ final class AgentConversationRepositoryActions {
         let relative = try AgentConversationFileActions.resolve(path, scope: context.scope)
         guard case .info(let info) = try await client.files(FilesRequest(repository: context.scope.repository, action: .stat(ServerPath(relative)))),
               !info.isDirectory else { throw ModelError("The file preview is unavailable.") }
-        let loaded = try await AgentConversationFileActions.resource(relative, size: info.size, mimeType: AgentConversationFileActions.mimeType(path: relative),
-            scope: context.scope, ranged: client.supports(.fileByteRanges), read: { try await client.files($0) })
+        let loaded = try await AgentConversationFileActions.resource(relative, mimeType: AgentConversationFileActions.mimeType(path: relative),
+            scope: context.scope, read: { try await client.files($0) })
         try Task.checkCancellation()
         let next = try AgentConversationMediaWindow(resource: loaded.resource, name: (relative as NSString).lastPathComponent)
         preview?.close()

@@ -226,19 +226,17 @@ final class TabViewController: UIViewController {
 
         updateSwitcher(isCompact && summaries.count > 1 ? summaries : [])
 
-        var kinds: [UIMenuElement] = [
+        let kinds: [UIMenuElement] = [
             UIAction(title: "Terminal", image: AppIcon.terminal.systemImage) { [weak self] _ in
                 self?.addPane(.terminal, repository: repository)
             },
             UIAction(title: "Agent", image: AppIcon.codeBlock.systemImage) { [weak self] _ in
                 self?.addPane(.agent(.claude), repository: repository)
             },
-        ]
-        if server.sharesSimulators {
-            kinds.append(UIAction(title: "Simulator", image: UIImage(systemName: "iphone")) { [weak self] _ in
+            UIAction(title: "Simulator", image: UIImage(systemName: "iphone")) { [weak self] _ in
                 self?.addPane(.simulator, repository: repository)
-            })
-        }
+            },
+        ]
         let add = UIBarButtonItem(image: UIImage(systemName: "plus"), menu: UIMenu(title: "New Pane", children: kinds))
         add.accessibilityLabel = "New Pane"
         var more: [UIMenuElement] = []
@@ -264,7 +262,7 @@ final class TabViewController: UIViewController {
     }
 
     /// Places the focused pane at an edge of the tab, as the desktop's
-    /// command palette does: offered by servers that can, with other panes.
+    /// command palette does: offered when the tab has other panes.
     private func positionMenu(_ pane: PaneId, in tab: Tab) -> UIMenu? {
         let positions = server.panePositions(in: tab)
         guard !positions.isEmpty else { return nil }

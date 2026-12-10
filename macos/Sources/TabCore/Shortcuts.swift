@@ -106,8 +106,6 @@ public struct ShortcutDefinition: Sendable {
         case .newTabInRepository: label = "new terminal in repository"
         case .newAgentInRepository: label = "new agent in repository"
         case .newAgent: label = "new agent"
-        case .newClaudeAgent: label = "new agent — Claude Code"
-        case .newCodexAgent: label = "new agent — Codex"
         default:
             label = name.replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: ".", with: " ")
         }
@@ -188,7 +186,7 @@ public enum ShortcutCatalog {
 
     /// Commands a user can rebind in Settings → Keyboard and the keymap.
     public static let keymapActions: [ShortcutId] = [
-        .newAgent, .newClaudeAgent, .newCodexAgent,
+        .newAgent,
         .openSettings, .newHomeTab, .newTabInRepository, .newAgentInRepository, .newWorktree, .switchWorktree,
         .toggleSidebar, .toggleFiles, .toggleSourceControl, .goToFile, .findInFiles, .toggleFullScreen, .toggleThemePicker,
         .toggleCommandPalette, .navigateBack, .navigateForward, .quit, .hideApp, .hideOthers,
@@ -512,9 +510,6 @@ public struct KeyChord: Hashable, Comparable, Codable, Sendable, CustomStringCon
 public enum ShortcutId: String, CaseIterable, Codable, Sendable {
     case newTab = "new_tab"
     case newAgent = "new_agent"
-    // Legacy keymap aliases; visible menus and the palette use newAgent.
-    case newClaudeAgent = "new_claude_agent"
-    case newCodexAgent = "new_codex_agent"
     case existingTerminals = "existing_terminals"
     case detachTerminal = "detach_terminal"
     case closeTab = "close_tab"
@@ -679,8 +674,6 @@ extension ShortcutCatalog {
     public static let all: [ShortcutDefinition] = [
         ShortcutDefinition(.newTab, keys: ["cmd-t"], contexts: ["MainWindow"], keyContexts: [["MainWindow"]], group: .panes),
         ShortcutDefinition(.newAgent, keys: [], contexts: ["MainWindow"], keyContexts: [], group: .panes),
-        ShortcutDefinition(.newClaudeAgent, keys: [], contexts: ["MainWindow"], keyContexts: [], group: .panes),
-        ShortcutDefinition(.newCodexAgent, keys: [], contexts: ["MainWindow"], keyContexts: [], group: .panes),
         ShortcutDefinition(.existingTerminals, keys: ["cmd-alt-t"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .panes),
         ShortcutDefinition(.detachTerminal, keys: [], contexts: ["WorkspaceTabs"], keyContexts: [], group: .panes),
         ShortcutDefinition(.closeTab, keys: ["cmd-shift-w"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .panes),

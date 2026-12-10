@@ -308,8 +308,8 @@ final class AgentMessageRow: AgentTimelineRow, NSTextViewDelegate {
         guard let item, item.kind == .approval, !item.isComplete, item.questionnaire == nil else { return nil }
         return item
     }
-    /// Whether Always Allow is offered: for the scoped grant the runtime proposed, or, from a
-    /// backend that predates scoped grants, only for tools that are safe to grant whole.
+    /// Whether Always Allow is offered: for the scoped grant the runtime proposed, or, when
+    /// it proposed none, only for tools that are safe to grant whole.
     private var canAlwaysAllow: Bool {
         guard let pendingApproval, alwaysAllowable, onApprovalChoice != nil else { return false }
         if pendingApproval.grant != nil { return true }

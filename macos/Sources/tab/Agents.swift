@@ -20,7 +20,6 @@ enum Agents {
                                                  reasoningEffort: snapshot.reasoningEffort))
             Output.ok(json: json)
         case .list(let children):
-            try requireLineage(client)
             var agents = try await conversations(client: client)
             if children {
                 guard let me = hostingAgent(server: client.server.server) else {
@@ -32,7 +31,6 @@ enum Agents {
             Output.list(agents.map { listRecord($0, repositories: repositories) },
                         columns: ["id", "name", "state", "parent", "provider", "repository", "title"], json: json)
         case .stop(let selector, let only):
-            try requireLineage(client)
             let agent = try await resolve(selector, client: client)
             _ = try await client.agentChat(.stop(session: agent, descendants: !only))
             Output.ok(json: json)
@@ -120,19 +118,13 @@ enum Agents {
     }
 
     /// The provider a new conversation starts with: `name`, an added provider's ID or a kind
-    /// whose first added provider it means, else the first one added. A server that predates
-    /// provider settings runs `name`'s kind, Claude Code by default. With nothing added, the
+    /// whose first added provider it means, else the first one added. With nothing added, the
     /// pane opens asking for a provider, unless a message has to be sent.
     /// With `sending`, refuses a provider that can't run the message; `model`, when given, is
     /// checked against its usage, as some windows stop one model only.
     static func provider(_ name: String?, sending: Bool, model: String? = nil,
                          client: ServerClient) async throws -> (AgentChatProvider, String?) {
-        guard let state = try? await client.agentProviders() else {
-            guard let kind = AgentChatProvider(rawValue: name ?? AgentChatProvider.claude.rawValue), kind.hasBuiltIn else {
-                throw CLIError("--provider must be one of \(AgentChatProvider.builtIn.map(\.rawValue).joined(separator: ", ")) on this server")
-            }
-            return (kind, nil)
-        }
+        let state = try await client.agentProviders()
         let added = state.settings.providers
         let choices = added.filter(\.enabled).map(\.id).joined(separator: ", ")
         // Work sent to a provider that can't run it would only fail in its pane; one opened
@@ -158,13 +150,6 @@ enum Agents {
             throw CLIError("\(kind.name) isn't added; add it in Settings › Agents" + (choices.isEmpty ? "" : ", or use \(choices)"))
         }
         throw CLIError("no provider \(name)" + (choices.isEmpty ? "; add one in Settings › Agents" : "; use \(choices)"))
-    }
-
-    /// Refuses commands a server that predates agent lineage can't run.
-    static func requireLineage(_ client: ServerClient) throws {
-        guard client.supports(.agentLineage) else {
-            throw CLIError("this Tab server predates agent lineage; update Tab")
-        }
     }
 
     /// The agent conversations the server lists, leaving out agents that run in terminals.
@@ -211,8 +196,7 @@ enum Agents {
     /// queued to the caller, its parent, is withdrawn; see `AgentChatRequest.collect`.
     static func read(_ agent: SessionId, client: ServerClient, collect: Bool = false) async throws -> AgentChatSnapshot {
         do {
-            let request: AgentChatRequest = collect && client.supports(.agentLineage)
-                ? .collect(session: agent) : .read(session: agent)
+            let request: AgentChatRequest = collect ? .collect(session: agent) : .read(session: agent)
             return try await client.agentChat(request)
         } catch let error as ClientError where error.serverCode == .unknownSession {
             throw CLIError("no agent \(agent); tab agent takes the ID tab pane new agent prints")

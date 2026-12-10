@@ -76,7 +76,7 @@ final class RemoteServersSnapshotTests: XCTestCase {
         try await Task.sleep(nanoseconds: 30_000_000)
         try await render(folders, size: NSSize(width: 480, height: 420), root: root, name: "remote-folders")
 
-        let proxy = ProxySheet(model: ProxyModel(file: root.appendingPathComponent("unused-proxy.json")), oldServer: false) { _ in }
+        let proxy = ProxySheet(model: ProxyModel(file: root.appendingPathComponent("unused-proxy.json"))) { _ in }
         proxy.window.isReleasedWhenClosed = false
         proxy.window.setFrameOrigin(NSPoint(x: -20000, y: -20000))
         try capture(try XCTUnwrap(proxy.window.contentView), root: root, name: "proxy-setup")
@@ -85,7 +85,7 @@ final class RemoteServersSnapshotTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: proxyModel.file) }
         try proxyModel.save(ProxySettings(kind: .socks5, host: "127.0.0.1", port: 1080, username: "me",
                                          password: "synthetic-password", bypass: "localhost, .example.com", global: true))
-        let socks = ProxySheet(model: proxyModel, oldServer: false) { _ in }
+        let socks = ProxySheet(model: proxyModel) { _ in }
         socks.window.isReleasedWhenClosed = false
         socks.window.setFrameOrigin(NSPoint(x: -20000, y: -20000))
         try capture(try XCTUnwrap(socks.window.contentView), root: root, name: "proxy-socks5-global")

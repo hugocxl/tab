@@ -4,8 +4,7 @@ public enum RepositoryKind: OpenEnum {
     /// A Git worktree of its parent repository.
     case worktree
     /// A project: a managed folder of shared instructions, memory and files,
-    /// with a coordinator agent that delegates work to threads. Sent by servers with
-    /// `Feature.projects`.
+    /// with a coordinator agent that delegates work to threads.
     case project
     case unknown(String)
 

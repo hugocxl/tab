@@ -60,7 +60,7 @@ extension GitService {
 
     /// The commands a worktree action runs: the worktree's `open` or `close`
     /// commands from `settings.json` when the client asks for them, else
-    /// those an older client sent.
+    /// those the client sent.
     private func commandsToRun(_ intent: WorktreeIntent, repo: String, removing: Bool) throws -> [BranchCommand] {
         if case .register = intent.action { return [] }
         if intent.options?.runCommands == true {

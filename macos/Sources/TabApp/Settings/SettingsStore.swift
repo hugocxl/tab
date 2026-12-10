@@ -68,7 +68,6 @@ public final class SettingsStore {
     /// Runs another check when the current one finishes, so providers added or copied mid-check are checked too.
     private var recheckAgentProviders = false
     private var agentProviderWrite: Task<Void, Never>?
-    private var maintenanceFollower: Task<Void, Never>?
     /// Counts edits, so a read that started before one doesn't replace it.
     private var agentProviderEdits = 0
 
@@ -294,8 +293,6 @@ public final class SettingsStore {
         providerIntegrations = [:]
         checkingAgentProviders = false
         recheckAgentProviders = false
-        maintenanceFollower?.cancel()
-        maintenanceFollower = nil
         agentProviderEdits += 1
         for key in errors.keys where key.hasPrefix("agent-") { errors[key] = nil }
         changed()
@@ -340,7 +337,7 @@ public final class SettingsStore {
                 }
             } catch {
                 guard self?.agentComputer == server else { return }
-                self?.errors["agent-providers"] = self?.agentProvidersMessage(error)
+                self?.errors["agent-providers"] = Self.message(error)
             }
             self?.changed()
         }
@@ -376,7 +373,7 @@ public final class SettingsStore {
                 self?.errors["agent-providers"] = nil
             } catch {
                 guard self?.agentComputer == server else { return }
-                self?.errors["agent-providers"] = self?.agentProvidersMessage(error)
+                self?.errors["agent-providers"] = Self.message(error)
             }
             guard let self, agentComputer == server else { return }
             checkingAgentProviders = false
@@ -386,9 +383,6 @@ public final class SettingsStore {
             if recheck { checkAgentProviders() }
         }
     }
-
-    /// Whether the shown computer's server says by itself when a sign-in finishes.
-    public var followsAgentSignIns: Bool { host?.agentProviderEvents(on: agentComputer) == true }
 
     /// Runs `command` in a terminal to sign `id` in, and waits for it: its status says so
     /// until a check finds it signed in, which the server starts when the sign-in changes
@@ -428,7 +422,7 @@ public final class SettingsStore {
         }
     }
 
-    /// Installs or updates `id`'s CLI on the server, then reads the providers until it finishes.
+    /// Installs or updates `id`'s CLI on the server, which says when the run finishes.
     public func maintainAgentProvider(_ id: String, action: AgentProviderMaintenance.Action) {
         guard let host else { return }
         let edits = agentProviderEdits
@@ -439,10 +433,9 @@ public final class SettingsStore {
                 guard self?.agentComputer == server else { return }
                 self?.acceptAgentProviders(state, editsAtStart: edits)
                 self?.errors["agent-provider-version"] = nil
-                self?.followMaintenance()
             } catch {
                 guard self?.agentComputer == server else { return }
-                self?.errors["agent-provider-version"] = self?.agentProvidersMessage(error)
+                self?.errors["agent-provider-version"] = Self.message(error)
             }
             self?.changed()
         }
@@ -463,28 +456,6 @@ public final class SettingsStore {
             if wasRunning, !state.maintenance.contains(where: \.isRunning) {
                 for id in agentModels.keys { loadAgentModels(id) }
             }
-        }
-    }
-
-    /// Reads the providers every second and a half while an install or update runs, on a
-    /// server that doesn't say when they change.
-    private func followMaintenance() {
-        guard maintenanceFollower == nil, let host, !host.agentProviderEvents(on: agentComputer) else { return }
-        let server = agentComputer
-        maintenanceFollower = Task { [weak self] in
-            defer { self?.maintenanceFollower = nil }
-            while self?.agentProviders?.maintenance.contains(where: \.isRunning) == true {
-                try? await Task.sleep(for: .milliseconds(1500))
-                guard let self, !Task.isCancelled else { return }
-                let edits = agentProviderEdits
-                guard let state = try? await host.agentProviders(on: server), agentComputer == server else { return }
-                acceptAgentProviders(state, editsAtStart: edits)
-                changed()
-            }
-            // The CLI may list other models now, and report usage where it was missing.
-            guard let self else { return }
-            for id in agentModels.keys { loadAgentModels(id) }
-            host.agentProvidersDidChange(on: server)
         }
     }
 
@@ -528,7 +499,7 @@ public final class SettingsStore {
     }
 
     /// Adds a provider of `kind` and returns its ID.
-    /// What the server finds for `provider`, saved or not; nil when it can't check one it hasn't saved.
+    /// What the server finds for `provider`, saved or not; nil when it can't be asked.
     public func probeAgentProvider(_ provider: AgentProviderConfig) async -> AgentProviderHealth? {
         guard let host, agentComputerConnected else { return nil }
         return try? await host.probeAgentProvider(provider, on: agentComputer)
@@ -603,7 +574,7 @@ public final class SettingsStore {
                 }
             } catch {
                 guard agentComputer == server else { return }
-                errors[row] = agentProvidersMessage(error)
+                errors[row] = Self.message(error)
                 if let state = try? await host.agentProviders(on: server), agentComputer == server { agentProviders = state }
             }
             if agentComputer == server { changed() }
@@ -652,15 +623,6 @@ public final class SettingsStore {
         copy.home = portable(provider.home)
         copy.shadowHome = portable(provider.shadowHome)
         return copy
-    }
-
-    private func agentProvidersMessage(_ error: Error) -> String {
-        if case ClientError.server(let reply) = error, reply.code == .unsupported {
-            return agentComputer.isLocal
-                ? "This Mac's server is older than this app. Restart it from Settings › Server to manage providers."
-                : "\(agentComputerName) runs an older Tab. Update it from Settings › Remote Servers to manage its providers."
-        }
-        return Self.message(error)
     }
 
     // MARK: Appearance
@@ -1119,13 +1081,11 @@ public struct AgentSignIn: Equatable, Sendable {
     /// Who was signed in when it started, as when switching accounts; nil when no one was.
     public var replacing: String?
 
-    /// What the provider's status says while it lasts. `follows` is whether the server
-    /// says by itself when the sign-in finishes.
-    public func presentation(_ provider: AgentProviderConfig, follows: Bool) -> AgentProviderStatusPresentation {
+    /// What the provider's status says while it lasts.
+    public func presentation(_ provider: AgentProviderConfig) -> AgentProviderStatusPresentation {
         let name = provider.kind == .acp ? provider.title : provider.kind.name
         return .init(level: .pending, title: "Waiting for sign-in…",
-                     detail: follows ? "Finish signing in in the terminal tab that opened. This updates when \(name) is signed in."
-                                     : "Finish signing in in the terminal tab that opened, then choose Check Again.",
+                     detail: "Finish signing in in the terminal tab that opened. This updates when \(name) is signed in.",
                      isBusy: true)
     }
 }

@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.207.0 - 2026-12-10
+
+### Removed
+
+- Tab, its server and the iPhone and iPad app all speak one new protocol version and drop support for older builds.
+
 ## 0.206.0 - 2026-12-10
 
 ### Changed

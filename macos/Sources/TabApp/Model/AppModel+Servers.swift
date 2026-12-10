@@ -100,7 +100,7 @@ extension AppModel {
                 let catalog = try await main.catalog()
                 guard connection.main === main else { return }
                 applyCatalog(server, catalog)
-                if main.supports(.projects) { refreshProjects(on: server) }
+                refreshProjects(on: server)
                 // Icons and Git facts load while the rest of the server's state does.
                 refreshGit(server: server)
                 refreshRepositoryIcons(server: server)
@@ -195,8 +195,7 @@ extension AppModel {
 
     // MARK: Tabs
 
-    /// Shows the tabs `server` keeps now. A server too old to keep tabs
-    /// leaves the ones this app kept, unchanged.
+    /// Shows the tabs `server` keeps now.
     func refreshTabs(_ server: ServerId) async {
         guard let connection = connections[server], let main = connection.main else { return }
         do {
@@ -206,12 +205,6 @@ extension AppModel {
             let active = activePane
             edit { $0.applyTabs(server, snapshot) }
             if let active, state.pane(active) == nil { focusActiveContent() }
-        } catch let error as ClientError where error.serverCode == .unsupported {
-            edit { $0.setTabsReadOnly(server, true) }
-            if outdatedTabServers.insert(server).inserted {
-                let subject = server.isLocal ? "This Mac's server" : "The server on \(serverName(server) ?? "another computer")"
-                report("\(subject) is out of date. Restart it to change its tabs.")
-            }
         } catch {
             Log.app.error("tabs of \(self.serverLabel(server), privacy: .public) not loaded: \(error.message, privacy: .public)")
         }
@@ -226,7 +219,7 @@ extension AppModel {
         }
     }
 
-    /// Sends `server` the tabs this app kept before servers kept them, then
+    /// Sends `server` the tabs a restored backup brought, then
     /// the changes made here, oldest first, once its repositories are up to
     /// date. A change the server refuses, because another app changed the
     /// same tab first, gives way to the server's tabs.

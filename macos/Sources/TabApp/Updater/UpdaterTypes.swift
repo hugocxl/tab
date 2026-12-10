@@ -16,7 +16,8 @@ public protocol UpdaterHost: AnyObject {
     var runningAgentCount: Int { get }
     /// Agents on the local server working or waiting for an answer now.
     var workingAgentCount: Int { get }
-    /// Whether the local server keeps its terminals in their panes through a restart.
+    /// Whether the local server keeps its terminals in their panes through a restart: it
+    /// does whenever the app is connected to it, as only a server of this protocol connects.
     var localServerKeepsTerminals: Bool { get }
     /// Stops the local server, ending every terminal on it.
     func endAllSessions() async throws

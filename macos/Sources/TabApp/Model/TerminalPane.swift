@@ -413,10 +413,8 @@ extension TerminalPane: TerminalViewDelegate {
     }
 
     private func proxyItem(_ model: AppModel) -> ProxyMenuItem {
-        let supports = model.connections[server]?.main?.supportsSessionEnvironment ?? false
         let live = session?.state == .live
-        return model.proxy.menuItem(paneUsesProxy: model.state.pane(pane)?.proxy ?? false, canRestart: live,
-                                    serverSupportsEnvironment: supports)
+        return model.proxy.menuItem(paneUsesProxy: model.state.pane(pane)?.proxy ?? false, canRestart: live)
     }
 
     func terminalView(_ view: TerminalView, didChangeFocus focused: Bool) {

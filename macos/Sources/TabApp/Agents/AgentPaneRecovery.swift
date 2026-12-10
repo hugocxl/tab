@@ -10,7 +10,7 @@ extension AgentPaneController {
 
     /// The typed failure of the conversation's last turn, while nothing has run since:
     /// the turn's own, else, for a runtime that failed before a turn began, its notice's.
-    /// Nil for transcripts that predate typed failures, which show as they always did.
+    /// Nil for transcripts saved before typed failures, which show as they always did.
     var latestFailure: AgentTurnFailure? {
         guard let snapshot, snapshot.status == .idle || snapshot.status == .failed, !hasActiveQueue else { return nil }
         if let turn = snapshot.turns?.last {
@@ -163,7 +163,7 @@ extension AgentPaneController {
     /// Whether the conversation's provider can stop one background task: Claude, through a
     /// backend that answers `stopTask`. Others stop only with the whole response.
     var canStopTasks: Bool {
-        serverSupports?(.agentTaskStop) == true && !disposed && created && !needsAuthoritativeSnapshot && conversationRequest != nil
+        !disposed && created && !needsAuthoritativeSnapshot && conversationRequest != nil
             && !stopTaskUnsupported && snapshot?.provider == .claude && snapshot?.status != .closed
     }
 
@@ -209,7 +209,7 @@ extension AgentPaneController {
     /// turn's `AgentChatSnapshot.attention`, once per revision and only while it shows.
     /// Requests and questions keep theirs until answered.
     func markSeenIfVisible() {
-        guard !disposed, created, !needsAuthoritativeSnapshot, !markSeenUnsupported, markSeenTask == nil,
+        guard !disposed, created, !needsAuthoritativeSnapshot, markSeenTask == nil,
               let snapshot, let attention = snapshot.attention, !attention.waitsForAnswer,
               markedSeenRevision.map({ $0 < snapshot.revision }) ?? true,
               let conversationRequest, conversationIsSeen else { return }
@@ -224,8 +224,8 @@ extension AgentPaneController {
             } catch {
                 guard let self, !self.disposed else { return }
                 self.markSeenTask = nil
-                // An older backend keeps no attention to end; a failure tries again on the next change.
-                if (error as? ClientError)?.serverCode == .unsupported { self.markSeenUnsupported = true } else { self.markedSeenRevision = nil }
+                // A failure tries again on the next change.
+                self.markedSeenRevision = nil
             }
         }
     }

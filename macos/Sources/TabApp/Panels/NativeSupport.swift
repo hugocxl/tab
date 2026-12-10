@@ -97,9 +97,6 @@ extension SourceControlHost {
 /// What the Git Graph plugin panel needs from the app.
 @MainActor
 public protocol GitGraphHost: NativeHost {
-    /// Whether the repository's server answers `graph` with every branch;
-    /// older servers only list HEAD's history with `log`.
-    var supportsGitGraph: Bool { get }
     /// The panel changed the repository: other panels should refresh.
     func repositoryDidChange()
 }

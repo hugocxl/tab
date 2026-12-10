@@ -479,9 +479,7 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate 
     }
 
     private func showHistoryProblem(_ error: Error, doing action: String) {
-        problem = (error as? ClientError)?.serverCode == .unsupported
-            ? "The Tab on this Mac can't \(action) yet. Update Tab on the Mac, then try again."
-            : "Couldn't \(action): \(error.localizedDescription)"
+        problem = "Couldn't \(action): \(error.localizedDescription)"
         problemRevision = controller.snapshot?.revision
         updateNotice()
     }

@@ -1,8 +1,7 @@
 import Foundation
 
 /// Requests about one agent conversation that reply with something other than its
-/// snapshot. A server that predates one of them can't decode it and replies
-/// `unsupported`, so clients fall back or say the server needs an update.
+/// snapshot.
 public enum AgentConversationRequest: Codable, Hashable, Sendable {
     /// The steps of the agent the tool call `toolUseID` started.
     case subagentSteps(session: SessionId, toolUseID: String)
@@ -185,7 +184,7 @@ public struct AgentRevertReply: Codable, Hashable, Sendable {
     /// The files that changed again since the turn and so were left alone.
     public var conflicts: [String]
     /// Files already as they were before the turn, as after another client's revert; they
-    /// needed no change. Nil from servers that predate it.
+    /// needed no change.
     public var unchanged: [String]?
 
     /// A revert's result.
@@ -196,9 +195,7 @@ public struct AgentRevertReply: Codable, Hashable, Sendable {
     }
 }
 
-/// An agent's own tool calls and text, newest kept. A server that predates saved steps
-/// holds them only while the provider process that ran the agent lives, and sends none of
-/// the optional fields.
+/// An agent's own tool calls and text, newest kept.
 public struct AgentSubagentSteps: Codable, Hashable, Sendable {
     /// The ID of the tool call that started the agent.
     public var toolUseID: String

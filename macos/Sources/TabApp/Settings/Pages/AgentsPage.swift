@@ -445,7 +445,7 @@ extension SettingsModel {
     func providerStatus(_ provider: AgentProviderConfig, health: AgentProviderHealth?,
                         run: AgentProviderMaintenance?) -> AgentProviderStatusPresentation {
         if run?.isRunning != true, let signIn = store.agentSignIns[provider.id] {
-            return signIn.presentation(provider, follows: store.followsAgentSignIns)
+            return signIn.presentation(provider)
         }
         return AgentProviderStatusPresentation.make(provider, health: health, run: run, checking: store.checkingAgentProviders)
     }

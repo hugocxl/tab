@@ -82,7 +82,7 @@ final class ShortcutTests: XCTestCase {
     func testEveryDefaultBindingRoundTripsAndResolvesBothDirections() throws {
         let keymap = Keymap()
         for action in ShortcutCatalog.keymapActions {
-            if [.selectCommandOutput, .detachTerminal, .newAgent, .newClaudeAgent, .newCodexAgent,
+            if [.selectCommandOutput, .detachTerminal, .newAgent,
                 .agentHistory, .agentNextFailure,
                 .allowAgentApproval, .denyAgentApproval].contains(action) {
                 XCTAssertNil(keymap.chord(action))
@@ -111,38 +111,10 @@ final class ShortcutTests: XCTestCase {
         }
     }
 
-    func testGenericAgentActionAndLegacyAliasesKeepCustomBindings() throws {
-        let bindings: [String: String] = [
-            ShortcutId.newAgent.rawValue: "ctrl-alt-f22",
-            ShortcutId.newClaudeAgent.rawValue: "ctrl-alt-f23",
-            ShortcutId.newCodexAgent.rawValue: "ctrl-alt-f24",
-        ]
-        let keymap = try Keymap.fromOverrides(bindings)
-        for id in [ShortcutId.newAgent, .newClaudeAgent, .newCodexAgent] {
-            let chord = try KeyChord(XCTUnwrap(bindings[id.rawValue]))
-            XCTAssertEqual(keymap.action(for: chord), id)
-        }
-        XCTAssertEqual(try roundTrip(keymap), keymap)
-    }
-
-    func testRemovedActionsStillLoadAndUnknownOnesAreRefused() throws {
-        let keymap = try Keymap.fromOverrides(["command.tests": "cmd-ctrl-t", "open_configuration": "cmd-ctrl-o"])
-        XCTAssertNil(keymap.binding("command.tests"))
-        XCTAssertTrue(keymap.overrides.isEmpty)
+    func testUnknownActionsInvalidKeysAndKeysBoundTwiceAreRefused() throws {
         XCTAssertThrowsError(try Keymap.fromOverrides(["no_such_action": "cmd-j"]))
         XCTAssertThrowsError(try Keymap.fromOverrides(["split_right": "cmd-"]))
         XCTAssertThrowsError(try Keymap.fromOverrides(["split_right": "cmd-t"]), "two actions on one key")
-    }
-
-    func testRemovedVoiceBindingsDoNotPreventSettingsFromLoading() throws {
-        let directory = try TemporaryDirectory()
-        let path = try directory.write("settings.json", #"{"keymap":{"toggle_voice_recording":"cmd-shift-i","voice.finish":"enter","voice.cancel":"escape","voice.pause":"space","new_tab":"cmd-n"}}"#)
-        let settings = try Settings.load(path)
-        XCTAssertEqual(settings.keymap.chord(.newTab)?.rawValue, "cmd-n")
-        for action in ["toggle_voice_recording", "voice.finish", "voice.cancel", "voice.pause"] {
-            XCTAssertNil(settings.keymap.binding(action))
-            XCTAssertNil(settings.keymap.overrides[action])
-        }
     }
 
     func testRebindingResetAndPersistenceKeepContextsAndOtherSections() throws {

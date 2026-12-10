@@ -273,7 +273,7 @@ public struct SessionMetadata: Hashable, Codable, Sendable {
     public var directory: ServerPath
     public var process: ForegroundProcess?
     /// Unix milliseconds when a program took the foreground from the shell,
-    /// while one runs. Older servers leave it out.
+    /// while one runs.
     public var processSince: UInt64?
 
     public init(title: String, directory: ServerPath, process: ForegroundProcess? = nil, processSince: UInt64? = nil) {

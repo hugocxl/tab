@@ -29,22 +29,20 @@ public struct AgentSubagent: Codable, Hashable, Sendable, Identifiable {
     /// When it began.
     public var startedAt: Date?
     /// When a finished agent stopped. A server keeps finished agents in the snapshot until
-    /// the next prompt so their outcome stays visible; builds that predate this show
-    /// running agents only.
+    /// the next prompt so their outcome stays visible.
     public var finishedAt: Date?
     /// How many of the agent's own steps the server holds; it changes as the agent
     /// works, so a client showing them knows to read them again.
     public var steps: Int?
     /// Changes whenever the agent's steps change, including a step that changed in place
     /// (streamed text, a tool's result, the agent finishing) and older steps rolling out
-    /// of the kept window, which leave `steps` the same. Builds that predate it send nil;
-    /// clients then follow `steps`.
+    /// of the kept window, which leave `steps` the same. Nil in conversations saved before
+    /// it; clients then follow `steps`.
     public var stepsRevision: UInt64?
     /// The child conversation's provider, when a Tab agent started it; nil for
     /// a provider's own subagents (which share their parent's provider).
     public var provider: AgentProvider?
-    /// The user asked to stop it and the provider hasn't said it ended yet. Absent from
-    /// servers that predate stopping one agent.
+    /// The user asked to stop it and the provider hasn't said it ended yet.
     public var stopRequested: Bool?
 
     /// An agent; only `id` and `description` are required.
@@ -65,7 +63,7 @@ public struct AgentSubagent: Codable, Hashable, Sendable, Identifiable {
         case stepsRevision, provider, stopRequested
     }
 
-    /// Reads an agent, defaulting what an older server leaves out.
+    /// Reads an agent, defaulting what a saved conversation leaves out.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
@@ -73,7 +71,7 @@ public struct AgentSubagent: Codable, Hashable, Sendable, Identifiable {
         description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
         agentType = try c.decodeIfPresent(String.self, forKey: .agentType)
         background = try c.decodeIfPresent(Bool.self, forKey: .background) ?? false
-        // A newer server's status this build doesn't know still reads as finished.
+        // A saved status this build doesn't know still reads as finished.
         status = try c.decodeIfPresent(String.self, forKey: .status).map { Status(rawValue: $0) ?? .completed } ?? .running
         activity = try c.decodeIfPresent(String.self, forKey: .activity)
         toolUses = try c.decodeIfPresent(Int.self, forKey: .toolUses)

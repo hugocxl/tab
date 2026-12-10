@@ -50,17 +50,14 @@ public struct PanePosition: Hashable, Sendable {
 }
 
 extension ServerModel {
-    /// Whether the server places panes at a tab's edges; older ones don't.
-    public var positionsPanes: Bool { status == .connected && client?.supports(.panePositioning) == true }
-
-    /// The places `tab`'s panes can move to: none from a server that can't
-    /// place them, or in a tab with one pane.
+    /// The places `tab`'s panes can move to: none while the server is away,
+    /// or in a tab with one pane.
     public func panePositions(in tab: Tab) -> [PanePosition] {
-        Self.panePositions(supported: positionsPanes, panes: tab.layout.leaves.count)
+        Self.panePositions(connected: status == .connected, panes: tab.layout.leaves.count)
     }
 
-    static func panePositions(supported: Bool, panes: Int) -> [PanePosition] {
-        supported && panes > 1 ? PanePosition.all : []
+    static func panePositions(connected: Bool, panes: Int) -> [PanePosition] {
+        connected && panes > 1 ? PanePosition.all : []
     }
 
     /// Places `pane` at `position`, shown at once and confirmed by the server.

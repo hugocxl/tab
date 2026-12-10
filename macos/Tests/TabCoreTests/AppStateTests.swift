@@ -320,44 +320,6 @@ final class AppStateTests: XCTestCase {
         XCTAssertEqual(state.repository(repository)?.tabs.first?.panes.count, 1)
     }
 
-    func testLoadingRetiredServersPanePreservesOtherPanesAndRepairsFocus() throws {
-        for mixed in [false, true] {
-            var state = try AppState.bootstrap()
-            let repository = state.home.id
-            _ = try state.openTerminalTab(repository)
-            let retired = try active(state)
-            let survivor = mixed ? try state.splitPane(retired, edge: .right) : nil
-            try state.focusPane(retired)
-            var json = try state.legacyJSON()
-            var repositories = try XCTUnwrap(json["repositories"] as? [[String: Any]])
-            for p in repositories.indices {
-                var tabs = try XCTUnwrap(repositories[p]["tabs"] as? [[String: Any]])
-                for t in tabs.indices {
-                    var panes = try XCTUnwrap(tabs[t]["panes"] as? [[String: Any]])
-                    for i in panes.indices where panes[i]["id"] as? String == retired.description {
-                        panes[i]["content"] = ["type": "servers"]
-                    }
-                    tabs[t]["panes"] = panes
-                    tabs[t]["zoomed"] = retired.description
-                }
-                repositories[p]["tabs"] = tabs
-            }
-            json["repositories"] = repositories
-            let restored = try JSONDecoder().decode(AppState.self, from: JSONSerialization.data(withJSONObject: json))
-            XCTAssertNil(restored.pane(retired))
-            if let survivor {
-                XCTAssertNotNil(restored.pane(survivor))
-                XCTAssertEqual(restored.window.activePane, survivor)
-                XCTAssertEqual(restored.home.tabs.first?.layout.leaves, [survivor])
-                XCTAssertNil(restored.home.tabs.first?.zoomed)
-            } else {
-                XCTAssertTrue(restored.home.tabs.isEmpty)
-                XCTAssertNil(restored.window.activePane)
-            }
-            XCTAssertEqual(try JSONDecoder().decode(AppState.self, from: JSONEncoder().encode(restored)), restored)
-        }
-    }
-
     func testEditorAndDiffPanesReuseAnExistingPane() throws {
         var state = try AppState.bootstrap()
         let repository = try state.addRepository(server: .local, directory: currentDirectory)

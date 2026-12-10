@@ -5,8 +5,8 @@ import TabCore
 /// `TerminalCommandIcon`, which maps a foreground process to its icon.
 extension TerminalCommandIcon {
     /// Resolves a colored sidebar icon for a background shell subtask from its
-    /// command line (falling back to its title when an older server omits the
-    /// command). Recognizes agent CLIs, known tools, and script files.
+    /// command line (falling back to its title when the server has no command
+    /// for it). Recognizes agent CLIs, known tools, and script files.
     @MainActor
     static func subtaskIcon(command: String?, title: String) -> ActivityCardData.PaneRow.Icon {
         if let command, let resolved = commandLineIcon(for: command) { return resolved }

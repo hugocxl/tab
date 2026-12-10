@@ -2,7 +2,6 @@ import Foundation
 
 // Projects: a managed folder on the server with shared instructions, memory and
 // context files, a coordinator agent conversation, and the threads it (or the person) starts.
-// Servers without `Feature.projects` reply `unsupported` to every request here.
 
 /// A project's settings, as the server keeps them in its `project.json`.
 public struct ProjectConfig: Codable, Hashable, Sendable {

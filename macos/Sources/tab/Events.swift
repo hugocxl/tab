@@ -87,7 +87,7 @@ enum AgentEventReport {
               let local = try? LocalServer.profile(),
               let client = try? await local.connect(kind: .cli, start: false, timeout: timeout) else { return }
         defer { client.close() }
-        guard client.server.server == server, client.supports(.agentStateReports) else { return }
+        guard client.server.server == server else { return }
         _ = try? await client.request(.reportAgentState(AgentStateReport(session: session, provider: provider, state: state)),
                                       timeout: timeout)
     }

@@ -2,8 +2,7 @@ import Foundation
 import XCTest
 @testable import TabProtocol
 
-/// Old and new builds keep talking: every L1–L5 addition is optional, and new requests
-/// reach an older server as something it answers `unsupported`.
+/// Approval records saved without the later fields still load, and the requests round-trip.
 final class AgentApprovalProtocolTests: XCTestCase {
     func testOlderRecordsWithoutTheNewFieldsStillDecode() throws {
         let item = try WireJSON.decode(AgentChatItem.self, from: Data(#"{"id":"r","kind":"approval","text":"Allow?","isComplete":false}"#.utf8))
@@ -54,13 +53,5 @@ final class AgentApprovalProtocolTests: XCTestCase {
         }
         XCTAssertThrowsError(try AgentConversationRequest.setRetention(session: session, retention: .init(deleteAfterDays: 0)).validate())
         XCTAssertThrowsError(try AgentConversationRequest.setStatus(session: session, text: String(repeating: "a", count: 201)).validate())
-    }
-
-    func testAnOlderServerSeesANewRequestAsUnknown() throws {
-        // A request case an older build lacks fails to decode inside the envelope and
-        // becomes `.unknown`, which the server answers `unsupported`.
-        let envelope = Data(#"{"type":"request","id":4,"body":{"type":"agentChat","request":{"futureDecision":{"session":"\#(SessionId())"}}}}"#.utf8)
-        guard case .request(_, let body) = try WireJSON.decode(Message.self, from: envelope) else { return XCTFail("Not a request") }
-        guard case .unknown = body else { return XCTFail("Expected unknown, got \(body)") }
     }
 }

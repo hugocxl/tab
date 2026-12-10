@@ -23,8 +23,7 @@ final class SettingsTests: XCTestCase {
           "appearance": {"darkTheme": "Dracula", "layout": "tab_focused", "tipsVisible": true,
                          "agentsPanelDock": "right", "agentSessionsProviders": ["claude"]},
           "browser": {"searchEngine": "duckDuckGo"},
-          "keymap": {"split_right": "cmd-alt-d", "toggle_composer": "cmd-j", "extension.foo": "cmd-u",
-                     "toggle_agents_panel": "cmd-alt-a", "toggle_agent_sessions": "cmd-alt-s"}
+          "keymap": {"split_right": "cmd-alt-d"}
         }
         """
         let path = try directory.write("settings.json", source)

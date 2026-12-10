@@ -62,7 +62,7 @@ final class AgentProviderSelectionTests: XCTestCase {
     func testProvidersReadLaterMoveAnUnstartedConversation() {
         let chat = controller(nil)
         chat.accept(snapshot())
-        XCTAssertEqual(chat.providers.count, AgentChatProvider.allCases.count, "an older Mac offers every kind")
+        XCTAssertEqual(chat.providers.count, AgentChatProvider.allCases.count, "before the Mac lists them, every kind is offered")
         XCTAssertNil(chat.selection.providerID)
         chat.providersChanged(state([work]))
         XCTAssertEqual(chat.selection.providerID, "claude-work")

@@ -58,7 +58,6 @@ final class AgentChatProtocolTests: XCTestCase {
         XCTAssertNil(try WireJSON.decode(AgentActivity.self, from: WireJSON.encode(activity)).parent)
         let child = AgentActivity(session: session, repository: repository, provider: .claude, state: .working, parent: parent)
         XCTAssertEqual(try WireJSON.decode(AgentActivity.self, from: WireJSON.encode(child)).parent, parent)
-        XCTAssertTrue(Feature.all.contains(.agentLineage))
     }
 
     func testAccessModesOrderFromAskToFullAccess() throws {

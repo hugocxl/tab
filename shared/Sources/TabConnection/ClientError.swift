@@ -9,8 +9,6 @@ public enum ClientError: Error, Hashable, Sendable, CustomStringConvertible {
     case timeout
     /// The server shares no protocol version with this build; it speaks `server`.
     case versionUnsupported(server: [ProtocolVersion])
-    /// The server, or this build, can't do what was asked.
-    case unsupported(String)
     /// The other side broke the protocol, so the connection closed.
     case protocolViolation(String)
     /// The server refused the request.
@@ -30,7 +28,6 @@ public enum ClientError: Error, Hashable, Sendable, CustomStringConvertible {
         case .timeout: "the server didn't answer in time"
         case .versionUnsupported:
             "This Tab and the running server can't talk to each other. Restarting the server will end its terminals."
-        case .unsupported(let message): message
         case .protocolViolation(let message): "protocol violation: \(message)"
         case .server(let error): error.message.isEmpty ? error.code.rawValue : error.message
         case .unexpectedReply(let type): "unexpected reply: \(type)"

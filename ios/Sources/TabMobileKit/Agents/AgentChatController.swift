@@ -18,8 +18,7 @@ public final class AgentChatController {
     public let repository: RepositoryId
     public private(set) var provider: AgentChatProvider
     public private(set) var snapshot: AgentChatSnapshot?
-    /// The Mac's providers and what their last checks found; nil before the first
-    /// read, and with a Mac too old to list them.
+    /// The Mac's providers and what their last checks found; nil before the first read.
     public private(set) var providersState: AgentProvidersState?
     /// Each provider's models by its ID, as its CLI on the Mac reports them.
     public private(set) var models: [String: [AgentModelDescriptor]] = [:]
@@ -50,8 +49,6 @@ public final class AgentChatController {
     @ObservationIgnored private var wanted = false
     /// Providers whose models are being read, so a reconnect doesn't ask twice.
     @ObservationIgnored private var loadingModels: Set<String> = []
-    /// The server predates queued prompts, so messages go by `send`.
-    @ObservationIgnored private var sendsDirectly = false
     /// A message the connection dropped under, sent again as it was once the server is back.
     @ObservationIgnored private var interrupted: Submission? {
         didSet { if waitingToSend != (interrupted != nil) { waitingToSend = interrupted != nil } }
@@ -78,7 +75,7 @@ public final class AgentChatController {
 
     /// The providers the model picker lists, as the Mac's model menu does: the ones
     /// turned on in its Settings › Agents, each account its own, and the conversation's
-    /// own once it has started. A Mac too old to list them offers every kind.
+    /// own once it has started. Before the first read, every kind.
     public var providers: [AgentProviderConfig] {
         guard let providersState else {
             return AgentChatProvider.allCases.map { AgentProviderConfig(id: $0.rawValue, kind: $0) }
@@ -471,7 +468,7 @@ public final class AgentChatController {
         }
         let prompt = submission.prompt
         submitting = true
-        run(sendsDirectly ? legacySend(prompt) : .submit(session: session, prompt: prompt), fallback: legacySend(prompt),
+        run(.submit(session: session, prompt: prompt),
             onConnectionLoss: { [weak self] in
                 guard let self else { return }
                 interrupted = submission
@@ -494,13 +491,6 @@ public final class AgentChatController {
         // A connection that died quietly, such as while the phone slept, is
         // found within seconds instead of when the message times out.
         server?.probeConnection()
-    }
-
-    /// The same message for a server that predates queued prompts.
-    private func legacySend(_ prompt: AgentPrompt) -> AgentChatRequest {
-        .send(session: session, text: prompt.text, model: prompt.model, reasoningEffort: prompt.effort,
-              provider: prompt.provider == snapshot?.provider ? nil : prompt.provider,
-              attachments: prompt.attachments.isEmpty ? nil : prompt.attachments, providerID: prompt.providerID)
     }
 
     /// Chooses the provider and model for the next message; nil is the provider's default model.
@@ -601,7 +591,6 @@ public final class AgentChatController {
 
     /// Auto-Resume has the server continue this conversation each time a usage limit stops
     /// it, starting with this stop; while on, or with a resume scheduled, it cancels instead.
-    /// A server that predates auto-resume schedules the failed turn's prompt again instead.
     public func toggleResumeAtReset() {
         if autoResume {
             run(.setAutoResume(session: session, enabled: false))
@@ -613,64 +602,13 @@ public final class AgentChatController {
         }
         guard !busy, canSend, retryableTurnItem != nil,
               let resets = rateLimitStop?.resetsAt, resets > Date() else { return }
-        run(.setAutoResume(session: session, enabled: true), onUnsupported: { [weak self] in
-            self?.scheduleRetry(at: resets)
-        })
+        run(.setAutoResume(session: session, enabled: true))
     }
 
-    /// Schedules the failed turn's prompt to send again at `resets`.
-    private func scheduleRetry(at resets: Date) {
-        guard !busy, canSend, let item = retryableTurnItem else { return }
-        let descriptors = item.attachments ?? []
-        if descriptors.isEmpty {
-            let prompt = AgentPrompt(text: item.text, model: selection.model, effort: effort, provider: selection.provider,
-                                     providerID: selection.providerID, planMode: planMode, attachments: [])
-            run(.schedule(session: session, prompt: prompt, at: resets))
-            return
-        }
-        guard let client = server?.client else {
-            error = "Not connected to the Mac right now. Try again in a moment."
-            return
-        }
-        busy = true
-        let session = self.session
-        let model = selection.model
-        let effort = self.effort
-        let provider = selection.provider
-        let providerID = selection.providerID
-        let planMode = self.planMode
-        Task { [weak self] in
-            var attachments: [AgentChatAttachment] = []
-            do {
-                for descriptor in descriptors {
-                    let reply = try await client.agentAttachment(
-                        AgentAttachmentRequest(session: session, item: item.id, attachment: descriptor.id))
-                    attachments.append(AgentChatAttachment(name: descriptor.name, mimeType: descriptor.mimeType, data: reply.attachment.data))
-                }
-            } catch {
-                await MainActor.run {
-                    guard let self else { return }
-                    self.busy = false
-                    self.error = "Can't schedule retry: an attachment is unavailable (\(error.localizedDescription))."
-                }
-                return
-            }
-            await MainActor.run {
-                guard let self else { return }
-                self.busy = false
-                let prompt = AgentPrompt(text: item.text, model: model, effort: effort, provider: provider,
-                                         providerID: providerID, planMode: planMode, attachments: attachments)
-                self.run(.schedule(session: session, prompt: prompt, at: resets))
-            }
-        }
-    }
-
-    /// Runs one command; `fallback` replaces it once if the server is too old
-    /// to know it. `exclusive` commands wait for none other to be on its way.
-    /// `onUnsupported` runs instead of reporting it when the server is too old to know it.
-    private func run(_ request: AgentChatRequest, fallback: AgentChatRequest? = nil, exclusive: Bool = true,
+    /// Runs one command. `exclusive` commands wait for none other to be on its way.
+    private func run(_ request: AgentChatRequest, exclusive: Bool = true,
                      onConnectionLoss: (() -> Void)? = nil,
-                     onSuccess: (() -> Void)? = nil, onUnsupported: (() -> Void)? = nil, finally: (() -> Void)? = nil) {
+                     onSuccess: (() -> Void)? = nil, finally: (() -> Void)? = nil) {
         guard !exclusive || !busy else {
             finally?()
             return
@@ -687,25 +625,13 @@ public final class AgentChatController {
                 finally?()
             }
             do {
-                let reply: AgentChatSnapshot
-                do {
-                    reply = try await client.agentChat(request)
-                } catch let failure as ClientError where failure.serverCode == .unsupported && fallback != nil {
-                    guard let fallback else { throw failure }
-                    sendsDirectly = true
-                    reply = try await client.agentChat(fallback)
-                }
+                let reply = try await client.agentChat(request)
                 onSuccess?()
                 accept(reply)
             } catch let failure as ClientError where failure.isConnectionLoss && onConnectionLoss != nil {
                 onConnectionLoss?()
-            } catch let failure as ClientError where failure.serverCode == .unsupported && onUnsupported != nil {
-                // The command slot frees when this task ends, before the follow-up runs.
-                Task { onUnsupported?() }
             } catch let failure as ClientError {
-                error = failure.serverCode == .unsupported
-                    ? "The Tab on this Mac can't do that yet. Update Tab on the Mac, then try again."
-                    : failure.description
+                error = failure.description
             } catch {}
         }
     }

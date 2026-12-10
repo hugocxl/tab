@@ -19,19 +19,4 @@ final class AgentQueuedEditContractTests: XCTestCase {
         XCTAssertThrowsError(try AgentChatRequest.editQueuedPrompt(session: session, id: "not-a-uuid", expectedRevision: 0,
                                                                   edit: .init(text: "x")).validate())
     }
-
-    /// A server that predates the request can't decode it, answers `unsupported`, and so
-    /// leaves the queued prompt untouched rather than applying only its text.
-    func testOlderServersSeeTheEditAsAnUnknownRequest() throws {
-        let request = Message.request(RequestId(7), .agentChat(.editQueuedPrompt(session: SessionId(), id: UUID().uuidString,
-                                                                                  expectedRevision: 0, edit: .init(text: "x"))))
-        let json = try XCTUnwrap(String(data: WireJSON.encode(request), encoding: .utf8))
-        XCTAssertTrue(json.contains("editQueuedPrompt"))
-        let older = json.replacingOccurrences(of: "editQueuedPrompt", with: "someFutureRequest")
-        guard case .request(let id, let body) = try WireJSON.decode(Message.self, from: Data(older.utf8)) else {
-            return XCTFail("Expected a request")
-        }
-        XCTAssertEqual(id, RequestId(7))
-        guard case .unknown = body else { return XCTFail("An undecodable agent request must be unknown, not partially applied") }
-    }
 }

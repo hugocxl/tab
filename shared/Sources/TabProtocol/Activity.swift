@@ -103,23 +103,21 @@ public struct AgentActivity: Hashable, Codable, Sendable {
     public var title: String?
     public var state: AgentState
     /// Unix milliseconds when the agent started its current turn: set when it
-    /// starts working and kept while it works or waits for you. Older servers
-    /// leave it out.
+    /// starts working and kept while it works or waits for you.
     public var workingSince: UInt64?
-    /// Older servers leave it out.
     public var condition: AgentCondition?
-    /// The agents and shells it started that still run, oldest first. Older
-    /// servers and terminal agents leave it out.
+    /// The agents and shells it started that still run, oldest first. Terminal
+    /// agents leave it out.
     public var subtasks: [AgentSubtask]?
     /// The agent conversation that started this one; see `AgentChatSnapshot.parent`.
-    /// Older servers and terminal agents leave it out.
+    /// Terminal agents leave it out.
     public var parent: SessionId?
     /// The status the agent posted about its work; see `AgentChatSnapshot.statusNote`.
-    /// Older servers and terminal agents leave it out.
+    /// Terminal agents leave it out.
     public var note: String?
     /// Why the conversation wants the person, if it does: it waits for an approval or an
     /// answer, or a turn finished or failed and nobody has looked since; see
-    /// `AgentChatSnapshot.attention`. Older servers and terminal agents leave it out.
+    /// `AgentChatSnapshot.attention`. Terminal agents leave it out.
     public var attention: AgentAttention.Reason?
 
     public init(session: SessionId, repository: RepositoryId, provider: AgentProvider, state: AgentState, title: String? = nil,
@@ -148,10 +146,10 @@ public struct AgentSubtask: Hashable, Codable, Sendable, Identifiable {
     public var shell: Bool
     /// Unix milliseconds when it started, when the provider says.
     public var startedAt: UInt64?
-    /// The agent's provider when this subtask is an agent. Older servers leave it out.
+    /// The agent's provider when this subtask is an agent.
     public var provider: AgentProvider?
     /// The shell command line when this subtask is a shell, so the sidebar can
-    /// pick a matching command or script icon. Older servers leave it out.
+    /// pick a matching command or script icon.
     public var command: String?
 
     public init(id: String, title: String, shell: Bool = false, startedAt: UInt64? = nil,

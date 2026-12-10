@@ -9,7 +9,7 @@ struct ServerState: Codable, Equatable, Sendable {
     var repositoryIntents: [RepositoryIntent] = []
     /// The server's tabs as it last sent them, shown until it sends newer.
     var tabs: TabsSnapshot?
-    /// Tabs this app kept before servers kept them, until the server takes them.
+    /// Tabs a restored backup brought, until the server takes them.
     var legacyTabs: [RepositoryTabs] = []
     /// Tab changes made here that the server hasn't confirmed, oldest first.
     /// Saved, so a change made while the server can't be reached survives a

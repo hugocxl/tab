@@ -99,8 +99,6 @@ final class AgentPaneTests: XCTestCase {
         var approvalGate: CheckedContinuation<Void, Never>?
         var gateNextApproval = false
         var failApproval = false
-        /// Answers auto-resume as a server that predates it.
-        var autoResumeUnsupported = false
         lazy var snapshot = AgentChatSnapshot(session: session, repository: repository, provider: .claude, accessMode: .fullAccess)
 
         func request(_ request: AgentChatRequest) async throws -> AgentChatSnapshot {
@@ -116,7 +114,6 @@ final class AgentPaneTests: XCTestCase {
             case .submit, .editQueued, .editQueuedPrompt, .moveQueued, .removeQueued, .deliverQueued, .resumeQueue, .answer, .schedule,
                  .stop, .collect: break
             case .setAutoResume(_, let enabled):
-                if autoResumeUnsupported { throw ClientError.server(ErrorReply(code: .unsupported, message: "")) }
                 snapshot.autoResume = enabled ? true : nil
                 snapshot.revision += 1
             case .create, .fork:
@@ -486,21 +483,9 @@ final class AgentPaneTests: XCTestCase {
         try await wait { pane.snapshot?.revision == 5 }
         XCTAssertEqual(fullReads(), readsBefore + 1)
 
-        // An older server says it can't; the pane remembers that for the connection.
-        var asked = 0
-        pane.conversationRequest = { _ in asked += 1; throw ClientError.server(ErrorReply(code: .unsupported, message: "")) }
-        for revision in [6, 7] as [UInt64] {
-            backend.snapshot.revision = revision
-            pane.sessionChanged(session: backend.session, revision: revision)
-            try await wait { pane.snapshot?.revision == revision }
-        }
-        XCTAssertEqual(asked, 1)
-        XCTAssertEqual(fullReads(), readsBefore + 3)
-
         // A reconnect always starts again from a full read.
         pane.connectionChanged()
-        try await wait { fullReads() == readsBefore + 4 }
-        XCTAssertEqual(asked, 1)
+        try await wait { fullReads() == readsBefore + 2 }
     }
 
     func testContextPopoverCompactsThroughTheProviderCommandWhenItHasOne() async throws {
@@ -1758,9 +1743,8 @@ extension AgentPaneTests {
         XCTAssertTrue(backend.requests.contains(.setAutoResume(session: backend.session, enabled: false)))
     }
 
-    func testUsageLimitShowsItsResetAndResumeAtResetSchedulesOnceThenCancels() async throws {
+    func testUsageLimitShowsItsResetAndAScheduledRetrySendsOnceThenCancels() async throws {
         let backend = Backend()
-        backend.autoResumeUnsupported = true
         let reset = Date().addingTimeInterval(3600)
         let user = AgentChatItem(id: "u1", kind: .user, text: "Long task")
         backend.snapshot.items = [user, AgentChatItem(kind: .notice, text: "You've hit your usage limit.")]
@@ -1775,10 +1759,8 @@ extension AgentPaneTests {
         XCTAssertFalse(pane.surface.retryTurn.isHidden)
         XCTAssertFalse(pane.surface.resumeAtReset.isHidden)
         XCTAssertTrue(pane.surface.feedback.stringValue.contains("Resets"), pane.surface.feedback.stringValue)
-        pane.toggleResumeAtReset()
-        try await wait { backend.requests.contains { if case .schedule(_, _, let at) = $0 { at == reset } else { false } } }
-        // The server now holds the retry for the reset.
-        guard case .schedule(_, let prompt, _)? = backend.requests.last(where: { if case .schedule = $0 { true } else { false } }) else { return XCTFail() }
+        // The server holds a retry for the reset.
+        let prompt = AgentPrompt(text: "Long task", model: nil, effort: nil, provider: .claude, planMode: false)
         var queued = AgentQueuedPrompt(prompt: prompt)
         queued.scheduledAt = reset
         backend.snapshot.queuedPrompts = [queued]

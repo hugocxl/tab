@@ -57,30 +57,6 @@ public struct AppState: Codable, Equatable, Sendable {
         self.window = window
     }
 
-    /// Only repairs focus on a removed management pane; unknown references remain errors.
-    private static func isRetiredPane(_ id: PaneId, in container: KeyedDecodingContainer<CodingKeys>) throws -> Bool {
-        enum ContentKeys: String, CodingKey { case type }
-        enum TabKeys: String, CodingKey { case panes }
-        enum PaneKeys: String, CodingKey { case id, content }
-        var repositories = try container.nestedUnkeyedContainer(forKey: .repositories)
-        while !repositories.isAtEnd {
-            let repository = try repositories.nestedContainer(keyedBy: Repository.CodingKeys.self)
-            guard repository.contains(.tabs) else { continue }
-            var tabs = try repository.nestedUnkeyedContainer(forKey: .tabs)
-            while !tabs.isAtEnd {
-                let tab = try tabs.nestedContainer(keyedBy: TabKeys.self)
-                var panes = try tab.nestedUnkeyedContainer(forKey: .panes)
-                while !panes.isAtEnd {
-                    let pane = try panes.nestedContainer(keyedBy: PaneKeys.self)
-                    guard try pane.decode(PaneId.self, forKey: .id) == id else { continue }
-                    let content = try pane.nestedContainer(keyedBy: ContentKeys.self, forKey: .content)
-                    return try content.decode(String.self, forKey: .type) == "servers"
-                }
-            }
-        }
-        return false
-    }
-
     /// Loads saved state, repairing what can be repaired (Home, selection,
     /// focus, single-tab repositories) and refusing what cannot.
     public init(from decoder: Decoder) throws {
@@ -101,10 +77,6 @@ public struct AppState: Codable, Equatable, Sendable {
             workspaces: try container.value(.workspaces, []),
             window: try container.decode(WindowState.self, forKey: .window)
         )
-        if let active = window.activePane, pane(active) == nil,
-           try Self.isRetiredPane(active, in: container) {
-            window.activePane = nil
-        }
         agentComposerDefaults = try container.decodeIfPresent(AgentComposerPreferences.self, forKey: .agentComposerDefaults)
         agentComposerDrafts = try container.value(.agentComposerDrafts, [:])
         keepLegacyTabs()
@@ -127,8 +99,8 @@ public struct AppState: Codable, Equatable, Sendable {
         try container.encode(window, forKey: .window)
     }
 
-    /// Moves tabs `state.json` kept before servers kept them aside, to give
-    /// to their servers, with this app's titles and zoom.
+    /// Moves the tabs a restored backup put in `state.json` aside, to give to
+    /// their servers, with this app's titles and zoom.
     private mutating func keepLegacyTabs() {
         for index in repositories.indices where !repositories[index].tabs.isEmpty {
             let repository = repositories[index]
@@ -152,7 +124,7 @@ public struct AppState: Codable, Equatable, Sendable {
         if window.currentRepository != previousRepository { window.activePane = nil }
         if let active = window.activePane, !panes.contains(active) { window.activePane = nil }
         if let active = window.activePane {
-            // Tabs kept from before may have merged into one: focus stays.
+            // A restored backup's tabs may have merged into one: focus stays.
             if let tab = currentRepository.tabs.first(where: { $0.layout.contains(active) }) {
                 window.selectedTab[window.currentRepository] = tab.id
             } else {

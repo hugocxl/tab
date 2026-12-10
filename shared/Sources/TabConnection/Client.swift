@@ -63,8 +63,6 @@ public final class ServerClient: @unchecked Sendable {
     public var server: ServerInfo { hello.server }
     public var version: ProtocolVersion { hello.version }
 
-    public func supports(_ feature: Feature) -> Bool { hello.features.contains(feature) }
-
     public var isConnected: Bool { state.isOpen }
 
     // MARK: Connecting

@@ -67,7 +67,8 @@ final class AgentEarlierTimelineTests: XCTestCase {
         pane.conversationRequest = { request in
             switch request {
             case .earlier(_, let before, _): return .earlier(await server.page(before: before))
-            default: throw ClientError.server(ErrorReply(code: .unsupported, message: ""))
+            case .readSince: return .notADelta
+            default: throw ModelError("unexpected")
             }
         }
         pane.surface.frame = NSRect(x: 0, y: 0, width: 700, height: 500)

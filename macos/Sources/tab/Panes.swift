@@ -73,7 +73,6 @@ enum Panes {
                             placement: pane.placement, edge: pane.edge, anchor: pane.beside)
             record = Sessions.record(session)
         case .agent(let name, let text):
-            try checkStart(pane.start, client: client)
             if let thread = try await thread(pane, provider: name, message: text, client: client, target: target) {
                 return Output.record(agentRecord(thread), columns: ["id"], json: json)
             }
@@ -93,7 +92,6 @@ enum Panes {
         case .fork(let agent, let selector, let text):
             guard let source = agent.flatMap(SessionId.init(string:)) ?? Agents.hostingAgent(server: client.server.server)
             else { throw CLIError("give an agent ID; this isn't a Tab agent on that server") }
-            try checkStart(pane.start, client: client)
             if pane.placement == .pane, pane.start.worktree == nil {
                 try refuseProject(try await repository(pane, client: client, target: target))
             }
@@ -104,11 +102,6 @@ enum Panes {
                 repository = try await Repositories.resolve(selector, client: client, target: target).id
             }
             var snapshot = try await client.agentChat(.fork(session: SessionId(), from: source, repository: repository))
-            if let repository, snapshot.repository != repository {
-                // A server older than forking into another repository forked in place.
-                _ = try? await client.agentChat(.close(session: snapshot.session))
-                throw CLIError("the server can't fork into another repository; update Tab")
-            }
             if let access = pane.start.access, access != snapshot.accessMode {
                 do {
                     snapshot = try await client.agentChat(.setAccess(session: snapshot.session, mode: access))
@@ -206,8 +199,7 @@ enum Panes {
         guard let client = try? await target.connect(start: false) else { return }
         defer { client.close() }
         // A repository the server can't name is the browser's to report.
-        guard client.supports(.projects),
-              let repository = try? await repository(pane, client: client, target: target) else { return }
+        guard let repository = try? await repository(pane, client: client, target: target) else { return }
         try refuseProject(repository)
     }
 
@@ -216,7 +208,7 @@ enum Panes {
     /// elsewhere, or with a worktree, which is a repository of its own.
     static func thread(_ pane: CLIPane, provider: String?, message: String?, client: ServerClient,
                        target: Target) async throws -> AgentChatSnapshot? {
-        guard pane.placement == .pane, pane.start.worktree == nil, client.supports(.projects) else { return nil }
+        guard pane.placement == .pane, pane.start.worktree == nil else { return nil }
         let repository = try await repository(pane, client: client, target: target)
         guard repository.isProject else { return nil }
         guard let message else {
@@ -239,12 +231,6 @@ enum Panes {
             "access": .string((snapshot.accessMode ?? .standard).cliName),
             "parent": snapshot.parent.map { .string($0.description) } ?? .null,
         ])
-    }
-
-    /// Refuses start options a server that predates them would ignore.
-    static func checkStart(_ start: CLIAgentStart, client: ServerClient) throws {
-        guard start.options != nil, !client.supports(.agentLineage) else { return }
-        throw CLIError("this Tab server can't choose a new agent's model, effort or access; update Tab")
     }
 
     /// Where a new agent works: a new worktree when `--worktree` names one, of the
