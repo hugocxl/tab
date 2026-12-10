@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.212.0 - 2026-12-10
+
+### Added
+
+- A project's sidebar card lists its working and waiting threads, and clicking one opens it.
+
 ## 0.211.1 - 2026-12-10
 
 ### Fixed

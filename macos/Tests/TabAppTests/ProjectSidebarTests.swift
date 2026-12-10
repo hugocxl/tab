@@ -126,4 +126,57 @@ final class ProjectSidebarTests: XCTestCase {
         XCTAssertEqual(cards[.repository(local)]?.host, ActivityCardData.Host(name: "This Mac", remote: false))
         XCTAssertEqual(cards[.repository(remote.project)]?.host, ActivityCardData.Host(name: "Build Mac", remote: true))
     }
+
+    func testProjectCardsListTheirThreadsAtWorkOrWaitingAndOpenThem() async throws {
+        let project = try localProject("Research")
+        let coordinator = SessionId()
+        model.projects[project] = ProjectSnapshot(revision: 1, config: ProjectConfig(project: project, name: "Research",
+                                                                                     coordinatorSession: coordinator))
+        let working = ProjectThread(id: SessionId(), title: "Survey the field", provider: .codex, status: .working)
+        let waiting = ProjectThread(id: SessionId(), title: "Pick a dataset", provider: .claude, status: .waiting)
+        let idle = ProjectThread(id: SessionId(), title: "Done already", provider: .claude, status: .idle)
+        model.projectThreads[project] = [working, idle, waiting]
+        // Started by the coordinator after the thread list was read; only the server's activity knows it yet.
+        let started = SessionId()
+        let connection = try XCTUnwrap(model.connection(.local))
+        connection.activity.agents = [
+            AgentActivity(session: started, repository: project, provider: .claude, state: .working, title: "Draft the summary",
+                          parent: coordinator),
+            AgentActivity(session: SessionId(), repository: project, provider: .claude, state: .working, title: "Not a thread"),
+        ]
+
+        func rows() throws -> [ActivityCardData.PaneRow.Subtask] {
+            try XCTUnwrap(SidebarSnapshot(model: model).projects.first?.data.panes.first?.subtasks)
+        }
+        let listed = try rows()
+        XCTAssertEqual(listed.map(\.title), ["Pick a dataset", "Survey the field", "Draft the summary"],
+                       "the thread waiting for you first, then those at work; idle threads and other agents stay out")
+        XCTAssertEqual(listed.map(\.status), [.blocked, .working, .working])
+        XCTAssertEqual(listed.map(\.thread), [
+            .init(session: waiting.id, provider: .claude), .init(session: working.id, provider: .codex),
+            .init(session: started, provider: .claude),
+        ])
+
+        connection.activity.agents = [AgentActivity(session: working.id, repository: project, provider: .codex, state: .idle,
+                                                    parent: coordinator)]
+        XCTAssertEqual(try rows().map(\.title), ["Pick a dataset"], "live activity outranks the list's last read")
+
+        let views = SubtaskRowView.rows(for: try XCTUnwrap(SidebarSnapshot(model: model).projects.first?.data.panes.first))
+        XCTAssertEqual(views.first?.thread?.session, waiting.id, "a thread's row opens that thread")
+        XCTAssertFalse(views.first?.opensPane ?? true)
+    }
+
+    func testAThreadCountRowSelectsTheProjectRatherThanAPane() {
+        var row = ActivityCardData.PaneRow(id: PaneId(), icon: .symbol(.layers), title: "Research", detail: nil,
+                                           status: .working, workingSince: nil, active: true, topic: nil)
+        row.subtasks = (0..<6).map {
+            .init(id: "\($0)", icon: .agent(.claude), title: "Thread \($0)", shell: false, since: nil, status: .working,
+                  thread: .init(session: SessionId(), provider: .claude))
+        }
+        let views = SubtaskRowView.rows(for: row)
+        XCTAssertEqual(views.count, SubtaskRowView.maxShown + 1)
+        XCTAssertEqual(views.last?.toolTip, "3 more threads")
+        XCTAssertNil(views.last?.thread)
+        XCTAssertFalse(views.last?.opensPane ?? true)
+    }
 }

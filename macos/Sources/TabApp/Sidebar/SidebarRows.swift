@@ -38,6 +38,8 @@ final class SidebarCardView: HoverView {
     private var hoverWork: DispatchWorkItem?
     /// Focuses a pane clicked in the card's list.
     var onPaneClick: ((PaneId) -> Void)?
+    /// Opens a project thread clicked in a project's card.
+    var onThreadClick: ((ActivityCardData.PaneRow.ThreadLink) -> Void)?
     var menuProvider: (() -> NSMenu?)?
     /// Shows a check button at the end of the title row while hovered.
     var onClose: (() -> Void)? {
@@ -437,7 +439,10 @@ final class SidebarCardView: HoverView {
         guard !data.unavailable, bounds.contains(point) else { return }
         if let row = paneRows.first(where: { $0.frame.contains(point) }), let onPaneClick {
             onPaneClick(row.row.id)
-        } else if let row = subtaskRows.first(where: { $0.frame.contains(point) }), let onPaneClick {
+        } else if let row = subtaskRows.first(where: { $0.frame.contains(point) }),
+                  let thread = row.thread, let onThreadClick {
+            onThreadClick(thread)
+        } else if let row = subtaskRows.first(where: { $0.frame.contains(point) }), row.opensPane, let onPaneClick {
             onPaneClick(row.pane)
         } else {
             onClick?()
@@ -578,11 +583,18 @@ final class PaneRowView: ThemedView {
 
 /// An agent or shell a pane's agent runs in the background, below the pane:
 /// its kind's icon under the pane's title, its task, then how long it has run
-/// and a dim spinner in the panes' status column. A last row counts the rest.
+/// and a dim spinner in the panes' status column. A project's card lists its
+/// active threads the same way, each with its own status glyph. A last row
+/// counts the rest.
 final class SubtaskRowView: ThemedView {
     /// Each pane lists this many before counting the rest.
     static let maxShown = 3
     let pane: PaneId
+    /// The project thread a click opens, for a thread's row.
+    let thread: ActivityCardData.PaneRow.ThreadLink?
+    /// Whether a click focuses `pane`: a background agent or shell, and the
+    /// row counting them. A thread's count row selects the card instead.
+    let opensPane: Bool
     let since: Date?
     var elapsed = "" {
         didSet {
@@ -595,7 +607,8 @@ final class SubtaskRowView: ThemedView {
 
     private let iconKind: ActivityCardData.PaneRow.Icon?
     private let icon = NSImageView()
-    private let spinner: ActivityGlyph?
+    /// A dim spinner for a background task, a thread's own status, else none.
+    private let status: PaneStatusView?
     private let titleLabel: NSTextField
     private let elapsedLabel = makeLabel("", font: .monospacedDigitSystemFont(ofSize: 11, weight: .regular))
     /// A rounded fill from just before the icon to just past the spinner.
@@ -611,21 +624,33 @@ final class SubtaskRowView: ThemedView {
         // A count row only when it saves a line.
         let shown = tasks.count > maxShown + 1 ? Array(tasks.prefix(maxShown)) : tasks
         var rows = shown.map {
-            SubtaskRowView(pane: pane.id, iconKind: $0.icon, title: $0.title, since: $0.since, spins: true)
+            SubtaskRowView(pane: pane.id, thread: $0.thread, iconKind: $0.icon, title: $0.title, since: $0.since,
+                           status: $0.status ?? .background)
         }
         let rest = tasks.count - shown.count
-        if rest > 0 { rows.append(SubtaskRowView(pane: pane.id, iconKind: nil, title: "\(rest) more running", since: nil, spins: false)) }
+        if rest > 0 {
+            let threads = tasks.contains { $0.thread != nil }
+            rows.append(SubtaskRowView(pane: pane.id, thread: nil, opensPane: !threads, iconKind: nil,
+                                       title: threads ? "\(rest) more threads" : "\(rest) more running", since: nil, status: nil))
+        }
         rows.dropLast().forEach { $0.continues = true }
         return rows
     }
 
-    private init(pane: PaneId, iconKind: ActivityCardData.PaneRow.Icon?, title: String, since: Date?, spins: Bool) {
+    private init(pane: PaneId, thread: ActivityCardData.PaneRow.ThreadLink?, opensPane: Bool = true,
+                 iconKind: ActivityCardData.PaneRow.Icon?, title: String, since: Date?, status: ActivityCardData.PaneRow.Status?) {
         self.pane = pane
+        self.thread = thread
+        self.opensPane = opensPane && thread == nil
         self.iconKind = iconKind
         self.since = since
         titleLabel = makeLabel(title, font: AppFont.system(11))
         titleLabel.lineBreakMode = .byTruncatingTail
-        spinner = spins ? ActivityGlyph() : nil
+        self.status = status.map { status in
+            let view = PaneStatusView()
+            view.status = status
+            return view
+        }
         super.init(frame: .zero)
         fill.cornerRadius = 5
         fill.cornerCurve = .continuous
@@ -644,7 +669,7 @@ final class SubtaskRowView: ThemedView {
             icon.layer?.cornerCurve = .continuous
             icon.layer?.masksToBounds = true
         }
-        for view in [icon, spinner, titleLabel, elapsedLabel].compactMap({ $0 }) as [NSView] {
+        for view in [icon, self.status, titleLabel, elapsedLabel].compactMap({ $0 }) as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = true
             addSubview(view)
         }
@@ -659,7 +684,7 @@ final class SubtaskRowView: ThemedView {
     override func themeDidChange() {
         titleLabel.textColor = theme.fgDim
         elapsedLabel.textColor = theme.fgDim
-        spinner?.style = .ticks(theme.fgDim)
+        status?.refresh()
         let side = SidebarCardView.iconSide - 2
         if let iconKind {
             icon.image = iconKind.image(size: side, theme: theme)
@@ -694,8 +719,8 @@ final class SubtaskRowView: ThemedView {
         }
         elbow.path = path
         icon.frame = SidebarCardView.iconBox(x: x, centerY: center).insetBy(dx: 1, dy: 1)
-        // The same size and column as the panes' spinners.
-        spinner?.frame = SidebarCardView.iconBox(x: bounds.width - side, centerY: center).insetBy(dx: 1, dy: 1)
+        // The same size and column as the panes' statuses.
+        status?.frame = SidebarCardView.iconBox(x: bounds.width - side, centerY: center)
         let textX = x + side + 6
         // Running times line up with the panes', left of their status column.
         var trailing = bounds.width - side - 6

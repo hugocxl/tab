@@ -110,13 +110,25 @@ struct ActivityCardData: Equatable {
             }
         }
 
-        /// An agent or shell the pane's agent started that still runs.
+        /// An agent or shell the pane's agent started that still runs, or
+        /// one of a project's threads at work or waiting for you.
         struct Subtask: Equatable {
             var id: String
             var icon: Icon
             var title: String
             var shell: Bool
             var since: Date?
+            /// A thread's status, drawn with the panes' glyphs; nil for a
+            /// background agent or shell, which shows a dim spinner.
+            var status: Status? = nil
+            /// The project thread the row opens when clicked.
+            var thread: ThreadLink? = nil
+        }
+
+        /// A project thread's conversation, as `AppModel.openProjectThread` opens it.
+        struct ThreadLink: Equatable {
+            var session: SessionId
+            var provider: AgentChatProvider
         }
 
         var id: PaneId
@@ -366,23 +378,17 @@ struct ActivityCardData: Equatable {
         let agent = coordinator.flatMap { connection?.agent($0) }
         var statuses: [PaneRow.Status] = [coordinator.map { sessionStatus($0, server: server, model: model) } ?? .idle]
         statuses += repository.tabs.flatMap(\.panes).map { paneStatus($0, server: server, model: model) }
-        let threads = model.projectThreads[repository.id] ?? []
-        statuses += threads.map { threadStatus($0, server: server, model: model) }
+        let threads = threadRows(project: repository.id, coordinator: coordinator, server: server, model: model)
+        statuses += threads.map { $0.status ?? .idle }
         let lead = statuses.max { $0.urgency < $1.urgency } ?? .idle
-        let notifications = model.settings.notifications
-        let working = threads.filter { threadStatus($0, server: server, model: model) == .working }
-        let subtasks = working.map { thread in
-            PaneRow.Subtask(id: thread.id.description, icon: .agent(thread.provider.activityProvider), title: thread.title,
-                            shell: false, since: thread.startedAt)
-        }
+        let subtasks = activeThreads(threads)
         let since: Date?
         switch lead {
         case .working, .blocked, .paused: since = agent?.workingSince.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) }
         default: since = nil
         }
         let row = PaneRow(id: PaneId(uuid: repository.id.uuid), icon: .symbol(icon), title: name, detail: agent?.note,
-                          status: lead, workingSince: since, active: true, topic: nil,
-                          subtasks: notifications.showsInTabs(.working) ? subtasks : [])
+                          status: lead, workingSince: since, active: true, topic: nil, subtasks: subtasks)
         let status: Status
         switch lead {
         case .blocked, .done: status = .attention
@@ -403,6 +409,50 @@ struct ActivityCardData: Equatable {
             offline: !server.isLocal && model.connectionState(server).isOffline,
             host: showsHost ? Host(name: model.projectHostName(for: server), remote: !server.isLocal) : nil
         )
+    }
+
+    /// Every thread of a project with what it is doing: those its thread
+    /// list names, then those the server's live activity shows that the
+    /// list doesn't have yet, such as one the coordinator just started.
+    @MainActor
+    static func threadRows(project: ProjectId, coordinator: SessionId?, server: ServerId, model: AppModel) -> [PaneRow.Subtask] {
+        let connection = model.connections[server]
+        let listed = model.projectThreads[project] ?? []
+        var rows = listed.map { thread in
+            // A live turn's start is newer than the one the list last read.
+            let started = connection?.agent(thread.id)?.workingSince.map(date) ?? thread.startedAt
+            return PaneRow.Subtask(id: thread.id.description, icon: .agent(thread.provider.activityProvider), title: thread.title,
+                                   shell: false, since: started, status: threadStatus(thread, server: server, model: model),
+                                   thread: PaneRow.ThreadLink(session: thread.id, provider: thread.provider))
+        }
+        guard let coordinator, let agents = connection?.activity.agents else { return rows }
+        for agent in agents where agent.repository == project && agent.parent == coordinator
+            && !listed.contains(where: { $0.id == agent.session }) {
+            let provider = AgentChatProvider.allCases.first { $0.activityProvider == agent.provider } ?? .claude
+            let title = agent.title?.trimmingCharacters(in: .whitespaces)
+            rows.append(PaneRow.Subtask(id: agent.session.description, icon: .agent(agent.provider),
+                                        title: title.flatMap { $0.isEmpty ? nil : $0 } ?? "Untitled thread", shell: false,
+                                        since: agent.workingSince.map(date),
+                                        status: sessionStatus(agent.session, server: server, model: model),
+                                        thread: PaneRow.ThreadLink(session: agent.session, provider: provider)))
+        }
+        return rows
+    }
+
+    /// The threads a project's card lists: those at work or waiting for
+    /// you, the ones waiting first, each group in the thread list's order.
+    static func activeThreads(_ threads: [PaneRow.Subtask]) -> [PaneRow.Subtask] {
+        let active = threads.filter {
+            switch $0.status {
+            case .working?, .progress?, .paused?, .blocked?: return true
+            default: return false
+            }
+        }
+        return active.filter { $0.status == .blocked } + active.filter { $0.status != .blocked }
+    }
+
+    private static func date(_ milliseconds: UInt64) -> Date {
+        Date(timeIntervalSince1970: TimeInterval(milliseconds) / 1000)
     }
 
     /// What a project's thread is doing: its live activity once the
