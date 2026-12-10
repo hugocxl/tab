@@ -35,8 +35,8 @@ final class ProjectPanelsTests: XCTestCase {
         }
         XCTAssertTrue(ProjectPanelRegistry.makePanel(id: "project-threads", model: model, callbacks: ProjectPanelCallbacks())
             is ProjectThreadsPanelContent)
-        XCTAssertTrue(ProjectPanelRegistry.makePanel(id: "project-context", model: model, callbacks: ProjectPanelCallbacks())
-            is ProjectContextPanelContent)
+        XCTAssertNil(ProjectPanelRegistry.makePanel(id: "project-context", model: model, callbacks: ProjectPanelCallbacks()),
+                     "Context is part of the Project tab")
         XCTAssertTrue(ProjectPanelRegistry.makePanel(id: "project-settings", model: model, callbacks: ProjectPanelCallbacks())
             is ProjectSettingsPanelContent)
         XCTAssertNil(ProjectPanelRegistry.makePanel(id: "files", model: model, callbacks: ProjectPanelCallbacks()))
@@ -82,9 +82,6 @@ final class ProjectPanelsTests: XCTestCase {
         threads.currentRepositoryDidChange(model.currentRepository)
         XCTAssertNil(threads.target)
         XCTAssertEqual(threads.messageText, "No project open")
-        let context = ProjectContextPanelContent(model: model, callbacks: ProjectPanelCallbacks())
-        context.currentRepositoryDidChange(nil)
-        XCTAssertEqual(context.messageText, "No project open")
         let settings = ProjectSettingsPanelContent(model: model, callbacks: ProjectPanelCallbacks())
         settings.currentRepositoryDidChange(nil)
         XCTAssertEqual(settings.messageText, "No project open")
@@ -169,10 +166,10 @@ final class ProjectPanelsTests: XCTestCase {
 
     func testContextFooterTitleShowsTotalSize() {
         let config = ProjectConfig(project: ProjectId(), name: "Launch")
-        XCTAssertEqual(ProjectContextRules.footerTitle(nil), "Context")
-        XCTAssertEqual(ProjectContextRules.footerTitle(ProjectSnapshot(revision: 1, config: config)), "Context")
+        XCTAssertEqual(ProjectContextRules.footerTitle(nil), "Project")
+        XCTAssertEqual(ProjectContextRules.footerTitle(ProjectSnapshot(revision: 1, config: config)), "Project")
         let title = ProjectContextRules.footerTitle(ProjectSnapshot(revision: 1, config: config, totalBytes: 42_000))
-        XCTAssertTrue(title.hasPrefix("Context · "), title)
+        XCTAssertTrue(title.hasPrefix("Project · "), title)
         XCTAssertTrue(title.contains("42"), title)
     }
 
@@ -234,4 +231,5 @@ final class ProjectPanelsTests: XCTestCase {
         XCTAssertEqual(popups.modelPopup.titleOfSelectedItem, "sonnet")
         XCTAssertEqual(popups.effortPopup.itemTitles, ["Default", "High"])
     }
+
 }

@@ -5,9 +5,9 @@ import TabCore
 /// Source Control.
 public enum ProjectRightPanelId {
     public static let threads = "project-threads"
-    public static let context = "project-context"
+    /// Its settings and the context its agents share, on one tab.
     public static let settings = "project-settings"
-    public static let all: Set<String> = [threads, context, settings]
+    public static let all: Set<String> = [threads, settings]
     /// Plugin panels a project keeps: AI Usage.
     public static let allowedPluginPanelIds: Set<String> = ["usage"]
     /// The plugin the project panels list as theirs.
@@ -34,7 +34,7 @@ final class ProjectViewModel {
 /// A project's closed view: its one tab shows the coordinator
 /// agent pane, and beside it at most one thread the user inspects.
 extension AppModel {
-    /// Makes the content of the Threads, Context and Settings tabs; set by
+    /// Makes the content of the Threads and Project tabs; set by
     /// the module that draws them.
     public var projectRightPanelFactory: RightPanelFactory? {
         get { ProjectViewModel.of(self).projectRightPanelFactory }

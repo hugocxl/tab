@@ -52,17 +52,15 @@ public typealias RightPanelFactory = @MainActor (String, AppModel) -> RightPanel
 
 extension AppModel {
     /// The right sidebar's tabs for the repository shown now: a project's
-    /// Threads, Context and Settings with AI Usage, else every
+    /// Threads and Project tabs with AI Usage, else every
     /// active plugin's, in order.
     public var rightSidebarPanels: [RightPanelDescriptor] {
         guard currentRepository.isProject else { return plugins.sidebarPanels }
         let own = [
             RightPanelDescriptor(id: ProjectRightPanelId.threads, pluginId: ProjectRightPanelId.pluginId, title: "Threads",
                                  icon: .conversation, order: 10),
-            RightPanelDescriptor(id: ProjectRightPanelId.context, pluginId: ProjectRightPanelId.pluginId, title: "Context",
-                                 icon: .fileText, order: 20),
-            RightPanelDescriptor(id: ProjectRightPanelId.settings, pluginId: ProjectRightPanelId.pluginId, title: "Settings",
-                                 icon: .settings, order: 25),
+            RightPanelDescriptor(id: ProjectRightPanelId.settings, pluginId: ProjectRightPanelId.pluginId, title: "Project",
+                                 icon: .settings, order: 20),
         ]
         let kept = plugins.sidebarPanels.filter { ProjectRightPanelId.allowedPluginPanelIds.contains($0.id) }
         return (own + kept).sorted { $0.order < $1.order }

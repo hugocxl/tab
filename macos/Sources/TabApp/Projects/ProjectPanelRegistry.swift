@@ -58,16 +58,14 @@ public struct ProjectPanelCallbacks {
 /// Makes the right-sidebar panels of a project.
 public enum ProjectPanelRegistry {
     public static let threadsId = "project-threads"
-    public static let contextId = "project-context"
     public static let settingsId = "project-settings"
-    public static let panelIds = [threadsId, contextId, settingsId]
+    public static let panelIds = [threadsId, settingsId]
 
     /// The panel for `id`, or nil when it is not one of the project panels.
     @MainActor
     public static func makePanel(id: String, model: AppModel, callbacks: ProjectPanelCallbacks) -> RightPanelContent? {
         switch id {
         case threadsId: return ProjectThreadsPanelContent(model: model, callbacks: callbacks)
-        case contextId: return ProjectContextPanelContent(model: model, callbacks: callbacks)
         case settingsId: return ProjectSettingsPanelContent(model: model, callbacks: callbacks)
         default: return nil
         }

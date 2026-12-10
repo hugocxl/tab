@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.210.0 - 2026-12-10
+
+### Changed
+
+- A project's Context and Settings tabs are now one Project tab.
+
 ## 0.209.0 - 2026-12-10
 
 ### Changed

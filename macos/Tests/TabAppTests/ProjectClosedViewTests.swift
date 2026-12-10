@@ -122,7 +122,7 @@ final class ProjectClosedViewTests: XCTestCase {
         model.plugins.activate(plugin: GitGraphPlugin())
         model.selectRepository(project.id)
         let ids = model.rightSidebarPanels.map(\.id)
-        XCTAssertEqual(ids, [ProjectRightPanelId.threads, ProjectRightPanelId.context, ProjectRightPanelId.settings])
+        XCTAssertEqual(ids, [ProjectRightPanelId.threads, ProjectRightPanelId.settings])
         for excluded in ["files", "sourceControl", "gitGraph"] { XCTAssertFalse(ids.contains(excluded)) }
 
         model.plugins.activate(plugin: UsagePlugin())
@@ -146,8 +146,8 @@ final class ProjectClosedViewTests: XCTestCase {
 
         model.selectRepository(project.id)
         XCTAssertEqual(model.rightPanel, ProjectRightPanelId.threads)
-        model.selectRightPanel(ProjectRightPanelId.context)
-        XCTAssertEqual(model.rightPanel, ProjectRightPanelId.context)
+        model.selectRightPanel(ProjectRightPanelId.settings)
+        XCTAssertEqual(model.rightPanel, ProjectRightPanelId.settings)
         XCTAssertEqual(model.appearance.lastSidePanel, .files, "the repository tab stays remembered")
 
         model.selectRepository(repository.id)
@@ -155,11 +155,11 @@ final class ProjectClosedViewTests: XCTestCase {
         XCTAssertFalse(model.rightSidebarPanels.contains { ProjectRightPanelId.all.contains($0.id) })
 
         model.selectRepository(project.id)
-        XCTAssertEqual(model.rightPanel, ProjectRightPanelId.context, "the project's tab is remembered too")
+        XCTAssertEqual(model.rightPanel, ProjectRightPanelId.settings, "the project's tab is remembered too")
 
         model.toggleRightSidebar()
         XCTAssertNil(model.rightPanel)
         model.toggleRightSidebar()
-        XCTAssertEqual(model.rightPanel, ProjectRightPanelId.context)
+        XCTAssertEqual(model.rightPanel, ProjectRightPanelId.settings)
     }
 }

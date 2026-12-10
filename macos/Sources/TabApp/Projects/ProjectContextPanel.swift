@@ -60,18 +60,19 @@ enum ProjectContextRules {
         return text
     }
 
-    /// The footer title: `Context`, or `Context · 42 KB` once there is something.
+    /// The footer title: `Project`, or `Project · 42 KB` once its context holds something.
     static func footerTitle(_ snapshot: ProjectSnapshot?) -> String {
-        guard let snapshot, snapshot.totalBytes > 0 else { return "Context" }
-        return "Context · \(ProjectFormat.bytes(snapshot.totalBytes))"
+        guard let snapshot, snapshot.totalBytes > 0 else { return "Project" }
+        return "Project · \(ProjectFormat.bytes(snapshot.totalBytes))"
     }
 }
 
-/// The Context tab of a project: its instructions, memory and shared files on
-/// three cards, with memory and text files opening in an editor inside the panel.
+/// The Project tab of a project, one scrolling column of cards: General, then the context agents
+/// share (instructions, memory and files, with memory and text files opening in an editor inside
+/// the panel), then Models and the Danger zone.
 @MainActor
-final class ProjectContextPanelContent: RightPanelContent {
-    let panelId = ProjectPanelRegistry.contextId
+final class ProjectSettingsPanelContent: RightPanelContent {
+    let panelId = ProjectPanelRegistry.settingsId
     let view: NSView
 
     private let model: AppModel
@@ -85,6 +86,8 @@ final class ProjectContextPanelContent: RightPanelContent {
     private let overview = ScrollView()
     private let overviewStack = NSStackView()
     private let editor = ProjectContextEditor()
+    /// General, Models and the Danger zone.
+    let settings: ProjectSettingsSections
 
     // Instructions
     private let instructionsCard = ProjectCardView()
@@ -113,6 +116,7 @@ final class ProjectContextPanelContent: RightPanelContent {
     init(model: AppModel, callbacks: ProjectPanelCallbacks) {
         self.model = model
         self.callbacks = callbacks
+        settings = ProjectSettingsSections(model: model, callbacks: callbacks)
         view = card
         build()
         currentRepositoryDidChange(model.currentRepository)
@@ -122,9 +126,9 @@ final class ProjectContextPanelContent: RightPanelContent {
         let theme = model.theme
         card.theme = theme
         card.drawsCard = false
-        card.setAccessibilityLabel("Context")
+        card.setAccessibilityLabel("Project")
         footer.theme = theme
-        footer.title = "Context"
+        footer.title = "Project"
         uploadButton = footer.addButton(.plus, label: "Upload Files") { [weak self] in self?.chooseFiles() }
         refreshButton = footer.addButton(.refresh, label: "Refresh") { [weak self] in self?.reload() }
         spinner.isHidden = true
@@ -140,7 +144,8 @@ final class ProjectContextPanelContent: RightPanelContent {
         overviewStack.translatesAutoresizingMaskIntoConstraints = false
         overview.content.addSubview(overviewStack)
         overviewStack.pinEdges(to: overview.content)
-        for section in [instructionsCard, memoryCard, filesCard] {
+        settings.onSnapshot = { [weak self] next in self?.apply(next) }
+        for section in [settings.generalCard, instructionsCard, memoryCard, filesCard, settings.modelsCard, settings.dangerCard] {
             section.theme = theme
             overviewStack.addArrangedSubview(section)
             section.widthAnchor.constraint(equalTo: overviewStack.widthAnchor,
@@ -202,6 +207,7 @@ final class ProjectContextPanelContent: RightPanelContent {
         guard next != target else { return }
         if instructionsDirty { saveInstructions() }
         target = next
+        settings.setTarget(next)
         snapshot = nil
         failure = nil
         document = nil
@@ -228,6 +234,7 @@ final class ProjectContextPanelContent: RightPanelContent {
         visible = false
         changes = nil
         if instructionsDirty { saveInstructions() }
+        settings.commitEdits()
     }
 
     func focusContent() {
@@ -262,7 +269,9 @@ final class ProjectContextPanelContent: RightPanelContent {
             guard self.target == target else { return }
             failure = ProjectFormat.error(error)
             render()
+            return
         }
+        await settings.loadProviders()
     }
 
     /// Shows `next` and tells the window.
@@ -318,7 +327,7 @@ final class ProjectContextPanelContent: RightPanelContent {
         uploadButton?.isEnabled = snapshot != nil
         guard target != nil else {
             showOnly(message)
-            message.setPlaceholder("No project open", detail: "Open a project to see its context.", icon: .layers)
+            message.setPlaceholder("No project open", detail: "Open a project to see its settings.", icon: .settings)
             return
         }
         guard let snapshot else {
@@ -335,6 +344,7 @@ final class ProjectContextPanelContent: RightPanelContent {
         updateInstructionsStatus()
         renderMemory(snapshot)
         renderFiles(snapshot)
+        settings.show(snapshot)
     }
 
     private func showOnly(_ view: NSView) {

@@ -80,43 +80,33 @@ enum ProjectModelRules {
     }
 }
 
-/// The Settings tab of a project: its name, icon and purpose, the models its
-/// coordinator and threads run, and archiving or deleting it.
+/// The settings cards of a project's panel: its name, icon and purpose (General), the models its
+/// coordinator and threads run (Models), and archiving or deleting it (Danger zone). The panel
+/// that hosts them loads the project and hands each snapshot over with `show(_:)`.
 @MainActor
-final class ProjectSettingsPanelContent: RightPanelContent {
-    let panelId = ProjectPanelRegistry.settingsId
-    let view: NSView
-
+final class ProjectSettingsSections: NSObject {
     private let model: AppModel
     private let callbacks: ProjectPanelCallbacks
-    private let card = NativePanelCard()
-    private let footer = RightSidebarFooter()
-    private let spinner = Spinner()
-    private var refreshButton: ChromeButton?
-    private let message = NativeMessageView()
-    private let scroll = ScrollView()
-    private let stack = NSStackView()
+    /// A change the sections made came back from the server.
+    var onSnapshot: ((ProjectSnapshot) -> Void)?
 
     // General
-    private let generalCard = ProjectCardView()
-    private let nameField = NSTextField(string: "")
+    let generalCard = ProjectCardView()
+    let nameField = NSTextField(string: "")
     private let iconGrid = ProjectIconGrid()
     private let hostValue = makeLabel("", font: AppFont.body)
     private let descriptionBox = ProjectTextBox(placeholder: "Describe the project in a few sentences.")
     private let descriptionStatus = makeLabel("", font: AppFont.footnote)
     private let descriptionSave = PillButton("Save", style: .plain)
     // Models
-    private let modelsCard = ProjectCardView()
-    private let coordinatorPopups = ProjectModelPopups()
-    private let threadPopups = ProjectModelPopups()
+    let modelsCard = ProjectCardView()
+    let coordinatorPopups = ProjectModelPopups()
+    let threadPopups = ProjectModelPopups()
     private let autoContinue = NSSwitch()
     // Danger zone
-    private let dangerCard = ProjectCardView()
+    let dangerCard = ProjectCardView()
     private let archiveButton = PillButton("Archive Project")
     private let deleteButton = PillButton("Delete Project…", style: .destructive)
-
-    private lazy var reloader = ProjectReloadCoalescer { [weak self] in await self?.load() }
-    private var changes: AnyCancellable?
 
     private(set) var target: ProjectPanelTarget?
     private(set) var snapshot: ProjectSnapshot?
@@ -124,69 +114,19 @@ final class ProjectSettingsPanelContent: RightPanelContent {
     /// Each provider ID's models, as the server last listed them.
     private var catalogs: [String: [AgentModelDescriptor]] = [:]
     private var loadingCatalogs: Set<String> = []
-    private var failure: String?
-    private var visible = false
     private var nameDirty = false
     private var descriptionDirty = false
+    private let nameDelegate = ProjectFieldDelegate()
 
     init(model: AppModel, callbacks: ProjectPanelCallbacks) {
         self.model = model
         self.callbacks = callbacks
-        view = card
-        build()
-        currentRepositoryDidChange(model.currentRepository)
-    }
-
-    private func build() {
+        super.init()
         let theme = model.theme
-        card.theme = theme
-        card.drawsCard = false
-        card.setAccessibilityLabel("Project Settings")
-        footer.theme = theme
-        footer.title = "Project Settings"
-        refreshButton = footer.addButton(.refresh, label: "Refresh") { [weak self] in self?.reload() }
-        spinner.isHidden = true
-        footer.setSpinner(spinner)
-        message.theme = theme
-        message.isHidden = true
-
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = Metrics.gutter
-        stack.edgeInsets = NSEdgeInsets(top: 0, left: RightSidebarFooter.innerInset, bottom: Metrics.gutter,
-                                        right: RightSidebarFooter.outerInset)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        scroll.content.addSubview(stack)
-        stack.pinEdges(to: scroll.content)
-        for section in [generalCard, modelsCard, dangerCard] {
-            section.theme = theme
-            stack.addArrangedSubview(section)
-            section.widthAnchor.constraint(equalTo: stack.widthAnchor,
-                                           constant: -(stack.edgeInsets.left + stack.edgeInsets.right)).isActive = true
-        }
+        for section in [generalCard, modelsCard, dangerCard] { section.theme = theme }
         buildGeneral()
         buildModels()
         buildDanger()
-
-        for subview in [scroll, message, footer] as [NSView] {
-            subview.translatesAutoresizingMaskIntoConstraints = false
-            card.addSubview(subview)
-        }
-        for subview in [scroll, message] as [NSView] {
-            NSLayoutConstraint.activate([
-                subview.leadingAnchor.constraint(equalTo: card.leadingAnchor),
-                subview.trailingAnchor.constraint(equalTo: card.trailingAnchor),
-                subview.topAnchor.constraint(equalTo: card.topAnchor),
-                subview.bottomAnchor.constraint(equalTo: footer.topAnchor),
-            ])
-        }
-        NSLayoutConstraint.activate([
-            footer.leadingAnchor.constraint(equalTo: card.leadingAnchor),
-            footer.trailingAnchor.constraint(equalTo: card.trailingAnchor),
-            footer.bottomAnchor.constraint(equalTo: card.bottomAnchor),
-        ])
-        card.onColorsChange = { [weak self] in self?.render() }
-        render()
     }
 
     private func buildGeneral() {
@@ -245,8 +185,6 @@ final class ProjectSettingsPanelContent: RightPanelContent {
         generalCard.add(column)
     }
 
-    private let nameDelegate = ProjectFieldDelegate()
-
     private func buildModels() {
         let theme = model.theme
         modelsCard.add(projectCardHeader("Models", theme: theme))
@@ -297,74 +235,36 @@ final class ProjectSettingsPanelContent: RightPanelContent {
         return column
     }
 
-    // MARK: RightPanelContent
+    // MARK: Lifecycle
 
-    func currentRepositoryDidChange(_ project: Repository?) {
-        let next = ProjectPanelTarget(project)
-        guard next != target else { return }
-        saveName()
-        saveDescription()
+    /// Points the sections at another project, saving edits to the one before.
+    func setTarget(_ next: ProjectPanelTarget?) {
+        commitEdits()
         target = next
         snapshot = nil
         providers = nil
         catalogs = [:]
         loadingCatalogs = []
-        failure = nil
         nameDirty = false
         descriptionDirty = false
         descriptionBox.string = ""
-        render()
-        if visible { reload() }
     }
 
-    func didShow() {
-        visible = true
-        changes = model.changes.sink { [weak self] changes in
-            guard let self, changes.contains(.state) else { return }
-            if ProjectPanelTarget(self.model.currentRepository) != self.target {
-                self.currentRepositoryDidChange(self.model.currentRepository)
-            }
-        }
-        reload()
-    }
-
-    func didHide() {
-        visible = false
-        changes = nil
+    /// Saves a name or description being edited.
+    func commitEdits() {
         saveName()
         saveDescription()
     }
 
-    func focusContent() {
-        view.window?.makeFirstResponder(nameField)
+    /// Shows the project as `next` describes it.
+    func show(_ next: ProjectSnapshot) {
+        snapshot = next
+        render()
     }
 
-    // MARK: Loading
-
-    func reload() {
-        guard target != nil else { return }
-        reloader.request()
-    }
-
-    private func load() async {
-        guard let target else { return }
-        guard let client = model.sideClient(for: target.id) else {
-            if snapshot == nil { failure = "Connecting…" }
-            render()
-            return
-        }
-        setBusy(true)
-        defer { setBusy(false) }
-        do {
-            let next = try await client.projectSnapshot(.read(project: target.id))
-            guard self.target == target else { return }
-            apply(next)
-        } catch {
-            guard self.target == target else { return }
-            failure = ProjectFormat.error(error)
-            render()
-            return
-        }
+    /// Reads the providers the server runs, for the model popups.
+    func loadProviders() async {
+        guard let target, let client = model.sideClient(for: target.id) else { return }
         do {
             let state = try await client.agentProviders()
             guard self.target == target else { return }
@@ -374,19 +274,6 @@ final class ProjectSettingsPanelContent: RightPanelContent {
         } catch {
             // Without the list the popups offer only what the project already uses.
         }
-    }
-
-    private func apply(_ next: ProjectSnapshot) {
-        guard let target else { return }
-        snapshot = next
-        failure = nil
-        callbacks.onSnapshotUpdated(target.id, next)
-        render()
-    }
-
-    private func setBusy(_ busy: Bool) {
-        spinner.isHidden = !busy
-        refreshButton?.isHidden = busy
     }
 
     /// Loads `choice`'s models once, then renders again.
@@ -425,7 +312,7 @@ final class ProjectSettingsPanelContent: RightPanelContent {
                     latest = try await client.projectSnapshot(.update(update))
                 }
                 guard let self, self.target == target, let latest else { return }
-                self.apply(latest)
+                self.onSnapshot?(latest)
             } catch {
                 self?.toast("\(what): \(ProjectFormat.error(error))")
                 self?.render()
@@ -439,23 +326,10 @@ final class ProjectSettingsPanelContent: RightPanelContent {
 
     // MARK: Rendering
 
-    var messageText: String { message.isHidden ? "" : message.text }
-
     private func render() {
-        guard let target else {
-            showMessage()
-            message.setPlaceholder("No project open", detail: "Open a project to change its settings.", icon: .settings)
-            return
-        }
-        guard let snapshot else {
-            showMessage()
-            message.set(failure ?? "Loading…")
-            return
-        }
-        message.isHidden = true
-        scroll.isHidden = false
+        guard let target, let snapshot else { return }
         let config = snapshot.config
-        if !nameDirty && view.window?.firstResponder !== nameField.currentEditor() { nameField.stringValue = config.name }
+        if !nameDirty && nameField.window?.firstResponder !== nameField.currentEditor() { nameField.stringValue = config.name }
         iconGrid.selected = ProjectIconCatalog.icon(for: config.icon).rawValue
         hostValue.stringValue = model.projectHostName(for: target.serverId)
         if !descriptionDirty && !descriptionBox.isEditing { descriptionBox.string = config.description }
@@ -483,11 +357,6 @@ final class ProjectSettingsPanelContent: RightPanelContent {
         if let current { loadCatalog(current) }
         popups.update(providers: shown, selected: current, models: models, model: selectedModel,
                       efforts: ProjectModelRules.efforts(models, model: selectedModel), effort: effort)
-    }
-
-    private func showMessage() {
-        message.isHidden = false
-        scroll.isHidden = true
     }
 
     private func updateDescriptionStatus() {
