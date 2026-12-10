@@ -5,6 +5,13 @@ import XCTest
 
 @MainActor
 final class AgentListStructureTests: XCTestCase {
+    // The browser oracles below were measured with the conversation's older 22.75-point line.
+    override func invokeTest() {
+        AgentMarkdownLayout.bodyLineHeight = AgentMarkdownLayout.oracleLineHeight
+        defer { AgentMarkdownLayout.bodyLineHeight = AgentMarkdownLayout.composerLineHeight }
+        super.invokeTest()
+    }
+
     func testOrderedTaskCountersRetainListIdentityAndWidestGutter() throws {
         let blocks = AgentResponseParser.parse("9. [ ] Nine\n10. [x] Ten")
         let first = try XCTUnwrap(blocks[0].listStructure)

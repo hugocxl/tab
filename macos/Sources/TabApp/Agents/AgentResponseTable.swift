@@ -164,8 +164,8 @@ final class AgentResponseTable: AgentResponseSection {
             block.setWidth(column == headers.count - 1 ? 0 : 12, type: .absoluteValueType, for: .padding, edge: .maxX)
             let paragraph = NSMutableParagraphStyle()
             paragraph.textBlocks = [block]
-            paragraph.minimumLineHeight = 22.75 * AgentTextScale.factor
-            paragraph.maximumLineHeight = 22.75 * AgentTextScale.factor
+            paragraph.minimumLineHeight = AgentMarkdownLayout.bodyLineHeight * AgentTextScale.factor
+            paragraph.maximumLineHeight = AgentMarkdownLayout.bodyLineHeight * AgentTextScale.factor
             paragraph.lineBreakMode = .byWordWrapping
             let alignment = alignments.indices.contains(column) ? alignments[column] : .left
             switch alignment { case .left: paragraph.alignment = .left; case .center: paragraph.alignment = .center; case .right: paragraph.alignment = .right }

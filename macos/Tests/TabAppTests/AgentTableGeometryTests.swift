@@ -5,6 +5,13 @@ import XCTest
 
 @MainActor
 final class AgentTableGeometryTests: XCTestCase {
+    // The browser oracles below were measured with the conversation's older 22.75-point line.
+    override func invokeTest() {
+        AgentMarkdownLayout.bodyLineHeight = AgentMarkdownLayout.oracleLineHeight
+        defer { AgentMarkdownLayout.bodyLineHeight = AgentMarkdownLayout.composerLineHeight }
+        super.invokeTest()
+    }
+
     func testFractionalCellPaddingDoesNotAccumulateWholePointRounding() throws {
         _ = NSApplication.shared
         let table = AgentResponseTable()

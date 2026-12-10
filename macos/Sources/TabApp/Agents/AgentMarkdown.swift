@@ -74,7 +74,7 @@ enum AgentMarkdown {
                 continue
             }
             let paragraph = NSMutableParagraphStyle()
-            paragraph.minimumLineHeight = (lineBreaks ? 19 : (compact ? 19.5 : 22.75)) * AgentTextScale.factor
+            paragraph.minimumLineHeight = (compact ? 19.5 : AgentMarkdownLayout.bodyLineHeight) * AgentTextScale.factor
             paragraph.maximumLineHeight = paragraph.minimumLineHeight
             paragraph.paragraphSpacingBefore = blockIndex == 0 ? 0 : (compact ? 8 : AgentMarkdownLayout.blockGap)
             paragraph.paragraphSpacing = 0

@@ -293,7 +293,12 @@ final class AgentPaneView: ThemedView {
         composer.isRichText = false
         composer.importsGraphics = false
         composer.allowsUndo = true
+        // Conversation text's weight and line height, so a draft reads as it will once sent.
         composer.font = AppFont.system(14, weight: AgentFont.bodyWeight)
+        let composerParagraph = NSMutableParagraphStyle()
+        composerParagraph.minimumLineHeight = AgentMarkdownLayout.composerLineHeight
+        composerParagraph.maximumLineHeight = AgentMarkdownLayout.composerLineHeight
+        composer.defaultParagraphStyle = composerParagraph
         composer.drawsBackground = false
         composer.isAutomaticQuoteSubstitutionEnabled = false
         composer.isAutomaticDashSubstitutionEnabled = false

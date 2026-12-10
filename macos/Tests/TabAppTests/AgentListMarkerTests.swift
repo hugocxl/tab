@@ -5,6 +5,13 @@ import XCTest
 
 @MainActor
 final class AgentListMarkerTests: XCTestCase {
+    // The browser oracles below were measured with the conversation's older 22.75-point line.
+    override func invokeTest() {
+        AgentMarkdownLayout.bodyLineHeight = AgentMarkdownLayout.oracleLineHeight
+        defer { AgentMarkdownLayout.bodyLineHeight = AgentMarkdownLayout.composerLineHeight }
+        super.invokeTest()
+    }
+
     private struct Item: Decodable, Equatable { var marker: String; var text: String }
     private struct Fixture: Decodable { var source: String; var items: [Item] }
 

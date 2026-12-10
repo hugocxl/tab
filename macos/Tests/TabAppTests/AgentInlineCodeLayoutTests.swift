@@ -5,6 +5,13 @@ import XCTest
 
 @MainActor
 final class AgentInlineCodeLayoutTests: XCTestCase {
+    // The browser oracles below were measured with the conversation's older 22.75-point line.
+    override func invokeTest() {
+        AgentMarkdownLayout.bodyLineHeight = AgentMarkdownLayout.oracleLineHeight
+        defer { AgentMarkdownLayout.bodyLineHeight = AgentMarkdownLayout.composerLineHeight }
+        super.invokeTest()
+    }
+
     func testInlineCodeBoxesMatchBrowserWithoutChangingSelection() throws {
         AgentFont.bodyWeight = .light; defer { AgentFont.bodyWeight = .regular } // The browser oracle was measured with light body text.
         struct Fixture: Decodable {

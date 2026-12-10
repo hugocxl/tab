@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.209.0 - 2026-12-10
+
+### Changed
+
+- Agent conversations use the composer's line height.
+
 ## 0.208.0 - 2026-12-10
 
 ### Changed
