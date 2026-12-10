@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.207.1 - 2026-12-10
+
+### Changed
+
+- The website is easier for search engines and AI assistants to read.
+
 ## 0.207.0 - 2026-12-10
 
 ### Removed

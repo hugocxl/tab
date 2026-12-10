@@ -1,7 +1,9 @@
 // Check the built site in website/_site/: links, anchors, assets and the
 // @hugocxl/design page contract (ds-* markup, recipe order, accent budget, one
-// filled button per row, icons from @hugocxl/icons only, plain layout only). The design
-// files, icons and vectors are checked against the @hugocxl packages in node_modules.
+// filled button per row, icons from @hugocxl/icons only, plain layout only), and what
+// search engines and assistants read (head tags, JSON-LD, sitemap.xml, llms.txt, the
+// Markdown copies). The design files, icons and vectors are checked against the
+// @hugocxl packages in node_modules.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -9,7 +11,7 @@ import { dirname, join } from "node:path";
 import { JSDOM } from "jsdom";
 
 const site = "_site";
-const pages = { "index.html": "home", "docs.html": "docs", "changelog.html": "changelog" };
+const pages = { "index.html": "home", "docs.html": "docs", "changelog.html": "changelog", "404.html": "notfound" };
 const docs = new Map(
   Object.keys(pages).map((name) => [name, new JSDOM(readFileSync(`${site}/${name}`, "utf8")).window.document]),
 );
@@ -26,8 +28,11 @@ for (const [name, doc] of docs) {
     assert.ok(existsSync(`${site}/${target}`), `${name}: missing ${href}`);
     if (hash) assert.ok(docs.get(target)?.getElementById(hash), `${name}: missing anchor ${href}`);
   }
+  const sources = [...doc.querySelectorAll("[srcset]")].flatMap((el) => el.getAttribute("srcset").split(",").map((source) => source.trim().split(/\s+/)[0]));
   for (const element of doc.querySelectorAll("[src], link[href]")) {
-    const path = (element.getAttribute("src") || element.getAttribute("href")).split(/[?#]/)[0];
+    sources.push((element.getAttribute("src") || element.getAttribute("href")).split(/[?#]/)[0]);
+  }
+  for (const path of sources) {
     if (local(path)) assert.ok(existsSync(`${site}/${path}`), `${name}: missing asset ${path}`);
   }
   const ids = [...doc.querySelectorAll("[id]")].map((el) => el.id);
@@ -71,7 +76,7 @@ for (const name of Object.keys(pages)) {
     assert.ok(item.firstElementChild?.matches("svg.ds-icon"), `${name}: nav item "${item.textContent.trim()}" starts with an icon`);
   }
   const current = [...masthead.querySelectorAll('nav a[aria-current="page"]')].map((a) => a.getAttribute("href"));
-  assert.deepEqual(current, name === "index.html" ? [] : [name], `${name}: current nav item`);
+  assert.deepEqual(current, items.some((item) => item.getAttribute("href") === name) ? [name] : [], `${name}: current nav item`);
   assert.ok(
     !doc.querySelector(".ds-subnav, .ds-statement, .ds-sound, .ds-menu, .ds-pager, .ds-form, .ds-input, .ds-note, .ds-dot"),
     `${name}: no components removed from the design system`,
@@ -164,6 +169,7 @@ const kind = (el) =>
 const recipes = {
   docs: /^title( meta)? section( section| figure-wide)*$/,
   changelog: /^title( section)? index$/,
+  notfound: /^title section$/,
 };
 for (const [name, recipe] of Object.entries(pages)) {
   if (recipe === "home") continue;
@@ -203,9 +209,123 @@ assert.equal(bento.querySelector(":scope > .ds-cta .ds-button")?.getAttribute("h
 // Changelog: one row per version in CHANGELOG.md, newest first.
 const changelog = readFileSync("../CHANGELOG.md", "utf8");
 const versions = [...changelog.matchAll(/^## (\d+\.\d+\.\d+) - /gm)].map((m) => m[1]);
-const rows = [...docs.get("changelog.html").querySelectorAll(".ds-index > li h3")].map((h) => h.textContent);
+const rows = [...docs.get("changelog.html").querySelectorAll(".ds-index > li h2")].map((h) => h.textContent);
 assert.deepEqual(rows, versions, "changelog rows");
 assert.match(home.querySelector("main").textContent, new RegExp(`Version ${versions[0].replaceAll(".", "\\.")}`));
 
+// ─── Search engines and assistants ──────────────────────────────────────
+const origin = "https://hugocxl.github.io/tab/";
+const built = (path) => {
+  assert.ok(path.startsWith(origin), `${path} is outside the site`);
+  const file = path.slice(origin.length).split("#")[0] || "index.html";
+  assert.ok(existsSync(`${site}/${file}`), `missing ${path}`);
+  return file;
+};
+const indexed = Object.keys(pages).filter((name) => name !== "404.html");
+const seen = { title: new Set(), description: new Set() };
+for (const [name, doc] of docs) {
+  const meta = (key) => doc.querySelector(`meta[name="${key}"], meta[property="${key}"]`)?.getAttribute("content");
+  assert.equal(doc.documentElement.lang, "en", `${name}: lang`);
+  assert.equal(doc.querySelectorAll("h1").length, 1, `${name}: one h1`);
+  if (!indexed.includes(name)) {
+    // The 404 page is served at any depth: its links resolve from the site's root, and it stays out of the index.
+    assert.equal(doc.querySelector("base")?.getAttribute("href"), "/tab/", `${name}: base`);
+    assert.equal(meta("robots"), "noindex", `${name}: noindex`);
+    assert.ok(!doc.querySelector('link[rel=canonical], script[type="application/ld+json"]'), `${name}: no canonical or structured data`);
+    continue;
+  }
+  assert.ok(!meta("robots") && !doc.querySelector("base"), `${name}: indexable`);
+  const url = origin + (name === "index.html" ? "" : name);
+  const title = doc.title;
+  const description = meta("description");
+  assert.ok(title.length >= 30 && title.length <= 60, `${name}: title is ${title.length} characters`);
+  assert.ok(description.length >= 120 && description.length <= 160, `${name}: description is ${description.length} characters`);
+  for (const [key, value] of [["title", title], ["description", description]]) {
+    assert.ok(!seen[key].has(value), `${name}: ${key} repeats another page's`);
+    seen[key].add(value);
+    assert.equal(meta(`og:${key}`), value, `${name}: og:${key}`);
+    assert.equal(meta(`twitter:${key}`), value, `${name}: twitter:${key}`);
+  }
+  assert.equal(doc.querySelector("link[rel=canonical]").getAttribute("href"), url, `${name}: canonical`);
+  assert.equal(meta("og:url"), url, `${name}: og:url`);
+  assert.equal(meta("twitter:card"), "summary_large_image", `${name}: twitter card`);
+  for (const key of ["og:type", "og:site_name", "og:locale", "og:image:alt", "twitter:site", "twitter:creator", "twitter:image:alt", "theme-color"]) {
+    assert.ok(meta(key), `${name}: ${key}`);
+  }
+  // The social image is a real 1200x630 PNG in the build.
+  const image = readFileSync(`${site}/${built(meta("og:image"))}`);
+  assert.equal(meta("twitter:image"), meta("og:image"), `${name}: twitter:image`);
+  assert.deepEqual([image.readUInt32BE(16), image.readUInt32BE(20)], [1200, 630], `${name}: social image size`);
+  assert.deepEqual([meta("og:image:width"), meta("og:image:height")], ["1200", "630"], `${name}: og:image size`);
+  assert.equal(doc.querySelector('link[rel=alternate][type="text/markdown"]').getAttribute("href"), `${name}.md`, `${name}: Markdown copy`);
+  assert.ok(readFileSync(`${site}/${name}.md`, "utf8").startsWith("# "), `${name}.md starts with a heading`);
+
+  // Structured data: one JSON-LD graph whose references resolve and whose addresses exist.
+  const blocks = doc.querySelectorAll('script[type="application/ld+json"]');
+  assert.equal(blocks.length, 1, `${name}: one JSON-LD block`);
+  const data = JSON.parse(blocks[0].textContent);
+  assert.equal(data["@context"], "https://schema.org", `${name}: JSON-LD context`);
+  const graph = data["@graph"];
+  const ids = new Set(graph.map((node) => node["@id"]).filter(Boolean));
+  const types = graph.map((node) => node["@type"]);
+  const expected = { home: ["WebSite", "SoftwareApplication", "Person"], docs: ["TechArticle", "BreadcrumbList"], changelog: ["WebPage", "BreadcrumbList"] }[pages[name]];
+  for (const type of expected) assert.ok(types.includes(type), `${name}: JSON-LD ${type}`);
+  assert.equal(graph.find((node) => node["@type"] === "Person")["@id"], "https://hugocxl.com/#person", `${name}: Person @id`);
+  (function walk(node) {
+    if (Array.isArray(node)) return node.forEach(walk);
+    if (!node || typeof node !== "object") return;
+    const keys = Object.keys(node);
+    if (keys.length === 1 && keys[0] === "@id") assert.ok(ids.has(node["@id"]), `${name}: JSON-LD reference ${node["@id"]}`);
+    for (const [key, value] of Object.entries(node)) {
+      if (typeof value === "string" && value.startsWith(origin) && key !== "@id") built(value);
+      walk(value);
+    }
+  })(graph);
+  if (pages[name] === "home") {
+    const app = graph.find((node) => node["@type"] === "SoftwareApplication");
+    assert.equal(app.softwareVersion, versions[0], "JSON-LD version");
+    for (const key of ["name", "description", "applicationCategory", "operatingSystem", "offers", "downloadUrl", "license", "author"]) assert.ok(app[key], `JSON-LD SoftwareApplication ${key}`);
+    assert.deepEqual(app.featureList, [...home.querySelectorAll(".ds-points h3")].map((h) => `${h.textContent} panes`), "JSON-LD features are the page's panes");
+  } else {
+    const crumbs = graph.find((node) => node["@type"] === "BreadcrumbList").itemListElement;
+    assert.deepEqual(crumbs.map((crumb) => crumb.item), [origin, url], `${name}: breadcrumbs`);
+  }
+}
+
+// sitemap.xml lists every indexable page, dated by the latest version.
+const sitemap = readFileSync(`${site}/sitemap.xml`, "utf8");
+const latestDate = changelog.match(/^## \d+\.\d+\.\d+ - (\d{4}-\d{2}-\d{2})$/m)[1];
+assert.deepEqual(
+  [...sitemap.matchAll(/<url><loc>([^<]+)<\/loc><lastmod>([^<]+)<\/lastmod><\/url>/g)].map((m) => `${m[1]} ${m[2]}`),
+  indexed.map((name) => `${origin}${name === "index.html" ? "" : name} ${latestDate}`),
+  "sitemap.xml",
+);
+
+// llms.txt (llmstxt.org): a title, a summary, then sections of links that all resolve.
+const llms = readFileSync(`${site}/llms.txt`, "utf8");
+assert.match(llms, /^# Tab\n\n> \S.*\n\n/, "llms.txt title and summary");
+const llmsLinks = [...llms.matchAll(/^- \[[^\]]+\]\(([^)]+)\): \S/gm)].map((m) => m[1]);
+assert.equal(llmsLinks.length, llms.split("\n").filter((line) => line.startsWith("- ")).length, "llms.txt link lines");
+for (const link of llmsLinks.filter((link) => link.startsWith(origin))) {
+  const hash = link.split("#")[1];
+  const file = built(link);
+  if (hash) assert.ok(docs.get(file)?.getElementById(hash), `llms.txt: missing anchor ${link}`);
+}
+for (const id of [...docs.get("docs.html").querySelectorAll("section.ds-section[id]")].map((section) => section.id)) {
+  assert.ok(llmsLinks.includes(`${origin}docs.html#${id}`), `llms.txt: docs section ${id}`);
+}
+const full = readFileSync(`${site}/llms-full.txt`, "utf8");
+for (const name of indexed) assert.ok(full.includes(readFileSync(`${site}/${name}.md`, "utf8").trimEnd()), `llms-full.txt holds ${name}.md`);
+JSON.parse(readFileSync(`${site}/site.webmanifest`, "utf8")).icons.forEach((icon) => assert.ok(existsSync(`${site}/${icon.src}`), `manifest icon ${icon.src}`));
+
+// Headings never skip a level, on any page.
+for (const [name, doc] of docs) {
+  let level = 0;
+  for (const heading of doc.querySelectorAll("h1, h2, h3, h4, h5, h6")) {
+    const next = Number(heading.tagName[1]);
+    assert.ok(next <= level + 1, `${name}: h${next} "${heading.textContent.trim().slice(0, 40)}" follows h${level}`);
+    level = next;
+  }
+}
 
 console.log(`Site verified: ${docs.size} pages, ${links} local links, ${artwork} inlined icons and vectors, ${designFiles.length} design files, ${versions.length} changelog versions.`);
