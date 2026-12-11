@@ -113,6 +113,27 @@ actor AgentUsageLimitsService {
         antigravityReadAt = [:]
     }
 
+    /// Returns cached limits if fresh or last-known, else triggers a refresh bounded by `maxWait`
+    /// so routing never stalls behind a slow CLI probe.
+    func snapshot(maxWait: TimeInterval = 2) async -> [AgentUsageLimits] {
+        if let cached, now().timeIntervalSince(cached.0) < Self.freshness { return cached.1.providers }
+        if !lastRead.isEmpty {
+            Task { _ = await self.handle(.init()) }
+            return Array(lastRead.values)
+        }
+        guard maxWait > 0 else { return [] }
+        let limits = await withTaskGroup(of: [AgentUsageLimits]?.self) { group in
+            group.addTask { await self.handle(.init()).providers }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(maxWait * 1_000_000_000))
+                return nil
+            }
+            defer { group.cancelAll() }
+            return await group.next() ?? nil
+        }
+        return limits ?? Array(lastRead.values)
+    }
+
     func handle(_ request: AgentUsageLimitsRequest) async -> AgentUsageLimitsReply {
         if !request.forceRefresh, let cached, now().timeIntervalSince(cached.0) < Self.freshness { return cached.1 }
         if let pending { return await pending.value }

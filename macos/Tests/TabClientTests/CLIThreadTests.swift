@@ -19,11 +19,38 @@ final class CLIThreadTests: XCTestCase {
     }
 
     func testNewWithEveryOption() throws {
-        let (command, json) = try thread(["thread", "new", "--title", "Research", "--provider", "claude-personal",
-                                          "--model", "opus", "--effort", "medium", "--", "Do", "X"])
+        let (command, json) = try thread(["thread", "new", "--title", "Research", "--profile", "deep",
+                                          "--provider", "claude-personal", "--model", "opus", "--effort", "medium",
+                                          "--exclude-provider", "codex,gemini", "--group", "batch-1", "--notify", "all",
+                                          "--repo", "tab", "--worktree", "fix-auth", "--", "Do", "X"])
         XCTAssertEqual(command, .new(project: nil, title: "Research", provider: "claude-personal", model: "opus",
-                                     effort: .medium, prompt: "Do X"))
+                                     effort: .medium, profile: .deep, excludeProviders: ["codex", "gemini"],
+                                     group: "batch-1", notify: .onAllDone, repository: "tab", worktree: "fix-auth",
+                                     compare: [], prompt: "Do X"))
         XCTAssertFalse(json)
+    }
+
+    func testCompareAndArchiveCommands() throws {
+        let (cmp, cmpJSON) = try thread(["thread", "new", "--compare", "claude,codex", "--group", "cmp-1", "--json", "--", "Review auth"])
+        XCTAssertEqual(cmp, .new(project: nil, title: nil, provider: nil, model: nil, effort: nil, profile: nil,
+                                 excludeProviders: [], group: "cmp-1", notify: nil, repository: nil, worktree: nil,
+                                 compare: ["claude", "codex"], prompt: "Review auth"))
+        XCTAssertTrue(cmpJSON)
+
+        let (archive, _) = try thread(["thread", "archive", "wispy-cedar", "--project", "foo"])
+        XCTAssertEqual(archive, .archive(project: "foo", thread: "wispy-cedar", archived: true))
+
+        let (unarchive, _) = try thread(["thread", "archive", "wispy-cedar", "--undo"])
+        XCTAssertEqual(unarchive, .archive(project: nil, thread: "wispy-cedar", archived: false))
+
+        let (listed, _) = try thread(["thread", "list", "--archived"])
+        XCTAssertEqual(listed, .list(project: nil, includeArchived: true))
+
+        // `agent send` accepts dynamic provider/model/effort switching flags.
+        let sendInvocation = try CLIParser.parse(["agent", "send", "wispy-cedar", "Try again",
+                                                  "--provider", "codex", "--model", "o3-pro", "--effort", "high"])
+        XCTAssertEqual(sendInvocation.command, .manage(ManageInvocation(json: false, action: .agent(.send(
+            agent: "wispy-cedar", text: "Try again", provider: "codex", model: "o3-pro", effort: .high)))))
     }
 
     func testNewLeavesDefaultsToTheProject() throws {
@@ -64,6 +91,16 @@ final class CLIThreadTests: XCTestCase {
                       "unknown option --all for tab thread list; put -- before words that start with a dash")
         assertRefused(["thread", "new", "--title", "  ", "--", "Do X"])
         assertRefused(["thread", "new", "--provider", "not a provider", "--", "Do X"])
+        assertRefused(["thread", "new", "--profile", "turbo", "--", "Do X"],
+                      "--profile must be fast, balanced, deep or review")
+        assertRefused(["thread", "new", "--notify", "never", "--", "Do X"],
+                      "--notify must be each, all or failure")
+        assertRefused(["thread", "new", "--worktree", "wt-1", "--", "Do X"],
+                      "--worktree requires --repo to name the Git repository to branch from")
+        assertRefused(["thread", "new", "--compare", "claude", "--", "Do X"],
+                      "--compare takes two to six different providers, such as claude,codex")
+        assertRefused(["thread", "new", "--compare", "claude,codex", "--provider", "claude", "--", "Do X"],
+                      "--compare can't be combined with --provider or --profile")
         assertRefused(["thread", "new", "Do X"])
         assertRefused(["thread", "list", "extra"])
     }
@@ -71,7 +108,8 @@ final class CLIThreadTests: XCTestCase {
     func testHelp() throws {
         XCTAssertEqual(try CLIParser.parse(["thread", "--help"]).command, .help(CLIHelp.group(CLICommands.thread)))
         XCTAssertTrue(CLIHelp.root.contains("  thread "))
-        XCTAssertTrue(CLIHelp.group(CLICommands.thread).contains(
-            "thread new [--project PROJECT] [--title TITLE] [--provider PROVIDER] [--model MODEL] [--effort EFFORT] [--json] -- PROMPT..."))
+        XCTAssertTrue(CLIHelp.group(CLICommands.thread).contains("thread new"))
+        XCTAssertTrue(CLIHelp.group(CLICommands.thread).contains("--profile PROFILE"))
+        XCTAssertTrue(CLIHelp.group(CLICommands.thread).contains("thread archive"))
     }
 }

@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.213.0 - 2026-12-11
+
+### Added
+
+- Projects dynamically route threads across providers with rate-limit failover, fan-in groups and worktrees.
+
 ## 0.212.0 - 2026-12-10
 
 ### Added

@@ -1,10 +1,11 @@
+import CryptoKit
 import Foundation
 import TabCore
 import TabProtocol
 
 /// Projects: a managed folder (`ProjectStore`), a catalog entry of
 /// kind `.project`, a coordinator conversation shown in the project's one tab, and the
-/// threads started under it.
+/// threads started under it (in the project folder or in isolated repository worktrees).
 extension Server {
     /// Answers a `ProjectRequest`. `caller` is the agent conversation asking, nil
     /// for the user. Blocks while agents start; call it off the connection's worker.
@@ -25,6 +26,13 @@ extension Server {
         case .delete(let project):
             try userOnly(caller, "delete projects")
             try projectDescriptor(project)
+            // Also stop any project threads executing in separate repositories or worktrees.
+            let extraThreads = agents.snapshots(project: project)
+                .filter { $0.repository != project && $0.status != .closed }
+                .map(\.session)
+            for session in extraThreads {
+                _ = try? Self.wait { _ = try await self.agents.handle(.close(session: session)) }
+            }
             _ = try mutateRepository(RepositoryIntent(mutation: .delete(project)))
             try projectStore.remove(project)
             return .deleted(project)
@@ -33,12 +41,34 @@ extension Server {
             return .threads(projectThreads(project))
         case .createThread(let thread):
             return .thread(try createProjectThread(thread, caller: caller))
+        case .compareThreads(let project, let title, let prompt, let providers, let group, let workingRepository):
+            return .threads(try compareProjectThreads(
+                project: project, title: title, prompt: prompt, providers: providers,
+                group: group, workingRepository: workingRepository, caller: caller))
+        case .archiveThread(let project, let thread, let archived):
+            try projectDescriptor(project)
+            if let caller {
+                guard let entry = agents.snapshot(caller),
+                      agents.projectId(of: caller) == project || entry.repository == project else {
+                    throw ServiceError(.unauthorized, "Only the project's agents or the user can archive its threads.")
+                }
+            }
+            try agents.setThreadArchived(thread, in: project, archived: archived)
+            projectStore.touched()
+            return .threads(projectThreads(project))
+        case .resetCoordinator(let project, let carrySummary):
+            try userOnly(caller, "reset a project's coordinator")
+            return .snapshot(try resetProjectCoordinator(project, carrySummary: carrySummary))
         case .readFile(let project, let kind, let name):
             try projectDescriptor(project)
             return .fileContent(name: name, data: try projectStore.read(project, kind: kind, name: name))
         case .writeMemory(let project, let name, let content):
             try projectDescriptor(project)
             try projectStore.writeMemory(project, name: name, content: content)
+            return .snapshot(try projectStore.snapshot(project))
+        case .appendMemory(let project, let name, let content):
+            try projectDescriptor(project)
+            try projectStore.appendMemory(project, name: name, content: content)
             return .snapshot(try projectStore.snapshot(project))
         case .deleteFile(let project, let kind, let name):
             try projectDescriptor(project)
@@ -55,15 +85,85 @@ extension Server {
         }
     }
 
+    /// The router shared by thread creation, comparisons and automatic rate-limit failover.
+    func makeModelRouter() -> AgentModelRouter {
+        let providersStore = agentProviders
+        let limitsService = agentUsageLimits
+        let catalogService = agentModelCatalog
+        return AgentModelRouter(
+            providersState: { providersStore.state() },
+            usageLimits: { await limitsService.snapshot(maxWait: 2) },
+            models: { repo, config in
+                (try? await catalogService.handle(.init(repository: repo, provider: config.kind, providerID: config.id)))?.models ?? []
+            })
+    }
+
     /// What agents in a project are told of it, read from its folder now.
     static func projectContext(_ store: ProjectStore, project: RepositoryDescriptor,
-                               session: SessionId) -> AgentContext.Repository.Kind? {
+                               session: SessionId,
+                               workingRepository: RepositoryDescriptor? = nil) -> AgentContext.Repository.Kind? {
         guard project.isProject, let snapshot = try? store.snapshot(project.id) else { return nil }
+        let isCoordinator = session == snapshot.config.coordinatorSession
+        let routingSummary = isCoordinator ? Self.routingSummary(snapshot.config.routing) : nil
+        let separate = workingRepository.flatMap { $0.id == project.id ? nil : $0 }
         return .project(AgentContext.Repository.ProjectInfo(
-            isCoordinator: session == snapshot.config.coordinatorSession, description: snapshot.config.description,
+            isCoordinator: isCoordinator, description: snapshot.config.description,
             instructions: snapshot.config.instructions, memory: snapshot.memory,
             memoryFiles: snapshot.memoryFiles.map(\.name), contextFiles: snapshot.contextFiles.map(\.name),
-            threadAuto: snapshot.config.threadAuto))
+            threadAuto: snapshot.config.threadAuto,
+            routingSummary: routingSummary,
+            workingDirectory: separate?.directory.rawValue,
+            workingRepositoryName: separate?.name))
+    }
+
+    /// Fingerprint + compact reminder for an already-running project session whenever project
+    /// instructions, memory or shared files changed on disk since its last turn.
+    static func projectContextDelta(_ store: ProjectStore, project: ProjectId) -> (fingerprint: String, delta: String)? {
+        guard let snapshot = try? store.snapshot(project) else { return nil }
+        let memoryFiles = snapshot.memoryFiles.map(\.name)
+        let contextFiles = snapshot.contextFiles.map(\.name)
+        let material = [
+            snapshot.config.description,
+            snapshot.config.instructions,
+            snapshot.memory,
+            memoryFiles.joined(separator: "\n"),
+            contextFiles.joined(separator: "\n"),
+        ].joined(separator: "\0")
+        let digest = SHA256.hash(data: Data(material.utf8)).map { String(format: "%02x", $0) }.joined()
+        var parts = ["<project-context-updated>"]
+        let goal = snapshot.config.description.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !goal.isEmpty { parts.append("## Project goal\n\n\(goal)") }
+        let instructions = snapshot.config.instructions.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !instructions.isEmpty { parts.append("## Project instructions\n\n\(instructions)") }
+        let memory = snapshot.memory.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !memory.isEmpty {
+            let maxBytes = AgentContext.maxInlineMemoryBytes
+            if memory.utf8.count > maxBytes {
+                let prefix = AgentSessions.utf8Prefix(memory, bytes: maxBytes)
+                parts.append("## Project memory (MEMORY.md, truncated)\n\n\(prefix)\n\n[…truncated]")
+            } else {
+                parts.append("## Project memory (MEMORY.md)\n\n\(memory)")
+            }
+        }
+        if !memoryFiles.isEmpty {
+            parts.append("Memory notes in `memory/`: " + memoryFiles.map { "`\($0)`" }.joined(separator: ", "))
+        }
+        if !contextFiles.isEmpty {
+            parts.append("Shared files in `files/`: " + contextFiles.map { "`\($0)`" }.joined(separator: ", "))
+        }
+        parts.append("</project-context-updated>")
+        return (digest, parts.joined(separator: "\n\n"))
+    }
+
+    static func routingSummary(_ routing: ProjectModelRouting) -> String {
+        let pool = routing.allowedProviders.map { $0.isEmpty ? "all enabled providers" : $0.joined(separator: ", ") }
+            ?? "all enabled providers"
+        switch routing.mode {
+        case .dynamic:
+            return "Dynamic (\(routing.defaultProfile.rawValue) default, pool: \(pool), limit policy: \(routing.rateLimitPolicy.title.lowercased()))."
+        case .fixed:
+            return "Fixed thread default (limit policy: \(routing.rateLimitPolicy.title.lowercased())). You can still override per thread with `--profile` or `--provider`."
+        }
     }
 
     // MARK: Projects
@@ -72,12 +172,16 @@ extension Server {
         let id = RepositoryId()
         let name = create.name.trimmingCharacters(in: .whitespacesAndNewlines)
         let now = Date()
+        let routing = create.routing ?? ProjectModelRouting(
+            mode: .fixed, rateLimitPolicy: create.autoContinueOnReset ? .waitForReset : .stop)
+        let autoContinue = create.autoContinueOnReset || routing.rateLimitPolicy != .stop
         var config = ProjectConfig(
             project: id, name: name, icon: create.icon, description: create.description, instructions: create.instructions,
             coordinatorProvider: create.coordinatorProvider, coordinatorProviderID: create.coordinatorProviderID,
             coordinatorModel: create.coordinatorModel, coordinatorEffort: create.coordinatorEffort,
             threadProvider: create.threadProvider, threadProviderID: create.threadProviderID, threadModel: create.threadModel,
-            threadEffort: create.threadEffort, autoContinueOnReset: create.autoContinueOnReset, createdAt: now, updatedAt: now)
+            threadEffort: create.threadEffort, autoContinueOnReset: autoContinue, routing: routing,
+            createdAt: now, updatedAt: now)
         let folder = try projectStore.create(config)
         let descriptor = RepositoryDescriptor(id: id, directory: ServerPath(folder.path), name: name, kind: .project)
         do {
@@ -90,7 +194,7 @@ extension Server {
             let (provider, providerID) = resolveProvider(create.coordinatorProvider, create.coordinatorProviderID)
             let start = AgentProjectStart(project: id, provider: provider, providerID: providerID,
                                           model: create.coordinatorModel, effort: create.coordinatorEffort,
-                                          autoResume: create.autoContinueOnReset)
+                                          autoResume: autoContinue)
             let agents = self.agents
             try Self.wait { _ = try await agents.start(start) }
             config = try projectStore.update(id) {
@@ -119,53 +223,161 @@ extension Server {
             if update.clearIcon { config.icon = nil } else if let icon = update.icon { config.icon = icon }
             if let description = update.description { config.description = description }
             if let instructions = update.instructions { config.instructions = instructions }
-            if let provider = update.coordinatorProvider { config.coordinatorProvider = provider }
-            if let id = update.coordinatorProviderID { config.coordinatorProviderID = id }
-            if update.clearCoordinatorModel {
+            if update.clearCoordinatorProvider {
+                config.coordinatorProvider = nil
+                config.coordinatorProviderID = nil
                 config.coordinatorModel = nil
                 config.coordinatorEffort = nil
             } else {
-                if let model = update.coordinatorModel { config.coordinatorModel = model }
-                if let effort = update.coordinatorEffort { config.coordinatorEffort = effort }
+                if let provider = update.coordinatorProvider { config.coordinatorProvider = provider }
+                if let id = update.coordinatorProviderID { config.coordinatorProviderID = id }
+                if update.clearCoordinatorModel {
+                    config.coordinatorModel = nil
+                    config.coordinatorEffort = nil
+                } else {
+                    if let model = update.coordinatorModel { config.coordinatorModel = model }
+                    if let effort = update.coordinatorEffort { config.coordinatorEffort = effort }
+                }
             }
-            if let provider = update.threadProvider { config.threadProvider = provider }
-            if let id = update.threadProviderID { config.threadProviderID = id }
-            if update.clearThreadModel {
+            if update.clearThreadProvider {
+                config.threadProvider = nil
+                config.threadProviderID = nil
                 config.threadModel = nil
                 config.threadEffort = nil
             } else {
-                if let model = update.threadModel { config.threadModel = model }
-                if let effort = update.threadEffort { config.threadEffort = effort }
+                if let provider = update.threadProvider { config.threadProvider = provider }
+                if let id = update.threadProviderID { config.threadProviderID = id }
+                if update.clearThreadModel {
+                    config.threadModel = nil
+                    config.threadEffort = nil
+                } else {
+                    if let model = update.threadModel { config.threadModel = model }
+                    if let effort = update.threadEffort { config.threadEffort = effort }
+                }
             }
-            if let auto = update.threadAuto { config.threadAuto = auto }
-            if let auto = update.autoContinueOnReset { config.autoContinueOnReset = auto }
+            if let routing = update.routing {
+                config.routing = routing
+                config.threadAuto = routing.mode == .dynamic
+                config.autoContinueOnReset = routing.rateLimitPolicy != .stop
+            } else {
+                if let auto = update.threadAuto {
+                    config.threadAuto = auto
+                    config.routing.mode = auto ? .dynamic : .fixed
+                }
+                if let auto = update.autoContinueOnReset {
+                    config.autoContinueOnReset = auto
+                    if auto {
+                        if config.routing.rateLimitPolicy == .stop {
+                            config.routing.rateLimitPolicy = .failoverThenWait
+                        }
+                    } else {
+                        config.routing.rateLimitPolicy = .stop
+                    }
+                }
+            }
             if let archived = update.archived { config.archived = archived }
         }
         if after.name != before.name {
             _ = try mutateRepository(RepositoryIntent(mutation: .rename(repository: project, name: after.name)))
         }
-        if after.autoContinueOnReset != before.autoContinueOnReset, let session = after.coordinatorSession,
-           agents.snapshot(session).map({ $0.status != .closed }) == true {
-            let agents = self.agents
+        // Apply coordinator provider/model/effort changes to the live coordinator session.
+        let coordinatorSettingsChanged = after.coordinatorProvider != before.coordinatorProvider
+            || after.coordinatorProviderID != before.coordinatorProviderID
+            || after.coordinatorModel != before.coordinatorModel
+            || after.coordinatorEffort != before.coordinatorEffort
+        if coordinatorSettingsChanged, let session = after.coordinatorSession {
+            let (provider, providerID) = resolveProvider(after.coordinatorProvider, after.coordinatorProviderID)
+            agents.applyCoordinatorDefaults(session, provider: provider, providerID: providerID,
+                                            model: after.coordinatorModel, effort: after.coordinatorEffort)
+        }
+        // Propagate auto-continue / rate-limit policy to BOTH the coordinator and all open threads.
+        if after.autoContinueOnReset != before.autoContinueOnReset {
             let enabled = after.autoContinueOnReset
-            do {
-                try Self.wait { _ = try await agents.handle(.setAutoResume(session: session, enabled: enabled)) }
-            } catch {
-                ServerLog.error("coordinator \(session) auto-resume not changed: \(error)")
+            let openSessions = agents.snapshots(project: project)
+                .filter { $0.status != .closed }
+                .map(\.session)
+            let agents = self.agents
+            for session in openSessions {
+                do {
+                    try Self.wait { _ = try await agents.handle(.setAutoResume(session: session, enabled: enabled)) }
+                } catch {
+                    ServerLog.error("project session \(session) auto-resume not changed: \(error)")
+                }
             }
         }
         return try projectStore.snapshot(project)
+    }
+
+    private func resetProjectCoordinator(_ project: ProjectId, carrySummary: Bool) throws -> ProjectSnapshot {
+        try projectDescriptor(project)
+        let config = try projectStore.config(project)
+        let oldSession = config.coordinatorSession
+        let oldSummary: String? = if carrySummary, let oldSession, let old = agents.snapshot(oldSession) {
+            Self.coordinatorCarryoverSummary(old: old, threads: projectThreads(project))
+        } else { nil }
+        if let oldSession, agents.snapshot(oldSession).map({ $0.status != .closed }) == true {
+            let agents = self.agents
+            _ = try? Self.wait { _ = try await agents.handle(.stop(session: oldSession, descendants: false)) }
+            _ = try? Self.wait { _ = try await agents.handle(.close(session: oldSession)) }
+        }
+        let (provider, providerID) = resolveProvider(config.coordinatorProvider, config.coordinatorProviderID)
+        let start = AgentProjectStart(
+            project: project, provider: provider, providerID: providerID,
+            model: config.coordinatorModel, effort: config.coordinatorEffort,
+            autoResume: config.autoContinueOnReset)
+        let agents = self.agents
+        try Self.wait { _ = try await agents.start(start) }
+        _ = try projectStore.update(project) {
+            $0.coordinatorSession = start.session
+            $0.coordinatorProvider = provider
+            $0.coordinatorProviderID = providerID
+        }
+        let newPane = Pane(content: .agent(session: start.session, provider: provider))
+        let repoTabs = tabs.snapshot().repositories.first { $0.repository == project }?.tabs ?? []
+        if let oldPane = repoTabs.first?.panes.first(where: { $0.content.agentSession == oldSession })
+            ?? repoTabs.first?.panes.first(where: { if case .agent = $0.content { true } else { false } }) {
+            _ = try mutateTabs(TabIntent(mutation: .replacePane(oldPane.id, with: newPane)))
+        } else {
+            _ = try mutateTabs(TabIntent(mutation: .createTab(repository: project, tab: Tab(pane: newPane), after: nil)))
+        }
+        if let oldSummary {
+            _ = try? Self.wait {
+                _ = try await agents.handle(.send(session: start.session, text: oldSummary,
+                                                  model: config.coordinatorModel,
+                                                  reasoningEffort: config.coordinatorEffort,
+                                                  provider: provider, providerID: providerID))
+            }
+        }
+        ServerLog.info("project \(project) coordinator reset to \(start.session)")
+        return try projectStore.snapshot(project)
+    }
+
+    private static func coordinatorCarryoverSummary(old: AgentChatSnapshot, threads: [ProjectThread]) -> String {
+        let lastReply = AgentSessions.latestReply(old).trimmingCharacters(in: .whitespacesAndNewlines)
+        var lines = ["You are taking over as a fresh coordinator session for this project. Read `MEMORY.md` and `memory/` for full context."]
+        if !lastReply.isEmpty {
+            lines.append("Last message from the previous coordinator:\n\n" + AgentSessions.utf8Prefix(lastReply, bytes: 2048))
+        }
+        let active = threads.filter { !$0.archived }
+        if !active.isEmpty {
+            let listed = active.prefix(12).map { "- \($0.title) (\($0.id), \($0.status.rawValue))" }.joined(separator: "\n")
+            lines.append("Recent threads:\n" + listed)
+        }
+        lines.append("Acknowledge briefly and wait for the user's next instruction.")
+        return lines.joined(separator: "\n\n")
     }
 
     // MARK: Threads
 
     private func projectThreads(_ project: ProjectId) -> [ProjectThread] {
         let coordinator = (try? projectStore.config(project))?.coordinatorSession
-        return agents.snapshots(project: project).filter { $0.session != coordinator }.map(Self.thread)
+        return agents.projectThreads(project: project)
+            .filter { $0.snapshot.session != coordinator }
+            .map { Self.thread($0.snapshot, meta: $0.meta) }
             .sorted { ($0.updatedAt ?? $0.createdAt ?? .distantPast) > ($1.updatedAt ?? $1.createdAt ?? .distantPast) }
     }
 
-    static func thread(_ snapshot: AgentChatSnapshot) -> ProjectThread {
+    static func thread(_ snapshot: AgentChatSnapshot, meta: AgentProjectThreadMeta? = nil) -> ProjectThread {
         let first = snapshot.items.first { $0.kind == .user && !$0.isProviderTurn }?.text
             .split(whereSeparator: \.isNewline).first.map { String($0.prefix(ProjectConfig.maxName)) }
         let title = [snapshot.providerTitle, first].compactMap { $0?.trimmingCharacters(in: .whitespaces) }
@@ -177,38 +389,98 @@ extension Server {
         return ProjectThread(id: snapshot.session, title: title, provider: snapshot.provider,
                              providerID: snapshot.providerID, model: snapshot.model, status: snapshot.status,
                              attention: snapshot.attention?.reason, note: snapshot.statusNote,
-                             startedAt: started, updatedAt: updated, createdAt: created, turnCount: turns.count)
+                             startedAt: started, updatedAt: updated, createdAt: created, turnCount: turns.count,
+                             archived: meta?.archived ?? false, profile: meta?.profile,
+                             routingReason: meta?.routingReason, group: meta?.group,
+                             workingRepository: meta?.workingRepository, workingDirectory: meta?.workingDirectory,
+                             parent: snapshot.parent)
     }
 
     private func createProjectThread(_ thread: ProjectThreadCreate, caller: SessionId?) throws -> AgentChatSnapshot {
         try projectDescriptor(thread.project)
         let config = try projectStore.config(thread.project)
-        // Explicit choices first, then the project's thread defaults; a default model only
-        // goes with the default provider it was chosen for.
-        let usesDefaults = thread.provider == nil && thread.providerID == nil
-        let (provider, providerID) = usesDefaults
-            ? resolveProvider(config.threadProvider, config.threadProviderID)
-            : resolveProvider(thread.provider, thread.providerID)
-        let model = thread.model ?? (usesDefaults ? config.threadModel : nil)
-        let effort = thread.effort ?? (usesDefaults ? config.threadEffort : nil)
+        if let workingRepo = thread.workingRepository {
+            _ = try catalog.repository(workingRepo)
+        }
+        // Honor caller as parent when a project thread delegates a sub-thread; fall back to coordinator.
+        let parent: SessionId?
+        if let caller, let callerSnap = agents.snapshot(caller),
+           agents.projectId(of: caller) == thread.project || callerSnap.repository == thread.project {
+            parent = caller
+        } else {
+            parent = config.coordinatorSession
+        }
+        let callerKind = parent.flatMap { agents.snapshot($0)?.provider }
+        let router = makeModelRouter()
+        let routeRequest = ModelRouteRequest(
+            project: thread.project, config: config, profile: thread.profile,
+            provider: thread.provider, providerID: thread.providerID,
+            model: thread.model, effort: thread.effort,
+            excludeProviders: thread.excludeProviders ?? [],
+            preferDifferentKindFrom: thread.profile == .review ? callerKind : nil)
+        let decisionBox = LockedBox<ModelRouteDecision?>(nil)
+        try Self.wait {
+            decisionBox.set(try await router.route(routeRequest))
+        }
+        guard let decision = decisionBox.get() else {
+            throw ServiceError(.badRequest, "Could not select a provider for this thread.")
+        }
         let title = thread.title?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let start = AgentProjectStart(project: thread.project, provider: provider, providerID: providerID, model: model,
-                                      effort: effort, parent: config.coordinatorSession, caller: caller,
-                                      autoResume: config.autoContinueOnReset,
-                                      title: title.flatMap { $0.isEmpty ? nil : $0 })
+        let notify = thread.notify ?? (thread.group != nil ? .onAllDone : .onEach)
+        let start = AgentProjectStart(
+            project: thread.project, workingRepository: thread.workingRepository,
+            provider: decision.provider, providerID: decision.providerID,
+            model: decision.model, effort: decision.effort,
+            parent: parent, caller: caller, autoResume: config.autoContinueOnReset,
+            title: title.flatMap { $0.isEmpty ? nil : $0 },
+            profile: decision.profile, routingReason: decision.reason,
+            group: thread.group, notify: notify)
         let agents = self.agents
         let prompt = thread.prompt
+        let reportCaller: SessionId? = (thread.reportToCoordinator ?? true) ? start.parent : nil
         let result = LockedBox<AgentChatSnapshot?>(nil)
         try Self.wait {
             let started = try await agents.start(start)
-            // Sent as its parent, so the coordinator hears how the task ends whoever started it.
-            result.set(try await agents.handle(.send(session: start.session, text: prompt, model: model,
-                                                     reasoningEffort: effort, provider: provider, providerID: providerID),
-                                               caller: started.parent))
+            result.set(try await agents.handle(.send(session: start.session, text: prompt, model: decision.model,
+                                                     reasoningEffort: decision.effort, provider: decision.provider,
+                                                     providerID: decision.providerID),
+                                               caller: reportCaller == nil ? nil : started.parent))
         }
         projectStore.touched()
         guard let snapshot = result.get() else { throw ServiceError.unknownSession(start.session) }
         return snapshot
+    }
+
+    private func compareProjectThreads(project: ProjectId, title: String?, prompt: String,
+                                       providers providerNames: [String], group: String?,
+                                       workingRepository: RepositoryId?, caller: SessionId?) throws -> [ProjectThread] {
+        try projectDescriptor(project)
+        let groupName = group?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            ?? "compare-\(String(UUID().uuidString.prefix(6)).lowercased())"
+        let configured = agentProviders.settings.providers
+        var created: [AgentChatSnapshot] = []
+        for name in providerNames {
+            let resolvedProvider: AgentChatProvider?
+            let resolvedID: String?
+            if let matched = configured.first(where: { $0.id == name }) {
+                resolvedProvider = matched.kind
+                resolvedID = matched.id
+            } else if let kind = AgentChatProvider(rawValue: name) {
+                resolvedProvider = kind
+                resolvedID = nil
+            } else {
+                throw ServiceError(.badRequest, "Unknown provider \(name).")
+            }
+            let threadTitle = title.map { "\($0) (\(name))" } ?? "Compare (\(name))"
+            let snapshot = try createProjectThread(ProjectThreadCreate(
+                project: project, title: threadTitle, prompt: prompt,
+                provider: resolvedProvider, providerID: resolvedID,
+                group: groupName, notify: .onAllDone,
+                workingRepository: workingRepository), caller: caller)
+            created.append(snapshot)
+        }
+        let ids = Set(created.map(\.session))
+        return projectThreads(project).filter { ids.contains($0.id) }
     }
 
     // MARK: Helpers
@@ -226,6 +498,23 @@ extension Server {
         }
         if let config = configured.first(where: \.enabled) { return (config.kind, config.id) }
         return (.claude, nil)
+    }
+
+    /// Resolves a rate-limit failover candidate for a conversation belonging to a project whose
+    /// routing policy is `.failoverThenWait`.
+    func resolveRateLimitFailover(snapshot: AgentChatSnapshot, project: ProjectId?,
+                                  profile: ProjectModelProfile?, failedProviders: [String]) async -> ModelRouteDecision? {
+        guard let project = project ?? (try? catalog.repository(snapshot.repository)).flatMap({ $0.isProject ? $0.id : nil }),
+              let config = try? projectStore.config(project),
+              config.routing.rateLimitPolicy == .failoverThenWait else { return nil }
+        let current = agentProviders.provider(snapshot.providerID, kind: snapshot.provider)
+        let configured = agentProviders.settings.providers
+        let failedConfigs = failedProviders.compactMap { id in configured.first { $0.id == id } }
+        let router = makeModelRouter()
+        return await router.failover(
+            project: project, config: config, current: current,
+            currentModel: snapshot.model, currentEffort: snapshot.reasoningEffort,
+            profile: profile, failedConfigs: failedConfigs)
     }
 
     /// The catalog's entry for `project`, which must be a project.
@@ -249,4 +538,8 @@ extension Server {
         guard file.hasPrefix(root + "/") else { throw ServiceError(.badPath, "Only files uploaded to this server can be added") }
         return URL(fileURLWithPath: file)
     }
+}
+
+private extension String {
+    var nilIfEmpty: String? { isEmpty ? nil : self }
 }

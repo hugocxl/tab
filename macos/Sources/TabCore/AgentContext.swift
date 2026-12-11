@@ -40,9 +40,17 @@ public struct AgentContext: Hashable, Sendable {
             public var contextFiles: [String]
             /// The coordinator picks each thread's provider and model for its task.
             public var threadAuto: Bool
+            /// Concise summary of the project's model routing mode and allowed provider pool.
+            public var routingSummary: String?
+            /// When a thread executes in a separate repository or Git worktree rather than the project folder.
+            public var workingDirectory: String?
+            /// The name of the separate repository or Git worktree, when `workingDirectory` is set.
+            public var workingRepositoryName: String?
 
             public init(isCoordinator: Bool, description: String = "", instructions: String = "", memory: String = "",
-                        memoryFiles: [String] = [], contextFiles: [String] = [], threadAuto: Bool = false) {
+                        memoryFiles: [String] = [], contextFiles: [String] = [], threadAuto: Bool = false,
+                        routingSummary: String? = nil, workingDirectory: String? = nil,
+                        workingRepositoryName: String? = nil) {
                 self.isCoordinator = isCoordinator
                 self.description = description
                 self.instructions = instructions
@@ -50,6 +58,9 @@ public struct AgentContext: Hashable, Sendable {
                 self.memoryFiles = memoryFiles
                 self.contextFiles = contextFiles
                 self.threadAuto = threadAuto
+                self.routingSummary = routingSummary
+                self.workingDirectory = workingDirectory
+                self.workingRepositoryName = workingRepositoryName
             }
         }
 
@@ -167,31 +178,51 @@ public struct AgentContext: Hashable, Sendable {
 
     // MARK: Projects
 
+    /// Maximum bytes of `MEMORY.md` inlined directly into the system prompt; longer memory is truncated
+    /// with a pointer to read the file on disk, keeping launch arguments well under `ARG_MAX`.
+    public static let maxInlineMemoryBytes = 12_000
+
     /// What a coordinator or a thread does in its project.
     private func projectRole(_ info: Repository.ProjectInfo, repository: Repository) -> String {
         guard info.isCoordinator else {
+            var workNote = ""
+            if let dir = info.workingDirectory, dir != repository.directory {
+                let repoLabel = info.workingRepositoryName.map { " (\($0))" } ?? ""
+                workNote = "\n\nYour working directory for this task is `\(dir)`\(repoLabel). The project's shared memory and context files live in `\(repository.directory)`."
+            }
             return """
             ## Your role
 
-            You are a thread of the project \(repository.name). Its coordinator gave you one task: focus on it, and \
-            don't start work beyond it. When you finish, fail or need a decision, end your turn with a clear report: \
-            what you did, what you found, what changed and where, and anything left open. Tab sends that report to \
-            the coordinator, which decides what happens next.
+            You are a thread of the project \(repository.name). Your parent gave you one task: focus on it, and \
+            don't start work beyond it. Post short progress updates with `tab agent status "<note>"` during longer \
+            work so the Threads panel shows where you are. When you finish, fail or need a decision, end your turn \
+            with a clear report: what you did, what you found, what changed and where, and anything left open. \
+            Tab sends that report to your parent, which decides what happens next.\(workNote)
             """
         }
+        let routingLine = info.routingSummary.map { "\n\nModel routing: \($0)" } ?? ""
         return """
         ## Your role
 
         You are the coordinator of the project \(repository.name). The user talks to you about the whole project. \
-        Do small things yourself; split larger or parallel work into threads, each an agent with one clear task:
+        Do small things yourself; split larger, specialist or parallel work into threads, each an agent with one clear task:
 
-        - `tab thread new [--title "<title>"] [--provider <id>] [--model <model>] [--effort <effort>] -- "<task>"` \
+        - `tab thread new [--title "<title>"] [--profile fast|balanced|deep|review] [--provider <id>] [--model <model>] [--effort <effort>] [--exclude-provider <id>] [--group <name>] [--notify each|all|failure] [--repo <repo>] [--worktree <name>] -- "<task>"` \
         starts a thread in this project. A thread sees only its task and the project's shared context below, so \
         make the task self-contained. \(threadChoice(info))
-        - `tab agent list --children` lists your threads, `tab agent read <id>` reads one, \
-        `tab agent send <id> "<message>"` steers one, and `tab agent stop <id>` stops one.
-        - When a thread finishes, fails or waits, Tab sends you its report as your next message, so end your turn \
-        instead of waiting on it.
+        - Pick the right model per task: pass `--profile fast|balanced|deep|review` to let Tab pick across the \
+        project's provider pool using live quota headroom and model capabilities, or run `tab agent providers` \
+        (use `--json` for capability tiers, context windows and usage windows) and pass `--provider <id>` and \
+        `--model <model>` explicitly. Use `--compare <p1,p2>` to run parallel cross-provider opinions in one batch.
+        - Use `--group <name> --notify all` (or `failure`) when fanning out parallel threads so Tab delivers one \
+        combined report once the whole group settles instead of waking you after each thread.
+        - When a task needs to edit code in a Git repository, pass `--repo <repo> --worktree <name>` to spin up an \
+        isolated worktree for that thread while keeping it tracked under this project (`tab repo list` lists repositories).
+        - `tab thread list` lists the project's threads, `tab agent list --children` lists your direct threads, \
+        `tab agent read <id>` reads one, `tab agent send [--provider <id>] [--model <model>] [--effort <effort>] <id> "<message>"` \
+        steers or escalates one, `tab agent stop <id>` stops one, and `tab thread archive <id>` archives finished threads.
+        - When a thread or group finishes, fails or waits, Tab sends you its report as your next message, so end \
+        your turn instead of waiting on it.\(routingLine)
 
         Keep the project's memory current: record decisions, findings and open questions in `MEMORY.md`, and \
         longer notes as files in `memory/`, both in \(repository.directory). Every thread reads them when it starts.
@@ -222,7 +253,14 @@ public struct AgentContext: Hashable, Sendable {
         let memoryText = trimmed(info.memory)
         if memoryText != nil || !info.memoryFiles.isEmpty {
             var parts = ["## Project memory"]
-            if let memoryText { parts.append("From `MEMORY.md`:\n\n\(memoryText)") }
+            if let memoryText {
+                let inline = Self.boundedUTF8(memoryText, maxBytes: Self.maxInlineMemoryBytes)
+                if inline.utf8.count < memoryText.utf8.count {
+                    parts.append("From `MEMORY.md` (truncated; read full file at `\(repository.directory)/MEMORY.md`):\n\n\(inline)\n\n[…truncated]")
+                } else {
+                    parts.append("From `MEMORY.md`:\n\n\(inline)")
+                }
+            }
             if !info.memoryFiles.isEmpty {
                 parts.append("More notes in `memory/` (\(repository.directory)/memory), read when relevant:\n\n"
                     + info.memoryFiles.map { "- `\($0)`" }.joined(separator: "\n"))
@@ -232,6 +270,20 @@ public struct AgentContext: Hashable, Sendable {
         let files = info.contextFiles.isEmpty ? nil : "## Shared context files\n\nIn `files/` (\(repository.directory)/files), " +
             "read when relevant:\n\n" + info.contextFiles.map { "- `\($0)`" }.joined(separator: "\n")
         return [goal, instructions, memory, files]
+    }
+
+    private static func boundedUTF8(_ text: String, maxBytes: Int) -> String {
+        guard text.utf8.count > maxBytes else { return text }
+        var bytes = 0
+        var end = text.startIndex
+        for index in text.indices {
+            let next = text.index(after: index)
+            let count = text[index..<next].utf8.count
+            if bytes + count > maxBytes { break }
+            bytes += count
+            end = next
+        }
+        return String(text[..<end])
     }
 
     private var projectRules: String {

@@ -9,6 +9,9 @@ enum AgentUsageResume {
     /// doesn't loop.
     static let maxAttempts = 3
 
+    /// Automatic cross-provider failovers in a row without progress before falling back to wait-for-reset.
+    static let maxFailovers = 2
+
     /// Resets further out than this, such as a monthly plan's, wait for the user.
     static let maxWait: TimeInterval = 8 * 24 * 60 * 60
 
@@ -16,6 +19,12 @@ enum AgentUsageResume {
     static let prompt = """
         Your usage limit has reset. Continue the task from where you left off before the limit stopped you. \
         Don't repeat work that already finished.
+        """
+
+    /// What a failover provider is told when taking over mid-task after another provider hit a usage limit.
+    static let failoverPrompt = """
+        The previous provider hit a usage limit. Continue the task from where it left off using the \
+        conversation record above. Don't repeat work that already finished.
         """
 
     /// Resume prompts since the agent last replied, ran a tool, or the user last wrote.

@@ -170,8 +170,16 @@ public final class Server: @unchecked Sendable {
         agents.launchEnvironment = ["TAB_SERVER_ID": catalog.serverId.description]
         let projectStore = ProjectStore(root: dirs.root.appendingPathComponent("projects", isDirectory: true))
         self.projectStore = projectStore
-        agents.repositoryContext = { id, session in
+        projectStore.startWatchingAll()
+        agents.repositoryContext = { [weak agents] id, session in
             guard let repository = try? catalog.repository(id) else { return nil }
+            // A project thread executing in a separate repo/worktree still gets the project's context.
+            if let projectId = agents?.projectId(of: session),
+               let projectRepo = try? catalog.repository(projectId),
+               let kind = Server.projectContext(projectStore, project: projectRepo, session: session,
+                                                workingRepository: repository) {
+                return AgentContext.Repository(name: projectRepo.name, directory: projectRepo.directory.rawValue, kind: kind)
+            }
             let kind: AgentContext.Repository.Kind = if repository.home {
                 .home
             } else if repository.kind == .worktree {
@@ -180,6 +188,9 @@ public final class Server: @unchecked Sendable {
                 Server.projectContext(projectStore, project: repository, session: session) ?? .repository
             }
             return AgentContext.Repository(name: repository.name, directory: repository.directory.rawValue, kind: kind)
+        }
+        agents.projectContextUpdate = { project, _ in
+            Server.projectContextDelta(projectStore, project: project)
         }
         let infrastructure = InfrastructureStore(url: dirs.infrastructure)
         self.infrastructure = infrastructure
@@ -246,6 +257,11 @@ public final class Server: @unchecked Sendable {
         }
         projectStore.onChange = { [weak self] revision in
             self?.broadcast(.changed(topic: .projects, revision: revision))
+        }
+        agents.rateLimitFailover = { [weak self] snapshot, project, profile, failed in
+            guard let self else { return nil }
+            return await self.resolveRateLimitFailover(snapshot: snapshot, project: project,
+                                                       profile: profile, failedProviders: failed)
         }
         agents.publishActivity()
         agents.changed = { [weak self] session, revision in

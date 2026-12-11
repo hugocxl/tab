@@ -25,6 +25,11 @@ public struct AgentModelCatalogRequest: Hashable, Codable, Sendable {
     }
 }
 
+/// Capability tier of a model, for routing and display.
+public enum AgentModelTier: String, Codable, Hashable, Sendable, CaseIterable {
+    case fast, balanced, frontier
+}
+
 /// A model a provider offers, with the reasoning efforts it takes.
 public struct AgentModelDescriptor: Hashable, Codable, Sendable, Identifiable {
     /// The ID the provider takes for the model, as `AgentChatSnapshot.model` carries it.
@@ -39,21 +44,31 @@ public struct AgentModelDescriptor: Hashable, Codable, Sendable, Identifiable {
     public var reasoningEfforts: [AgentReasoningEffort]
     /// The effort the provider uses when none is chosen.
     public var defaultReasoningEffort: AgentReasoningEffort?
+    /// Capability tier from Tab's manifest or heuristics, when known.
+    public var tier: AgentModelTier?
+    /// Capability tags such as `coding`, `reasoning`, `longContext`, `research`, `review`.
+    public var strengths: [String]?
+    /// Context window in tokens, when known.
+    public var contextWindow: Int?
 
     /// A model; only `id`, `title` and `reasoningEfforts` are required.
     public init(id: String, title: String, reasoningEfforts: [AgentReasoningEffort],
                 defaultReasoningEffort: AgentReasoningEffort? = nil, resolvedModel: String? = nil,
-                isDefault: Bool = false) {
+                isDefault: Bool = false, tier: AgentModelTier? = nil, strengths: [String]? = nil,
+                contextWindow: Int? = nil) {
         self.id = id
         self.title = title
         self.resolvedModel = resolvedModel
         self.isDefault = isDefault
         self.reasoningEfforts = reasoningEfforts
         self.defaultReasoningEffort = defaultReasoningEffort
+        self.tier = tier
+        self.strengths = strengths
+        self.contextWindow = contextWindow
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, resolvedModel, isDefault, reasoningEfforts, defaultReasoningEffort
+        case id, title, resolvedModel, isDefault, reasoningEfforts, defaultReasoningEffort, tier, strengths, contextWindow
     }
 
     /// Reads a model; `isDefault` defaults to false when missing.
@@ -65,6 +80,9 @@ public struct AgentModelDescriptor: Hashable, Codable, Sendable, Identifiable {
         isDefault = try container.decodeIfPresent(Bool.self, forKey: .isDefault) ?? false
         reasoningEfforts = try container.decode([AgentReasoningEffort].self, forKey: .reasoningEfforts)
         defaultReasoningEffort = try container.decodeIfPresent(AgentReasoningEffort.self, forKey: .defaultReasoningEffort)
+        tier = try container.decodeIfPresent(AgentModelTier.self, forKey: .tier)
+        strengths = try container.decodeIfPresent([String].self, forKey: .strengths)
+        contextWindow = try container.decodeIfPresent(Int.self, forKey: .contextWindow)
     }
 }
 

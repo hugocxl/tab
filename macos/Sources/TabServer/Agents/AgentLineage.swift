@@ -56,7 +56,9 @@ extension AgentSessions {
 
     /// The most access a conversation `caller` starts may have, after checking the tree
     /// may grow there; nil when the user starts it. Call on `queue`.
-    func admitChild(of caller: SessionId?) throws -> AgentAccessMode? {
+    /// For project threads (`projectThread: true`), caps *actively running* threads
+    /// rather than historical finished threads that stay readable in the Threads panel.
+    func admitChild(of caller: SessionId?, projectThread: Bool = false) throws -> AgentAccessMode? {
         guard let caller else { return nil }
         guard let parent = entries[caller], parent.snapshot.status != .closed else {
             throw ServiceError(.unauthorized, "The agent asking for this is closed.")
@@ -64,9 +66,19 @@ extension AgentSessions {
         guard ancestors(of: caller).count + 1 < Self.maxLineageDepth else {
             throw ServiceError(.badRequest, "Agents are nested \(Self.maxLineageDepth) deep here, the most Tab allows. Do this work yourself, or report back to the agent that started you.")
         }
-        let open = entries.values.filter { $0.snapshot.parent == caller && $0.snapshot.status != .closed }.count
-        guard open < Self.maxOpenChildren else {
-            throw ServiceError(.badRequest, "You have \(open) agents open, the most Tab allows. Close finished ones with tab pane close, or wait for them.")
+        if projectThread {
+            let active = entries.values.filter {
+                $0.snapshot.parent == caller
+                    && ($0.snapshot.status == .working || $0.snapshot.status == .waiting)
+            }.count
+            guard active < Self.maxOpenChildren else {
+                throw ServiceError(.badRequest, "You have \(active) active threads running, the most Tab allows at once. Wait for one to finish or stop it with tab agent stop.")
+            }
+        } else {
+            let open = entries.values.filter { $0.snapshot.parent == caller && $0.snapshot.status != .closed }.count
+            guard open < Self.maxOpenChildren else {
+                throw ServiceError(.badRequest, "You have \(open) agents open, the most Tab allows. Close finished ones with tab pane close, or wait for them.")
+            }
         }
         return access(of: caller)
     }
@@ -281,27 +293,150 @@ extension AgentSessions {
         return text
     }
 
+    /// Richer report text for a project thread: includes title, model, duration, status note,
+    /// working directory (when in a repo/worktree) and changed files.
+    static func projectThreadReportText(_ entry: Entry, _ outcome: ReportOutcome) -> String {
+        let snapshot = entry.snapshot
+        let id = snapshot.session.description
+        let name = SessionName.of(snapshot.session)
+        let title = Server.thread(snapshot).title
+        var meta: [String] = []
+        let providerLabel = snapshot.providerID ?? snapshot.provider.rawValue
+        if let model = snapshot.model, !model.isEmpty {
+            meta.append("\(providerLabel)/\(model)")
+        } else {
+            meta.append(providerLabel)
+        }
+        if let profile = entry.threadProfile { meta.append("profile \(profile.rawValue)") }
+        if let turn = snapshot.turns?.last, let end = turn.completedAt {
+            let secs = max(0, Int(end.timeIntervalSince(turn.startedAt).rounded()))
+            meta.append(secs >= 60 ? "\(secs / 60)m \(secs % 60)s" : "\(secs)s")
+        }
+        if let project = entry.projectId, snapshot.repository != project {
+            meta.append("dir \(entry.directory)")
+        }
+        var lines: [String] = []
+        lines.append("Thread \"\(title)\" (\(name), \(id)) \(outcome.headline)")
+        if !meta.isEmpty { lines.append("Details: " + meta.joined(separator: " · ")) }
+        if let note = snapshot.statusNote?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty {
+            lines.append("Status note: \(note)")
+        }
+        if let checkpoint = snapshot.turns?.last?.checkpoint, checkpoint.totalFiles > 0 {
+            let listed = checkpoint.files.prefix(8).map(\.path)
+            let extra = checkpoint.totalFiles > listed.count ? " (+\(checkpoint.totalFiles - listed.count) more)" : ""
+            lines.append("Changed files (\(checkpoint.totalFiles)): " + listed.joined(separator: ", ") + extra)
+        }
+        if outcome.includesReply {
+            let reply = latestReply(snapshot).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !reply.isEmpty {
+                let clipped = utf8Prefix(reply, bytes: reportReplyBytes)
+                lines.append("\nReply" + (clipped.count < reply.count ? " (cut short):" : ":") + "\n\n" + clipped)
+            }
+        }
+        lines.append("\nRead all of it with `tab agent read \(id) --all`; follow up with `tab agent send \(id) \"…\"`.")
+        return lines.joined(separator: "\n")
+    }
+
+    /// Combined report for a fan-in group of project threads once every thread in the group settles.
+    static func groupReportText(group: String, members: [(entry: Entry, outcome: ReportOutcome)]) -> String {
+        let finished = members.filter { $0.outcome.finished }.count
+        var sections = ["Thread group \"\(group)\" settled (\(finished)/\(members.count) finished):"]
+        for (entry, outcome) in members {
+            let snapshot = entry.snapshot
+            let id = snapshot.session.description
+            let title = Server.thread(snapshot).title
+            let providerLabel = snapshot.providerID ?? snapshot.provider.rawValue
+            let modelPart = snapshot.model.map { "/\($0)" } ?? ""
+            var header = "### \(title) (\(SessionName.of(snapshot.session)), \(id)) — \(providerLabel)\(modelPart) — \(outcome.headline)"
+            if let project = entry.projectId, snapshot.repository != project {
+                header += "\nWorking directory: \(entry.directory)"
+            }
+            if let note = snapshot.statusNote?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty {
+                header += "\nStatus note: \(note)"
+            }
+            if outcome.includesReply {
+                let reply = latestReply(snapshot).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !reply.isEmpty {
+                    let perThreadLimit = max(1024, reportReplyBytes / max(1, min(members.count, 4)))
+                    let clipped = utf8Prefix(reply, bytes: perThreadLimit)
+                    header += "\n\n" + clipped + (clipped.count < reply.count ? "\n[…cut; read all with `tab agent read \(id) --all`]" : "")
+                }
+            }
+            sections.append(header)
+        }
+        return sections.joined(separator: "\n\n")
+    }
+
     /// Queues a report to `entry`'s parent when work the parent asked for reached a new
     /// outcome. Call on `queue` after `entry` changes.
     func reportIfDue(_ entry: Entry) {
         guard entry.owesReport, let parentID = entry.snapshot.parent,
               let outcome = Self.reportOutcome(entry.snapshot), outcome.key != entry.reportedOutcome else { return }
+        // While automatic rate-limit failover or a scheduled usage resume is pending,
+        // hold the failure report so the parent isn't woken by a transient limit stop.
+        if entry.snapshot.status == .failed {
+            if entry.failoverInFlight { return }
+            if entry.inbox.records.contains(where: { $0.usageResume == true && $0.display?.state == .queued }) { return }
+        }
         // A turn that ended to wait on its own agents hasn't finished what the parent asked;
         // it reports once their reports are in and it is done.
         if outcome.finished, awaitsAgents(entry) { return }
+
+        // Fan-in barrier for grouped project threads (`onAllDone` / `onFailureOrAllDone`).
+        if let group = entry.threadGroup, let notify = entry.threadNotify, notify != .onEach {
+            let wakeEarly = notify == .onFailureOrAllDone && !outcome.finished
+            if !wakeEarly {
+                let siblings = entries.values.filter {
+                    $0.snapshot.parent == parentID && $0.threadGroup == group && $0.owesReport
+                }
+                let stillPending = siblings.contains { sibling in
+                    if sibling === entry { return false }
+                    guard let sibOutcome = Self.reportOutcome(sibling.snapshot) else { return true }
+                    if sibOutcome.finished, awaitsAgents(sibling) { return true }
+                    if sibling.snapshot.status == .failed && (sibling.failoverInFlight
+                        || sibling.inbox.records.contains(where: { $0.usageResume == true && $0.display?.state == .queued })) {
+                        return true
+                    }
+                    return !sibOutcome.final
+                }
+                if stillPending { return }
+                // All threads in the group have settled: emit one combined digest and clear `owesReport` on all.
+                let settled: [(entry: Entry, outcome: ReportOutcome)] = siblings.compactMap { sibling in
+                    guard let sibOutcome = Self.reportOutcome(sibling.snapshot) else { return nil }
+                    return (sibling, sibOutcome)
+                }.sorted { ($0.entry.snapshot.turns?.first?.startedAt ?? .distantPast) < ($1.entry.snapshot.turns?.first?.startedAt ?? .distantPast) }
+                for (sibling, sibOutcome) in settled {
+                    sibling.reportedOutcome = sibOutcome.key
+                    if sibOutcome.final { sibling.owesReport = false }
+                    persist(sibling)
+                }
+                guard let parent = entries[parentID], parent.snapshot.status != .closed, !parent.resetting else { return }
+                let text = Self.groupReportText(group: group, members: settled)
+                deliverReport(text, on: entry.snapshot.session, headline: "group \"\(group)\" settled.", to: parent)
+                return
+            }
+        }
+
         entry.reportedOutcome = outcome.key
         if outcome.final { entry.owesReport = false }
         persist(entry)
         // A closed parent has no one to tell; the child stays readable.
         guard let parent = entries[parentID], parent.snapshot.status != .closed, !parent.resetting else { return }
-        let prompt = AgentPrompt(text: Self.reportText(entry.snapshot, outcome), model: parent.snapshot.model,
+        let text = entry.projectId != nil
+            ? Self.projectThreadReportText(entry, outcome)
+            : Self.reportText(entry.snapshot, outcome)
+        deliverReport(text, on: entry.snapshot.session, headline: outcome.headline, to: parent)
+    }
+
+    private func deliverReport(_ text: String, on child: SessionId, headline: String, to parent: Entry) {
+        let prompt = AgentPrompt(text: text, model: parent.snapshot.model,
                                  effort: parent.snapshot.reasoningEffort, provider: parent.snapshot.provider,
                                  providerID: parent.snapshot.providerID, planMode: parent.snapshot.planMode == true)
         do {
-            try mutateInbox(parent) { try $0.report(prompt, on: entry.snapshot.session) }
+            try mutateInbox(parent) { try $0.report(prompt, on: child) }
         } catch {
             parent.snapshot.items.append(AgentChatItem(kind: .notice, text:
-                "Agent \(SessionName.of(entry.snapshot.session)) \(outcome.headline) Its report couldn't be queued: \(error.localizedDescription)"))
+                "Agent \(SessionName.of(child)) \(headline) Its report couldn't be queued: \(error.localizedDescription)"))
             touch(parent)
             persist(parent)
             return

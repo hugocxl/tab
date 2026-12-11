@@ -175,7 +175,7 @@ final class ServerParityEndToEndTests: XCTestCase {
             let object = try XCTUnwrap(try JSONSerialization.jsonObject(with: result.stdout) as? [String: Any])
             XCTAssertEqual(Set(object.keys), ["version", "compatibility", "protocol"])
             XCTAssertEqual(object["compatibility"] as? Int, 21)
-            XCTAssertEqual(object["protocol"] as? [Int], [2])
+            XCTAssertEqual(object["protocol"] as? [Int], [3])
             builds.append(try JSONDecoder().decode(BuildInfo.self, from: result.stdout))
             XCTAssertFalse(FileManager.default.fileExists(atPath: absent.path))
         }

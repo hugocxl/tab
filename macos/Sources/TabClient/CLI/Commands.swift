@@ -478,13 +478,20 @@ enum CLICommands {
                            values: ["--timeout"], json: true) { a in
                 manage(a, .agent(.wait(agent: a.word(0), timeoutMs: try a.timeout(default: 600, maximum: 3600))))
             },
-            CLICommandSpec("agent send", ["AGENT TEXT"], "Send the agent a message, as the user would in its pane",
-                           words: 2 ... 2) { a in
+            CLICommandSpec("agent send", ["AGENT TEXT [--provider PROVIDER] [--model MODEL] [--effort EFFORT]"],
+                           "Send the agent a message, optionally switching provider, model or effort",
+                           words: 2 ... 2, values: ["--provider", "--model", "--effort"]) { a in
                 let text = a.word(1)
                 guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                     throw CLIError("the message can't be empty")
                 }
-                return manage(a, .agent(.send(agent: a.word(0), text: text)))
+                let provider = a.value("--provider")
+                if let provider, !AgentProviderConfig.isValidID(provider) {
+                    throw CLIError("--provider is a provider's ID from tab agent providers, such as claude-work, or a kind such as claude or codex")
+                }
+                let start = try agentStart(a, worktree: false)
+                return manage(a, .agent(.send(agent: a.word(0), text: text, provider: provider,
+                                              model: start.model, effort: start.effort)))
             },
             CLICommandSpec("agent list", ["[--children]"],
                            "The open agent conversations and the agent that started each; --children, only yours; --json adds why one wants the user",
@@ -555,10 +562,11 @@ enum CLICommands {
     static let thread = CLIGroup(
         name: "thread", summary: "Threads of a project, each an agent with one task", section: .server,
         commands: [
-            CLICommandSpec("thread new", ["[--project PROJECT] [--title TITLE] [--provider PROVIDER] [--model MODEL] [--effort EFFORT] -- PROMPT..."],
+            CLICommandSpec("thread new", ["[--project PROJECT] [--title TITLE] [--profile PROFILE] [--provider PROVIDER] [--model MODEL] [--effort EFFORT] [--exclude-provider LIST] [--group GROUP] [--notify each|all|failure] [--repo REPO] [--worktree NAME] [--compare P1,P2] -- PROMPT..."],
                            "Start a thread in the project and send it PROMPT; prints its ID",
-                           values: ["--project", "--title", "--provider", "--model", "--effort"], json: true,
-                           literal: true) { a in
+                           values: ["--project", "--title", "--profile", "--provider", "--model", "--effort",
+                                    "--exclude-provider", "--group", "--notify", "--repo", "--worktree", "--compare"],
+                           json: true, literal: true) { a in
                 var title: String?
                 if let given = a.value("--title") {
                     let trimmed = given.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -567,32 +575,84 @@ enum CLICommands {
                     }
                     title = trimmed
                 }
+                var profile: ProjectModelProfile?
+                if let given = a.value("--profile") {
+                    guard let parsed = ProjectModelProfile(rawValue: given.lowercased()) else {
+                        throw CLIError("--profile must be fast, balanced, deep or review")
+                    }
+                    profile = parsed
+                }
                 let provider = a.value("--provider")
                 if let provider, !AgentProviderConfig.isValidID(provider) {
                     throw CLIError("--provider is a provider's ID from tab agent providers, such as claude-work, or a kind such as claude or codex")
                 }
-                let start = try agentStart(a, worktree: false)
+                var excludeProviders: [String] = []
+                if let raw = a.value("--exclude-provider") {
+                    let parts = raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                    guard !parts.isEmpty, parts.allSatisfy(AgentProviderConfig.isValidID) else {
+                        throw CLIError("--exclude-provider takes one or more provider IDs or kinds, comma-separated")
+                    }
+                    excludeProviders = parts
+                }
+                var compare: [String] = []
+                if let raw = a.value("--compare") {
+                    let parts = raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                    guard (2...6).contains(parts.count), Set(parts).count == parts.count,
+                          parts.allSatisfy(AgentProviderConfig.isValidID) else {
+                        throw CLIError("--compare takes two to six different providers, such as claude,codex")
+                    }
+                    guard provider == nil, profile == nil else {
+                        throw CLIError("--compare can't be combined with --provider or --profile")
+                    }
+                    compare = parts
+                }
+                var notify: ProjectThreadNotify?
+                if let raw = a.value("--notify") {
+                    switch raw.lowercased() {
+                    case "each", "oneach": notify = .onEach
+                    case "all", "onalldone": notify = .onAllDone
+                    case "failure", "onfailureoralldone": notify = .onFailureOrAllDone
+                    default: throw CLIError("--notify must be each, all or failure")
+                    }
+                }
+                let start = try agentStart(a, worktree: true)
+                let repo = a.value("--repo")
+                if start.worktree != nil, repo == nil {
+                    throw CLIError("--worktree requires --repo to name the Git repository to branch from")
+                }
                 guard let prompt = try message(a) else { throw CLIError("give the thread its task after --") }
                 return .thread(.new(project: a.value("--project"), title: title, provider: provider, model: start.model,
-                                    effort: start.effort, prompt: prompt), json: a.json)
+                                    effort: start.effort, profile: profile, excludeProviders: excludeProviders,
+                                    group: a.value("--group"), notify: notify, repository: repo,
+                                    worktree: start.worktree, compare: compare, prompt: prompt), json: a.json)
             },
-            CLICommandSpec("thread list", ["[--project PROJECT]"], "The project's threads, newest first",
-                           values: ["--project"], json: true) { a in
-                .thread(.list(project: a.value("--project")), json: a.json)
+            CLICommandSpec("thread list", ["[--project PROJECT] [--archived]"], "The project's threads, newest first",
+                           values: ["--project"], flags: ["--archived"], json: true) { a in
+                .thread(.list(project: a.value("--project"), includeArchived: a.flag("--archived")), json: a.json)
+            },
+            CLICommandSpec("thread archive", ["THREAD [--project PROJECT] [--undo]"],
+                           "Archive or unarchive a project thread",
+                           words: 1 ... 1, values: ["--project"], flags: ["--undo"], json: true) { a in
+                .thread(.archive(project: a.value("--project"), thread: a.word(0), archived: !a.flag("--undo")), json: a.json)
             },
         ],
         notes: """
         A project is one conversation with its coordinator, plus the
         threads it starts. Each thread is an agent with one task; it sees only
         that task and the project's instructions, memory and files, so make the
-        task self-contained. When a thread finishes, fails or waits, Tab sends
-        its report to the coordinator.
+        task self-contained. When a thread or group finishes, fails or waits, Tab
+        sends its report to the coordinator.
 
-        PROJECT defaults to the project this command runs in. Without --provider,
-        --model or --effort, a thread uses the project's thread defaults. EFFORT
-        is low, medium, high, xhigh, max or ultra, as its provider offers.
+        PROJECT defaults to the project this command runs in. Pass --profile
+        fast|balanced|deep|review to let the server pick across the project's
+        provider pool using live usage headroom, or --provider and --model from
+        tab agent providers to pick explicitly. --compare P1,P2 runs parallel
+        threads across providers in one fan-in group. --group NAME with
+        --notify all|failure delivers one combined digest when the group settles.
+        Pass --repo REPO [--worktree NAME] to execute a project thread inside a
+        repository or isolated Git worktree.
         Read, message and stop a thread with tab agent, using the ID new prints.
-        list prints the columns id, name, status, provider, model and title.
+        list prints the columns id, name, status, provider, model, title and note.
         """)
 
     static let activity = CLIGroup(

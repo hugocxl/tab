@@ -104,6 +104,8 @@ struct AgentModelManifestData: Codable, Sendable, Equatable {
         /// When the model came out, as an ISO 8601 date or timestamp.
         var releasedAt: String?
         var contextWindow: Int?
+        var tier: AgentModelTier?
+        var strengths: [String]?
     }
 
     struct Catalog: Codable, Sendable, Equatable {
@@ -354,6 +356,48 @@ final class AgentModelManifest: @unchecked Sendable {
         (manifest.providers[kind.rawValue] ?? bundled.providers[kind.rawValue])?.defaultModel
     }
 
+    /// Capability tier of `slug`: from the manifest, else inferred from its name.
+    func modelTier(_ kind: AgentChatProvider, _ slug: String) -> AgentModelTier {
+        if let tier = model(kind, slug)?.tier { return tier }
+        return Self.inferredTier(slug)
+    }
+
+    /// Strengths of `slug`, from the manifest when listed.
+    func modelStrengths(_ kind: AgentChatProvider, _ slug: String) -> [String] {
+        model(kind, slug)?.strengths ?? []
+    }
+
+    /// Heuristic tier for models not listed in the manifest.
+    static func inferredTier(_ slug: String) -> AgentModelTier {
+        let lower = slug.lowercased()
+        let fastTokens = ["haiku", "mini", "flash", "lite", "nano", "fast", "small", "spark"]
+        if fastTokens.contains(where: { lower.contains($0) }) { return .fast }
+        let frontierTokens = ["opus", "fable", "pro", "heavy", "max", "ultra", "o3", "o4", "deep", "reasoner", "r1", "neon"]
+        if frontierTokens.contains(where: { lower.contains($0) }) { return .frontier }
+        return .balanced
+    }
+
+    /// Fills `tier`, `strengths` and `contextWindow` on each descriptor without changing its order or title.
+    func enrich(_ models: [AgentModelDescriptor], kind: AgentChatProvider) -> [AgentModelDescriptor] {
+        models.map { descriptor in
+            var descriptor = descriptor
+            let lookup = descriptor.resolvedModel ?? descriptor.id
+            if descriptor.tier == nil {
+                descriptor.tier = model(kind, descriptor.id)?.tier
+                    ?? model(kind, lookup)?.tier
+                    ?? Self.inferredTier(lookup)
+            }
+            if descriptor.strengths == nil {
+                let strengths = model(kind, descriptor.id)?.strengths ?? model(kind, lookup)?.strengths
+                if let strengths, !strengths.isEmpty { descriptor.strengths = strengths }
+            }
+            if descriptor.contextWindow == nil {
+                descriptor.contextWindow = contextWindow(kind, descriptor.id) ?? contextWindow(kind, lookup)
+            }
+            return descriptor
+        }
+    }
+
     /// `models` named as the manifest names them, current ones before legacy ones (in their
     /// own order otherwise), with "New" after a model that came out this week.
     func decorate(_ models: [AgentModelDescriptor], kind: AgentChatProvider) -> [AgentModelDescriptor] {
@@ -365,7 +409,7 @@ final class AgentModelManifest: @unchecked Sendable {
             if isNew(known), !descriptor.title.hasSuffix(" (New)") { descriptor.title += " (New)" }
             if known.status == .legacy { legacy.append(descriptor) } else { current.append(descriptor) }
         }
-        return current + legacy
+        return enrich(current + legacy, kind: kind)
     }
 
     static func date(_ text: String) -> Date? {
@@ -422,20 +466,20 @@ final class AgentModelManifest: @unchecked Sendable {
           "defaultContextWindow": 200000,
           "models": [
             { "slug": "claude-fable-5-2", "name": "Claude Fable 5.2", "shortName": "Fable 5.2",
-              "aliases": ["fable"], "status": "current" },
+              "aliases": ["fable"], "status": "current", "tier": "frontier", "strengths": ["reasoning", "coding", "review"] },
             { "slug": "claude-opus-5-5", "name": "Claude Opus 5.5", "shortName": "Opus 5.5",
-              "aliases": ["opus", "opus-5.5", "claude-opus-5.5"], "status": "current" },
+              "aliases": ["opus", "opus-5.5", "claude-opus-5.5"], "status": "current", "tier": "frontier", "strengths": ["reasoning", "coding", "review"] },
             { "slug": "claude-sonnet-5-5", "name": "Claude Sonnet 5.5", "shortName": "Sonnet 5.5",
-              "aliases": ["sonnet", "sonnet-5.5", "claude-sonnet-5.5"], "status": "current" },
+              "aliases": ["sonnet", "sonnet-5.5", "claude-sonnet-5.5"], "status": "current", "tier": "balanced", "strengths": ["coding", "research"] },
             { "slug": "claude-haiku-5-5", "name": "Claude Haiku 5.5", "shortName": "Haiku 5.5",
-              "aliases": ["haiku", "haiku-5.5", "claude-haiku-5.5"], "status": "current" }
+              "aliases": ["haiku", "haiku-5.5", "claude-haiku-5.5"], "status": "current", "tier": "fast", "strengths": ["fast", "triage"] }
           ]
         },
         "codex": {
           "defaultContextWindow": 272000,
           "models": [
-            { "slug": "gpt-5.5", "name": "GPT-5.5", "status": "legacy" },
-            { "slug": "gpt-5.4-mini", "name": "GPT-5.4 Mini", "status": "legacy" }
+            { "slug": "gpt-5.5", "name": "GPT-5.5", "status": "legacy", "tier": "balanced", "strengths": ["coding", "reasoning"] },
+            { "slug": "gpt-5.4-mini", "name": "GPT-5.4 Mini", "status": "legacy", "tier": "fast", "strengths": ["fast", "coding"] }
           ]
         },
         "pi": {

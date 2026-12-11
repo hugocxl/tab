@@ -41,16 +41,20 @@ enum ProjectModelRules {
         return descriptor?.reasoningEfforts ?? []
     }
 
-    /// The change that picks `choice` for `role`; a new provider returns to its default model.
+    /// The change that picks `choice` for `role`, or clears the provider back to Default with nil.
     static func providerUpdate(_ project: ProjectId, role: ProjectAgentRole,
-                               choice: ProjectProviderChoice) -> ProjectUpdate {
-        switch role {
-        case .coordinator:
+                               choice: ProjectProviderChoice?) -> ProjectUpdate {
+        switch (role, choice) {
+        case (.coordinator, let choice?):
             ProjectUpdate(project: project, coordinatorProvider: choice.kind, coordinatorProviderID: choice.id,
                           clearCoordinatorModel: true)
-        case .threads:
+        case (.coordinator, nil):
+            ProjectUpdate(project: project, clearCoordinatorProvider: true)
+        case (.threads, let choice?):
             ProjectUpdate(project: project, threadProvider: choice.kind, threadProviderID: choice.id,
                           clearThreadModel: true)
+        case (.threads, nil):
+            ProjectUpdate(project: project, clearThreadProvider: true)
         }
     }
 
@@ -98,13 +102,18 @@ final class ProjectSettingsSections: NSObject {
     private let descriptionBox = ProjectTextBox(placeholder: "Describe the project in a few sentences.")
     private let descriptionStatus = makeLabel("", font: AppFont.footnote)
     private let descriptionSave = PillButton("Save", style: .plain)
-    // Models
+    // Models & routing
     let modelsCard = ProjectCardView()
     let coordinatorPopups = ProjectModelPopups()
     let threadPopups = ProjectModelPopups()
-    private let autoContinue = NSSwitch()
+    private let defaultProfilePopup = NSPopUpButton()
+    private let rateLimitPopup = NSPopUpButton()
+    private let providerPoolHeader = makeLabel("Provider pool", font: AppFont.small, color: .secondaryLabelColor)
+    private let providerPoolStack = NSStackView()
+    private var poolButtons: [(id: String, button: NSButton)] = []
     // Danger zone
     let dangerCard = ProjectCardView()
+    private let resetCoordinatorButton = PillButton("Reset Coordinator")
     private let archiveButton = PillButton("Archive Project")
     private let deleteButton = PillButton("Delete Project…", style: .destructive)
 
@@ -187,33 +196,62 @@ final class ProjectSettingsSections: NSObject {
 
     private func buildModels() {
         let theme = model.theme
-        modelsCard.add(projectCardHeader("Models", theme: theme))
-        for (role, popups, title) in [(ProjectAgentRole.coordinator, coordinatorPopups, "Coordinator"),
-                                      (.threads, threadPopups, "Threads")] {
-            popups.theme = theme
-            popups.onProvider = { [weak self] choice in self?.chooseProvider(choice, role: role) }
-            popups.onModel = { [weak self] model in self?.chooseModel(model, role: role) }
-            popups.onEffort = { [weak self] effort in self?.chooseEffort(effort, role: role) }
-            modelsCard.add(makeLabel(title, font: AppFont.bodyMedium, color: theme.fg))
-            modelsCard.add(popups)
+        modelsCard.add(projectCardHeader("Models & routing", theme: theme))
+
+        coordinatorPopups.theme = theme
+        coordinatorPopups.onProvider = { [weak self] choice in self?.chooseProvider(choice, role: .coordinator) }
+        coordinatorPopups.onModel = { [weak self] model in self?.chooseModel(model, role: .coordinator) }
+        coordinatorPopups.onEffort = { [weak self] effort in self?.chooseEffort(effort, role: .coordinator) }
+        modelsCard.add(makeLabel("Coordinator", font: AppFont.bodyMedium, color: theme.fg))
+        modelsCard.add(coordinatorPopups)
+
+        for (popup, label, action) in [
+            (defaultProfilePopup, "Default profile", #selector(defaultProfileChanged)),
+            (rateLimitPopup, "Usage limits", #selector(rateLimitPolicyChanged)),
+        ] {
+            popup.controlSize = .small
+            popup.font = AppFont.small
+            popup.target = self
+            popup.action = action
+            popup.setAccessibilityLabel(label)
+            popup.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         }
+        for profile in ProjectModelProfile.allCases { defaultProfilePopup.addItem(withTitle: profile.title) }
+        for policy in ProjectModelRouting.RateLimitPolicy.allCases { rateLimitPopup.addItem(withTitle: policy.title) }
+
+        threadPopups.theme = theme
+        threadPopups.onProvider = { [weak self] choice in self?.chooseProvider(choice, role: .threads) }
+        threadPopups.onModel = { [weak self] model in self?.chooseModel(model, role: .threads) }
+        threadPopups.onEffort = { [weak self] effort in self?.chooseEffort(effort, role: .threads) }
         threadPopups.onAuto = { [weak self] on in self?.chooseAuto(on) }
-        autoContinue.target = self
-        autoContinue.action = #selector(autoContinueChanged)
-        autoContinue.controlSize = .small
-        autoContinue.setAccessibilityLabel("Continue threads automatically when usage limits reset")
-        let label = projectHint("Continue threads automatically when usage limits reset", theme: theme)
-        label.textColor = theme.fg
-        let row = NSStackView(views: [label, autoContinue])
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.spacing = Metrics.gutter
-        modelsCard.add(row)
+        modelsCard.add(makeLabel("Threads", font: AppFont.bodyMedium, color: theme.fg))
+        modelsCard.add(threadPopups)
+
+        let routingGrid = NSGridView(views: [
+            [makeLabel("Default profile", font: AppFont.small, color: theme.fgMuted), defaultProfilePopup],
+            [makeLabel("Usage limits", font: AppFont.small, color: theme.fgMuted), rateLimitPopup],
+        ])
+        routingGrid.rowSpacing = 6
+        routingGrid.columnSpacing = Metrics.gutter
+        routingGrid.column(at: 0).xPlacement = .leading
+        routingGrid.rowAlignment = .firstBaseline
+        routingGrid.translatesAutoresizingMaskIntoConstraints = false
+        modelsCard.add(routingGrid)
+
+        providerPoolHeader.textColor = theme.fgMuted
+        providerPoolStack.orientation = .vertical
+        providerPoolStack.alignment = .leading
+        providerPoolStack.spacing = 4
+        modelsCard.add(providerPoolHeader)
+        modelsCard.add(providerPoolStack)
     }
 
     private func buildDanger() {
         let theme = model.theme
-        dangerCard.add(projectCardHeader("Danger zone", theme: theme))
+        dangerCard.add(projectCardHeader("Coordinator & danger zone", theme: theme))
+        dangerCard.add(projectHint("Resetting starts a fresh coordinator while keeping memory, files and thread history.", theme: theme))
+        resetCoordinatorButton.onPress = { [weak self] in self?.confirmResetCoordinator() }
+        dangerCard.add(resetCoordinatorButton)
         dangerCard.add(projectHint("Archived projects stay on disk and leave the sidebar's main list.", theme: theme))
         archiveButton.onPress = { [weak self] in self?.toggleArchived() }
         deleteButton.onPress = { [weak self] in
@@ -340,11 +378,40 @@ final class ProjectSettingsSections: NSObject {
         renderPopups(coordinatorPopups, choices: choices, kind: config.coordinatorProvider,
                      id: config.coordinatorProviderID, model: config.coordinatorModel, effort: config.coordinatorEffort,
                      auto: nil)
+        let isDynamic = config.threadAuto || config.routing.mode == .dynamic
         renderPopups(threadPopups, choices: choices, kind: config.threadProvider,
                      id: config.threadProviderID, model: config.threadModel, effort: config.threadEffort,
-                     auto: config.threadAuto)
-        autoContinue.state = config.autoContinueOnReset ? .on : .off
+                     auto: isDynamic)
+        if let profileIndex = ProjectModelProfile.allCases.firstIndex(of: config.routing.defaultProfile) {
+            defaultProfilePopup.selectItem(at: profileIndex)
+        }
+        if let policyIndex = ProjectModelRouting.RateLimitPolicy.allCases.firstIndex(of: config.routing.rateLimitPolicy) {
+            rateLimitPopup.selectItem(at: policyIndex)
+        }
+        defaultProfilePopup.isEnabled = isDynamic
+        renderProviderPool(choices: choices, allowed: config.routing.allowedProviders,
+                           visible: choices.count > 1 && (isDynamic || config.routing.rateLimitPolicy == .failoverThenWait))
         archiveButton.title = config.archived ? "Unarchive Project" : "Archive Project"
+    }
+
+    private func renderProviderPool(choices: [ProjectProviderChoice], allowed: [String]?, visible: Bool) {
+        providerPoolHeader.isHidden = !visible
+        providerPoolStack.isHidden = !visible
+        for subview in providerPoolStack.arrangedSubviews {
+            providerPoolStack.removeArrangedSubview(subview)
+            subview.removeFromSuperview()
+        }
+        poolButtons = []
+        guard visible else { return }
+        let selectedSet = allowed.map(Set.init)
+        for choice in choices {
+            let check = NSButton(checkboxWithTitle: choice.title, target: self, action: #selector(providerPoolToggled(_:)))
+            check.controlSize = .small
+            check.font = AppFont.small
+            check.state = selectedSet.map { $0.contains(choice.id) ? .on : .off } ?? .on
+            providerPoolStack.addArrangedSubview(check)
+            poolButtons.append((choice.id, check))
+        }
     }
 
     private func renderPopups(_ popups: ProjectModelPopups, choices: [ProjectProviderChoice], kind: AgentChatProvider?,
@@ -406,7 +473,7 @@ final class ProjectSettingsSections: NSObject {
         update([ProjectUpdate(project: target.id, description: text)], failing: "Couldn't save the description")
     }
 
-    private func chooseProvider(_ choice: ProjectProviderChoice, role: ProjectAgentRole) {
+    private func chooseProvider(_ choice: ProjectProviderChoice?, role: ProjectAgentRole) {
         guard let target else { return }
         var change = ProjectModelRules.providerUpdate(target.id, role: role, choice: choice)
         if role == .threads { change.threadAuto = false }
@@ -430,10 +497,50 @@ final class ProjectSettingsSections: NSObject {
                failing: "Couldn't change the effort")
     }
 
-    @objc private func autoContinueChanged() {
+    @objc private func defaultProfileChanged() {
+        guard let target, var routing = snapshot?.config.routing else { return }
+        let index = defaultProfilePopup.indexOfSelectedItem
+        guard ProjectModelProfile.allCases.indices.contains(index) else { return }
+        routing.defaultProfile = ProjectModelProfile.allCases[index]
+        update([ProjectUpdate(project: target.id, routing: routing)], failing: "Couldn't change default profile")
+    }
+
+    @objc private func rateLimitPolicyChanged() {
+        guard let target, var routing = snapshot?.config.routing else { return }
+        let index = rateLimitPopup.indexOfSelectedItem
+        guard ProjectModelRouting.RateLimitPolicy.allCases.indices.contains(index) else { return }
+        routing.rateLimitPolicy = ProjectModelRouting.RateLimitPolicy.allCases[index]
+        update([ProjectUpdate(project: target.id, routing: routing)], failing: "Couldn't change usage-limit policy")
+    }
+
+    @objc private func providerPoolToggled(_ sender: NSButton) {
+        guard let target, var routing = snapshot?.config.routing else { return }
+        let checked = poolButtons.filter { $0.button.state == .on }.map(\.id)
+        if checked.isEmpty {
+            sender.state = .on
+            toast("Keep at least one provider in the pool.")
+            return
+        }
+        routing.allowedProviders = checked.count == poolButtons.count ? nil : checked
+        update([ProjectUpdate(project: target.id, routing: routing)], failing: "Couldn't update the provider pool")
+    }
+
+    private func confirmResetCoordinator() {
         guard let target else { return }
-        update([ProjectUpdate(project: target.id, autoContinueOnReset: autoContinue.state == .on)],
-               failing: "Couldn't change auto-continue")
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let confirmed = await self.model.presenter?.confirm(
+                title: "Reset coordinator?",
+                message: "Starts a fresh coordinator session carrying a summary of the current one. Memory, files and threads stay intact.",
+                confirm: "Reset Coordinator", destructive: false) ?? true
+            guard confirmed else { return }
+            switch await self.model.resetProjectCoordinator(target.id, carrySummary: true) {
+            case .success(let snapshot):
+                self.onSnapshot?(snapshot)
+            case .failure(let error):
+                self.toast("Couldn't reset the coordinator: \(error.message)")
+            }
+        }
     }
 
     private func toggleArchived() {
@@ -500,7 +607,7 @@ final class ProjectIconGrid: ThemedView {
 
 /// A provider, model and effort popup, each with its label.
 final class ProjectModelPopups: ThemedView {
-    var onProvider: ((ProjectProviderChoice) -> Void)?
+    var onProvider: ((ProjectProviderChoice?) -> Void)?
     var onModel: ((String?) -> Void)?
     var onEffort: ((AgentReasoningEffort?) -> Void)?
     /// Auto was turned on (the coordinator picks each thread's provider, model and effort), or off
@@ -511,7 +618,6 @@ final class ProjectModelPopups: ThemedView {
     let modelPopup = NSPopUpButton()
     let effortPopup = NSPopUpButton()
     private var providers: [ProjectProviderChoice] = []
-    private var providerHasDefault = false
     private var providerHasAuto = false
     private var models: [AgentModelDescriptor] = []
     private var efforts: [AgentReasoningEffort] = []
@@ -548,23 +654,21 @@ final class ProjectModelPopups: ThemedView {
     /// The provider popup's first choice when `auto` is given.
     static let autoTitle = "Auto"
 
-    /// Lists the choices with the current ones selected. Without a provider, only Default shows.
+    /// Lists the choices with the current ones selected. Default clears back to the server default.
     /// A non-nil `auto` offers Auto first, and while it is on, the model and effort read as chosen per task.
     func update(providers: [ProjectProviderChoice], selected: ProjectProviderChoice?, models: [AgentModelDescriptor],
                 model: String?, efforts: [AgentReasoningEffort], effort: AgentReasoningEffort?, auto: Bool? = nil) {
         self.providers = providers
         self.models = models
         self.efforts = efforts
-        // The protocol can't return a project to the default provider, so Default only shows while it has none.
-        providerHasDefault = selected == nil
         providerHasAuto = auto != nil
-        let lead = (providerHasAuto ? 1 : 0) + (providerHasDefault ? 1 : 0)
+        let lead = (providerHasAuto ? 1 : 0) + 1
         providerPopup.removeAllItems()
         if providerHasAuto {
             providerPopup.addItem(withTitle: Self.autoTitle)
-            providerPopup.lastItem?.toolTip = "The coordinator picks a provider, model and effort for each task."
+            providerPopup.lastItem?.toolTip = "The server and coordinator pick a provider, model and effort for each task."
         }
-        if providerHasDefault { providerPopup.addItem(withTitle: "Default") }
+        providerPopup.addItem(withTitle: "Default")
         for choice in providers { providerPopup.addItem(withTitle: choice.title) }
         if auto == true {
             providerPopup.selectItem(at: 0)
@@ -620,11 +724,13 @@ final class ProjectModelPopups: ThemedView {
             onAuto?(true)
             return
         }
-        if providerHasDefault && providerPopup.indexOfSelectedItem == (providerHasAuto ? 1 : 0) {
-            onAuto?(false)
+        let defaultIndex = providerHasAuto ? 1 : 0
+        if providerPopup.indexOfSelectedItem == defaultIndex {
+            if providerHasAuto { onAuto?(false) }
+            onProvider?(nil)
             return
         }
-        let index = providerPopup.indexOfSelectedItem - (providerHasDefault ? 1 : 0) - (providerHasAuto ? 1 : 0)
+        let index = providerPopup.indexOfSelectedItem - (defaultIndex + 1)
         guard providers.indices.contains(index) else { return }
         onProvider?(providers[index])
     }

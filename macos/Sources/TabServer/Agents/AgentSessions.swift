@@ -279,6 +279,22 @@ final class AgentSessions: @unchecked Sendable {
         var inboxWakeTimer: DispatchSourceTimer?
         /// Timer that retires an idle provider process whose conversation can resume lazily.
         var idleRetireTimer: DispatchSourceTimer?
+        /// The project this conversation belongs to (even when executing in a separate repo/worktree).
+        var projectId: ProjectId?
+        /// Hidden from the project's main threads list while kept readable in history.
+        var threadArchived = false
+        var threadProfile: ProjectModelProfile?
+        var threadRoutingReason: String?
+        var threadGroup: String?
+        var threadNotify: ProjectThreadNotify?
+        /// Fingerprint of the project's instructions/memory/files last delivered to this conversation.
+        var lastProjectContextFingerprint: String?
+        /// Consecutive automatic rate-limit failovers without progress on this turn.
+        var failoverAttempts = 0
+        /// Provider IDs that hit a usage limit on the current turn without progress.
+        var failedLimitProviders: [String] = []
+        /// True while an async rate-limit failover lookup is in flight.
+        var failoverInFlight = false
 
         init(_ snapshot: AgentChatSnapshot, directory: String) {
             self.snapshot = snapshot
@@ -310,6 +326,13 @@ final class AgentSessions: @unchecked Sendable {
         var owesReport: Bool?
         var reportedOutcome: String?
         var resumeAfterRestart: Bool?
+        var projectId: ProjectId?
+        var threadArchived: Bool?
+        var threadProfile: ProjectModelProfile?
+        var threadRoutingReason: String?
+        var threadGroup: String?
+        var threadNotify: ProjectThreadNotify?
+        var lastProjectContextFingerprint: String?
     }
 
     /// Where a request's snapshot goes: a waiting caller, or a queued delivery that
@@ -390,6 +413,11 @@ final class AgentSessions: @unchecked Sendable {
     var cliDirectory: String?
     /// The repository an agent works in, as its instructions describe it to that conversation.
     var repositoryContext: @Sendable (RepositoryId, SessionId) -> AgentContext.Repository? = { _, _ in nil }
+    /// Returns the latest project context fingerprint and a concise delta message when a project's
+    /// instructions, memory or files changed since the runtime started.
+    var projectContextUpdate: (@Sendable (ProjectId, SessionId) -> (fingerprint: String, delta: String)?)?
+    /// Resolves a fallback provider/model when a conversation hits a usage limit and failover is enabled.
+    var rateLimitFailover: (@Sendable (AgentChatSnapshot, _ project: ProjectId?, _ profile: ProjectModelProfile?, _ failedProviders: [String]) async -> ModelRouteDecision?)?
     /// The user's computers and this one, so an agent knows where it runs.
     var infrastructure: @Sendable () -> Infrastructure? = { nil }
     var machine: MachineInfo?
@@ -398,6 +426,10 @@ final class AgentSessions: @unchecked Sendable {
         try AgentAttachments.record(staged, root: directory)
     }
     var entries: [SessionId: Entry] = [:]
+    /// Fast lock-protected mirror of `entry.projectId` so `repositoryContext` (called on `queue`)
+    /// can look up a session's project without re-entering `queue`.
+    let projectIndexLock = NSLock()
+    var sessionProjects: [SessionId: ProjectId] = [:]
     /// Conversations whose saved record couldn't be read and couldn't be moved aside, with
     /// why: nothing is saved or started under their IDs, so the record is never replaced.
     private var unreadable: [SessionId: String] = [:]
@@ -490,6 +522,16 @@ final class AgentSessions: @unchecked Sendable {
                 }
                 entry.owesReport = saved.owesReport == true
                 entry.reportedOutcome = saved.reportedOutcome
+                entry.projectId = saved.projectId
+                if let project = saved.projectId {
+                    projectIndexLock.withLock { sessionProjects[entry.snapshot.session] = project }
+                }
+                entry.threadArchived = saved.threadArchived == true
+                entry.threadProfile = saved.threadProfile
+                entry.threadRoutingReason = saved.threadRoutingReason
+                entry.threadGroup = saved.threadGroup
+                entry.threadNotify = saved.threadNotify
+                entry.lastProjectContextFingerprint = saved.lastProjectContextFingerprint
                 entry.resumeAfterRestart = saved.resumeAfterRestart == true && !entry.archived
                     && entry.snapshot.status == .failed
                 bound(entry)
@@ -1432,6 +1474,11 @@ final class AgentSessions: @unchecked Sendable {
                 entry.owesReport = delivering ? entry.deliveringByParent : caller != nil && caller == entry.snapshot.parent
             }
             entry.resumeAfterRestart = false
+            // A non-automatic user turn resets any consecutive rate-limit failover tracking.
+            if !restartResume, !reported, text != AgentUsageResume.failoverPrompt, text != AgentUsageResume.prompt {
+                entry.failoverAttempts = 0
+                entry.failedLimitProviders = []
+            }
             cancelIdleRetire(entry)
             let itemType = restartResume ? AgentChatItem.restartResumeType : reported ? AgentChatItem.agentReportType : nil
             let user = AgentChatItem(id: userID, kind: .user, text: restartResume ? AgentRestartResume.note : text,
@@ -1534,6 +1581,8 @@ final class AgentSessions: @unchecked Sendable {
                 throw ServiceError(.badRequest, "Only a form's submit takes answers.")
             }
         }
+        var projectDelta: String?
+        let runtimeWasCold = entry.runtime == nil
         if entry.runtime == nil {
             guard case .send = request else {
                 continuation.resume(returning: entry.snapshot)
@@ -1555,6 +1604,9 @@ final class AgentSessions: @unchecked Sendable {
                                            repository: repositoryContext(entry.snapshot.repository, id),
                                            cli: cliDirectory.map { ($0 as NSString).appendingPathComponent(Executable.cli) },
                                            infrastructure: infrastructure(), machine: machine)
+                if let project = entry.projectId, let update = projectContextUpdate?(project, id) {
+                    entry.lastProjectContextFingerprint = update.fingerprint
+                }
                 // A fork carries the conversation's title to the provider's new thread.
                 let title = entry.forkSource == nil || entry.snapshot.provider != .codex ? nil
                     : titles?.title(for: entry.snapshot, directory: entry.directory) ?? entry.snapshot.providerTitle
@@ -1571,6 +1623,14 @@ final class AgentSessions: @unchecked Sendable {
                     touch(entry)
                 }
             }
+        }
+        // For an already-running project session (especially a long-lived coordinator), deliver
+        // a compact delta whenever project instructions, memory or files changed since the last turn.
+        if case .send = request, !runtimeWasCold, let project = entry.projectId,
+           let update = projectContextUpdate?(project, id),
+           update.fingerprint != entry.lastProjectContextFingerprint {
+            entry.lastProjectContextFingerprint = update.fingerprint
+            projectDelta = update.delta
         }
         guard let runtime = entry.runtime else { throw ServiceError(.badRequest, "Agent unavailable") }
         let generation = entry.generation
@@ -1617,18 +1677,21 @@ final class AgentSessions: @unchecked Sendable {
                     if let files = turnAttachments {
                         staged = try await AgentAttachments.stageOffQueue(files.attachments, root: files.root)
                     }
-                    let delivered: String
+                    let baseDelivered: String
                     if let nativeSkill {
-                        delivered = "/" + String(decoding: nativeSkill.data, as: UTF8.self) + " " + (invocation?.arguments ?? "")
+                        baseDelivered = "/" + String(decoding: nativeSkill.data, as: UTF8.self) + " " + (invocation?.arguments ?? "")
                     } else if skillRequest {
-                        delivered = "Use the attached skill instructions for this request. " + (invocation?.arguments ?? "")
+                        baseDelivered = "Use the attached skill instructions for this request. " + (invocation?.arguments ?? "")
                     } else if let handoff, invocation == nil {
                         let writer = writer, archive = earlierArchive
-                        delivered = try await runBlocking {
+                        baseDelivered = try await runBlocking {
                             writer.sync {}
                             return try handoff.prompt(for: text, archive: archive)
                         }
-                    } else { delivered = text }
+                    } else { baseDelivered = text }
+                    let delivered: String = if let projectDelta, nativeSkill == nil, !skillRequest {
+                        projectDelta + "\n\n" + baseDelivered
+                    } else { baseDelivered }
                     try await runtime.send(text: delivered, model: model, reasoningEffort: effort, attachments: staged.filter { nativeSkill == nil || $0.attachment.id != "native-skill" })
                 case .setAccess: try await accessTask?.value
                 case .approve(_, let request, let allow, let always, let reason):
@@ -1803,6 +1866,8 @@ final class AgentSessions: @unchecked Sendable {
             if status == .idle, entry.interrupting == nil,
                entry.snapshot.status == .working || entry.snapshot.status == .waiting {
                 entry.hasSuccessfulTurn = true
+                entry.failoverAttempts = 0
+                entry.failedLimitProviders = []
             }
             let ended = status == .idle && entry.interrupting == nil
                 && (entry.snapshot.status == .working || entry.snapshot.status == .waiting)
@@ -3578,7 +3643,14 @@ final class AgentSessions: @unchecked Sendable {
                           archived: entry.archived ? true : nil,
                           closedAt: entry.closedAt, retention: entry.retention == .keep ? nil : entry.retention,
                           owesReport: entry.owesReport ? true : nil, reportedOutcome: entry.reportedOutcome,
-                          resumeAfterRestart: entry.resumeAfterRestart ? true : nil)
+                          resumeAfterRestart: entry.resumeAfterRestart ? true : nil,
+                          projectId: entry.projectId,
+                          threadArchived: entry.threadArchived ? true : nil,
+                          threadProfile: entry.threadProfile,
+                          threadRoutingReason: entry.threadRoutingReason,
+                          threadGroup: entry.threadGroup,
+                          threadNotify: entry.threadNotify,
+                          lastProjectContextFingerprint: entry.lastProjectContextFingerprint)
         let session = entry.snapshot.session
         let file = root.appendingPathComponent(session.description + ".json")
         // An unreadable record kept in place under this ID is never written over.

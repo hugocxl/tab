@@ -6,22 +6,24 @@ import TabProtocol
 
 /// Which threads the Threads panel lists.
 enum ProjectThreadFilter: String, CaseIterable, Sendable {
-    case all, active, needsYou
+    case all, active, needsYou, archived
 
     var title: String {
         switch self {
         case .all: "All"
         case .active: "Active"
         case .needsYou: "Needs you"
+        case .archived: "Archived"
         }
     }
 
     /// Whether `thread` belongs under this filter.
     func includes(_ thread: ProjectThread) -> Bool {
         switch self {
-        case .all: true
-        case .active: thread.status == .working || thread.status == .waiting
-        case .needsYou: ProjectThreadPresentation.needsYou(thread)
+        case .all: !thread.archived
+        case .active: !thread.archived && (thread.status == .working || thread.status == .waiting)
+        case .needsYou: !thread.archived && ProjectThreadPresentation.needsYou(thread)
+        case .archived: thread.archived
         }
     }
 }
@@ -35,7 +37,8 @@ enum ProjectThreadPresentation {
         return threads.filter { thread in
             guard filter.includes(thread) else { return false }
             guard !query.isEmpty else { return true }
-            return [thread.title, thread.note, thread.model].contains { $0?.localizedCaseInsensitiveContains(query) == true }
+            return [thread.title, thread.note, thread.model, thread.group, thread.profile?.rawValue, thread.routingReason]
+                .contains { $0?.localizedCaseInsensitiveContains(query) == true }
         }
     }
 
@@ -64,7 +67,8 @@ enum ProjectThreadPresentation {
         if thread.status == .failed { return "Failed" }
         if thread.status == .waiting { return "Waiting for you" }
         if let note = thread.note?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty { return note }
-        let parts = [thread.model, (thread.updatedAt ?? thread.createdAt).map { ProjectFormat.relative($0, now: now) }]
+        let parts = [thread.profile?.title, thread.model, thread.group.map { "#\($0)" },
+                     (thread.updatedAt ?? thread.createdAt).map { ProjectFormat.relative($0, now: now) }]
         let line = parts.compactMap(\.self).joined(separator: " · ")
         return line.isEmpty ? (thread.status == .working ? "Working" : "Not started") : line
     }
@@ -343,10 +347,28 @@ final class ProjectThreadsPanelContent: RightPanelContent {
         if running {
             menu.addItem(ActionMenuItem("Stop Thread") { [weak self] in self?.stop(thread) })
         } else {
+            let archiveTitle = thread.archived ? "Unarchive Thread" : "Archive Thread"
+            menu.addItem(ActionMenuItem(archiveTitle) { [weak self] in self?.setArchived(thread, archived: !thread.archived) })
             menu.addItem(.separator())
             menu.addItem(ActionMenuItem("Delete Thread") { [weak self] in self?.delete(thread) })
         }
         return menu
+    }
+
+    private func setArchived(_ thread: ProjectThread, archived: Bool) {
+        guard let target, let client = model.sideClient(for: target.id) else { return }
+        Task { @MainActor [weak self] in
+            do {
+                let reply = try await client.projectRequest(.archiveThread(project: target.id, thread: thread.id, archived: archived))
+                guard let self, self.target == target else { return }
+                if case .threads(let list) = reply {
+                    self.threads = list
+                    self.render()
+                }
+            } catch {
+                self?.toast("Couldn't update the thread: \(ProjectFormat.error(error))")
+            }
+        }
     }
 
     private func stop(_ thread: ProjectThread) {
@@ -386,16 +408,16 @@ final class ProjectThreadsPanelContent: RightPanelContent {
     // MARK: New thread
 
     private func showComposer() {
-        guard target != nil, let anchor = addButton else { return }
+        guard let target, let anchor = addButton else { return }
         composer?.close()
         let controller = ProjectThreadComposer(theme: model.theme)
         let popover = NSPopover()
         popover.behavior = .transient
         popover.contentViewController = controller
         controller.onCancel = { [weak popover] in popover?.close() }
-        controller.onSubmit = { [weak self, weak controller] title, prompt in
+        controller.onSubmit = { [weak self, weak controller] title, prompt, route in
             controller?.setBusy(true)
-            self?.createThread(title: title, prompt: prompt) { ok in
+            self?.createThread(title: title, prompt: prompt, route: route) { ok in
                 controller?.setBusy(false)
                 if ok { popover.close() }
             }
@@ -403,15 +425,33 @@ final class ProjectThreadsPanelContent: RightPanelContent {
         composer = popover
         popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
         controller.focus()
+        if let client = model.sideClient(for: target.id) {
+            Task { @MainActor [weak controller] in
+                if let state = try? await client.agentProviders() {
+                    let choices = ProjectModelRules.providers(state)
+                    controller?.setProviders(choices)
+                }
+            }
+        }
     }
 
-    private func createThread(title: String?, prompt: String, completion: @escaping @MainActor (Bool) -> Void) {
+    private func createThread(title: String?, prompt: String, route: ProjectThreadComposer.RouteChoice,
+                              completion: @escaping @MainActor (Bool) -> Void) {
         guard let target, let client = model.sideClient(for: target.id) else {
             toast("Not connected to the project's computer.")
             completion(false)
             return
         }
-        let request = ProjectThreadCreate(project: target.id, title: title, prompt: prompt)
+        let request: ProjectThreadCreate
+        switch route {
+        case .projectDefault:
+            request = ProjectThreadCreate(project: target.id, title: title, prompt: prompt)
+        case .profile(let profile):
+            request = ProjectThreadCreate(project: target.id, title: title, prompt: prompt, profile: profile)
+        case .provider(let choice):
+            request = ProjectThreadCreate(project: target.id, title: title, prompt: prompt,
+                                          provider: choice.kind, providerID: choice.id)
+        }
         do {
             try request.validate()
         } catch {
@@ -493,7 +533,10 @@ final class ProjectThreadRow: ProjectRowView {
             detailLabel.widthAnchor.constraint(equalTo: text.widthAnchor),
         ])
         setAccessibilityLabel("\(titleLabel.stringValue). \(detailLabel.stringValue)")
-        toolTip = thread.title
+        var tipParts = [thread.title]
+        if let reason = thread.routingReason, !reason.isEmpty { tipParts.append("Route: \(reason)") }
+        if let dir = thread.workingDirectory, !dir.isEmpty { tipParts.append("Directory: \(dir)") }
+        toolTip = tipParts.joined(separator: "\n")
         themeDidChange()
     }
 
@@ -674,12 +717,20 @@ final class ProjectPill: HoverView {
     }
 }
 
-/// The New Thread popover: an optional title and the task, which becomes the thread's first message.
+/// The New Thread popover: an optional title, routing/provider choice and the task.
 final class ProjectThreadComposer: NSViewController {
-    var onSubmit: ((String?, String) -> Void)?
+    enum RouteChoice: Equatable {
+        case projectDefault
+        case profile(ProjectModelProfile)
+        case provider(ProjectProviderChoice)
+    }
+
+    var onSubmit: ((String?, String, RouteChoice) -> Void)?
     var onCancel: (() -> Void)?
     private let theme: AppTheme
     private let titleField = NSTextField(string: "")
+    private let routePopup = NSPopUpButton()
+    private var routeChoices: [RouteChoice] = [.projectDefault] + ProjectModelProfile.allCases.map(RouteChoice.profile)
     private let prompt = ProjectTextBox(placeholder: "What should the thread do?")
     private let startButton = PillButton("Start Thread", style: .primary)
     private let cancelButton = PillButton("Cancel")
@@ -693,13 +744,21 @@ final class ProjectThreadComposer: NSViewController {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     override func loadView() {
-        let root = ThemedView(frame: NSRect(x: 0, y: 0, width: 320, height: 240))
+        let root = ThemedView(frame: NSRect(x: 0, y: 0, width: 320, height: 276))
         root.theme = theme
         let heading = makeLabel("New thread", font: AppFont.header, color: theme.fg)
         titleField.placeholderString = "Title (optional)"
         titleField.font = AppFont.body
         titleField.bezelStyle = .roundedBezel
         titleField.translatesAutoresizingMaskIntoConstraints = false
+        routePopup.controlSize = .small
+        routePopup.font = AppFont.small
+        routePopup.setAccessibilityLabel("Model routing")
+        rebuildRouteMenu(providers: [])
+        let routeRow = NSStackView(views: [makeLabel("Model", font: AppFont.small, color: theme.fgMuted), routePopup])
+        routeRow.orientation = .horizontal
+        routeRow.alignment = .centerY
+        routeRow.spacing = Metrics.gutter
         prompt.theme = theme
         prompt.textView.onSave = { [weak self] in self?.submit() }
         prompt.onChange = { [weak self] _ in self?.updateButton() }
@@ -714,14 +773,14 @@ final class ProjectThreadComposer: NSViewController {
         let buttons = NSStackView(views: [spinner, spacer, cancelButton, startButton])
         buttons.orientation = .horizontal
         buttons.spacing = Metrics.gutter
-        let column = NSStackView(views: [heading, titleField, prompt, buttons])
+        let column = NSStackView(views: [heading, titleField, routeRow, prompt, buttons])
         column.orientation = .vertical
         column.alignment = .leading
         column.spacing = 10
         column.edgeInsets = NSEdgeInsets(top: 14, left: 14, bottom: 14, right: 14)
         root.addSubview(column)
         column.pinEdges(to: root)
-        for view in [titleField, prompt, buttons] as [NSView] {
+        for view in [titleField, routeRow, prompt, buttons] as [NSView] {
             view.widthAnchor.constraint(equalTo: column.widthAnchor, constant: -28).isActive = true
         }
         NSLayoutConstraint.activate([
@@ -730,6 +789,34 @@ final class ProjectThreadComposer: NSViewController {
         ])
         view = root
         updateButton()
+    }
+
+    func setProviders(_ providers: [ProjectProviderChoice]) {
+        rebuildRouteMenu(providers: providers)
+    }
+
+    private func rebuildRouteMenu(providers: [ProjectProviderChoice]) {
+        let previous = selectedRoute
+        routeChoices = [.projectDefault] + ProjectModelProfile.allCases.map(RouteChoice.profile)
+            + providers.map(RouteChoice.provider)
+        routePopup.removeAllItems()
+        routePopup.addItem(withTitle: "Project default")
+        for profile in ProjectModelProfile.allCases {
+            routePopup.addItem(withTitle: "Profile: \(profile.title)")
+        }
+        for provider in providers {
+            routePopup.addItem(withTitle: provider.title)
+        }
+        if let index = routeChoices.firstIndex(of: previous) {
+            routePopup.selectItem(at: index)
+        } else {
+            routePopup.selectItem(at: 0)
+        }
+    }
+
+    private var selectedRoute: RouteChoice {
+        let index = routePopup.indexOfSelectedItem
+        return routeChoices.indices.contains(index) ? routeChoices[index] : .projectDefault
     }
 
     func focus() {
@@ -741,6 +828,7 @@ final class ProjectThreadComposer: NSViewController {
         busy ? spinner.startAnimation(nil) : spinner.stopAnimation(nil)
         startButton.isEnabled = !busy && hasPrompt
         titleField.isEnabled = !busy
+        routePopup.isEnabled = !busy
         prompt.isEditable = !busy
     }
 
@@ -753,6 +841,6 @@ final class ProjectThreadComposer: NSViewController {
     private func submit() {
         guard hasPrompt, startButton.isEnabled else { return }
         let title = titleField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        onSubmit?(title.isEmpty ? nil : title, prompt.string.trimmingCharacters(in: .whitespacesAndNewlines))
+        onSubmit?(title.isEmpty ? nil : title, prompt.string.trimmingCharacters(in: .whitespacesAndNewlines), selectedRoute)
     }
 }

@@ -188,20 +188,85 @@ extension AgentSessions {
     }
 
     /// Schedules the agent to carry on when the usage limit that stopped its last turn
-    /// resets, when the user turned auto-resume on for the conversation. It goes through the
-    /// queue Resume at Reset uses, so it survives restarts and the pane offers to cancel it.
-    /// A conversation the provider can pick up again is told to continue; one it never
-    /// started gets its plain prompt again. `pressed`: the user just asked, so earlier
-    /// resumes that made no progress don't hold it back. Call on `queue`.
+    /// resets, or immediately hands off to another provider when the project enables failover.
+    /// Call on `queue`.
     func scheduleUsageResume(_ entry: Entry, pressed: Bool = false) {
         guard !stopping, !entry.archived, entry.snapshot.autoResume == true,
               entry.snapshot.status == .failed || entry.snapshot.status == .idle,
               let turn = entry.snapshot.turns?.last, turn.outcome == .failed,
-              let resets = turn.rateLimit?.resetsAt, resets > now(),
-              resets.timeIntervalSince(now()) <= AgentUsageResume.maxWait,
+              turn.rateLimit != nil || turn.failure?.kind == .usageLimit,
               !entry.inbox.records.contains(where: { $0.display?.state == .queued && $0.notBefore != nil }),
-              pressed || AgentUsageResume.attemptsWithoutProgress(entry.snapshot.items) < AgentUsageResume.maxAttempts,
               let item = entry.snapshot.items.last(where: { $0.id == turn.userItemID }) else { return }
+
+        // First try automatic cross-provider failover when configured and attempts remain.
+        if !pressed, !entry.failoverInFlight,
+           entry.failoverAttempts < AgentUsageResume.maxFailovers,
+           let resolver = rateLimitFailover {
+            let continuationText: String?
+            if entry.snapshot.providerSession != nil || entry.hasSuccessfulTurn {
+                continuationText = AgentUsageResume.failoverPrompt
+            } else if item.kind == .user, !item.isAutomaticTurn, item.attachments?.isEmpty ?? true {
+                continuationText = item.text
+            } else {
+                continuationText = nil
+            }
+            if let continuationText {
+                let snapshot = entry.snapshot
+                let session = snapshot.session
+                let project = entry.projectId
+                let profile = entry.threadProfile
+                let currentID = providers(snapshot.providerID, snapshot.provider).id
+                var failed = entry.failedLimitProviders
+                if !failed.contains(currentID) { failed.append(currentID) }
+                entry.failoverInFlight = true
+                let preservedReport = entry.owesReport
+                Task { [weak self] in
+                    let decision = await resolver(snapshot, project, profile, failed)
+                    self?.queue.async { [weak self] in
+                        guard let self, !self.stopping, self.entries[session] === entry,
+                              entry.snapshot.status != .closed else { return }
+                        entry.failoverInFlight = false
+                        guard let decision else {
+                            // No fallback provider available: fall back to wait-for-reset, then report if still failed.
+                            self.scheduleWaitForReset(entry, turn: turn, item: item, pressed: pressed)
+                            self.reportIfDue(entry)
+                            return
+                        }
+                        entry.failoverAttempts += 1
+                        entry.failedLimitProviders = failed
+                        entry.threadRoutingReason = decision.reason
+                        let oldTitle = self.providers(entry.snapshot.providerID, entry.snapshot.provider).title
+                        entry.snapshot.items.append(AgentChatItem(
+                            kind: .notice,
+                            text: "Usage limit reached on \(oldTitle). Failing over to \(decision.reason)."))
+                        let prompt = AgentPrompt(
+                            text: continuationText, model: decision.model, effort: decision.effort,
+                            provider: decision.provider, providerID: decision.providerID,
+                            planMode: entry.snapshot.planMode == true)
+                        do {
+                            _ = try self.handleInbox(.submit(session: session, prompt: prompt),
+                                                     entry: entry, byParent: preservedReport)
+                        } catch {
+                            entry.snapshot.items.append(AgentChatItem(
+                                kind: .notice,
+                                text: "Automatic failover couldn't start: \(error.localizedDescription)"))
+                            self.touch(entry)
+                            self.scheduleWaitForReset(entry, turn: turn, item: item, pressed: pressed)
+                            self.reportIfDue(entry)
+                        }
+                    }
+                }
+                return
+            }
+        }
+
+        scheduleWaitForReset(entry, turn: turn, item: item, pressed: pressed)
+    }
+
+    private func scheduleWaitForReset(_ entry: Entry, turn: AgentChatTurn, item: AgentChatItem, pressed: Bool) {
+        guard let resets = turn.rateLimit?.resetsAt, resets > now(),
+              resets.timeIntervalSince(now()) <= AgentUsageResume.maxWait,
+              pressed || AgentUsageResume.attemptsWithoutProgress(entry.snapshot.items) < AgentUsageResume.maxAttempts else { return }
         let text: String
         if entry.snapshot.providerSession != nil { text = AgentUsageResume.prompt }
         else if item.kind == .user, !item.isAutomaticTurn, item.attachments?.isEmpty ?? true { text = item.text }
@@ -210,8 +275,10 @@ extension AgentSessions {
         let prompt = AgentPrompt(text: text, model: snapshot.model, effort: snapshot.reasoningEffort,
                                  provider: snapshot.provider, providerID: snapshot.providerID,
                                  planMode: snapshot.planMode == true)
+        let preservedReport = entry.owesReport
         do {
-            _ = try handleInbox(.schedule(session: snapshot.session, prompt: prompt, at: resets), entry: entry, byParent: false)
+            _ = try handleInbox(.schedule(session: snapshot.session, prompt: prompt, at: resets),
+                                entry: entry, byParent: preservedReport)
             try mutateInbox(entry) { inbox in
                 guard let index = inbox.records.firstIndex(where: { $0.id == prompt.id }) else { return }
                 inbox.records[index].usageResume = true

@@ -94,12 +94,18 @@ public struct AgentProviderSummary: Hashable, Sendable {
             } ?? .null,
             "models": models.map { models in
                 .array(models.map { model in
-                    .object([
+                    var object: [String: JSONValue] = [
                         "id": .string(model.id),
                         "title": .string(model.title),
                         "default": .bool(model.isDefault),
                         "efforts": .array(model.reasoningEfforts.map { .string($0.rawValue) }),
-                    ])
+                    ]
+                    if let tier = model.tier { object["tier"] = .string(tier.rawValue) }
+                    if let strengths = model.strengths, !strengths.isEmpty {
+                        object["strengths"] = .array(strengths.map(JSONValue.string))
+                    }
+                    if let window = model.contextWindow { object["contextWindow"] = .int(Int64(window)) }
+                    return .object(object)
                 })
             } ?? .null,
         ])

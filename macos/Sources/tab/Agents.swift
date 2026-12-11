@@ -14,10 +14,18 @@ enum Agents {
             let agent = try await resolve(selector, client: client)
             let snapshot = try await wait(agent, timeout: TimeInterval(timeoutMs) / 1000, client: client)
             report(snapshot, all: false, json: json)
-        case .send(let selector, let text):
+        case .send(let selector, let text, let providerName, let model, let effort):
             let snapshot = try await read(try await resolve(selector, client: client), client: client)
-            _ = try await client.agentChat(.send(session: snapshot.session, text: text, model: snapshot.model,
-                                                 reasoningEffort: snapshot.reasoningEffort))
+            var provider: AgentChatProvider?
+            var providerID: String?
+            if let providerName {
+                (provider, providerID) = try await Agents.provider(providerName, sending: true, model: model, client: client)
+            }
+            let nextModel = model ?? (provider == nil ? snapshot.model : nil)
+            let nextEffort = effort ?? (provider == nil ? snapshot.reasoningEffort : nil)
+            _ = try await client.agentChat(.send(session: snapshot.session, text: text, model: nextModel,
+                                                 reasoningEffort: nextEffort, provider: provider,
+                                                 providerID: providerID))
             Output.ok(json: json)
         case .list(let children):
             var agents = try await conversations(client: client)

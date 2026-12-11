@@ -38,18 +38,32 @@ final class ProjectTests: XCTestCase {
         let file = ProjectFile(name: "spec.pdf", size: 3, modifiedAt: Date(timeIntervalSince1970: 3), kind: .contextFile)
         let snapshot = ProjectSnapshot(revision: 4, config: config, memory: "Remember", memoryFiles: [],
                                        contextFiles: [file], totalBytes: 11)
+        let routing = ProjectModelRouting(
+            mode: .dynamic, allowedProviders: ["claude-work", "codex"],
+            profiles: ["deep": [ProjectModelTarget(provider: .claude, providerID: "claude-work", model: "opus", effort: .high)]],
+            defaultProfile: .balanced, softUsageThreshold: 85, rateLimitPolicy: .failoverThenWait)
         let requests: [ProjectRequest] = [
-            .create(ProjectCreate(name: "Beta", description: "Ship it", threadProvider: .codex, autoContinueOnReset: true)),
+            .create(ProjectCreate(name: "Beta", description: "Ship it", threadProvider: .codex,
+                                  autoContinueOnReset: true, routing: routing)),
             .list,
             .read(project: project),
-            .update(ProjectUpdate(project: project, name: "Gamma", clearIcon: true, archived: true)),
+            .update(ProjectUpdate(project: project, name: "Gamma", clearIcon: true, clearCoordinatorProvider: true,
+                                  clearThreadProvider: true, routing: routing, archived: true)),
             .update(ProjectUpdate(project: project, threadAuto: false)),
             .delete(project: project),
             .listThreads(project: project),
             .createThread(ProjectThreadCreate(project: project, title: "Survey", prompt: "Read the code",
-                                              provider: .claude, effort: .low)),
+                                              provider: .claude, effort: .low, profile: .deep,
+                                              excludeProviders: ["claude-personal"], group: "batch-1",
+                                              notify: .onAllDone, workingRepository: RepositoryId(),
+                                              reportToCoordinator: true)),
+            .compareThreads(project: project, title: "Compare", prompt: "Review auth",
+                            providers: ["claude", "codex"], group: "cmp-1", workingRepository: nil),
+            .archiveThread(project: project, thread: SessionId(), archived: true),
+            .resetCoordinator(project: project, carrySummary: true),
             .readFile(project: project, kind: .memory, name: "MEMORY.md"),
             .writeMemory(project: project, name: "risks.md", content: "None yet"),
+            .appendMemory(project: project, name: "MEMORY.md", content: "- Decision 1"),
             .deleteFile(project: project, kind: .contextFile, name: "spec.pdf"),
             .uploadContextFile(project: project, name: "spec.pdf", data: Data([1, 2, 3])),
             .importContextUpload(project: project, uploadPath: "/tmp/uploads/spec.pdf", name: "spec.pdf"),
@@ -60,7 +74,9 @@ final class ProjectTests: XCTestCase {
             XCTAssertNoThrow(try request.validate(), "\(request)")
         }
         let thread = ProjectThread(id: SessionId(), title: "Survey", provider: .codex, status: .working,
-                                   attention: .finished, note: "Halfway", turnCount: 2)
+                                   attention: .finished, note: "Halfway", turnCount: 2, archived: true,
+                                   profile: .review, routingReason: "review · codex", group: "batch-1",
+                                   workingRepository: RepositoryId(), workingDirectory: "/tmp/wt", parent: SessionId())
         let replies: [ProjectReply] = [
             .created(project: RepositoryDescriptor(id: project, directory: "/p/beta", name: "Beta", kind: .project),
                      snapshot: snapshot),
@@ -114,7 +130,12 @@ final class ProjectTests: XCTestCase {
         refused(.create(ProjectCreate(name: "Ok", instructions: String(repeating: "a", count: 16_001))))
         refused(.update(ProjectUpdate(project: project, name: "")))
         refused(.createThread(ProjectThreadCreate(project: project, prompt: " ")))
+        refused(.createThread(ProjectThreadCreate(project: project, prompt: "ok", excludeProviders: ["bad id"])))
+        refused(.compareThreads(project: project, title: nil, prompt: "ok", providers: ["claude"], group: nil, workingRepository: nil))
+        refused(.compareThreads(project: project, title: nil, prompt: "ok", providers: ["claude", "claude"], group: nil, workingRepository: nil))
+        refused(.update(ProjectUpdate(project: project, routing: ProjectModelRouting(softUsageThreshold: 0))))
         refused(.writeMemory(project: project, name: "big.md", content: String(repeating: "a", count: 512_001)))
+        refused(.appendMemory(project: project, name: "../escape.md", content: "hi"), .badPath)
         refused(.uploadContextFile(project: project, name: "big.bin", data: Data(count: Limits.maxFileBytes + 1)))
         refused(.importContextUpload(project: project, uploadPath: "relative/path", name: "ok.txt"), .badPath)
         for name in ["", "..", ".", "../x", "a/b", "a\\b", "x..y", ".hidden", "nul\u{0}", "tab\t", " lead",

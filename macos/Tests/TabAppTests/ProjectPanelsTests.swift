@@ -20,9 +20,10 @@ final class ProjectPanelsTests: XCTestCase {
     }
 
     private func thread(_ title: String, status: AgentChatStatus, attention: AgentAttention.Reason? = nil,
-                        note: String? = nil, model: String? = nil, turns: Int = 0) -> ProjectThread {
+                        note: String? = nil, model: String? = nil, turns: Int = 0,
+                        archived: Bool = false) -> ProjectThread {
         ProjectThread(id: SessionId(), title: title, provider: .claude, model: model, status: status,
-                      attention: attention, note: note, turnCount: turns)
+                      attention: attention, note: note, turnCount: turns, archived: archived)
     }
 
     // MARK: Registry
@@ -100,11 +101,13 @@ final class ProjectPanelsTests: XCTestCase {
         let failed = thread("Migrate database", status: .failed, attention: .failed)
         let finished = thread("Refactor parser", status: .idle, attention: .finished, turns: 2)
         let done = thread("Update icons", status: .idle, note: "Shipped the new set", turns: 3)
-        let all = [working, waiting, failed, finished, done]
+        let old = thread("Old spike", status: .idle, turns: 1, archived: true)
+        let all = [working, waiting, failed, finished, done, old]
 
-        XCTAssertEqual(ProjectThreadPresentation.filter(all, filter: .all, query: ""), all)
+        XCTAssertEqual(ProjectThreadPresentation.filter(all, filter: .all, query: ""), [working, waiting, failed, finished, done])
         XCTAssertEqual(ProjectThreadPresentation.filter(all, filter: .active, query: ""), [working, waiting])
         XCTAssertEqual(ProjectThreadPresentation.filter(all, filter: .needsYou, query: ""), [waiting, failed, finished])
+        XCTAssertEqual(ProjectThreadPresentation.filter(all, filter: .archived, query: ""), [old])
         XCTAssertEqual(ProjectThreadPresentation.filter(all, filter: .all, query: "  LOGIN "), [working])
         XCTAssertEqual(ProjectThreadPresentation.filter(all, filter: .all, query: "new set"), [done])
         XCTAssertEqual(ProjectThreadPresentation.filter(all, filter: .all, query: "opus"), [working])
@@ -136,7 +139,9 @@ final class ProjectPanelsTests: XCTestCase {
         let running = panel.menu(for: thread("a", status: .working)).items.map(\.title)
         XCTAssertEqual(running, ["Open Thread", "Stop Thread"])
         let idle = panel.menu(for: thread("a", status: .idle)).items.filter { !$0.isSeparatorItem }.map(\.title)
-        XCTAssertEqual(idle, ["Open Thread", "Delete Thread"])
+        XCTAssertEqual(idle, ["Open Thread", "Archive Thread", "Delete Thread"])
+        let archived = panel.menu(for: thread("a", status: .idle, archived: true)).items.filter { !$0.isSeparatorItem }.map(\.title)
+        XCTAssertEqual(archived, ["Open Thread", "Unarchive Thread", "Delete Thread"])
     }
 
     func testThreadFilterSelectionUpdatesShownThreads() throws {
@@ -201,6 +206,10 @@ final class ProjectPanelsTests: XCTestCase {
         XCTAssertTrue(pick.clearThreadModel)
         XCTAssertNil(pick.coordinatorProvider)
 
+        let cleared = ProjectModelRules.providerUpdate(project, role: .coordinator, choice: nil)
+        XCTAssertTrue(cleared.clearCoordinatorProvider)
+        XCTAssertNil(cleared.coordinatorProvider)
+
         XCTAssertEqual(ProjectModelRules.modelUpdate(project, role: .coordinator, model: "opus").coordinatorModel, "opus")
         XCTAssertTrue(ProjectModelRules.modelUpdate(project, role: .coordinator, model: nil).clearCoordinatorModel)
 
@@ -216,7 +225,7 @@ final class ProjectPanelsTests: XCTestCase {
         XCTAssertEqual(ProjectModelRules.efforts(models, model: nil), [.medium, .high])
     }
 
-    func testModelPopupsOfferDefaultProviderOnlyWhileUnset() {
+    func testModelPopupsAlwaysOfferDefaultProviderToClearSelection() {
         let popups = ProjectModelPopups()
         let choices = [ProjectProviderChoice(id: "claude", kind: .claude, title: "Claude")]
         popups.update(providers: choices, selected: nil, models: [], model: nil, efforts: [], effort: nil)
@@ -226,7 +235,8 @@ final class ProjectPanelsTests: XCTestCase {
         let models = [AgentModelDescriptor(id: "opus", title: "Opus", reasoningEfforts: [.high])]
         popups.update(providers: choices, selected: choices[0], models: models, model: "sonnet",
                       efforts: [.high], effort: nil)
-        XCTAssertEqual(popups.providerPopup.itemTitles, ["Claude"])
+        XCTAssertEqual(popups.providerPopup.itemTitles, ["Default", "Claude"])
+        XCTAssertEqual(popups.providerPopup.titleOfSelectedItem, "Claude")
         XCTAssertEqual(popups.modelPopup.itemTitles, ["Default", "Opus", "sonnet"])
         XCTAssertEqual(popups.modelPopup.titleOfSelectedItem, "sonnet")
         XCTAssertEqual(popups.effortPopup.itemTitles, ["Default", "High"])
@@ -239,15 +249,15 @@ final class ProjectPanelsTests: XCTestCase {
         var autos: [Bool] = []
         var picked: [String] = []
         popups.onAuto = { autos.append($0) }
-        popups.onProvider = { picked.append($0.id) }
+        popups.onProvider = { picked.append($0?.id ?? "default") }
 
         popups.update(providers: choices, selected: choices[0], models: [], model: nil, efforts: [], effort: nil, auto: true)
-        XCTAssertEqual(popups.providerPopup.itemTitles, ["Auto", "Claude", "Codex"])
+        XCTAssertEqual(popups.providerPopup.itemTitles, ["Auto", "Default", "Claude", "Codex"])
         XCTAssertEqual(popups.providerPopup.titleOfSelectedItem, "Auto")
         XCTAssertFalse(popups.modelPopup.isEnabled)
         XCTAssertFalse(popups.effortPopup.isEnabled)
 
-        popups.providerPopup.selectItem(at: 2)
+        popups.providerPopup.selectItem(at: 3)
         _ = popups.providerPopup.target?.perform(popups.providerPopup.action, with: popups.providerPopup)
         XCTAssertEqual(picked, ["codex"], "a provider below Auto maps to its own choice")
 

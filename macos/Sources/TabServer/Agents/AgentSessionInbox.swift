@@ -150,6 +150,7 @@ extension AgentSessions {
                 guard !inbox.records.contains(where: { $0.id == prompt.id }) else { try inbox.submit(prompt); return }
                 try inbox.submit(prompt)
                 let index = inbox.records.count - 1
+                if byParent { inbox.records[index].byParent = true }
                 inbox.records[index].notBefore = at
                 inbox.records[index].display?.scheduledAt = at
                 // Choosing when to resume is the user carrying on, as a new message is.
@@ -241,7 +242,23 @@ extension AgentSessions {
             throw AgentRuntimeError("Wait for the current interaction before delivering this prompt.")
         }
         let report = entry.inbox.records[index].report != nil
+        var coalescedIndices: [Int] = []
         if report {
+            // Coalesce any other ready queued reports into one digest turn so a parent with
+            // multiple finishing children wakes once instead of once per child.
+            var texts = [prompt.text]
+            for other in entry.inbox.records.indices where other != index {
+                let record = entry.inbox.records[other]
+                guard record.report != nil, record.display?.state == .queued, record.notBefore == nil,
+                      let extra = record.prompt?.text else { continue }
+                let candidate = texts.joined(separator: "\n\n---\n\n") + "\n\n---\n\n" + extra
+                guard candidate.utf8.count <= Limits.maxInput else { break }
+                texts.append(extra)
+                coalescedIndices.append(other)
+            }
+            if !coalescedIndices.isEmpty {
+                prompt.text = "Updates from \(texts.count) agents:\n\n" + texts.joined(separator: "\n\n---\n\n")
+            }
             // A report goes to the conversation as it is now, not as it was when queued.
             prompt.model = entry.snapshot.model
             prompt.effort = entry.snapshot.reasoningEffort
@@ -257,6 +274,14 @@ extension AgentSessions {
             }
         } else { entry.snapshot.planMode = prompt.planMode }
         try mutateInbox(entry) { inbox in
+            if !coalescedIndices.isEmpty {
+                inbox.records[index].prompt = prompt
+                inbox.records[index].display?.text = prompt.text
+                for other in coalescedIndices {
+                    inbox.records[other].prompt = nil
+                    inbox.records[other].display = nil
+                }
+            }
             inbox.records[index].display?.state = .delivering
             inbox.records[index].notBefore = nil
             inbox.records[index].display?.scheduledAt = nil

@@ -3,6 +3,164 @@ import Foundation
 // Projects: a managed folder on the server with shared instructions, memory and
 // context files, a coordinator agent conversation, and the threads it (or the person) starts.
 
+/// What kind of task a project thread runs, so the server can pick a fitting provider, model and effort.
+public enum ProjectModelProfile: String, Codable, Hashable, Sendable, CaseIterable {
+    /// Quick lookups, triage and formatting.
+    case fast
+    /// General implementation and analysis.
+    case balanced
+    /// Complex reasoning, architecture and hard debugging.
+    case deep
+    /// Second opinion and verification, preferring another provider family when possible.
+    case review
+
+    public var title: String {
+        switch self {
+        case .fast: "Fast"
+        case .balanced: "Balanced"
+        case .deep: "Deep"
+        case .review: "Review"
+        }
+    }
+}
+
+/// One provider, model and reasoning choice in a project routing list.
+public struct ProjectModelTarget: Codable, Hashable, Sendable {
+    public var provider: AgentChatProvider
+    /// The server's `AgentProviderConfig` ID, when not its kind's built-in one.
+    public var providerID: String?
+    public var model: String?
+    public var effort: AgentReasoningEffort?
+
+    public init(provider: AgentChatProvider, providerID: String? = nil, model: String? = nil,
+                effort: AgentReasoningEffort? = nil) {
+        self.provider = provider
+        self.providerID = providerID
+        self.model = model
+        self.effort = effort
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try TaggedDecoding(fields: decoder)
+        provider = try c("provider")
+        providerID = try c("providerID")
+        model = try c("model")
+        effort = try c("effort")
+    }
+
+    public func validate() throws(ErrorCode) {
+        if let providerID {
+            guard AgentProviderConfig.isValidID(providerID) else { throw .badRequest }
+        }
+        try ProjectConfig.validateToken(model)
+        if let effort { try effort.validate() }
+    }
+}
+
+/// How a project picks providers and models for threads and reacts to usage limits.
+public struct ProjectModelRouting: Codable, Hashable, Sendable {
+    public enum Mode: String, Codable, Hashable, Sendable, CaseIterable {
+        /// New threads use the project's single default provider and model unless overridden.
+        case fixed
+        /// The server picks per thread from the project's provider pool, task profiles and live quota.
+        case dynamic
+
+        public var title: String {
+            switch self {
+            case .fixed: "Fixed"
+            case .dynamic: "Dynamic"
+            }
+        }
+    }
+
+    public enum RateLimitPolicy: String, Codable, Hashable, Sendable, CaseIterable {
+        /// Stop and wait for the user.
+        case stop
+        /// Schedule continuation once the usage window resets.
+        case waitForReset
+        /// Hand off immediately to another eligible provider/account; wait for reset only if all are exhausted.
+        case failoverThenWait
+
+        public var title: String {
+            switch self {
+            case .stop: "Stop"
+            case .waitForReset: "Wait for reset"
+            case .failoverThenWait: "Fail over, then wait"
+            }
+        }
+    }
+
+    public var mode: Mode
+    /// Provider IDs this project may route to, in preference order; nil allows any enabled healthy provider.
+    public var allowedProviders: [String]?
+    /// Per-profile ordered target overrides, keyed by `ProjectModelProfile.rawValue`.
+    public var profiles: [String: [ProjectModelTarget]]
+    /// Profile used when `mode == .dynamic` and a thread names neither a profile nor a provider.
+    public var defaultProfile: ProjectModelProfile
+    /// Skip a provider whose active window usage is at or above this percentage (1...100) when another has room.
+    public var softUsageThreshold: Int
+    /// What happens when the coordinator or a thread hits a usage limit.
+    public var rateLimitPolicy: RateLimitPolicy
+
+    public static let defaultSoftUsageThreshold = 90
+
+    public init(mode: Mode = .fixed, allowedProviders: [String]? = nil,
+                profiles: [String: [ProjectModelTarget]] = [:],
+                defaultProfile: ProjectModelProfile = .balanced,
+                softUsageThreshold: Int = defaultSoftUsageThreshold,
+                rateLimitPolicy: RateLimitPolicy = .stop) {
+        self.mode = mode
+        self.allowedProviders = allowedProviders
+        self.profiles = profiles
+        self.defaultProfile = defaultProfile
+        self.softUsageThreshold = softUsageThreshold
+        self.rateLimitPolicy = rateLimitPolicy
+    }
+
+    /// The default routing for newly created projects: dynamic selection across providers with automatic failover.
+    public static let dynamicDefault = ProjectModelRouting(
+        mode: .dynamic, allowedProviders: nil, profiles: [:], defaultProfile: .balanced,
+        softUsageThreshold: defaultSoftUsageThreshold, rateLimitPolicy: .failoverThenWait)
+
+    public init(from decoder: Decoder) throws {
+        let c = try TaggedDecoding(fields: decoder)
+        let rawMode: Mode? = try? c("mode")
+        mode = rawMode ?? .fixed
+        allowedProviders = try c("allowedProviders")
+        profiles = (try? c("profiles")) ?? [:]
+        let rawProfile: ProjectModelProfile? = try? c("defaultProfile")
+        defaultProfile = rawProfile ?? .balanced
+        let rawThreshold: Int? = try c("softUsageThreshold")
+        softUsageThreshold = rawThreshold ?? Self.defaultSoftUsageThreshold
+        let rawPolicy: RateLimitPolicy? = try? c("rateLimitPolicy")
+        rateLimitPolicy = rawPolicy ?? .stop
+    }
+
+    public func validate() throws(ErrorCode) {
+        if let allowedProviders {
+            guard allowedProviders.count <= 64,
+                  allowedProviders.allSatisfy(AgentProviderConfig.isValidID) else { throw .badRequest }
+        }
+        guard profiles.count <= 16 else { throw .badRequest }
+        for (key, targets) in profiles {
+            try ProjectConfig.validateToken(key)
+            guard !key.isEmpty, targets.count <= 16 else { throw .badRequest }
+            for target in targets { try target.validate() }
+        }
+        guard (1...100).contains(softUsageThreshold) else { throw .badRequest }
+    }
+}
+
+/// When a project thread group notifies its parent.
+public enum ProjectThreadNotify: String, Codable, Hashable, Sendable, CaseIterable {
+    /// Report as each thread finishes (coalesced when multiple reports wait in the inbox).
+    case onEach
+    /// Hold completion reports for the group until every thread in it settles, then send one digest.
+    case onAllDone
+    /// Hold completions until all settle, but wake early if any thread fails or needs user input.
+    case onFailureOrAllDone
+}
+
 /// A project's settings, as the server keeps them in its `project.json`.
 public struct ProjectConfig: Codable, Hashable, Sendable {
     public var project: ProjectId
@@ -20,7 +178,7 @@ public struct ProjectConfig: Codable, Hashable, Sendable {
     public var coordinatorProviderID: String?
     public var coordinatorModel: String?
     public var coordinatorEffort: AgentReasoningEffort?
-    /// What new threads run when a request names none.
+    /// What new threads run when a request names none in fixed mode.
     public var threadProvider: AgentChatProvider?
     public var threadProviderID: String?
     public var threadModel: String?
@@ -30,6 +188,8 @@ public struct ProjectConfig: Codable, Hashable, Sendable {
     public var threadAuto: Bool
     /// The coordinator and threads continue by themselves once a usage limit resets.
     public var autoContinueOnReset: Bool
+    /// Multi-provider routing, task profiles and rate-limit failover policy.
+    public var routing: ProjectModelRouting
     public var archived: Bool
     public var createdAt: Date?
     public var updatedAt: Date?
@@ -39,8 +199,8 @@ public struct ProjectConfig: Codable, Hashable, Sendable {
                 coordinatorProviderID: String? = nil, coordinatorModel: String? = nil,
                 coordinatorEffort: AgentReasoningEffort? = nil, threadProvider: AgentChatProvider? = nil,
                 threadProviderID: String? = nil, threadModel: String? = nil, threadEffort: AgentReasoningEffort? = nil,
-                threadAuto: Bool = false, autoContinueOnReset: Bool = false, archived: Bool = false,
-                createdAt: Date? = nil, updatedAt: Date? = nil) {
+                threadAuto: Bool = false, autoContinueOnReset: Bool = false, routing: ProjectModelRouting? = nil,
+                archived: Bool = false, createdAt: Date? = nil, updatedAt: Date? = nil) {
         self.project = project
         self.name = name
         self.icon = icon
@@ -55,8 +215,12 @@ public struct ProjectConfig: Codable, Hashable, Sendable {
         self.threadProviderID = threadProviderID
         self.threadModel = threadModel
         self.threadEffort = threadEffort
-        self.threadAuto = threadAuto
-        self.autoContinueOnReset = autoContinueOnReset
+        let effectiveRouting = routing ?? ProjectModelRouting(
+            mode: threadAuto ? .dynamic : .fixed,
+            rateLimitPolicy: autoContinueOnReset ? .waitForReset : .stop)
+        self.routing = effectiveRouting
+        self.threadAuto = threadAuto || effectiveRouting.mode == .dynamic
+        self.autoContinueOnReset = autoContinueOnReset || effectiveRouting.rateLimitPolicy != .stop
         self.archived = archived
         self.createdAt = createdAt
         self.updatedAt = updatedAt
@@ -80,8 +244,14 @@ public struct ProjectConfig: Codable, Hashable, Sendable {
         threadProviderID = try c("threadProviderID")
         threadModel = try c("threadModel")
         threadEffort = try c("threadEffort")
-        threadAuto = try c("threadAuto")
-        autoContinueOnReset = try c("autoContinueOnReset")
+        let decodedThreadAuto: Bool = try c("threadAuto")
+        let auto: Bool = try c("autoContinueOnReset")
+        let decodedRouting: ProjectModelRouting? = try? c("routing")
+        routing = decodedRouting ?? ProjectModelRouting(
+            mode: decodedThreadAuto ? .dynamic : .fixed,
+            rateLimitPolicy: auto ? .waitForReset : .stop)
+        threadAuto = decodedThreadAuto || routing.mode == .dynamic
+        autoContinueOnReset = auto || routing.rateLimitPolicy != .stop
         archived = try c("archived")
         createdAt = try c("createdAt")
         updatedAt = try c("updatedAt")
@@ -98,7 +268,7 @@ public struct ProjectConfig: Codable, Hashable, Sendable {
     /// Longest icon, model or provider ID, in UTF-8 bytes.
     public static let maxToken = 256
 
-    /// Throws `.badRequest` unless the name, description and instructions are in bounds.
+    /// Throws `.badRequest` unless the name, description, instructions and routing are in bounds.
     public func validate() throws(ErrorCode) {
         try Self.validateName(name)
         try Self.validateText(description, limit: Self.maxDescription)
@@ -108,6 +278,7 @@ public struct ProjectConfig: Codable, Hashable, Sendable {
         try Self.validateToken(coordinatorModel)
         try Self.validateToken(threadProviderID)
         try Self.validateToken(threadModel)
+        try routing.validate()
     }
 
     static func validateName(_ name: String) throws(ErrorCode) {
@@ -140,12 +311,14 @@ public struct ProjectCreate: Codable, Hashable, Sendable {
     public var threadModel: String?
     public var threadEffort: AgentReasoningEffort?
     public var autoContinueOnReset: Bool
+    public var routing: ProjectModelRouting?
 
     public init(name: String, icon: String? = nil, description: String = "", instructions: String = "",
                 coordinatorProvider: AgentChatProvider? = nil, coordinatorProviderID: String? = nil,
                 coordinatorModel: String? = nil, coordinatorEffort: AgentReasoningEffort? = nil,
                 threadProvider: AgentChatProvider? = nil, threadProviderID: String? = nil, threadModel: String? = nil,
-                threadEffort: AgentReasoningEffort? = nil, autoContinueOnReset: Bool = false) {
+                threadEffort: AgentReasoningEffort? = nil, autoContinueOnReset: Bool = false,
+                routing: ProjectModelRouting? = nil) {
         self.name = name
         self.icon = icon
         self.description = description
@@ -159,6 +332,7 @@ public struct ProjectCreate: Codable, Hashable, Sendable {
         self.threadModel = threadModel
         self.threadEffort = threadEffort
         self.autoContinueOnReset = autoContinueOnReset
+        self.routing = routing
     }
 
     public init(from decoder: Decoder) throws {
@@ -176,6 +350,7 @@ public struct ProjectCreate: Codable, Hashable, Sendable {
         threadModel = try c("threadModel")
         threadEffort = try c("threadEffort")
         autoContinueOnReset = try c("autoContinueOnReset")
+        routing = try c("routing")
     }
 
     public func validate() throws(ErrorCode) {
@@ -185,6 +360,7 @@ public struct ProjectCreate: Codable, Hashable, Sendable {
         for token in [icon, coordinatorProviderID, coordinatorModel, threadProviderID, threadModel] {
             try ProjectConfig.validateToken(token)
         }
+        if let routing { try routing.validate() }
     }
 }
 
@@ -199,12 +375,16 @@ public struct ProjectUpdate: Codable, Hashable, Sendable {
     public var instructions: String?
     public var coordinatorProvider: AgentChatProvider?
     public var coordinatorProviderID: String?
+    /// Returns the coordinator to the server's default provider, model and effort; wins over provider/model fields.
+    public var clearCoordinatorProvider: Bool
     public var coordinatorModel: String?
     public var coordinatorEffort: AgentReasoningEffort?
     /// Returns the coordinator to its provider's default model and effort; wins over `coordinatorModel`.
     public var clearCoordinatorModel: Bool
     public var threadProvider: AgentChatProvider?
     public var threadProviderID: String?
+    /// Returns new threads to the default provider, model and effort; wins over thread provider/model fields.
+    public var clearThreadProvider: Bool
     public var threadModel: String?
     public var threadEffort: AgentReasoningEffort?
     /// Returns new threads to their provider's default model and effort; wins over `threadModel`.
@@ -212,15 +392,18 @@ public struct ProjectUpdate: Codable, Hashable, Sendable {
     /// Turns the coordinator's choice of each thread's provider and model on or off.
     public var threadAuto: Bool?
     public var autoContinueOnReset: Bool?
+    public var routing: ProjectModelRouting?
     public var archived: Bool?
 
     public init(project: ProjectId, name: String? = nil, icon: String? = nil, clearIcon: Bool = false,
                 description: String? = nil, instructions: String? = nil, coordinatorProvider: AgentChatProvider? = nil,
-                coordinatorProviderID: String? = nil, coordinatorModel: String? = nil,
-                coordinatorEffort: AgentReasoningEffort? = nil, clearCoordinatorModel: Bool = false,
-                threadProvider: AgentChatProvider? = nil, threadProviderID: String? = nil, threadModel: String? = nil,
-                threadEffort: AgentReasoningEffort? = nil, clearThreadModel: Bool = false, threadAuto: Bool? = nil,
-                autoContinueOnReset: Bool? = nil, archived: Bool? = nil) {
+                coordinatorProviderID: String? = nil, clearCoordinatorProvider: Bool = false,
+                coordinatorModel: String? = nil, coordinatorEffort: AgentReasoningEffort? = nil,
+                clearCoordinatorModel: Bool = false, threadProvider: AgentChatProvider? = nil,
+                threadProviderID: String? = nil, clearThreadProvider: Bool = false,
+                threadModel: String? = nil, threadEffort: AgentReasoningEffort? = nil,
+                clearThreadModel: Bool = false, threadAuto: Bool? = nil, autoContinueOnReset: Bool? = nil,
+                routing: ProjectModelRouting? = nil, archived: Bool? = nil) {
         self.project = project
         self.name = name
         self.icon = icon
@@ -229,16 +412,19 @@ public struct ProjectUpdate: Codable, Hashable, Sendable {
         self.instructions = instructions
         self.coordinatorProvider = coordinatorProvider
         self.coordinatorProviderID = coordinatorProviderID
+        self.clearCoordinatorProvider = clearCoordinatorProvider
         self.coordinatorModel = coordinatorModel
         self.coordinatorEffort = coordinatorEffort
         self.clearCoordinatorModel = clearCoordinatorModel
         self.threadProvider = threadProvider
         self.threadProviderID = threadProviderID
+        self.clearThreadProvider = clearThreadProvider
         self.threadModel = threadModel
         self.threadEffort = threadEffort
         self.clearThreadModel = clearThreadModel
         self.threadAuto = threadAuto
         self.autoContinueOnReset = autoContinueOnReset
+        self.routing = routing
         self.archived = archived
     }
 
@@ -252,16 +438,19 @@ public struct ProjectUpdate: Codable, Hashable, Sendable {
         instructions = try c("instructions")
         coordinatorProvider = try c("coordinatorProvider")
         coordinatorProviderID = try c("coordinatorProviderID")
+        clearCoordinatorProvider = try c("clearCoordinatorProvider")
         coordinatorModel = try c("coordinatorModel")
         coordinatorEffort = try c("coordinatorEffort")
         clearCoordinatorModel = try c("clearCoordinatorModel")
         threadProvider = try c("threadProvider")
         threadProviderID = try c("threadProviderID")
+        clearThreadProvider = try c("clearThreadProvider")
         threadModel = try c("threadModel")
         threadEffort = try c("threadEffort")
         clearThreadModel = try c("clearThreadModel")
         threadAuto = try c("threadAuto")
         autoContinueOnReset = try c("autoContinueOnReset")
+        routing = try c("routing")
         archived = try c("archived")
     }
 
@@ -276,6 +465,7 @@ public struct ProjectUpdate: Codable, Hashable, Sendable {
         for token in [icon, coordinatorProviderID, coordinatorModel, threadProviderID, threadModel] {
             try ProjectConfig.validateToken(token)
         }
+        if let routing { try routing.validate() }
     }
 }
 
@@ -372,10 +562,26 @@ public struct ProjectThread: Codable, Hashable, Sendable, Identifiable {
     /// When its first turn started.
     public var createdAt: Date?
     public var turnCount: Int
+    /// Hidden from the main threads list while kept readable in history.
+    public var archived: Bool
+    /// The task profile used to route this thread, if any.
+    public var profile: ProjectModelProfile?
+    /// Why the server chose this thread's provider and model.
+    public var routingReason: String?
+    /// Optional fan-in group shared with sibling threads.
+    public var group: String?
+    /// Repository or Git worktree this thread works in, when outside the project folder.
+    public var workingRepository: RepositoryId?
+    public var workingDirectory: String?
+    /// The conversation that started this thread (usually the coordinator, or a parent thread).
+    public var parent: SessionId?
 
     public init(id: SessionId, title: String, provider: AgentChatProvider, providerID: String? = nil, model: String? = nil,
                 status: AgentChatStatus, attention: AgentAttention.Reason? = nil, note: String? = nil,
-                startedAt: Date? = nil, updatedAt: Date? = nil, createdAt: Date? = nil, turnCount: Int = 0) {
+                startedAt: Date? = nil, updatedAt: Date? = nil, createdAt: Date? = nil, turnCount: Int = 0,
+                archived: Bool = false, profile: ProjectModelProfile? = nil, routingReason: String? = nil,
+                group: String? = nil, workingRepository: RepositoryId? = nil, workingDirectory: String? = nil,
+                parent: SessionId? = nil) {
         self.id = id
         self.title = title
         self.provider = provider
@@ -388,10 +594,40 @@ public struct ProjectThread: Codable, Hashable, Sendable, Identifiable {
         self.updatedAt = updatedAt
         self.createdAt = createdAt
         self.turnCount = turnCount
+        self.archived = archived
+        self.profile = profile
+        self.routingReason = routingReason
+        self.group = group
+        self.workingRepository = workingRepository
+        self.workingDirectory = workingDirectory
+        self.parent = parent
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try TaggedDecoding(fields: decoder)
+        id = try c("id")
+        title = try c("title")
+        provider = try c("provider")
+        providerID = try c("providerID")
+        model = try c("model")
+        status = try c("status")
+        attention = try c("attention")
+        note = try c("note")
+        startedAt = try c("startedAt")
+        updatedAt = try c("updatedAt")
+        createdAt = try c("createdAt")
+        turnCount = try c("turnCount")
+        archived = try c("archived")
+        profile = try? c("profile")
+        routingReason = try c("routingReason")
+        group = try c("group")
+        workingRepository = try c("workingRepository")
+        workingDirectory = try c("workingDirectory")
+        parent = try c("parent")
     }
 }
 
-/// A new thread in a project; nil fields take the project's thread defaults.
+/// A new thread in a project; nil fields take the project's routing or thread defaults.
 public struct ProjectThreadCreate: Codable, Hashable, Sendable {
     public var project: ProjectId
     public var title: String?
@@ -401,9 +637,24 @@ public struct ProjectThreadCreate: Codable, Hashable, Sendable {
     public var providerID: String?
     public var model: String?
     public var effort: AgentReasoningEffort?
+    /// Optional task profile (`fast`, `balanced`, `deep`, `review`) for dynamic routing.
+    public var profile: ProjectModelProfile?
+    /// Provider IDs or kinds to exclude from dynamic selection (e.g., for cross-provider review).
+    public var excludeProviders: [String]?
+    /// Fan-in group name shared across parallel threads.
+    public var group: String?
+    /// When the group reports back to its parent.
+    public var notify: ProjectThreadNotify?
+    /// Optional catalog repository or Git worktree this thread executes in while belonging to `project`.
+    public var workingRepository: RepositoryId?
+    /// Whether this thread reports its outcome back to its parent/coordinator; defaults to true.
+    public var reportToCoordinator: Bool?
 
     public init(project: ProjectId, title: String? = nil, prompt: String, provider: AgentChatProvider? = nil,
-                providerID: String? = nil, model: String? = nil, effort: AgentReasoningEffort? = nil) {
+                providerID: String? = nil, model: String? = nil, effort: AgentReasoningEffort? = nil,
+                profile: ProjectModelProfile? = nil, excludeProviders: [String]? = nil,
+                group: String? = nil, notify: ProjectThreadNotify? = nil,
+                workingRepository: RepositoryId? = nil, reportToCoordinator: Bool? = nil) {
         self.project = project
         self.title = title
         self.prompt = prompt
@@ -411,12 +662,40 @@ public struct ProjectThreadCreate: Codable, Hashable, Sendable {
         self.providerID = providerID
         self.model = model
         self.effort = effort
+        self.profile = profile
+        self.excludeProviders = excludeProviders
+        self.group = group
+        self.notify = notify
+        self.workingRepository = workingRepository
+        self.reportToCoordinator = reportToCoordinator
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try TaggedDecoding(fields: decoder)
+        project = try c("project")
+        title = try c("title")
+        prompt = try c("prompt")
+        provider = try c("provider")
+        providerID = try c("providerID")
+        model = try c("model")
+        effort = try c("effort")
+        profile = try? c("profile")
+        excludeProviders = try c("excludeProviders")
+        group = try c("group")
+        notify = try? c("notify")
+        workingRepository = try c("workingRepository")
+        reportToCoordinator = try c("reportToCoordinator")
     }
 
     public func validate() throws(ErrorCode) {
         if let title { try ProjectConfig.validateName(title) }
         try Validation.message(prompt, limit: Limits.maxInput)
-        for token in [providerID, model] { try ProjectConfig.validateToken(token) }
+        for token in [providerID, model, group] { try ProjectConfig.validateToken(token) }
+        if let effort { try effort.validate() }
+        if let excludeProviders {
+            guard excludeProviders.count <= 32,
+                  excludeProviders.allSatisfy(AgentProviderConfig.isValidID) else { throw .badRequest }
+        }
     }
 }
 
@@ -434,12 +713,21 @@ public enum ProjectRequest: Codable, Hashable, Sendable {
     case delete(project: ProjectId)
     /// Replies `threads`, newest first.
     case listThreads(project: ProjectId)
-    /// Starts a thread under the coordinator and sends it its task; replies `thread`.
+    /// Starts a thread under the caller or coordinator and sends it its task; replies `thread`.
     case createThread(ProjectThreadCreate)
+    /// Starts parallel comparison threads across 2 to 6 providers in one fan-in group; replies `threads`.
+    case compareThreads(project: ProjectId, title: String?, prompt: String, providers: [String],
+                        group: String?, workingRepository: RepositoryId?)
+    /// Archives or unarchives a finished thread; replies `threads`.
+    case archiveThread(project: ProjectId, thread: SessionId, archived: Bool)
+    /// Starts a fresh coordinator session for the project, optionally carrying a summary; replies `snapshot`.
+    case resetCoordinator(project: ProjectId, carrySummary: Bool)
     /// Replies `fileContent`.
     case readFile(project: ProjectId, kind: ProjectFile.Kind, name: String)
     /// Writes `MEMORY.md` (`ProjectFile.mainMemory`) or a file in `memory/`; replies `snapshot`.
     case writeMemory(project: ProjectId, name: String, content: String)
+    /// Atomically appends a note to `MEMORY.md` or a file in `memory/`; replies `snapshot`.
+    case appendMemory(project: ProjectId, name: String, content: String)
     /// Replies `snapshot`.
     case deleteFile(project: ProjectId, kind: ProjectFile.Kind, name: String)
     /// Adds a context file of at most `Limits.maxFileBytes`; replies `snapshot`.
@@ -457,8 +745,17 @@ public enum ProjectRequest: Codable, Hashable, Sendable {
         case "delete": self = .delete(project: try c("project"))
         case "listThreads": self = .listThreads(project: try c("project"))
         case "createThread": self = .createThread(try c("thread"))
+        case "compareThreads":
+            self = .compareThreads(project: try c("project"), title: try c("title"), prompt: try c("prompt"),
+                                   providers: try c("providers"), group: try c("group"),
+                                   workingRepository: try c("workingRepository"))
+        case "archiveThread":
+            self = .archiveThread(project: try c("project"), thread: try c("thread"), archived: try c("archived"))
+        case "resetCoordinator":
+            self = .resetCoordinator(project: try c("project"), carrySummary: try c("carrySummary"))
         case "readFile": self = .readFile(project: try c("project"), kind: try c("kind"), name: try c("name"))
         case "writeMemory": self = .writeMemory(project: try c("project"), name: try c("name"), content: try c("content"))
+        case "appendMemory": self = .appendMemory(project: try c("project"), name: try c("name"), content: try c("content"))
         case "deleteFile": self = .deleteFile(project: try c("project"), kind: try c("kind"), name: try c("name"))
         case "uploadContextFile":
             self = .uploadContextFile(project: try c("project"), name: try c("name"), data: try c("data"))
@@ -489,6 +786,23 @@ public enum ProjectRequest: Codable, Hashable, Sendable {
         case .createThread(let thread):
             var c = try TaggedEncoding(encoder, "createThread")
             try c(thread, "thread")
+        case .compareThreads(let project, let title, let prompt, let providers, let group, let workingRepository):
+            var c = try TaggedEncoding(encoder, "compareThreads")
+            try c(project, "project")
+            try c(title, "title")
+            try c(prompt, "prompt")
+            try c(providers, "providers")
+            try c(group, "group")
+            try c(workingRepository, "workingRepository")
+        case .archiveThread(let project, let thread, let archived):
+            var c = try TaggedEncoding(encoder, "archiveThread")
+            try c(project, "project")
+            try c(thread, "thread")
+            try c(archived, "archived")
+        case .resetCoordinator(let project, let carrySummary):
+            var c = try TaggedEncoding(encoder, "resetCoordinator")
+            try c(project, "project")
+            try c(carrySummary, "carrySummary")
         case .readFile(let project, let kind, let name):
             var c = try TaggedEncoding(encoder, "readFile")
             try c(project, "project")
@@ -496,6 +810,11 @@ public enum ProjectRequest: Codable, Hashable, Sendable {
             try c(name, "name")
         case .writeMemory(let project, let name, let content):
             var c = try TaggedEncoding(encoder, "writeMemory")
+            try c(project, "project")
+            try c(name, "name")
+            try c(content, "content")
+        case .appendMemory(let project, let name, let content):
+            var c = try TaggedEncoding(encoder, "appendMemory")
             try c(project, "project")
             try c(name, "name")
             try c(content, "content")
@@ -520,13 +839,19 @@ public enum ProjectRequest: Codable, Hashable, Sendable {
     /// Throws `.badRequest` for text out of bounds and `.badPath` for unsafe file names.
     public func validate() throws(ErrorCode) {
         switch self {
-        case .list, .read, .delete, .listThreads: break
+        case .list, .read, .delete, .listThreads, .archiveThread, .resetCoordinator: break
         case .create(let create): try create.validate()
         case .update(let update): try update.validate()
         case .createThread(let thread): try thread.validate()
+        case .compareThreads(_, let title, let prompt, let providers, let group, _):
+            if let title { try ProjectConfig.validateName(title) }
+            try Validation.message(prompt, limit: Limits.maxInput)
+            try ProjectConfig.validateToken(group)
+            guard (2...6).contains(providers.count), Set(providers).count == providers.count,
+                  providers.allSatisfy(AgentProviderConfig.isValidID) else { throw .badRequest }
         case .readFile(_, _, let name), .deleteFile(_, _, let name):
             try ProjectFile.validateName(name)
-        case .writeMemory(_, let name, let content):
+        case .writeMemory(_, let name, let content), .appendMemory(_, let name, let content):
             try ProjectFile.validateName(name)
             try ProjectConfig.validateText(content, limit: ProjectConfig.maxMemory)
         case .uploadContextFile(_, let name, let data):

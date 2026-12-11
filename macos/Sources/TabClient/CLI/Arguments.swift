@@ -81,8 +81,8 @@ public enum CLIAgent: Hashable, Sendable {
     case read(agent: String, all: Bool)
     /// Waits until the agent stops working, then prints its latest reply.
     case wait(agent: String, timeoutMs: UInt32)
-    /// Sends a message, as the user would in its pane.
-    case send(agent: String, text: String)
+    /// Sends a message, as the user would in its pane, optionally switching provider, model or effort.
+    case send(agent: String, text: String, provider: String? = nil, model: String? = nil, effort: AgentReasoningEffort? = nil)
     /// The open conversations, with the agent that started each; with `children`, only
     /// those the agent this command runs in started.
     case list(children: Bool)
@@ -99,11 +99,13 @@ public enum CLIAgent: Hashable, Sendable {
 /// The threads of a project: agents that each work on one task under its
 /// coordinator. A missing project is the one this command runs in.
 public enum CLIThread: Hashable, Sendable {
-    /// Starts a thread with `prompt` as its task. A missing provider, model or effort takes
-    /// the project's thread defaults.
+    /// Starts a thread (or parallel comparison threads when `compare` is non-empty) with `prompt` as its task.
     case new(project: String?, title: String?, provider: String?, model: String?, effort: AgentReasoningEffort?,
-             prompt: String)
-    case list(project: String?)
+             profile: ProjectModelProfile? = nil, excludeProviders: [String] = [], group: String? = nil,
+             notify: ProjectThreadNotify? = nil, repository: String? = nil, worktree: String? = nil,
+             compare: [String] = [], prompt: String)
+    case list(project: String?, includeArchived: Bool = false)
+    case archive(project: String?, thread: String, archived: Bool)
 }
 
 /// Prompts the server sends to a new agent on a schedule.

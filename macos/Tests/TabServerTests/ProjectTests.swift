@@ -29,6 +29,75 @@ private final class ContextRuntimes: @unchecked Sendable {
     }
 }
 
+/// Test runtime that records every sent prompt and exposes its event emitter by session ID.
+private final class FanInRuntime: AgentSessionRuntime, @unchecked Sendable {
+    private let sent: LockedBox<[(SessionId, String)]>
+    private let emitters: LockedBox<[SessionId: @Sendable (AgentRuntimeEvent) -> Void]>
+    private let emit: @Sendable (AgentRuntimeEvent) -> Void
+    private var session: SessionId?
+
+    init(sent: LockedBox<[(SessionId, String)]>,
+         emitters: LockedBox<[SessionId: @Sendable (AgentRuntimeEvent) -> Void]>,
+         emit: @escaping @Sendable (AgentRuntimeEvent) -> Void) {
+        self.sent = sent
+        self.emitters = emitters
+        self.emit = emit
+    }
+
+    func prepare(_ launch: AgentLaunch) {
+        guard let id = launch.environment["TAB_AGENT_ID"].flatMap(SessionId.init(string:)) else { return }
+        session = id
+        var map = emitters.get()
+        map[id] = emit
+        emitters.set(map)
+    }
+
+    func send(text: String, model: String?, reasoningEffort: AgentReasoningEffort?) async throws {
+        if let session { sent.set(sent.get() + [(session, text)]) }
+    }
+
+    func approve(request: String, allow: Bool) async throws {}
+    func setAccess(_ mode: AgentAccessMode) async throws {}
+    func interrupt() async throws {}
+    func stop() {}
+}
+
+/// Test runtime that records provider + sent prompt and exposes its event emitter for rate-limit failover tests.
+private final class FailoverRuntime: AgentSessionRuntime, @unchecked Sendable {
+    private let provider: AgentChatProvider
+    private let sent: LockedBox<[(SessionId, AgentChatProvider, String)]>
+    private let emitters: LockedBox<[SessionId: @Sendable (AgentRuntimeEvent) -> Void]>
+    private let emit: @Sendable (AgentRuntimeEvent) -> Void
+    private var session: SessionId?
+
+    init(provider: AgentChatProvider,
+         sent: LockedBox<[(SessionId, AgentChatProvider, String)]>,
+         emitters: LockedBox<[SessionId: @Sendable (AgentRuntimeEvent) -> Void]>,
+         emit: @escaping @Sendable (AgentRuntimeEvent) -> Void) {
+        self.provider = provider
+        self.sent = sent
+        self.emitters = emitters
+        self.emit = emit
+    }
+
+    func prepare(_ launch: AgentLaunch) {
+        guard let id = launch.environment["TAB_AGENT_ID"].flatMap(SessionId.init(string:)) else { return }
+        session = id
+        var map = emitters.get()
+        map[id] = emit
+        emitters.set(map)
+    }
+
+    func send(text: String, model: String?, reasoningEffort: AgentReasoningEffort?) async throws {
+        if let session { sent.set(sent.get() + [(session, provider, text)]) }
+    }
+
+    func approve(request: String, allow: Bool) async throws {}
+    func setAccess(_ mode: AgentAccessMode) async throws {}
+    func interrupt() async throws {}
+    func stop() {}
+}
+
 final class ProjectTests: XCTestCase {
     // MARK: Store
 
@@ -130,6 +199,9 @@ final class ProjectTests: XCTestCase {
             name: "Beta", directory: "/p/beta", kind: .project(shared))).text
         XCTAssertTrue(coordinator.contains("coordinator of the project Beta"))
         XCTAssertTrue(coordinator.contains("tab thread new"))
+        XCTAssertTrue(coordinator.contains("tab agent providers"))
+        XCTAssertTrue(coordinator.contains("--profile fast|balanced|deep|review"))
+        XCTAssertTrue(coordinator.contains("--group"))
         XCTAssertTrue(coordinator.contains("tab agent list --children"))
         XCTAssertTrue(coordinator.contains("MEMORY.md"))
         XCTAssertFalse(coordinator.contains("tab pane new terminal"), "a project has no panes to open")
@@ -139,8 +211,16 @@ final class ProjectTests: XCTestCase {
         let thread = AgentContext(place: .agentPane(agent: "b"), repository: AgentContext.Repository(
             name: "Beta", directory: "/p/beta", kind: .project(threadInfo))).text
         XCTAssertTrue(thread.contains("thread of the project Beta"))
+        XCTAssertTrue(thread.contains("tab agent status"))
         XCTAssertFalse(thread.contains("tab thread new"))
         XCTAssertFalse(thread.contains("tab pane new"))
+
+        // Oversized MEMORY.md is bounded inline to keep system prompt safe from ARG_MAX.
+        let huge = String(repeating: "a", count: AgentContext.maxInlineMemoryBytes + 4_000)
+        let bounded = AgentContext(place: .agentPane(agent: "m"), repository: AgentContext.Repository(
+            name: "Beta", directory: "/p/beta", kind: .project(.init(isCoordinator: false, memory: huge)))).text
+        XCTAssertTrue(bounded.contains("[…truncated]"))
+        XCTAssertLessThan(bounded.utf8.count, huge.utf8.count)
         for text in [coordinator, thread] {
             XCTAssertTrue(text.contains("## Project goal\n\nLaunch the beta"))
             XCTAssertTrue(text.contains("## Project instructions\n\nWrite plainly."))
@@ -292,6 +372,304 @@ final class ProjectTests: XCTestCase {
         guard case .snapshot(let snapshot) = try request(client, .importContextUpload(
             project: descriptor.id, uploadPath: ServerPath(upload.path), name: "notes.txt")) else { return XCTFail() }
         XCTAssertEqual(snapshot.contextFiles.map(\.name), ["notes.txt"])
+    }
+
+    // MARK: Orchestration, Coordination & Failover
+
+    func testProjectAllowsMoreThanSixteenHistoricalThreadsWhileCappingActiveConcurrency() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("project-cap-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let runtimes = ContextRuntimes()
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path },
+                                         factory: { _, _, _, _ in runtimes.make() })
+        defer { sessions.shutdown() }
+        let project = RepositoryId()
+        let coordinator = try await sessions.start(AgentProjectStart(project: project, provider: .claude))
+
+        // Start 20 idle (historical) project threads: all 20 must succeed.
+        for i in 1...20 {
+            _ = try await sessions.start(AgentProjectStart(
+                project: project, provider: .claude, parent: coordinator.session,
+                caller: coordinator.session, title: "Thread \(i)"))
+        }
+        XCTAssertEqual(sessions.snapshots(project: project).count, 21)
+
+        // Now mark 16 of them actively working; the 17th active start must be refused.
+        let threads = sessions.snapshots(project: project).filter { $0.session != coordinator.session }
+        for thread in threads.prefix(AgentSessions.maxOpenChildren) {
+            _ = try await sessions.handle(.send(session: thread.session, text: "Work", model: nil))
+        }
+        do {
+            _ = try await sessions.start(AgentProjectStart(
+                project: project, provider: .claude, parent: coordinator.session,
+                caller: coordinator.session, title: "Overflow"))
+            XCTFail("expected concurrency cap error")
+        } catch let error as ServiceError {
+            XCTAssertEqual(error.code, .badRequest)
+            XCTAssertTrue(error.message.contains("active threads"))
+        }
+    }
+
+    func testSettingsSyncCoordinatorDefaultsPropagateAutoContinueAndSupportResetAndArchive() async throws {
+        let server = try CoreTestServer()
+        let client = try server.connect()
+        guard case .created(let descriptor, let created) = try request(client, .create(ProjectCreate(
+            name: "Sync", coordinatorProvider: .claude, coordinatorModel: "sonnet", autoContinueOnReset: false)))
+        else { return XCTFail() }
+        let coordinator = try XCTUnwrap(created.config.coordinatorSession)
+        let threadSnap = try await server.server.agents.start(AgentProjectStart(
+            project: descriptor.id, provider: .claude, parent: coordinator, autoResume: false, title: "Child"))
+
+        // Updating coordinator model + routing syncs to live coordinator and propagates autoContinue to threads.
+        let routing = ProjectModelRouting.dynamicDefault
+        guard case .snapshot(let updated) = try request(client, .update(ProjectUpdate(
+            project: descriptor.id, coordinatorModel: "opus", coordinatorEffort: .high, routing: routing)))
+        else { return XCTFail() }
+        XCTAssertTrue(updated.config.autoContinueOnReset)
+        XCTAssertEqual(updated.config.routing.rateLimitPolicy, .failoverThenWait)
+        XCTAssertEqual(server.server.agents.snapshot(coordinator)?.model, "opus")
+        XCTAssertEqual(server.server.agents.snapshot(coordinator)?.reasoningEffort, .high)
+        XCTAssertEqual(server.server.agents.snapshot(coordinator)?.autoResume, true)
+        XCTAssertEqual(server.server.agents.snapshot(threadSnap.session)?.autoResume, true,
+                       "existing threads also receive the autoContinueOnReset update")
+
+        // Append memory atomically.
+        guard case .snapshot(let mem1) = try request(client, .appendMemory(
+            project: descriptor.id, name: "MEMORY.md", content: "- Decision A")),
+              case .snapshot(let mem2) = try request(client, .appendMemory(
+            project: descriptor.id, name: "MEMORY.md", content: "- Decision B"))
+        else { return XCTFail() }
+        XCTAssertEqual(mem1.memory, "- Decision A")
+        XCTAssertEqual(mem2.memory, "- Decision A\n- Decision B")
+
+        // Archive and unarchive thread.
+        guard case .threads(let archivedList) = try request(client, .archiveThread(
+            project: descriptor.id, thread: threadSnap.session, archived: true)) else { return XCTFail() }
+        XCTAssertEqual(archivedList.first(where: { $0.id == threadSnap.session })?.archived, true)
+        guard case .threads(let unarchivedList) = try request(client, .archiveThread(
+            project: descriptor.id, thread: threadSnap.session, archived: false)) else { return XCTFail() }
+        XCTAssertEqual(unarchivedList.first(where: { $0.id == threadSnap.session })?.archived, false)
+
+        // Reset coordinator creates a new coordinator session and replaces the pane.
+        guard case .snapshot(let reset) = try request(client, .resetCoordinator(
+            project: descriptor.id, carrySummary: false)) else { return XCTFail() }
+        let newCoordinator = try XCTUnwrap(reset.config.coordinatorSession)
+        XCTAssertNotEqual(newCoordinator, coordinator)
+        XCTAssertEqual(server.server.agents.snapshot(coordinator)?.status, .closed)
+        let panes = server.server.tabs.snapshot().repositories.first { $0.repository == descriptor.id }?.tabs.first?.panes ?? []
+        XCTAssertEqual(panes.first?.content.agentSession, newCoordinator)
+    }
+
+    func testWorktreeThreadBelongsToProjectAndGetsProjectAndWorkingContext() async throws {
+        let server = try CoreTestServer()
+        let client = try server.connect()
+        guard case .created(let project, let created) = try request(client, .create(ProjectCreate(
+            name: "Alpha", description: "Ship auth", instructions: "Stay focused.")))
+        else { return XCTFail() }
+        let coordinator = try XCTUnwrap(created.config.coordinatorSession)
+        let parentDir = server.root.appendingPathComponent("repo-auth", isDirectory: true)
+        try FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)
+        let parentRepo = RepositoryDescriptor(directory: ServerPath(parentDir.path), name: "repo-auth")
+        _ = try server.server.mutateRepository(RepositoryIntent(mutation: .create(parentRepo)))
+        let workDir = server.root.appendingPathComponent("wt-auth", isDirectory: true)
+        try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
+        let workRepo = RepositoryDescriptor(directory: ServerPath(workDir.path), name: "wt-auth",
+                                            kind: .worktree, parentId: parentRepo.id)
+        _ = try server.server.mutateRepository(RepositoryIntent(mutation: .create(workRepo)))
+
+        let started = try await server.server.agents.start(AgentProjectStart(
+            project: project.id, workingRepository: workRepo.id, provider: .claude,
+            parent: coordinator, title: "Auth fix"))
+        XCTAssertEqual(started.repository, workRepo.id)
+        XCTAssertEqual(server.server.agents.projectId(of: started.session), project.id)
+
+        guard case .threads(let listed) = try request(client, .listThreads(project: project.id)) else { return XCTFail() }
+        let found = try XCTUnwrap(listed.first { $0.id == started.session })
+        XCTAssertEqual(found.workingRepository, workRepo.id)
+        XCTAssertEqual(found.workingDirectory, workDir.path)
+
+        let context = server.server.agents.repositoryContext(workRepo.id, started.session)
+        let text = AgentContext(place: .agentPane(agent: started.session.description), repository: context).text
+        XCTAssertTrue(text.contains("thread of the project Alpha"))
+        XCTAssertTrue(text.contains("Ship auth"))
+        XCTAssertTrue(text.contains(workDir.path))
+    }
+
+    func testFanInGroupHoldsReportsUntilEverySiblingSettles() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("project-fanin-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sent = LockedBox<[(SessionId, String)]>([])
+        let emitters = LockedBox<[SessionId: @Sendable (AgentRuntimeEvent) -> Void]>([:])
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path },
+                                         factory: { _, _, _, emit in
+                                             FanInRuntime(sent: sent, emitters: emitters, emit: emit)
+                                         })
+        defer { sessions.shutdown() }
+
+        let project = RepositoryId()
+        let coordinator = try await sessions.start(AgentProjectStart(project: project, provider: .claude))
+        let a = try await sessions.start(AgentProjectStart(
+            project: project, provider: .claude, parent: coordinator.session, caller: coordinator.session,
+            title: "Part A", group: "batch-1", notify: .onAllDone))
+        let b = try await sessions.start(AgentProjectStart(
+            project: project, provider: .codex, parent: coordinator.session, caller: coordinator.session,
+            title: "Part B", group: "batch-1", notify: .onAllDone))
+
+        _ = try await sessions.handle(.send(session: a.session, text: "Do A", model: nil), caller: coordinator.session)
+        _ = try await sessions.handle(.send(session: b.session, text: "Do B", model: nil), caller: coordinator.session)
+
+        // Thread A finishes while Thread B is still working: coordinator must NOT be woken yet.
+        emitters.get()[a.session]?(.textDelta(id: "a1", text: "Result A"))
+        emitters.get()[a.session]?(.status(.idle))
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(sent.get().filter { $0.0 == coordinator.session }.count, 0,
+                       "onAllDone holds the report until sibling B finishes")
+
+        // Now Thread B finishes: coordinator gets ONE combined digest covering both A and B.
+        emitters.get()[b.session]?(.textDelta(id: "b1", text: "Result B"))
+        emitters.get()[b.session]?(.status(.idle))
+        try await Task.sleep(for: .milliseconds(200))
+        let coordinatorMessages = sent.get().filter { $0.0 == coordinator.session }.map(\.1)
+        XCTAssertEqual(coordinatorMessages.count, 1)
+        let digest = try XCTUnwrap(coordinatorMessages.first)
+        XCTAssertTrue(digest.contains("Thread group \"batch-1\" settled (2/2 finished)"))
+        XCTAssertTrue(digest.contains("Result A"))
+        XCTAssertTrue(digest.contains("Result B"))
+    }
+
+    func testQueuedReportsCoalesceIntoOneCoordinatorTurn() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("project-coalesce-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sent = LockedBox<[(SessionId, String)]>([])
+        let emitters = LockedBox<[SessionId: @Sendable (AgentRuntimeEvent) -> Void]>([:])
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path },
+                                         factory: { _, _, _, emit in
+                                             FanInRuntime(sent: sent, emitters: emitters, emit: emit)
+                                         })
+        defer { sessions.shutdown() }
+
+        let project = RepositoryId()
+        let coordinator = try await sessions.start(AgentProjectStart(project: project, provider: .claude))
+        let a = try await sessions.start(AgentProjectStart(
+            project: project, provider: .claude, parent: coordinator.session, caller: coordinator.session, title: "Alpha"))
+        let b = try await sessions.start(AgentProjectStart(
+            project: project, provider: .codex, parent: coordinator.session, caller: coordinator.session, title: "Beta"))
+
+        // Coordinator is busy working while both children finish.
+        _ = try await sessions.handle(.send(session: coordinator.session, text: "Coordinate", model: nil))
+        _ = try await sessions.handle(.send(session: a.session, text: "Run A", model: nil), caller: coordinator.session)
+        _ = try await sessions.handle(.send(session: b.session, text: "Run B", model: nil), caller: coordinator.session)
+
+        emitters.get()[a.session]?(.textDelta(id: "a1", text: "Alpha done"))
+        emitters.get()[a.session]?(.status(.idle))
+        emitters.get()[b.session]?(.textDelta(id: "b1", text: "Beta done"))
+        emitters.get()[b.session]?(.status(.idle))
+        try await Task.sleep(for: .milliseconds(150))
+
+        // Now coordinator finishes its own turn: both queued reports coalesce into ONE single turn!
+        emitters.get()[coordinator.session]?(.status(.idle))
+        try await Task.sleep(for: .milliseconds(200))
+
+        let coordinatorTurns = sent.get().filter { $0.0 == coordinator.session }.map(\.1)
+        XCTAssertEqual(coordinatorTurns.count, 2, "1 initial turn + 1 coalesced digest turn for both children")
+        let combined = try XCTUnwrap(coordinatorTurns.last)
+        XCTAssertTrue(combined.contains("Updates from 2 agents"))
+        XCTAssertTrue(combined.contains("Alpha done"))
+        XCTAssertTrue(combined.contains("Beta done"))
+    }
+
+    func testStoreWatchesDiskEditsAndBumpsRevision() async throws {
+        let store = try makeStore()
+        let revisions = LockedBox<[UInt64]>([])
+        store.onChange = { rev in revisions.set(revisions.get() + [rev]) }
+        let id = RepositoryId()
+        let folder = try store.create(ProjectConfig(project: id, name: "Watch"))
+        let afterCreate = revisions.get().count
+        // Wait past the 0.5s self-write suppression window, then simulate an agent writing MEMORY.md on disk.
+        try await Task.sleep(for: .milliseconds(600))
+        try Data("Agent note on disk".utf8).write(to: folder.appendingPathComponent("MEMORY.md"))
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertGreaterThan(revisions.get().count, afterCreate, "disk edit triggers a projects revision bump")
+    }
+
+    func testAutomaticRateLimitFailoverHandsOffAndPreservesCoordinatorReport() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("project-failover-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sent = LockedBox<[(SessionId, AgentChatProvider, String)]>([])
+        let emitters = LockedBox<[SessionId: @Sendable (AgentRuntimeEvent) -> Void]>([:])
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path },
+                                         factory: { provider, _, _, emit in
+                                             FailoverRuntime(provider: provider, sent: sent, emitters: emitters, emit: emit)
+                                         })
+        defer { sessions.shutdown() }
+
+        let project = RepositoryId()
+        sessions.rateLimitFailover = { _, _, _, _ in
+            ModelRouteDecision(provider: .codex, providerID: nil, model: "gpt-5.5", effort: .medium,
+                               profile: .balanced, reason: "failover from Claude · Codex · gpt-5.5")
+        }
+        let coordinator = try await sessions.start(AgentProjectStart(project: project, provider: .claude))
+        let child = try await sessions.start(AgentProjectStart(
+            project: project, provider: .claude, parent: coordinator.session, caller: coordinator.session,
+            autoResume: true, title: "Migrate"))
+        _ = try await sessions.handle(.send(session: child.session, text: "Run migration", model: nil), caller: coordinator.session)
+
+        // Claude hits a rate limit mid-turn: failover switches to Codex without sending a premature failure report.
+        emitters.get()[child.session]?(.activity(AgentChatActivity(kind: .rateLimited, resumesAt: Date().addingTimeInterval(3600), message: "Usage limit reached")))
+        emitters.get()[child.session]?(.failure("Usage limit reached"))
+        try await Task.sleep(for: .milliseconds(250))
+
+        XCTAssertEqual(sent.get().filter { $0.0 == coordinator.session }.count, 0,
+                       "coordinator must not receive a false failure while failover runs")
+        let childSends = sent.get().filter { $0.0 == child.session }
+        XCTAssertEqual(childSends.count, 2)
+        XCTAssertEqual(childSends.last?.1, .codex, "second attempt runs on failover provider Codex")
+
+        // Codex completes the task: coordinator receives the final success report!
+        emitters.get()[child.session]?(.textDelta(id: "done", text: "Migration complete"))
+        emitters.get()[child.session]?(.status(.idle))
+        try await Task.sleep(for: .milliseconds(200))
+        let reports = sent.get().filter { $0.0 == coordinator.session }.map(\.2)
+        XCTAssertEqual(reports.count, 1)
+        XCTAssertTrue(reports.first?.contains("Migration complete") == true)
+    }
+
+    func testContextDeltaDeliversUpdatedProjectInstructionsToRunningCoordinator() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("project-delta-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ProjectStore(root: root.appendingPathComponent("projects", isDirectory: true))
+        let project = RepositoryId()
+        _ = try store.create(ProjectConfig(project: project, name: "Live", instructions: "Rule v1"))
+
+        let sent = LockedBox<[(SessionId, String)]>([])
+        let emitters = LockedBox<[SessionId: @Sendable (AgentRuntimeEvent) -> Void]>([:])
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in store.folder(project).path },
+                                         factory: { _, _, _, emit in
+                                             FanInRuntime(sent: sent, emitters: emitters, emit: emit)
+                                         })
+        defer { sessions.shutdown() }
+        sessions.projectContextUpdate = { id, _ in Server.projectContextDelta(store, project: id) }
+
+        let coordinator = try await sessions.start(AgentProjectStart(project: project, provider: .claude))
+        _ = try await sessions.handle(.send(session: coordinator.session, text: "Turn 1", model: nil))
+        emitters.get()[coordinator.session]?(.status(.idle))
+        try await Task.sleep(for: .milliseconds(50))
+
+        // Update INSTRUCTIONS.md and MEMORY.md while the coordinator stays warm.
+        _ = try store.update(project) { $0.instructions = "Rule v2" }
+        try store.writeMemory(project, name: "MEMORY.md", content: "Key fact")
+
+        _ = try await sessions.handle(.send(session: coordinator.session, text: "Turn 2", model: nil))
+        let secondPrompt = try XCTUnwrap(sent.get().last?.1)
+        XCTAssertTrue(secondPrompt.contains("<project-context-updated>"))
+        XCTAssertTrue(secondPrompt.contains("Rule v2"))
+        XCTAssertTrue(secondPrompt.contains("Key fact"))
+        XCTAssertTrue(secondPrompt.hasSuffix("Turn 2"))
     }
 
     // MARK: Helpers

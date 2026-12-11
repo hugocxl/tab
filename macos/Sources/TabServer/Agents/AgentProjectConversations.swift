@@ -7,6 +7,8 @@ import TabProtocol
 struct AgentProjectStart: Sendable {
     var session = SessionId()
     var project: ProjectId
+    /// Optional repository or worktree where the thread executes while belonging to `project`.
+    var workingRepository: RepositoryId?
     var provider: AgentChatProvider
     /// One of the server's `AgentProviderConfig`s of `provider`'s kind; nil for its built-in one.
     var providerID: String?
@@ -21,6 +23,25 @@ struct AgentProjectStart: Sendable {
     var autoResume = false
     /// The title it shows until its provider names it.
     var title: String?
+    /// Optional task profile that produced this thread's route.
+    var profile: ProjectModelProfile?
+    /// Human-readable reason the router picked this provider/model.
+    var routingReason: String?
+    /// Optional fan-in group shared across parallel threads.
+    var group: String?
+    /// When the group reports back to its parent.
+    var notify: ProjectThreadNotify?
+}
+
+/// Server-held metadata for one project thread alongside its `AgentChatSnapshot`.
+struct AgentProjectThreadMeta: Sendable {
+    var project: ProjectId
+    var archived: Bool
+    var profile: ProjectModelProfile?
+    var routingReason: String?
+    var group: String?
+    var workingRepository: RepositoryId?
+    var workingDirectory: String?
 }
 
 extension AgentSessions {
@@ -29,21 +50,29 @@ extension AgentSessions {
         let access = try queue.sync { () throws -> AgentAccessMode in
             var access = start.accessMode
             if let caller = start.caller {
-                guard let entry = entries[caller], entry.snapshot.repository == start.project else {
+                guard let entry = entries[caller],
+                      entry.projectId == start.project || entry.snapshot.repository == start.project else {
                     throw ServiceError(.unauthorized, "Only the project's own agents can start its threads.")
                 }
                 access = Self.lower(access, self.access(of: caller))
             }
             if let parent = start.parent, entries[parent].map({ $0.snapshot.status != .closed }) == true {
-                // Checks the tree may grow under the parent, and caps the thread at its access.
-                if let ceiling = try admitChild(of: parent) { access = Self.lower(access, ceiling) }
+                // Checks concurrent active threads and depth under the parent, and caps access.
+                if let ceiling = try admitChild(of: parent, projectThread: true) { access = Self.lower(access, ceiling) }
             }
             return access
         }
+        let targetRepository = start.workingRepository ?? start.project
         let options = AgentStartOptions(model: start.model, reasoningEffort: start.effort, accessMode: access)
-        _ = try await handle(.create(session: start.session, repository: start.project, provider: start.provider, options: options))
+        _ = try await handle(.create(session: start.session, repository: targetRepository, provider: start.provider, options: options))
         var snapshot = try queue.sync { () throws -> AgentChatSnapshot in
             guard let entry = entries[start.session] else { throw ServiceError.unknownSession(start.session) }
+            entry.projectId = start.project
+            projectIndexLock.withLock { sessionProjects[start.session] = start.project }
+            entry.threadProfile = start.profile
+            entry.threadRoutingReason = start.routingReason
+            entry.threadGroup = start.group
+            entry.threadNotify = start.notify
             if let parent = start.parent, entries[parent].map({ $0.snapshot.status != .closed }) == true {
                 entry.snapshot.parent = parent
                 parents.insert(parent)
@@ -63,9 +92,81 @@ extension AgentSessions {
         return snapshot
     }
 
-    /// Every conversation in `project`, open or closed.
+    /// Every conversation belonging to `project`, open or closed (including worktree threads).
     func snapshots(project: ProjectId) -> [AgentChatSnapshot] {
-        queue.sync { entries.values.filter { $0.snapshot.repository == project }.map(\.snapshot) }
+        queue.sync {
+            entries.values.filter { $0.projectId == project || $0.snapshot.repository == project }.map(\.snapshot)
+        }
+    }
+
+    /// Every conversation belonging to `project` with its project thread metadata.
+    func projectThreads(project: ProjectId) -> [(snapshot: AgentChatSnapshot, meta: AgentProjectThreadMeta)] {
+        queue.sync {
+            entries.values.compactMap { entry in
+                guard entry.projectId == project || entry.snapshot.repository == project else { return nil }
+                let workingRepo = entry.snapshot.repository == project ? nil : entry.snapshot.repository
+                let workingDir = workingRepo != nil ? entry.directory : nil
+                let meta = AgentProjectThreadMeta(
+                    project: project, archived: entry.threadArchived, profile: entry.threadProfile,
+                    routingReason: entry.threadRoutingReason, group: entry.threadGroup,
+                    workingRepository: workingRepo, workingDirectory: workingDir)
+                return (entry.snapshot, meta)
+            }
+        }
+    }
+
+    /// The project `session` belongs to, if any (even when running in a separate worktree).
+    /// Safe to call from any thread, including while already on `queue`.
+    func projectId(of session: SessionId) -> ProjectId? {
+        projectIndexLock.withLock { sessionProjects[session] }
+    }
+
+    /// Marks a project thread archived or unarchived.
+    func setThreadArchived(_ session: SessionId, in project: ProjectId, archived: Bool) throws {
+        try queue.sync {
+            guard let entry = entries[session],
+                  entry.projectId == project || entry.snapshot.repository == project else {
+                throw ServiceError.unknownSession(session)
+            }
+            guard entry.threadArchived != archived else { return }
+            entry.threadArchived = archived
+            touch(entry)
+            persist(entry)
+        }
+    }
+
+    /// Updates a coordinator's default provider/model/effort when Project Settings change.
+    /// When the provider changes on an idle runtime, retires the runtime so the next turn uses the new provider.
+    func applyCoordinatorDefaults(_ session: SessionId, provider: AgentChatProvider?, providerID: String?,
+                                  model: String?, effort: AgentReasoningEffort?) {
+        queue.sync {
+            guard let entry = entries[session], entry.snapshot.status != .closed else { return }
+            let targetProvider = provider ?? entry.snapshot.provider
+            let targetProviderID = Self.sameProvider(providerID, nil, kind: targetProvider) ? nil : providerID
+            let providerChanged = targetProvider != entry.snapshot.provider
+                || !Self.sameProvider(targetProviderID, entry.snapshot.providerID, kind: targetProvider)
+            if providerChanged && entry.snapshot.status == .idle {
+                if entry.runtime != nil { retireRuntime(entry, reason: "project settings changed") }
+                if entry.snapshot.providerSession != nil || entry.hasSuccessfulTurn {
+                    let oldTitle = providers(entry.snapshot.providerID, entry.snapshot.provider).title
+                    entry.handoffFrom = entry.handoffFrom ?? oldTitle
+                    entry.snapshot.providerSession = nil
+                    entry.forkSource = nil
+                    entry.forkPoint = nil
+                    entry.lastProviderMessage = nil
+                    entry.turnForkPoints.removeAll()
+                }
+                entry.snapshot.provider = targetProvider
+                entry.snapshot.providerID = targetProviderID
+            } else if !entry.hasSuccessfulTurn && entry.snapshot.providerSession == nil {
+                entry.snapshot.provider = targetProvider
+                entry.snapshot.providerID = targetProviderID
+            }
+            entry.snapshot.model = model
+            entry.snapshot.reasoningEffort = effort
+            touch(entry)
+            persist(entry)
+        }
     }
 
     /// The conversation's latest snapshot, if the server has it.

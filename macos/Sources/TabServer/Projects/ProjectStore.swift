@@ -19,6 +19,10 @@ final class ProjectStore: @unchecked Sendable {
     private let lock = NSLock()
     /// Starts from the clock so it keeps growing across server restarts.
     private var currentRevision = UInt64(max(0, Date().timeIntervalSince1970 * 1000))
+    /// Watches each project's folder so direct edits by agents on disk raise `revision`.
+    private var watchers: [ProjectId: AgentPathWatcher] = [:]
+    /// Suppresses duplicate watcher bumps right after our own store write.
+    private var lastStoreWriteAt: [ProjectId: Date] = [:]
 
     static let configName = "project.json"
     static let instructionsName = "INSTRUCTIONS.md"
@@ -27,6 +31,59 @@ final class ProjectStore: @unchecked Sendable {
 
     init(root: URL) {
         self.root = root
+    }
+
+    deinit {
+        let active = lock.withLock {
+            let values = Array(watchers.values)
+            watchers = [:]
+            return values
+        }
+        for watcher in active { watcher.cancel() }
+    }
+
+    /// Starts watching `project`'s folder on disk for direct agent edits.
+    func startWatching(_ project: ProjectId) {
+        let paths = watchedPaths(project)
+        let shouldStart = lock.withLock { watchers[project] == nil }
+        guard shouldStart else { return }
+        let watcher = AgentPathWatcher(paths: paths, delay: .milliseconds(300)) { [weak self] _ in
+            guard let self else { return }
+            let revision: UInt64? = self.lock.withLock {
+                guard self.watchers[project] != nil else { return nil }
+                if let last = self.lastStoreWriteAt[project], Date().timeIntervalSince(last) < 0.5 { return nil }
+                self.currentRevision += 1
+                return self.currentRevision
+            }
+            if let revision { self.onChange?(revision) }
+        }
+        let replaced = lock.withLock { () -> AgentPathWatcher? in
+            if watchers[project] != nil { return watcher }
+            watchers[project] = watcher
+            return nil
+        }
+        replaced?.cancel()
+    }
+
+    /// Stops watching `project`'s folder on disk.
+    func stopWatching(_ project: ProjectId) {
+        let removed = lock.withLock { watchers.removeValue(forKey: project) }
+        removed?.cancel()
+    }
+
+    /// Starts watching every project folder currently on disk.
+    func startWatchingAll() {
+        for project in projects() { startWatching(project) }
+    }
+
+    private func watchedPaths(_ project: ProjectId) -> [String] {
+        let dir = folder(project)
+        return [
+            dir.appendingPathComponent(Self.instructionsName).path,
+            dir.appendingPathComponent(ProjectFile.mainMemory).path,
+            dir.appendingPathComponent(Self.memoryFolder, isDirectory: true).path,
+            dir.appendingPathComponent(Self.filesFolder, isDirectory: true).path,
+        ]
     }
 
     var revision: UInt64 { lock.withLock { currentRevision } }
@@ -50,7 +107,7 @@ final class ProjectStore: @unchecked Sendable {
     /// Makes the project's folder with its settings, empty memory and empty folders.
     @discardableResult
     func create(_ config: ProjectConfig) throws -> URL {
-        try mutate {
+        let created = try mutate(project: config.project) {
             let folder = folder(config.project)
             guard !FileManager.default.fileExists(atPath: folder.path) else {
                 throw ServiceError(.badRequest, "The project's folder already exists")
@@ -72,6 +129,8 @@ final class ProjectStore: @unchecked Sendable {
             }
             return folder
         }
+        startWatching(config.project)
+        return created
     }
 
     /// The project's settings, with the instructions as `INSTRUCTIONS.md` has them now.
@@ -82,7 +141,7 @@ final class ProjectStore: @unchecked Sendable {
     /// Changes the project's settings and writes them back; returns them.
     @discardableResult
     func update(_ project: ProjectId, _ edit: (inout ProjectConfig) throws -> Void) throws -> ProjectConfig {
-        try mutate {
+        try mutate(project: project) {
             var config = try readConfig(project)
             let before = config
             try edit(&config)
@@ -96,7 +155,8 @@ final class ProjectStore: @unchecked Sendable {
 
     /// Deletes the project's folder and everything in it.
     func remove(_ project: ProjectId) throws {
-        try mutate {
+        stopWatching(project)
+        try mutate(project: project) {
             let folder = folder(project)
             guard FileManager.default.fileExists(atPath: folder.path) else { return }
             do { try FileManager.default.removeItem(at: folder) } catch { throw failed(error) }
@@ -136,11 +196,29 @@ final class ProjectStore: @unchecked Sendable {
         guard content.utf8.count <= ProjectConfig.maxMemory else {
             throw ServiceError(.badRequest, "Memory files hold at most \(ProjectConfig.maxMemory) bytes")
         }
-        try mutate {
+        try mutate(project: project) {
             _ = try readConfig(project)
             let url = try fileURL(project, kind: .memory, name: name)
             try refuseLink(url)
             try write(Data(content.utf8), to: url)
+        }
+    }
+
+    /// Atomically appends `content` to `MEMORY.md` or a file in `memory/` under the store lock.
+    func appendMemory(_ project: ProjectId, name: String, content: String) throws {
+        try mutate(project: project) {
+            _ = try readConfig(project)
+            let url = try fileURL(project, kind: .memory, name: name)
+            try refuseLink(url)
+            let existing = (try? readRegular(url, limit: ProjectConfig.maxMemory)).map {
+                String(decoding: $0, as: UTF8.self)
+            } ?? ""
+            let separator = existing.isEmpty || existing.hasSuffix("\n") ? "" : "\n"
+            let combined = existing + separator + content
+            guard combined.utf8.count <= ProjectConfig.maxMemory else {
+                throw ServiceError(.badRequest, "Memory files hold at most \(ProjectConfig.maxMemory) bytes")
+            }
+            try write(Data(combined.utf8), to: url)
         }
     }
 
@@ -149,7 +227,7 @@ final class ProjectStore: @unchecked Sendable {
         guard data.count <= Limits.maxFileBytes else {
             throw ServiceError(.badRequest, "Context files sent this way hold at most \(Limits.maxFileBytes) bytes")
         }
-        try mutate {
+        try mutate(project: project) {
             _ = try readConfig(project)
             let url = try fileURL(project, kind: .contextFile, name: name)
             try refuseLink(url)
@@ -159,7 +237,7 @@ final class ProjectStore: @unchecked Sendable {
 
     /// Moves `source`, a finished upload, into `files/` as `name`, replacing a file of that name.
     func importContextFile(_ project: ProjectId, from source: URL, name: String) throws {
-        try mutate {
+        try mutate(project: project) {
             _ = try readConfig(project)
             let url = try fileURL(project, kind: .contextFile, name: name)
             try refuseLink(url)
@@ -175,7 +253,7 @@ final class ProjectStore: @unchecked Sendable {
 
     /// Deletes a context file or a file in `memory/`; for `MEMORY.md`, empties it.
     func delete(_ project: ProjectId, kind: ProjectFile.Kind, name: String) throws {
-        try mutate {
+        try mutate(project: project) {
             _ = try readConfig(project)
             let url = try fileURL(project, kind: kind, name: name)
             try refuseLink(url)
@@ -219,10 +297,11 @@ final class ProjectStore: @unchecked Sendable {
     // MARK: Private
 
     /// Runs a change under the lock, then reports the new revision.
-    private func mutate<T>(_ body: () throws -> T) throws -> T {
+    private func mutate<T>(project: ProjectId? = nil, _ body: () throws -> T) throws -> T {
         let (value, revision) = try lock.withLock { () throws -> (T, UInt64) in
             let value = try body()
             currentRevision += 1
+            if let project { lastStoreWriteAt[project] = Date() }
             return (value, currentRevision)
         }
         onChange?(revision)

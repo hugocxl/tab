@@ -147,6 +147,17 @@ extension AppModel {
         }
     }
 
+    /// Starts a fresh coordinator session for `project`, replacing its pane in the project's tab.
+    public func resetProjectCoordinator(_ project: ProjectId, carrySummary: Bool = true) async -> Result<ProjectSnapshot, ModelError> {
+        do {
+            let snapshot = try await projectSnapshot(.resetCoordinator(project: project, carrySummary: carrySummary), project: project)
+            if let server = state.repositoryServer(project) { await refreshTabs(server) }
+            return .success(snapshot)
+        } catch {
+            return .failure(ModelError(error.message))
+        }
+    }
+
     // MARK: Deleting
 
     public func deleteProject(_ project: ProjectId) async -> Result<Void, ModelError> {

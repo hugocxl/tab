@@ -61,7 +61,8 @@ actor AgentModelCatalogService {
         let config = providers(request.providerID, request.provider)
         guard config.enabled else { return AgentModelCatalogReply(models: [], source: "disabled") }
         var reply = try await discover(request, config: config)
-        reply.models = Array((request.includeHidden ? config.models.arrange(reply.models) : config.models.visible(reply.models))
+        let arranged = request.includeHidden ? config.models.arrange(reply.models) : config.models.visible(reply.models)
+        reply.models = Array(AgentModelManifest.shared.enrich(arranged, kind: request.provider)
             .prefix(AgentModelCatalogReply.maxModels))
         return reply
     }
