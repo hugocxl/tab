@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.213.1 - 2026-12-11
+
+### Changed
+
+- The website shows Tab on its own wallpaper, in light and dark, with fewer cards and more room.
+
 ## 0.213.0 - 2026-12-11
 
 ### Added

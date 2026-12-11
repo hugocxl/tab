@@ -186,7 +186,7 @@ for (const [name, recipe] of Object.entries(pages)) {
 
 // Home (DESIGN.md › App page): a hero tile with the app icon, a two-tone display
 // headline, a muted lead, the download button beside a soft pill to the docs and a
-// platform label; text sections between rows of tiles; the closing row last.
+// platform label, beside the screen; text sections between rows of tiles; the closing row last.
 const home = docs.get("index.html");
 const bento = home.querySelector("main > .ds-bento");
 const blocks = [...bento.children].map((el) =>
@@ -204,6 +204,29 @@ assert.ok(home.querySelectorAll(".ds-accent").length <= 1, "home accent budget")
 assert.equal(hero.querySelector(".ds-actions > .ds-button").getAttribute("href"), "https://github.com/hugocxl/tab/releases/latest");
 assert.ok(hero.querySelector('.ds-actions > a.ds-more[href="docs.html"] > svg.ds-icon[data-icon="arrow-right"]:last-child'), "hero secondary button");
 assert.ok(bento.querySelectorAll(".ds-tile[data-tone=aurora], .ds-tile[data-tone=meadow], .ds-tile[data-tone=peach]").length <= 2, "pastel tones are scarce");
+// Pictures are scarce: the screen beside the hero (the Mac, then the iPhone), and after that a
+// picture only beside the words it illustrates, never two rows of cards that are all pictures.
+// Each has a file per theme, shown by data-theme-only, and only the hero's light one loads eagerly.
+const pictureTiles = [...bento.querySelectorAll(":scope > .ds-tile:has(> figure:only-child)")];
+const wordTiles = bento.querySelectorAll(":scope > .ds-tile:not(:has(> figure))");
+assert.ok(pictureTiles.length <= 4 && pictureTiles.length < wordTiles.length, "pictures are scarce");
+assert.deepEqual(pictureTiles.slice(0, 2), [hero.nextElementSibling, hero.nextElementSibling.nextElementSibling], "the screen follows the hero");
+for (const tile of pictureTiles.slice(2)) {
+  const neighbours = [tile.previousElementSibling, tile.nextElementSibling];
+  assert.ok(neighbours.some((el) => el?.matches(".ds-tile:not(:has(> figure))")), "picture beside its words");
+  assert.ok(!neighbours.some((el) => pictureTiles.includes(el)), "no two pictures side by side after the hero");
+}
+for (const figure of bento.querySelectorAll(".ds-tile > figure")) {
+  assert.deepEqual([...figure.children].map((img) => img.dataset.themeOnly), ["light", "dark"], "picture per theme");
+  const [light, dark] = figure.children;
+  assert.equal(light.alt, dark.alt, "one description per picture");
+  assert.equal(dark.getAttribute("loading"), "lazy", "the dark picture waits");
+  assert.ok(light.getAttribute("loading") === "lazy" || pictureTiles.indexOf(figure.parentElement) < 2, "pictures under the hero load lazily");
+  for (const img of figure.children) assert.ok(img.getAttribute("width") && img.getAttribute("height") && img.getAttribute("sizes"), "picture size");
+}
+assert.equal(bento.querySelectorAll(".ds-tile[data-tone=ink]").length, 1, "one ink card");
+// The picture shared before the redesign keeps its address.
+assert.ok(existsSync(`${site}/assets/tab-window.png`), "assets/tab-window.png still ships");
 assert.equal(bento.querySelector(":scope > .ds-cta .ds-button")?.getAttribute("href"), "https://github.com/hugocxl/tab/releases/latest", "closing row downloads");
 
 // Changelog: one row per version in CHANGELOG.md, newest first.

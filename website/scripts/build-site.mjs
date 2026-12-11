@@ -129,7 +129,7 @@ const app = {
   description: home.description,
   url: origin,
   image: social.image,
-  screenshot: `${origin}assets/tab-window.webp`,
+  screenshot: `${origin}assets/pictures/hero-light-2000.webp`,
   applicationCategory: "DeveloperApplication",
   operatingSystem: "macOS 27 or later",
   processorRequirements: "Apple silicon",
@@ -195,6 +195,19 @@ function seo(page) {
   ].join("\n");
 }
 
+// ─── Pictures ───────────────────────────────────────────────────────────
+// {{picture NAME WxH widths="…" sizes="…" alt="…" [eager]}}: a figure with the picture's light
+// and dark files from assets/pictures/ (scripts/pictures.sh), each shown in its own theme by
+// data-theme-only. Only the light one may load with the page; the hidden one waits its turn.
+const picture = (_, name, width, height, widths, sizes, alt, eager) => {
+  const img = (theme) => {
+    const files = widths.split(" ").map((w) => `assets/pictures/${name}-${theme}-${w}.webp ${w}w`);
+    const loading = eager && theme === "light" ? 'fetchpriority="high"' : 'loading="lazy"';
+    return `<img data-theme-only="${theme}" src="${files.at(-1).split(" ")[0]}" srcset="${files.join(", ")}" sizes="${sizes}" width="${width}" height="${height}" alt="${alt}" ${loading}>`;
+  };
+  return `<figure>${img("light")}${img("dark")}</figure>`;
+};
+
 // ─── Templates ──────────────────────────────────────────────────────────
 const partial = (name) => read(`partials/${name}.html`).replace(/\n$/, "");
 function render(page) {
@@ -206,6 +219,7 @@ function render(page) {
     )
     .replace("{{masthead}}", masthead)
     .replace("{{footer}}", partial("footer"))
+    .replace(/\{\{picture ([\w-]+) (\d+)x(\d+) widths="([^"]*)" sizes="([^"]*)" alt="([^"]*)"( eager)?\}\}/g, picture)
     .replace(/\{\{icon ([\w-]+)\}\}/g, (_, name) => icon(name))
     .replace(/\{\{vector ([\w-]+)\}\}/g, (_, name) => vector(name))
     .replace(/\{\{([\w-]+)\}\}/g, (match, key) => (key in values ? values[key] : match));
@@ -221,7 +235,7 @@ function inlineMarkdown(node) {
   let text = "";
   for (const child of node.childNodes) {
     if (child.nodeType === 3) text += squash(child.textContent);
-    else if (child.nodeType !== 1 || child.matches("svg, button")) continue;
+    else if (child.nodeType !== 1 || child.matches("svg, button, img[data-theme-only=dark]")) continue;
     else if (child.matches("code")) text += `\`${child.textContent}\``;
     else if (child.matches("strong, h3")) text += `**${inlineMarkdown(child).trim()}**${child.matches("h3") ? ": " : ""}`;
     else if (child.matches("a[href]")) text += `[${inlineMarkdown(child).trim()}](${new URL(child.getAttribute("href"), origin)})`;
@@ -281,7 +295,7 @@ ${sections.map((section) => `- [${squash(section.querySelector("h2").textContent
 
 ## Website
 
-- [Home](${home.url}index.html.md): What Tab is, its panes, tabs, agents, remote Macs and background server
+- [Home](${home.url}index.html.md): What Tab is, its panes, tabs, agents, remote Macs, background server and iPhone and iPad client
 - [Changelog](${changelogPage.url}.md): ${changelogPage.description}
 
 ## Source

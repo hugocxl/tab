@@ -4,18 +4,19 @@
 {{masthead}}
   <main>
     <div class="ds-bento">
-      <section class="ds-tile" data-kind="hero" data-span="12">
+      <section class="ds-tile" data-kind="hero" data-span="5">
         <img src="assets/favicon.svg" width="64" height="64" alt="">
         <h1>Tab. <span class="ds-muted">Terminals, agents, simulators and browsers, side by side in one native workspace.</span></h1>
         <p>A terminal multiplexer and agent development environment for the Mac. <span class="ds-muted">Free and open source.</span></p>
         <p class="ds-actions"><a class="ds-button" href="https://github.com/hugocxl/tab/releases/latest">{{icon download}}Download for macOS</a><a class="ds-more" href="docs.html">Read the docs{{icon arrow-right}}</a></p>
         <p><span class="ds-label">Version {{version}} · Apple silicon · macOS 27 or later</span></p>
       </section>
-      <section class="ds-tile" data-span="12" aria-label="A Tab workspace">
-        <h2>One workspace for the whole loop</h2>
-        <p>Agent conversations, terminals, an iPhone simulator, a browser pane and the file explorer, in one window.</p>
-        <figure><img src="assets/tab-window.webp" srcset="assets/tab-window-800.webp 800w, assets/tab-window-1120.webp 1120w, assets/tab-window.webp 1920w" sizes="92vw" width="1920" height="1080" alt="Tab workspace with agent conversations, terminals, an iPhone simulator, a browser pane and the file explorer" fetchpriority="high"></figure>
-      </section>
+      <div class="ds-tile" data-span="4">
+        {{picture hero 2000x2000 widths="800 1400 2000" sizes="(min-width: 56rem) 60vw, 100vw" alt="Tab on a Mac: a sidebar with a tab for each repository, an agent conversation, a development server and a test run" eager}}
+      </div>
+      <div class="ds-tile" data-span="3">
+        {{picture phone 2000x2000 widths="800 1400 2000" sizes="(min-width: 56rem) 60vw, 100vw" alt="Tab on an iPhone, listing the same tabs and panes as the Mac" eager}}
+      </div>
       <section class="ds-section" aria-label="What Tab is">
         <p>An agent development environment is a workspace for coding agents and the tools you use to run, inspect and test their changes. <span class="ds-muted">Tab brings them together, with its own background server included.</span></p>
       </section>
@@ -37,27 +38,37 @@
         <h2>Fully native, right down to the feel</h2>
         <p>Tab is written in Swift and built with AppKit, with native keyboard shortcuts, flexible split panes and macOS glass surfaces. <span class="ds-muted">Its terminals run on the vendored Ghostty engine, with no Electron runtime.</span></p>
       </section>
-      <section class="ds-tile" data-span="7" id="tabs">
+      <section class="ds-tile" data-span="5" id="tabs">
         <span class="ds-label">Tabs</span>
         <h2>A tab for every task</h2>
         <p>Give each repository or Git worktree its own tab in the sidebar and arrange panes inside it. Parallel tasks stay separate, with their files and Git diffs close at hand.</p>
       </section>
-      <section class="ds-tile" data-span="5" data-tone="aurora" id="agents">
+      <div class="ds-tile" data-span="7">
+        {{picture tabs 1680x1344 widths="840 1680" sizes="(min-width: 56rem) 60vw, 100vw" alt="The sidebar in close-up: one tab for each repository, with its panes and Git branch"}}
+      </div>
+      <section class="ds-tile" id="agents">
         <span class="ds-label">Agents</span>
         <h2>Your agents, your way of working</h2>
         <p>Native agent panes use the Claude Code or Codex command line tool you already have installed and signed in. Prefer another agent? Run it in a terminal pane.</p>
         <p class="ds-footnote">Agents can drive Tab too, opening panes and reading terminals through the <code>tab</code> command.</p>
       </section>
-      <section class="ds-tile" data-span="5" id="remote">
+      <section class="ds-tile" id="remote">
         <span class="ds-label">Remote</span>
         <h2>A remote Mac that feels local</h2>
         <p>Connect to another Mac over SSH and work with its repositories, terminals and simulators. Browser pages travel through the server’s tunnels, so <code>localhost</code> stays with the workspace.</p>
       </section>
-      <section class="ds-tile" data-span="7" data-tone="ink" id="server">
-        <span class="ds-label">tabd</span>
+      <section class="ds-section" id="server">
         <h2>Close the app, keep your terminals</h2>
-        <p>Tab’s own background server, <code>tabd</code>, owns your terminal sessions and workspace state. Quit the app, come back later and reconnect to your work.</p>
-        <p class="ds-footnote">The Mac running your workspace needs to stay awake, and closing a terminal pane ends its session.</p>
+        <p>Tab’s own background server, <code>tabd</code>, owns your terminal sessions and workspace state. Quit the app, come back later and reconnect to your work. <span class="ds-muted">The Mac running your workspace needs to stay awake, and closing a terminal pane ends its session.</span></p>
+      </section>
+      <div class="ds-tile" data-span="7">
+        {{picture mobile 1680x1344 widths="840 1680" sizes="(min-width: 56rem) 60vw, 100vw" alt="Tab on two iPhones: the list of tabs on a paired Mac, and an agent pane with the terminal keys"}}
+      </div>
+      <section class="ds-tile" data-span="5" data-tone="ink" id="phone">
+        <span class="ds-label">iPhone and iPad</span>
+        <h2>The same work, away from your desk</h2>
+        <p>Pair a phone or iPad in Settings, under Mobile, and it reaches the same tabs, terminals and agents.</p>
+        <p class="ds-actions"><a class="ds-more" href="docs.html#phone">iPhone and iPad in the docs{{icon arrow-right}}</a></p>
       </section>
       <section class="ds-section" id="download">
         <h2>Install</h2>
