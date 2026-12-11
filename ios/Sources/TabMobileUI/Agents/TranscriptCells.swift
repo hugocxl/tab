@@ -922,6 +922,106 @@ final class NoticeCell: UICollectionViewCell {
     }
 }
 
+/// A turn nobody typed, such as a report from an agent this conversation started: a card
+/// with what happened as its title and the reply it carries, folded until tapped when long.
+final class AutomaticTurnCell: UICollectionViewCell {
+    private let icon = UIImageView()
+    private let title = UILabel()
+    private let details = UILabel()
+    private let body = MarkdownView()
+    private let more = UILabel()
+    private let card = UIView()
+    private var bodyCap: NSLayoutConstraint?
+    private var border = UIColor.separator
+    var onResize: (() -> Void)? {
+        get { body.onResize }
+        set { body.onResize = newValue }
+    }
+    /// A reply longer than this folds until the card is tapped.
+    static let foldLength = 480
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        let column = ReadableColumn.guide(in: contentView)
+        card.backgroundColor = .secondarySystemBackground
+        card.layer.cornerRadius = 14
+        card.layer.cornerCurve = .continuous
+        card.layer.borderWidth = 1
+        card.translatesAutoresizingMaskIntoConstraints = false
+        icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(textStyle: .subheadline)
+        icon.setContentHuggingPriority(.required, for: .horizontal)
+        icon.setContentCompressionResistancePriority(.required, for: .horizontal)
+        title.font = .preferredFont(forTextStyle: .subheadline).withTraits(.traitBold)
+        title.adjustsFontForContentSizeCategory = true
+        title.numberOfLines = 3
+        details.font = .preferredFont(forTextStyle: .caption1)
+        details.adjustsFontForContentSizeCategory = true
+        details.textColor = .secondaryLabel
+        more.font = .preferredFont(forTextStyle: .caption1)
+        more.adjustsFontForContentSizeCategory = true
+        more.textColor = .secondaryLabel
+        body.clipsToBounds = true
+        let header = UIStackView(arrangedSubviews: [icon, title])
+        header.spacing = 8
+        header.alignment = .firstBaseline
+        let stack = UIStackView(arrangedSubviews: [header, details, body, more])
+        stack.axis = .vertical
+        stack.spacing = 8
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(card)
+        card.addSubview(stack)
+        bodyCap = body.heightAnchor.constraint(lessThanOrEqualToConstant: 140)
+        NSLayoutConstraint.activate([
+            card.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 6),
+            card.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -6),
+            card.leadingAnchor.constraint(equalTo: column.leadingAnchor),
+            card.trailingAnchor.constraint(equalTo: column.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 12),
+            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -12),
+            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 14),
+            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -14),
+        ])
+        isAccessibilityElement = true
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in self.applyBorder() }
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    func configure(_ note: AgentAutomaticTurnNote, expanded: Bool) {
+        let (glyph, color): (AppIcon, UIColor) = switch note.outcome {
+        case .finished: (.circleCheck, .systemGreen)
+        case .failed: (.circleAlert, .systemRed)
+        case .waiting: (.hand, .systemOrange)
+        case .stopped: (.minusCircle, .secondaryLabel)
+        case .resumed: (.refresh, .secondaryLabel)
+        case .continued: (.sparkles, .secondaryLabel)
+        }
+        icon.image = glyph.systemImage
+        icon.tintColor = color
+        title.text = note.title
+        details.text = note.details
+        details.isHidden = note.details == nil
+        let source = note.body.map { note.bodyCutShort ? $0 + "\n\n_Cut short_" : $0 }
+        body.isHidden = source == nil
+        if let source { body.show(source, textColor: .secondaryLabel, textStyle: .subheadline) }
+        let folds = (source?.count ?? 0) > Self.foldLength
+        bodyCap?.isActive = folds && !expanded
+        more.isHidden = !folds
+        more.text = expanded ? "Show less" : "Show more"
+        border = note.outcome == .failed ? UIColor.systemRed.withAlphaComponent(0.35)
+            : note.outcome == .waiting ? UIColor.systemOrange.withAlphaComponent(0.35) : .separator
+        applyBorder()
+        accessibilityLabel = note.title
+        accessibilityValue = [note.details, note.body].compactMap { $0 }.joined(separator: ". ")
+        accessibilityHint = folds ? (expanded ? "Folds the reply" : "Shows the whole reply") : nil
+    }
+
+    /// A CGColor border doesn't follow the appearance by itself.
+    private func applyBorder() {
+        card.layer.borderColor = border.resolvedColor(with: traitCollection).cgColor
+    }
+}
+
 /// "Worked for 1m 12s · 14 steps", folding a finished turn's tool steps.
 final class WorkCell: UICollectionViewCell {
     private let label = UILabel()

@@ -43,6 +43,7 @@ class AgentCardRow: AgentTimelineRow {
         case .compaction: AgentCompactionRow()
         case .error: AgentErrorCardRow()
         case .notice: AgentNoticeRow()
+        case .automaticTurn: AgentAutomaticTurnRow()
         }
     }
 
@@ -722,5 +723,174 @@ final class AgentNoticeRow: AgentCardRow {
         guard expanded != state.expanded else { return }
         expanded = state.expanded
         render()
+    }
+}
+
+// MARK: Automatic turn
+
+/// A turn nobody typed, such as a report from an agent this conversation started or a
+/// background agent that finished: a card with what happened as its title and the reply it
+/// carries below, folded when long, so it reads apart from both the user's prompts and the
+/// agent's answer to it.
+@MainActor
+final class AgentAutomaticTurnRow: AgentCardRow {
+    private let icon = NSImageView()
+    private let title = NSTextField(wrappingLabelWithString: "")
+    private let details = makeLabel("", font: AppFont.footnote)
+    private let body = AgentResponseView(frame: .zero)
+    private let expand = PillButton("Show more", style: .plain)
+    private let bodyFade = CAGradientLayer()
+    private var titleHeight: CGFloat = 0
+    private var bodyHeight: CGFloat = 0
+    private var expanded = false
+    /// Whether the body is long enough to fold: opening it must at least show half as much again.
+    private(set) var folds = false
+    var isFolded: Bool { folds && !expanded }
+    private(set) var note: AgentAutomaticTurnNote?
+    /// A long reply shows this much until "Show more".
+    static let collapsedHeight: CGFloat = 120
+    private static let collapsedFade: CGFloat = 32
+    private let padding: CGFloat = 12
+    /// The title, details and body hang right of the icon.
+    private static let textX: CGFloat = 38
+
+    var titleText: String { title.stringValue }
+    var detailsText: String? { details.isHidden ? nil : details.stringValue }
+    override var findTextViews: [AgentRichTextView] { body.textViews }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        title.font = AppFont.bodyMedium
+        title.isSelectable = true
+        title.maximumNumberOfLines = 3
+        title.lineBreakMode = .byTruncatingTail
+        title.cell?.truncatesLastVisibleLine = true
+        details.lineBreakMode = .byTruncatingTail
+        for view in [icon, title, details, expand] as [NSView] {
+            view.translatesAutoresizingMaskIntoConstraints = true
+            addSubview(view)
+        }
+        body.onOpenFile = { [weak self] path, line in self?.onOpenFile?(path, line) }
+        body.onOpenCitation = { [weak self] citation in self?.onOpenCitation?(citation) }
+        body.onHeightChanged = { [weak self] in self?.onDisclosure?() }
+        addSubview(body)
+        expand.translatesAutoresizingMaskIntoConstraints = true
+        expand.font = AppFont.footnote
+        expand.isHidden = true
+        expand.onPress = { [weak self] in self?.toggle() }
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    private var tint: NSColor {
+        switch note?.outcome {
+        case .finished: theme.diffAdd
+        case .failed: theme.danger
+        case .waiting: theme.warning
+        default: theme.fgDim
+        }
+    }
+
+    override var cardFill: NSColor? { note?.outcome == .failed ? theme.danger.withAlphaComponent(0.05) : theme.fg(alpha: 0.025) }
+    override var cardBorder: NSColor? {
+        switch note?.outcome {
+        case .failed: theme.danger.withAlphaComponent(0.28)
+        case .waiting: theme.warning.withAlphaComponent(0.28)
+        default: theme.fg(alpha: 0.1)
+        }
+    }
+
+    override func render() {
+        guard let item, let note = AgentAutomaticTurnNote(item) else { return }
+        self.note = note
+        let glyph: AppIcon = switch note.outcome {
+        case .finished: .circleCheck
+        case .failed: .circleAlert
+        case .waiting: .hand
+        case .stopped: .minusCircle
+        case .resumed: .refresh
+        case .continued: .sparkles
+        }
+        icon.image = glyph.image(size: 15, scale: AppIcon.inlineScale, color: tint)
+        if title.stringValue != note.title { title.stringValue = note.title }
+        title.textColor = theme.fg
+        title.toolTip = note.title
+        details.stringValue = note.details ?? ""
+        details.toolTip = note.details
+        details.textColor = theme.fgDim
+        details.isHidden = note.details == nil
+        let source = note.body.map { note.bodyCutShort ? $0 + "\n\n*Cut short*" : $0 }
+        body.isHidden = source == nil
+        if let source { body.setContent(source, theme: theme) }
+        expand.setTitleColor(theme.fgDim)
+        setAccessibilityLabel(note.title)
+        setAccessibilityValue(note.body)
+        needsDisplay = true
+    }
+
+    private var hasDetails: Bool { !details.isHidden }
+
+    override func preferredHeight(for width: CGFloat) -> CGFloat {
+        let inner = max(1, width - Self.textX - padding)
+        titleHeight = max(18, ceil(title.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: inner, height: 1_000)).height ?? 18))
+        bodyHeight = body.isHidden ? 0 : body.height(for: inner)
+        folds = bodyHeight > Self.collapsedHeight * 1.5
+        expand.isHidden = !folds
+        expand.title = expanded ? "Show less" : "Show more"
+        if isFolded { bodyHeight = Self.collapsedHeight }
+        return padding + titleHeight + (hasDetails ? 18 : 0) + (bodyHeight > 0 ? 8 + bodyHeight : 0)
+            + (folds ? 26 : 0) + padding
+    }
+
+    override func layoutRow(width: CGFloat) {
+        let inner = max(1, width - Self.textX - padding)
+        icon.frame = NSRect(x: padding + 2, y: padding + 1, width: 16, height: 16)
+        title.frame = NSRect(x: Self.textX, y: padding, width: inner, height: titleHeight)
+        var y = title.frame.maxY
+        if hasDetails {
+            details.frame = NSRect(x: Self.textX, y: y + 2, width: inner, height: 16)
+            y += 18
+        }
+        body.frame = NSRect(x: Self.textX, y: y + 8, width: inner, height: bodyHeight)
+        body.layoutSubtreeIfNeeded()
+        body.wantsLayer = true
+        body.layer?.masksToBounds = true
+        if isFolded {
+            bodyFade.frame = body.bounds
+            bodyFade.colors = [NSColor.black.cgColor, NSColor.black.cgColor, NSColor.clear.cgColor]
+            bodyFade.locations = [0, NSNumber(value: Double(max(0, 1 - Self.collapsedFade / max(1, bodyHeight)))), 1]
+            bodyFade.startPoint = CGPoint(x: 0.5, y: 0)
+            bodyFade.endPoint = CGPoint(x: 0.5, y: 1)
+            body.layer?.mask = bodyFade
+        } else { body.layer?.mask = nil }
+        // The plain button's title, not its bezel, lines up with the text above it.
+        let size = NSSize(width: ceil(expand.fittingSize.width) + 4, height: 24)
+        let titleInset = expand.cell.map { $0.titleRect(forBounds: NSRect(origin: .zero, size: size)).minX } ?? 8
+        expand.frame = NSRect(x: Self.textX - titleInset, y: body.frame.maxY + 2, width: size.width, height: size.height)
+    }
+
+    func toggle() {
+        expanded.toggle()
+        onDisclosure?()
+    }
+
+    /// Find opens a folded reply to show a match.
+    override func revealFindText(_ view: AgentRichTextView, range: NSRange) -> Bool {
+        let opened = super.revealFindText(view, range: range)
+        guard isFolded else { return opened }
+        expanded = true
+        onDisclosure?()
+        return true
+    }
+
+    override func captureState() -> AgentTimelineRowState {
+        AgentTimelineRowState(expanded: expanded, responseState: body.captureState())
+    }
+
+    override func restoreState(_ state: AgentTimelineRowState) {
+        expanded = state.expanded
+        if let response = state.responseState { body.restoreState(response) }
     }
 }

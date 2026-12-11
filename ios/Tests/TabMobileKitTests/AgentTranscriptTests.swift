@@ -106,6 +106,16 @@ final class AgentTranscriptTests: XCTestCase {
         XCTAssertEqual(rows, [.user(items[0]), .notice(error, isError: true)])
     }
 
+    func testTurnsNobodyTypedShowAsCardsNotTheUsersMessages() throws {
+        let report = AgentChatItem(id: "r", kind: .user, text: "Agent calm-river (01c8ce75-8b5f-4199-92df-ab08fb808769), which you started, finished.",
+                                   workContext: .init(itemType: AgentChatItem.agentReportType))
+        let items = [AgentChatItem(id: "u", kind: .user, text: "go"), report]
+        let rows = AgentTranscript.rows(snapshot(items, turns: []), expanded: [])
+        XCTAssertEqual(rows.first, .user(items[0]))
+        guard case .automaticTurn(_, let note) = try XCTUnwrap(rows.last) else { return XCTFail("Expected a card, got \(rows)") }
+        XCTAssertEqual(note.title, "Agent calm-river finished")
+    }
+
     func testPlansShowAsPlanCards() {
         var plan = AgentChatItem(id: "p", kind: .tool, text: "Plan")
         plan.detail = "# Ship it"

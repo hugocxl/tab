@@ -829,7 +829,11 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
         let agent = snapshot.provider.name
         return snapshot.items.compactMap { item -> String? in
             switch item.kind {
-            case .user where item.isAutomaticTurn: return "_\(item.text)_"
+            case .user where item.isAutomaticTurn:
+                // A quoted block, as the card shows it: what happened, then the reply it carries.
+                guard let note = AgentAutomaticTurnNote(item) else { return "_\(item.text)_" }
+                let lines = ["**\(note.title)**"] + [note.details, note.body].compactMap { $0 }.flatMap { ["", $0] }
+                return lines.joined(separator: "\n").components(separatedBy: "\n").map { $0.isEmpty ? ">" : "> " + $0 }.joined(separator: "\n")
             case .user: return "**You**\n\n" + item.text + (item.attachments ?? []).map { "\n\nAttachment: " + $0.name }.joined()
             case .assistant: return "**\(agent)**\n\n" + item.text
             case .tool:

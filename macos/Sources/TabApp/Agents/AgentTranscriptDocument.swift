@@ -980,7 +980,7 @@ final class AgentTranscriptDocument: ThemedView {
     private func estimate(_ entry: Entry) -> CGFloat {
         if entry.kind == .activity { return entry.groupedWork ? 24 : 28 }
         if entry.kind == .work || entry.kind == .working { return AgentWorkLineRow.height }
-        if case .card(let card) = entry.kind { return card == .compaction || card == .notice ? 28 : 120 }
+        if case .card(let card) = entry.kind { return card == .compaction || card == .notice ? 28 : card == .automaticTurn ? 48 : 120 }
         if entry.kind != .message { return 24 }
         guard let item = entry.items.first else { return 40 }
         let lines = min(40, max(1, item.text.utf16.count / 70 + item.text.reduce(0) { $0 + ($1 == "\n" ? 1 : 0) }))
@@ -1065,8 +1065,8 @@ final class AgentTranscriptDocument: ThemedView {
                 && item.tool?.name.map({ ["TodoWrite", "ExitPlanMode"].contains($0) }) == true
         }
         func card(_ item: AgentChatItem) -> AgentTypedCardKind? {
-            // A turn the agent began itself, or a report from an agent it started, opens with a note, not a message from the user.
-            var card = item.isAutomaticTurn ? .notice : classifier.classify(item)
+            // A turn the agent began itself, or a report from an agent it started, opens with a card, not a message from the user.
+            var card = item.isAutomaticTurn ? .automaticTurn : classifier.classify(item)
             if card == .todo, !newestTodos.contains(item.id) { card = nil }
             return card
         }

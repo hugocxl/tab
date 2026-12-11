@@ -265,7 +265,7 @@ final class AgentSubagentPaneTests: XCTestCase {
         document.update(items, omittedCount: 0, turns: [AgentChatTurn(userItemID: "u", startedAt: Date(), completedAt: Date(), status: .idle),
                                                         AgentChatTurn(userItemID: "auto", startedAt: Date())])
         document.reflow(viewportWidth: 700)
-        XCTAssertTrue(document.subviews.contains { $0 is AgentNoticeRow })
+        XCTAssertTrue(document.subviews.contains { ($0 as? AgentAutomaticTurnRow)?.titleText == "Background agent “Audit” finished" })
         XCTAssertNotNil(document.frameForEntry("working:auto"), "The agent's own turn shows the working line")
         XCTAssertEqual(AgentPromptNavigation.entries(items).map(\.id), ["u"])
     }

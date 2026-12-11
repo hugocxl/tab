@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.214.3 - 2026-12-11
+
+### Changed
+
+- Agent reports, finished background agents and resumed turns show as cards in the agent pane on Mac and iOS.
+
 ## 0.214.2 - 2026-12-11
 
 ### Fixed

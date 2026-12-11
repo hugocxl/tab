@@ -21,6 +21,8 @@ public enum TranscriptRow: Hashable, Sendable, Identifiable {
     case plan(AgentChatItem)
     /// The agent's task list; only a turn's latest one shows.
     case todo(AgentChatItem, AgentTodoList)
+    /// A turn nobody typed, such as a report from an agent this conversation started.
+    case automaticTurn(AgentChatItem, AgentAutomaticTurnNote)
 
     /// Which cell shows the row.
     public var kind: Int {
@@ -36,13 +38,14 @@ public enum TranscriptRow: Hashable, Sendable, Identifiable {
         case .changes: 8
         case .plan: 9
         case .todo: 10
+        case .automaticTurn: 11
         }
     }
 
     public var id: String {
         switch self {
         case .user(let item), .assistant(let item), .tool(let item), .thinking(let item), .approval(let item),
-             .plan(let item), .todo(let item, _):
+             .plan(let item), .todo(let item, _), .automaticTurn(let item, _):
             item.id
         case .notice(let item, _): item.id
         case .work(let turn, _, _, _): "work-\(turn)"
@@ -69,7 +72,7 @@ public enum AgentTranscript {
                 appendChanges(currentTurn, to: &rows)
                 currentTurn = turns[item.id]
                 folded = nil
-                rows.append(.user(item))
+                rows.append(AgentAutomaticTurnNote(item).map { .automaticTurn(item, $0) } ?? .user(item))
                 continue
             }
             let isStep = item.kind == .tool && !isCard(item)
@@ -135,7 +138,7 @@ public enum AgentTranscript {
 
     private static func row(for item: AgentChatItem) -> TranscriptRow? {
         switch item.kind {
-        case .user: return .user(item)
+        case .user: return AgentAutomaticTurnNote(item).map { .automaticTurn(item, $0) } ?? .user(item)
         case .assistant: return item.text.isEmpty ? nil : .assistant(item)
         // Answered approvals, automatic ones included, leave the transcript, as on the desktop.
         // A question is answered in its form above the composer, not here.

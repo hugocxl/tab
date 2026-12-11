@@ -6,6 +6,8 @@ import TabProtocol
 /// then todo lists with valid steps, then notices and compaction boundaries.
 enum AgentTypedCardKind: Equatable {
     case plan, todo, compaction, error, notice
+    /// A turn nobody typed: a report from an agent, a background agent that finished, a resume after a restart.
+    case automaticTurn
 
     static func classify(_ item: AgentChatItem) -> AgentTypedCardKind? {
         classify(item) { AgentTodoList(detail: $0) != nil }

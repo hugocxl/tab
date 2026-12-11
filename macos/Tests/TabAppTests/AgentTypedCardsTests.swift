@@ -57,6 +57,28 @@ final class AgentTypedCardsTests: XCTestCase {
         return pasteboard
     }
 
+    // MARK: Automatic turns
+
+    func testAgentReportReadsAsACardWithItsReplyFoldedAndNoCLIHints() throws {
+        let id = "01c8ce75-8b5f-4199-92df-ab08fb808769"
+        let reply = (1...40).map { "Line \($0) of the reply." }.joined(separator: "\n\n")
+        let item = AgentChatItem(id: "report", kind: .user,
+                                 text: "Agent ancient-planet (\(id)), which you started, finished.\n\nIts reply:\n\n\(reply)\n\nRead all of it with `tab agent read \(id) --all`.",
+                                 workContext: .init(itemType: AgentChatItem.agentReportType))
+        let row = try XCTUnwrap(AgentCardRow.make(.automaticTurn) as? AgentAutomaticTurnRow)
+        row.update([item])
+        place(row)
+        XCTAssertEqual(row.titleText, "Agent ancient-planet finished")
+        XCTAssertNotNil(row.cardBorder, "It reads as a box")
+        XCTAssertTrue(row.isFolded, "A long reply folds")
+        XCTAssertLessThan(row.frame.height, 260)
+        XCTAssertFalse(row.findTextViews.map(\.string).joined().contains("tab agent read"))
+        row.toggle()
+        place(row)
+        XCTAssertFalse(row.isFolded)
+        XCTAssertGreaterThan(row.frame.height, 400)
+    }
+
     // MARK: Classification and todo validation
 
     func testClassificationFollowsTheWebProjectionOrder() {

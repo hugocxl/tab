@@ -523,6 +523,11 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate 
             guard case .notice(let item, let isError)? = self?.rows[id] else { return }
             cell.configure(item, isError: isError)
         }
+        let automatic = UICollectionView.CellRegistration<AutomaticTurnCell, String> { [weak self] cell, _, id in
+            guard let self, case .automaticTurn(_, let note)? = rows[id] else { return }
+            cell.onResize = { [weak self] in self?.resizeRows() }
+            cell.configure(note, expanded: expandedItems.contains(id))
+        }
         let work = UICollectionView.CellRegistration<WorkCell, String> { [weak self] cell, _, id in
             guard case .work(_, let steps, let duration, let expanded)? = self?.rows[id] else { return }
             cell.configure(steps: steps, duration: duration, expanded: expanded)
@@ -547,6 +552,7 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate 
             case .changes?: view.dequeueConfiguredReusableCell(using: changes, for: path, item: id)
             case .plan?: view.dequeueConfiguredReusableCell(using: plan, for: path, item: id)
             case .todo?: view.dequeueConfiguredReusableCell(using: todo, for: path, item: id)
+            case .automaticTurn?: view.dequeueConfiguredReusableCell(using: automatic, for: path, item: id)
             case .notice?, nil: view.dequeueConfiguredReusableCell(using: notice, for: path, item: id)
             }
         }
@@ -645,7 +651,7 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate 
     func collectionView(_ collectionView: UICollectionView, shouldSelectItemAt indexPath: IndexPath) -> Bool {
         guard let id = dataSource.itemIdentifier(for: indexPath) else { return false }
         switch rows[id] {
-        case .tool?, .thinking?:
+        case .tool?, .thinking?, .automaticTurn?:
             if expandedItems.contains(id) { expandedItems.remove(id) } else { expandedItems.insert(id) }
             var snapshot = dataSource.snapshot()
             snapshot.reconfigureItems([id])
@@ -695,6 +701,7 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate 
             text = list.steps.map { ($0.status == .completed ? "- [x] " : "- [ ] ") + $0.text }.joined(separator: "\n")
         case .tool(let item)?: text = item.tool?.output ?? item.detail ?? item.tool?.summary
         case .thinking(let item)?: text = item.detail
+        case .automaticTurn(_, let note)?: text = [note.title, note.body].compactMap { $0 }.joined(separator: "\n\n")
         default: text = nil
         }
         guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
