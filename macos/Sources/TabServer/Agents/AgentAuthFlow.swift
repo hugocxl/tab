@@ -1,4 +1,5 @@
 import Foundation
+import TabCore
 import TabProtocol
 
 /// Signs a provider in or out from inside Tab, without a terminal.

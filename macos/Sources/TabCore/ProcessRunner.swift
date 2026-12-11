@@ -2,25 +2,32 @@ import Darwin
 import Foundation
 
 /// What a finished child process printed.
-struct ProcessOutput: Sendable {
-    var stdout: Data
-    var stderr: Data
+public struct ProcessOutput: Sendable {
+    public var stdout: Data
+    public var stderr: Data
     /// The exit status, or 128 + signal when a signal ended it.
-    var status: Int32
+    public var status: Int32
     /// Standard output was cut at `truncateStdout` and the process stopped.
-    var truncated: Bool
+    public var truncated: Bool
 
-    var succeeded: Bool { status == 0 }
-    var stdoutText: String { String(decoding: stdout, as: UTF8.self) }
-    var stderrText: String { String(decoding: stderr, as: UTF8.self) }
+    public init(stdout: Data, stderr: Data, status: Int32, truncated: Bool) {
+        self.stdout = stdout
+        self.stderr = stderr
+        self.status = status
+        self.truncated = truncated
+    }
+
+    public var succeeded: Bool { status == 0 }
+    public var stdoutText: String { String(decoding: stdout, as: UTF8.self) }
+    public var stderrText: String { String(decoding: stderr, as: UTF8.self) }
 }
 
-enum ProcessFailure: Error, Equatable, CustomStringConvertible {
+public enum ProcessFailure: Error, Equatable, CustomStringConvertible {
     case launch(String, Int32)
     case timedOut(String)
     case outputTooLarge(String)
 
-    var description: String {
+    public var description: String {
         switch self {
         case .launch(let program, let code): "Couldn't start \(program): \(String(cString: strerror(code)))"
         case .timedOut(let program): "\(program) timed out; refresh before retrying"
@@ -35,13 +42,13 @@ enum ProcessFailure: Error, Equatable, CustomStringConvertible {
 /// The deadline covers the whole run: a program that closes its output and keeps running
 /// is killed when it passes, and input it stops reading can neither block the run nor, by
 /// `SIGPIPE`, end the host.
-enum ProcessRunner {
-    static let defaultOutputLimit = 4 * 1024 * 1024
+public enum ProcessRunner {
+    public static let defaultOutputLimit = 4 * 1024 * 1024
 
     /// - Parameter newSession: Starts the program in a session of its own, with no
     ///   controlling terminal, as an interactive shell that must not touch the host's needs.
     /// - Parameter onOutput: Hears each chunk of standard output and error as it arrives.
-    static func run(
+    public static func run(
         _ executable: String,
         _ arguments: [String],
         directory: String? = nil,
@@ -240,41 +247,8 @@ enum ProcessRunner {
     }
 }
 
-/// Finds programs such as `git`, `gh` and `rg` for a server that may have
-/// been started from the app with a minimal `PATH`.
-struct ExecutableLookup: Sendable {
-    /// Folders searched after `PATH`.
-    static let fallbackFolders = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
-
-    private let find: @Sendable (String) -> String?
-
-    init(_ find: @escaping @Sendable (String) -> String?) {
-        self.find = find
-    }
-
-    /// `PATH`, then Homebrew's and the system's folders.
-    static let system = ExecutableLookup { name in
-        locate(name, path: ProcessInfo.processInfo.environment["PATH"] ?? "")
-    }
-
-    func callAsFunction(_ name: String) -> String? { find(name) }
-
-    static func locate(_ name: String, path: String) -> String? {
-        let folders = path.split(separator: ":").map(String.init) + fallbackFolders
-        for folder in folders where folder.hasPrefix("/") {
-            let candidate = (folder as NSString).appendingPathComponent(name)
-            var info = stat()
-            guard stat(candidate, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, (info.st_mode & 0o111) != 0 else {
-                continue
-            }
-            return candidate
-        }
-        return nil
-    }
-}
-
 /// Runs blocking work off Swift's cooperative thread pool.
-func runBlocking<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+public func runBlocking<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
     try await withCheckedThrowingContinuation { continuation in
         DispatchQueue.global(qos: .userInitiated).async {
             continuation.resume(with: Result { try work() })

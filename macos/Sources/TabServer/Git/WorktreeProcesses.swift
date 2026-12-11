@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import TabCore
 
 /// Stops processes still working inside a worktree before its files are
 /// removed: SIGTERM, then SIGKILL, never touching a process that was replaced

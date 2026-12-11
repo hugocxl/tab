@@ -1,4 +1,5 @@
 import Foundation
+import TabCore
 import TabProtocol
 
 /// How a provider's CLI was installed, which decides how it updates: Homebrew, mise and the

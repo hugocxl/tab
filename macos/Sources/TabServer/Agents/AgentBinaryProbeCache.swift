@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import TabCore
 
 /// What `<cli> --version` printed, kept on disk by the file it ran, so a restarted server
 /// doesn't start every provider's CLI again to learn what it already knew.

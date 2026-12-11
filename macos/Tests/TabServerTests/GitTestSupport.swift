@@ -1,4 +1,5 @@
 import Foundation
+import TabCore
 import XCTest
 @testable import TabServer
 import TabProtocol

@@ -1,4 +1,5 @@
 import Foundation
+import TabCore
 import TabProtocol
 
 /// Runs `git` (and `gh`) for one repository folder with a scrubbed

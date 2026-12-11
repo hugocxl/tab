@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import TabCore
 import TabProtocol
 
 /// Only constructed from bytes accepted by the session owner. Never accepts a client path.

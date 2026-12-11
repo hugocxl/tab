@@ -1,4 +1,5 @@
 import Foundation
+import TabCore
 import TabProtocol
 
 /// Go to File and Find in Files for a repository folder, with `rg`, falling

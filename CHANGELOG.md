@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.213.2 - 2026-12-11
+
+### Fixed
+
+- Agents no longer fail every message with “Agent submission timed out” when simulator tools hang.
+
 ## 0.213.1 - 2026-12-11
 
 ### Changed

@@ -1,4 +1,5 @@
 import Foundation
+import TabCore
 
 /// Plain text from office documents, notebooks and books an agent can't read itself, written
 /// next to the document as `<path>.txt` so a prompt can point at it.

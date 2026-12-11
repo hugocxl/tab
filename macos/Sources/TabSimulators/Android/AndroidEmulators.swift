@@ -174,23 +174,22 @@ public enum AndroidEmulators {
     static func adb(_ emulator: RunningEmulator, _ arguments: [String]) async throws -> String {
         guard let adb = sdk?.appendingPathComponent("platform-tools/adb"),
               FileManager.default.isExecutableFile(atPath: adb.path) else { throw AndroidError.noSDK }
-        return try await Task.detached(priority: .userInitiated) {
-            let process = Process()
-            process.executableURL = adb
-            process.arguments = ["-s", emulator.serial] + arguments
-            let output = Pipe()
-            process.standardOutput = output
-            process.standardError = FileHandle.nullDevice
-            process.standardInput = FileHandle.nullDevice
-            try process.run()
-            let data = output.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            guard process.terminationStatus == 0 else {
-                Log.simulators.error("adb \(arguments.joined(separator: " "), privacy: .public) failed: \(process.terminationStatus)")
+        // Off the cooperative pool and with a deadline: an adb that hangs is killed rather
+        // than holding a thread every Swift task in the process needs.
+        return try await runBlocking {
+            let output: ProcessOutput
+            do {
+                output = try ProcessRunner.run(adb.path, ["-s", emulator.serial] + arguments, timeout: 60)
+            } catch let failure as ProcessFailure {
+                Log.simulators.error("adb \(arguments.joined(separator: " "), privacy: .public) failed: \(failure.description, privacy: .public)")
+                throw AndroidError.failed(failure.description)
+            }
+            guard output.succeeded else {
+                Log.simulators.error("adb \(arguments.joined(separator: " "), privacy: .public) failed: \(output.status)")
                 throw AndroidError.failed("adb \(arguments.first ?? "") failed")
             }
-            return String(decoding: data, as: UTF8.self)
-        }.value
+            return output.stdoutText
+        }
     }
 
     /// A TCP port no one listens on now.

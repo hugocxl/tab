@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import TabCore
 
 /// The environment of the user's login shell, which a host started from the Dock or Finder
 /// lacks: the PATH, proxy (`HTTPS_PROXY`), certificate (`NODE_EXTRA_CA_CERTS`) and cloud

@@ -1,4 +1,5 @@
 import Foundation
+import TabCore
 import TabProtocol
 
 // Kiro CLI's V3 Agent Client Protocol engine (`kiro-cli acp --agent-engine=v3`). Behavioral

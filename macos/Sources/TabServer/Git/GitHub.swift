@@ -1,4 +1,5 @@
 import Foundation
+import TabCore
 import TabProtocol
 
 /// Pull requests through the GitHub CLI (`gh`). Every command names the

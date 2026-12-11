@@ -29,7 +29,7 @@ public enum IOSSimulatorControl {
     /// The selected Xcode's Developer folder.
     public static func developerDirectory() throws -> String {
         if let path = ProcessInfo.processInfo.environment["DEVELOPER_DIR"], !path.isEmpty { return path }
-        let output = try runSync("/usr/bin/xcode-select", ["-p"])
+        let output = try runSync("/usr/bin/xcode-select", ["-p"], timeout: 10)
         let path = output.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !path.isEmpty, FileManager.default.fileExists(atPath: path) else {
             throw IOSSimulatorError.unavailable("Xcode is not installed")
@@ -48,7 +48,7 @@ public enum IOSSimulatorControl {
 
     public static func boot(_ udid: String) async throws {
         do {
-            _ = try await simctl(["boot", udid])
+            _ = try await simctl(["boot", udid], timeout: slowToolTimeout)
         } catch IOSSimulatorError.unavailable(let message) where message.contains("current state: Booted") {
             return
         }
@@ -98,7 +98,7 @@ public enum IOSSimulatorControl {
     }
 
     public static func install(_ udid: String, _ path: String) async throws {
-        _ = try await simctl(["install", udid, (path as NSString).expandingTildeInPath])
+        _ = try await simctl(["install", udid, (path as NSString).expandingTildeInPath], timeout: slowToolTimeout)
     }
 
     public static func uninstall(_ udid: String, _ app: String) async throws {
@@ -134,7 +134,8 @@ public enum IOSSimulatorControl {
             }
             arguments += ["--predicate", predicate]
         }
-        let output = try await simctl(arguments)
+        // Logs can run long: their tail is what is kept, so all of it is read.
+        let output = try await simctl(arguments, timeout: slowToolTimeout, outputLimit: 64 * 1024 * 1024)
         return lastLines(output, options.lines)
     }
 
@@ -156,13 +157,13 @@ public enum IOSSimulatorControl {
     }
 
     public static func setPasteboard(_ udid: String, _ text: String) async throws {
-        try await Task.detached(priority: .userInitiated) {
+        try await runBlocking {
             _ = try developerDirectory()
             // pbcopy reads stdin in the user's text encoding, which isn't always UTF-8.
             _ = try runSync("/usr/bin/xcrun", ["simctl", "pbcopy", udid], input: Data(text.utf8),
                             environment: ["__CF_USER_TEXT_ENCODING": "0x\(String(getuid(), radix: 16)):0x8000100:0x8000100",
                                           "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"])
-        }.value
+        }
     }
 
     // MARK: Parsing
@@ -226,58 +227,49 @@ public enum IOSSimulatorControl {
 
     // MARK: Running
 
-    private static func simctl(_ arguments: [String]) async throws -> String {
-        try await Task.detached(priority: .userInitiated) {
+    /// How long one `simctl` or `devicectl` call may take before it is killed. Booting
+    /// and installing take longer than the rest.
+    static let toolTimeout: TimeInterval = 60
+    static let slowToolTimeout: TimeInterval = 300
+
+    private static func simctl(_ arguments: [String], timeout: TimeInterval = toolTimeout,
+                               outputLimit: Int = ProcessRunner.defaultOutputLimit) async throws -> String {
+        // Off the cooperative pool: a tool that hangs must not take a thread every Swift
+        // task in the process needs, and its deadline kills it rather than waiting forever.
+        try await runBlocking {
             _ = try developerDirectory()
-            return try runSync("/usr/bin/xcrun", ["simctl"] + arguments)
-        }.value
+            return try runSync("/usr/bin/xcrun", ["simctl"] + arguments, timeout: timeout, outputLimit: outputLimit)
+        }
     }
 
     /// Runs `devicectl` with JSON output on stdout, which Apple keeps stable.
     private static func devicectl(_ arguments: [String]) async throws -> String {
-        try await Task.detached(priority: .userInitiated) {
+        try await runBlocking {
             _ = try developerDirectory()
             return try runSync("/usr/bin/xcrun", ["devicectl"] + arguments + ["--quiet", "--json-output", "-"])
-        }.value
+        }
     }
 
-    /// Runs a tool to completion, returning its output or throwing its error
-    /// output. Call off the main thread.
+    /// Runs a tool to completion within `timeout`, returning its output or throwing its
+    /// error output. Blocks: call it off the main thread and off Swift's cooperative pool.
     private static func runSync(_ tool: String, _ arguments: [String], input: Data? = nil,
-                                environment: [String: String] = [:]) throws -> String {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: tool)
-        process.arguments = arguments
-        if !environment.isEmpty {
-            process.environment = ProcessInfo.processInfo.environment.merging(environment) { $1 }
-        }
-        let output = Pipe()
-        let errors = Pipe()
-        let inputPipe = input.map { _ in Pipe() }
-        process.standardOutput = output
-        process.standardError = errors
-        process.standardInput = inputPipe ?? FileHandle.nullDevice
+                                environment: [String: String] = [:], timeout: TimeInterval = toolTimeout,
+                                outputLimit: Int = ProcessRunner.defaultOutputLimit) throws -> String {
+        let output: ProcessOutput
         do {
-            try process.run()
-        } catch {
-            throw IOSSimulatorError.unavailable("\(tool) could not run: \(error.localizedDescription)")
+            output = try ProcessRunner.run(tool, arguments,
+                                           environment: ProcessInfo.processInfo.environment.merging(environment) { $1 },
+                                           input: input, timeout: timeout, outputLimit: outputLimit)
+        } catch let failure as ProcessFailure {
+            Log.simulators.error("\(tool, privacy: .public) \(arguments.joined(separator: " "), privacy: .public) failed: \(failure.description, privacy: .public)")
+            throw IOSSimulatorError.unavailable(failure.description)
         }
-        if let input, let inputPipe {
-            try? inputPipe.fileHandleForWriting.write(contentsOf: input)
-            try? inputPipe.fileHandleForWriting.close()
-        }
-        var errorData = Data()
-        let errorReader = DispatchWorkItem { errorData = errors.fileHandleForReading.readDataToEndOfFile() }
-        DispatchQueue.global(qos: .utility).async(execute: errorReader)
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        errorReader.wait()
-        guard process.terminationStatus == 0 else {
-            let message = String(decoding: errorData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard output.succeeded else {
+            let message = output.stderrText.trimmingCharacters(in: .whitespacesAndNewlines)
             Log.simulators.error("\(tool, privacy: .public) \(arguments.joined(separator: " "), privacy: .public) failed: \(message, privacy: .public)")
-            throw IOSSimulatorError.unavailable(message.isEmpty ? "\(tool) exited with \(process.terminationStatus)" : message)
+            throw IOSSimulatorError.unavailable(message.isEmpty ? "\(tool) exited with \(output.status)" : message)
         }
-        return String(decoding: data, as: UTF8.self)
+        return output.stdoutText
     }
 }
 

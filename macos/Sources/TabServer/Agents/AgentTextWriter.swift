@@ -1,4 +1,5 @@
 import Foundation
+import TabCore
 import TabProtocol
 
 /// Writes short text, such as commit messages, pull requests, branch names and conversation

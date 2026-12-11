@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import TabCore
 import TabProtocol
 import XCTest
 @testable import TabServer

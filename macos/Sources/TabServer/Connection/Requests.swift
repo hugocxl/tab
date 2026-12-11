@@ -1,4 +1,5 @@
 import Foundation
+import TabCore
 import TabProtocol
 
 extension ClientConnection {

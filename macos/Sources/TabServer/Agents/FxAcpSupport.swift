@@ -1,4 +1,5 @@
 import Foundation
+import TabCore
 import TabProtocol
 
 // Vercel's fx (`fx acp`), run as an ACP agent. Behavioral reference: the provider source's

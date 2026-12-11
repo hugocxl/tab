@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import TabCore
 import TabProtocol
 
 /// A CLI a vendor publishes as a manifest of its latest release, `{version, url, sha512}`, such

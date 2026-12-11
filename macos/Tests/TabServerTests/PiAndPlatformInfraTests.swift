@@ -1,5 +1,6 @@
 import Foundation
 import SQLite3
+import TabCore
 import TabProtocol
 import XCTest
 @testable import TabServer

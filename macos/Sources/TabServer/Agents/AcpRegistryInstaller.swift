@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import TabCore
 
 /// What a managed install left, written once the install is complete, so an agent whose
 /// receipt reads back is ready to run.
