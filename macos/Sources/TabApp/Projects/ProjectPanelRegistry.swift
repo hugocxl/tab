@@ -33,6 +33,10 @@ public enum ProjectIconCatalog {
 public struct ProjectPanelCallbacks {
     /// Opens a thread's agent pane.
     public var openThread: @MainActor (ProjectThread, RepositoryId) -> Void
+    /// Opens a lane's thread in its worktree's tab.
+    public var openLane: @MainActor (ProjectThread, RepositoryId) -> Void
+    /// The name a repository shows in the sidebar, for lane labels.
+    public var repositoryName: @MainActor (RepositoryId) -> String?
     /// The thread whose pane is in front for the project, if any.
     public var activeThread: @MainActor (RepositoryId) -> SessionId?
     /// A panel read or changed the project.
@@ -43,11 +47,15 @@ public struct ProjectPanelCallbacks {
     public var onOpenSettingsPanel: @MainActor () -> Void
 
     public init(openThread: @escaping @MainActor (ProjectThread, RepositoryId) -> Void = { _, _ in },
+                openLane: @escaping @MainActor (ProjectThread, RepositoryId) -> Void = { _, _ in },
+                repositoryName: @escaping @MainActor (RepositoryId) -> String? = { _ in nil },
                 activeThread: @escaping @MainActor (RepositoryId) -> SessionId? = { _ in nil },
                 onSnapshotUpdated: @escaping @MainActor (RepositoryId, ProjectSnapshot) -> Void = { _, _ in },
                 onRequestDeleteProject: @escaping @MainActor (RepositoryId) -> Void = { _ in },
                 onOpenSettingsPanel: @escaping @MainActor () -> Void = {}) {
         self.openThread = openThread
+        self.openLane = openLane
+        self.repositoryName = repositoryName
         self.activeThread = activeThread
         self.onSnapshotUpdated = onSnapshotUpdated
         self.onRequestDeleteProject = onRequestDeleteProject

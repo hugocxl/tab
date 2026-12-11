@@ -1,0 +1,298 @@
+import Foundation
+import TabCore
+import TabProtocol
+import XCTest
+@testable import TabServer
+
+/// Projects that link repositories, and threads that work in lanes of worktrees the
+/// project makes, merges and removes.
+final class ProjectLaneTests: XCTestCase {
+    // MARK: Linking
+
+    func testAProjectLinksRepositoriesButNotHomeProjectsOrWorktrees() throws {
+        let fixture = try Fixture()
+        let api = try fixture.repository("api")
+        guard case .created(let project, let created) = try fixture.request(.create(ProjectCreate(
+            name: "Vitruve", repositories: [ProjectRepositoryLink(repository: api.id, note: " Backend ", baseBranch: "main")])))
+        else { return XCTFail() }
+        XCTAssertEqual(created.config.repositories, [ProjectRepositoryLink(repository: api.id, note: "Backend", baseBranch: "main")])
+
+        let web = try fixture.repository("web")
+        guard case .snapshot(let updated) = try fixture.request(.update(ProjectUpdate(
+            project: project.id, repositories: created.config.repositories + [ProjectRepositoryLink(repository: web.id)],
+            onlyLinkedRepositories: true)))
+        else { return XCTFail() }
+        XCTAssertEqual(updated.config.repositories.map(\.repository), [api.id, web.id])
+        XCTAssertTrue(updated.config.onlyLinkedRepositories)
+
+        let home = try fixture.client.home()
+        for refused in [home, project.id] {
+            XCTAssertEqual(try fixture.errorCode(.update(ProjectUpdate(
+                project: project.id, repositories: [ProjectRepositoryLink(repository: refused)]))), .badRequest)
+        }
+        let worktree = try fixture.server.server.makeLanes(project: project.id, config: updated.config,
+                                                            repositories: [api.id], worktree: "probe")[0]
+        XCTAssertEqual(try fixture.errorCode(.update(ProjectUpdate(
+            project: project.id, repositories: [ProjectRepositoryLink(repository: worktree.worktree)]))), .badRequest)
+        // Unlinking leaves the repository in the catalog.
+        _ = try fixture.request(.update(ProjectUpdate(project: project.id, repositories: [])))
+        XCTAssertNoThrow(try fixture.server.server.catalog.repository(api.id))
+    }
+
+    func testAgentsAreToldOfLinkedRepositoriesAndTheirLane() async throws {
+        let fixture = try Fixture()
+        let api = try fixture.repository("api")
+        let web = try fixture.repository("web")
+        let (project, config) = try fixture.project(links: [
+            ProjectRepositoryLink(repository: api.id, note: "Backend"), ProjectRepositoryLink(repository: web.id),
+        ])
+        let lanes = try fixture.server.server.makeLanes(project: project.id, config: config,
+                                                         repositories: [api.id, web.id], worktree: "invoice-export")
+        let thread = try await fixture.start(project: project.id, config: config, lanes: lanes)
+
+        let coordinatorContext = try XCTUnwrap(fixture.server.server.agents.repositoryContext(
+            project.id, try XCTUnwrap(config.coordinatorSession)))
+        let coordinator = AgentContext(place: .agentPane(agent: "c"), repository: coordinatorContext).text
+        XCTAssertTrue(coordinator.contains("## Linked repositories"))
+        XCTAssertTrue(coordinator.contains("api (`\(api.directory.rawValue)`): Backend"))
+        XCTAssertTrue(coordinator.contains("web (`\(web.directory.rawValue)`)"))
+        XCTAssertTrue(coordinator.contains("tab thread merge"))
+
+        let threadContext = try XCTUnwrap(fixture.server.server.agents.repositoryContext(lanes[0].worktree, thread))
+        let text = AgentContext(place: .agentPane(agent: "t"), repository: threadContext).text
+        XCTAssertTrue(text.contains("thread of the project Vitruve"))
+        XCTAssertTrue(text.contains("starting in `\(lanes[0].directory)`"))
+        XCTAssertTrue(text.contains("`\(lanes[1].directory)`: web, on branch `invoice-export`, from `main`"))
+    }
+
+    // MARK: Lanes
+
+    func testALaneMakesAWorktreePerRepositoryOnOneBranch() async throws {
+        let fixture = try Fixture()
+        let api = try fixture.repository("api")
+        let web = try fixture.repository("web")
+        let (project, config) = try fixture.project(links: [ProjectRepositoryLink(repository: api.id),
+                                                            ProjectRepositoryLink(repository: web.id)])
+        let lanes = try fixture.server.server.makeLanes(project: project.id, config: config,
+                                                         repositories: [api.id, web.id], worktree: "invoice-export")
+        XCTAssertEqual(lanes.map(\.repository), [api.id, web.id])
+        XCTAssertEqual(lanes.map(\.branch), ["invoice-export", "invoice-export"])
+        XCTAssertEqual(lanes.map(\.base), ["main", "main"])
+        XCTAssertTrue(lanes.allSatisfy(\.owned))
+        for lane in lanes {
+            XCTAssertEqual(try fixture.server.server.catalog.repository(lane.worktree).parentId, lane.repository)
+            XCTAssertEqual(try GitTestRepo.git(lane.directory, "branch", "--show-current"), "invoice-export\n")
+        }
+        let thread = try await fixture.start(project: project.id, config: config, lanes: lanes)
+        XCTAssertEqual(fixture.server.server.agents.snapshot(thread)?.repository, lanes[0].worktree,
+                       "the thread starts in its first checkout")
+        guard case .threads(let threads) = try fixture.request(.listThreads(project: project.id)) else { return XCTFail() }
+        XCTAssertEqual(threads.first { $0.id == thread }?.lanes, lanes)
+
+        // Several linked repositories need naming; one doesn't.
+        XCTAssertThrowsError(try fixture.server.server.makeLanes(project: project.id, config: config, repositories: [],
+                                                                  worktree: "other"))
+        let (single, singleConfig) = try fixture.project(links: [ProjectRepositoryLink(repository: api.id, baseBranch: "main")])
+        let defaulted = try fixture.server.server.makeLanes(project: single.id, config: singleConfig, repositories: [],
+                                                             worktree: "defaulted")
+        XCTAssertEqual(defaulted.map(\.repository), [api.id])
+    }
+
+    func testAFailedLaneLeavesNoWorktreesBehind() throws {
+        let fixture = try Fixture()
+        let api = try fixture.repository("api")
+        let web = try fixture.repository("web")
+        try GitTestRepo.git(web.directory.rawValue, "branch", "taken")
+        let (project, config) = try fixture.project(links: [])
+        XCTAssertThrowsError(try fixture.server.server.makeLanes(project: project.id, config: config,
+                                                                  repositories: [api.id, web.id], worktree: "taken"))
+        XCTAssertEqual(fixture.server.server.catalog.repositories().filter { $0.kind == .worktree }, [])
+        XCTAssertEqual(try GitTestRepo.git(api.directory.rawValue, "branch", "--list", "taken"), "",
+                       "the branch made for the removed worktree goes too")
+    }
+
+    func testOnlyLinkedRepositoriesKeepsThreadsInside() throws {
+        let fixture = try Fixture()
+        let api = try fixture.repository("api")
+        let other = try fixture.repository("other")
+        let (project, config) = try fixture.project(links: [ProjectRepositoryLink(repository: api.id)], only: true)
+        XCTAssertThrowsError(try fixture.server.server.makeLanes(project: project.id, config: config,
+                                                                  repositories: [other.id], worktree: nil)) { error in
+            XCTAssertEqual((error as? ServiceError)?.code, .unauthorized)
+        }
+        let inside = try fixture.server.server.makeLanes(project: project.id, config: config, repositories: [api.id],
+                                                          worktree: "inside")
+        // A worktree of a linked repository is inside too, used as it is.
+        let reused = try fixture.server.server.makeLanes(project: project.id, config: config,
+                                                          repositories: [inside[0].worktree], worktree: nil)
+        XCTAssertEqual(reused.first?.worktree, inside[0].worktree)
+        XCTAssertEqual(reused.first?.branch, "inside")
+        XCTAssertEqual(reused.first?.base, "main")
+        XCTAssertEqual(reused.first?.owned, false)
+    }
+
+    // MARK: Merging and cleaning up
+
+    func testMergingALaneMovesEveryBaseAndCleaningRemovesItsWorktrees() async throws {
+        let fixture = try Fixture()
+        let api = try fixture.repository("api")
+        let web = try fixture.repository("web")
+        let (project, config) = try fixture.project(links: [ProjectRepositoryLink(repository: api.id),
+                                                            ProjectRepositoryLink(repository: web.id)])
+        let lanes = try fixture.server.server.makeLanes(project: project.id, config: config,
+                                                         repositories: [api.id, web.id], worktree: "invoice-export")
+        let thread = try await fixture.start(project: project.id, config: config, lanes: lanes)
+        try fixture.commit(in: lanes[0].directory, file: "invoice.swift", "struct Invoice {}\n")
+        try fixture.commit(in: lanes[1].directory, file: "invoice.ts", "export {}\n")
+        // The base moves on meanwhile, in a file the lane doesn't touch.
+        try fixture.commit(in: api.directory.rawValue, file: "other.swift", "let other = 1\n")
+
+        guard case .lanes(let before) = try fixture.request(.laneStatus(project: project.id, thread: thread))
+        else { return XCTFail() }
+        XCTAssertEqual(before.map(\.ahead), [1, 1])
+        XCTAssertEqual(before.map(\.behind), [1, 0])
+        XCTAssertEqual(before.map(\.merged), [false, false])
+
+        // Cleaning refuses while the work isn't merged.
+        XCTAssertEqual(try fixture.errorCode(.cleanThread(project: project.id, thread: thread, force: false)), .badRequest)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: lanes[0].directory))
+
+        guard case .merged(let outcomes, let threads) = try fixture.request(.mergeThread(project: project.id, thread: thread,
+                                                                                         clean: true))
+        else { return XCTFail() }
+        XCTAssertEqual(outcomes.map(\.result), [.merged, .merged])
+        XCTAssertEqual(try GitTestRepo.git(api.directory.rawValue, "show", "main:invoice.swift"), "struct Invoice {}\n")
+        XCTAssertEqual(try GitTestRepo.git(web.directory.rawValue, "show", "main:invoice.ts"), "export {}\n")
+        XCTAssertEqual(try GitTestRepo.git(api.directory.rawValue, "status", "--porcelain"), "",
+                       "the checked-out base moves with its files")
+        XCTAssertTrue(threads.first { $0.id == thread }?.archived == true)
+        for lane in lanes {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: lane.directory), "merged worktrees are removed")
+            XCTAssertThrowsError(try fixture.server.server.catalog.repository(lane.worktree))
+        }
+        XCTAssertEqual(try GitTestRepo.git(api.directory.rawValue, "branch", "--list", "invoice-export"), "",
+                       "a merged branch goes with its worktree")
+    }
+
+    func testAConflictMergesNothing() async throws {
+        let fixture = try Fixture()
+        let api = try fixture.repository("api")
+        let web = try fixture.repository("web")
+        let (project, config) = try fixture.project(links: [ProjectRepositoryLink(repository: api.id),
+                                                            ProjectRepositoryLink(repository: web.id)])
+        let lanes = try fixture.server.server.makeLanes(project: project.id, config: config,
+                                                         repositories: [api.id, web.id], worktree: "rename")
+        let thread = try await fixture.start(project: project.id, config: config, lanes: lanes)
+        try fixture.commit(in: lanes[0].directory, file: "README.md", "lane\n")
+        try fixture.commit(in: lanes[1].directory, file: "web.txt", "lane\n")
+        try fixture.commit(in: api.directory.rawValue, file: "README.md", "base\nchanged\n")
+        let apiMain = try GitTestRepo.git(api.directory.rawValue, "rev-parse", "main")
+        let webMain = try GitTestRepo.git(web.directory.rawValue, "rev-parse", "main")
+
+        guard case .merged(let outcomes, _) = try fixture.request(.mergeThread(project: project.id, thread: thread, clean: true))
+        else { return XCTFail() }
+        XCTAssertEqual(outcomes.map(\.result), [.conflicts, .blocked])
+        XCTAssertEqual(outcomes[0].files, ["README.md"])
+        XCTAssertEqual(try GitTestRepo.git(api.directory.rawValue, "rev-parse", "main"), apiMain)
+        XCTAssertEqual(try GitTestRepo.git(web.directory.rawValue, "rev-parse", "main"), webMain)
+        XCTAssertEqual(try GitTestRepo.git(lanes[0].directory, "status", "--porcelain"), "", "the merge was undone")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: lanes[0].directory), "nothing was cleaned up")
+    }
+
+    func testUncommittedWorkBlocksTheMergeAndAForcedCleanKeepsTheBranch() async throws {
+        let fixture = try Fixture()
+        let api = try fixture.repository("api")
+        let (project, config) = try fixture.project(links: [ProjectRepositoryLink(repository: api.id)])
+        let lanes = try fixture.server.server.makeLanes(project: project.id, config: config, repositories: [],
+                                                         worktree: "draft")
+        let thread = try await fixture.start(project: project.id, config: config, lanes: lanes)
+        try fixture.commit(in: lanes[0].directory, file: "kept.txt", "kept\n")
+        try "unsaved\n".write(toFile: lanes[0].directory + "/loose.txt", atomically: true, encoding: .utf8)
+
+        guard case .merged(let outcomes, _) = try fixture.request(.mergeThread(project: project.id, thread: thread, clean: false))
+        else { return XCTFail() }
+        XCTAssertEqual(outcomes.map(\.result), [.blocked])
+        XCTAssertTrue(outcomes[0].message?.contains("uncommitted") == true)
+
+        XCTAssertEqual(try fixture.errorCode(.cleanThread(project: project.id, thread: thread, force: false)), .badRequest)
+        guard case .threads = try fixture.request(.cleanThread(project: project.id, thread: thread, force: true))
+        else { return XCTFail() }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: lanes[0].directory))
+        XCTAssertEqual(try GitTestRepo.git(api.directory.rawValue, "show", "draft:kept.txt"), "kept\n",
+                       "the unmerged branch keeps its commits")
+    }
+
+    func testDeletingAProjectRemovesOnlyItsMergedWorktrees() async throws {
+        let fixture = try Fixture()
+        let api = try fixture.repository("api")
+        let (project, config) = try fixture.project(links: [ProjectRepositoryLink(repository: api.id)])
+        let clean = try fixture.server.server.makeLanes(project: project.id, config: config, repositories: [], worktree: "clean")
+        let busy = try fixture.server.server.makeLanes(project: project.id, config: config, repositories: [], worktree: "busy")
+        _ = try await fixture.start(project: project.id, config: config, lanes: clean)
+        _ = try await fixture.start(project: project.id, config: config, lanes: busy)
+        try fixture.commit(in: busy[0].directory, file: "work.txt", "work\n")
+
+        guard case .deleted = try fixture.request(.delete(project: project.id)) else { return XCTFail() }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: clean[0].directory))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: busy[0].directory), "unmerged work stays as a worktree")
+        XCTAssertNoThrow(try fixture.server.server.catalog.repository(busy[0].worktree))
+        XCTAssertNoThrow(try fixture.server.server.catalog.repository(api.id), "the linked repository stays")
+    }
+}
+
+/// A server with Git, a desktop client and Git repositories in its temporary profile.
+private final class Fixture {
+    let server: CoreTestServer
+    let client: CoreTestClient
+
+    init() throws {
+        server = try CoreTestServer()
+        // The user's own settings could put worktrees anywhere; these stay in the profile.
+        let git = GitService(repositories: server.server, events: server.server, lookup: .system,
+                             commands: BranchCommandRunner(userFile: server.root.appendingPathComponent("user-settings.json")))
+        server.server.install(ServerServices(git: git, worktreeGuard: git.operationGuard))
+        client = try server.connect()
+    }
+
+    /// A repository on `main` with one commit, in the catalog.
+    func repository(_ name: String) throws -> RepositoryDescriptor {
+        let directory = server.root.appendingPathComponent("repos/\(name)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try GitTestRepo.initialize(directory.path)
+        try commit(in: directory.path, file: "README.md", "base\n")
+        let descriptor = RepositoryDescriptor(directory: ServerPath(directory.path), name: name)
+        _ = try server.server.mutateRepository(RepositoryIntent(mutation: .create(descriptor)))
+        return try server.server.catalog.repository(descriptor.id)
+    }
+
+    func project(links: [ProjectRepositoryLink], only: Bool = false) throws -> (RepositoryDescriptor, ProjectConfig) {
+        guard case .created(let project, let snapshot) = try request(.create(ProjectCreate(
+            name: "Vitruve", repositories: links, onlyLinkedRepositories: only)))
+        else { throw CoreTestError.unexpected("no project") }
+        return (project, snapshot.config)
+    }
+
+    /// Starts a thread working in `lanes` under the coordinator, idle until a message.
+    func start(project: ProjectId, config: ProjectConfig, lanes: [ProjectLane]) async throws -> SessionId {
+        try await server.server.agents.start(AgentProjectStart(project: project, lanes: lanes, provider: .claude,
+                                                               parent: config.coordinatorSession, title: "Lane")).session
+    }
+
+    func commit(in directory: String, file: String, _ content: String) throws {
+        try content.write(toFile: directory + "/" + file, atomically: true, encoding: .utf8)
+        try GitTestRepo.git(directory, "add", "-A")
+        try GitTestRepo.git(directory, "commit", "-q", "-m", "Change \(file)")
+    }
+
+    func request(_ request: ProjectRequest) throws -> ProjectReply {
+        let reply = try client.request(.project(request))
+        guard case .project(let result) = reply else { throw CoreTestError.unexpected("\(reply)") }
+        return result
+    }
+
+    func errorCode(_ request: ProjectRequest) throws -> ErrorCode? {
+        let reply = try client.request(.project(request))
+        guard case .error(let error) = reply else { return nil }
+        return error.code
+    }
+}

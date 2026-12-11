@@ -386,6 +386,11 @@ final class SidebarViewController: NSViewController {
             // As the Threads panel opens it: beside the coordinator, else the project shows.
             view.onThreadClick = { [weak self] thread in
                 guard let self else { return }
+                if let lane = thread.lane,
+                   self.model.openProjectLane(session: thread.session, provider: thread.provider, lane: lane,
+                                              project: project) != nil {
+                    return
+                }
                 if self.model.openProjectThread(session: thread.session, provider: thread.provider, in: project) == nil {
                     self.model.select(target)
                 }

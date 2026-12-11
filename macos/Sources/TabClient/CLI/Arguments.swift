@@ -102,10 +102,16 @@ public enum CLIThread: Hashable, Sendable {
     /// Starts a thread (or parallel comparison threads when `compare` is non-empty) with `prompt` as its task.
     case new(project: String?, title: String?, provider: String?, model: String?, effort: AgentReasoningEffort?,
              profile: ProjectModelProfile? = nil, excludeProviders: [String] = [], group: String? = nil,
-             notify: ProjectThreadNotify? = nil, repository: String? = nil, worktree: String? = nil,
+             notify: ProjectThreadNotify? = nil, repositories: [String] = [], worktree: String? = nil,
              compare: [String] = [], prompt: String)
     case list(project: String?, includeArchived: Bool = false)
     case archive(project: String?, thread: String, archived: Bool)
+    /// Where each checkout of the thread's lane stands against its base.
+    case status(project: String?, thread: String)
+    /// Merges the thread's lane into each repository's base; `clean` then removes its worktrees.
+    case merge(project: String?, thread: String, clean: Bool)
+    /// Archives the thread and removes the worktrees the project made for it.
+    case clean(project: String?, thread: String, force: Bool)
 }
 
 /// Prompts the server sends to a new agent on a schedule.

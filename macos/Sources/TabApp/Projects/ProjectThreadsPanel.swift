@@ -37,7 +37,9 @@ enum ProjectThreadPresentation {
         return threads.filter { thread in
             guard filter.includes(thread) else { return false }
             guard !query.isEmpty else { return true }
-            return [thread.title, thread.note, thread.model, thread.group, thread.profile?.rawValue, thread.routingReason]
+            let lanes = thread.lanes.flatMap { [$0.name, $0.branch] }
+            return ([thread.title, thread.note, thread.model, thread.group, thread.profile?.rawValue, thread.routingReason]
+                    + lanes)
                 .contains { $0?.localizedCaseInsensitiveContains(query) == true }
         }
     }
@@ -53,6 +55,34 @@ enum ProjectThreadPresentation {
         if thread.status == .waiting || thread.attention != nil { return .attention }
         if thread.status == .idle && thread.turnCount > 0 { return .done }
         return .none
+    }
+
+    /// The lane's branch and the repositories it spans, such as "invoice-export in api, web";
+    /// nil for a thread in the project's folder.
+    static func lane(_ thread: ProjectThread, repositoryName: (RepositoryId) -> String?) -> String? {
+        guard let first = thread.lanes.first else { return nil }
+        let names = thread.lanes.map { repositoryName($0.repository) ?? $0.name }
+        return "\(first.branch ?? first.name) in \(names.joined(separator: ", "))"
+    }
+
+    /// Whether the thread has work on a branch the project can merge.
+    static func mergeable(_ thread: ProjectThread) -> Bool {
+        thread.lanes.contains { $0.branch != nil && $0.base != nil }
+    }
+
+    /// What merging did, in one sentence.
+    static func mergeSummary(_ outcomes: [ProjectMergeOutcome]) -> (text: String, failed: Bool) {
+        if let conflict = outcomes.first(where: { $0.result == .conflicts }) {
+            let files = conflict.files.prefix(3).joined(separator: ", ") + (conflict.files.count > 3 ? "…" : "")
+            return ("Nothing merged: \(conflict.name) conflicts in \(files).", true)
+        }
+        if let blocked = outcomes.first(where: { $0.result == .blocked }) {
+            return ("Nothing merged: \(blocked.message ?? "\(blocked.name) can't merge").", true)
+        }
+        let merged = outcomes.filter { $0.result == .merged }
+        guard !merged.isEmpty else { return ("Everything in the lane is already merged.", false) }
+        let into = merged.map { "\($0.name) into \($0.base ?? "its base")" }.joined(separator: ", ")
+        return ("Merged \(into).", false)
     }
 
     /// The muted line under the title: why it waits, else its note, else its model and age.
@@ -310,7 +340,8 @@ final class ProjectThreadsPanelContent: RightPanelContent {
         scroll.isHidden = false
         let active = target.flatMap { callbacks.activeThread($0.id) }
         for thread in shown {
-            let row = ProjectThreadRow(thread: thread, theme: theme)
+            let lane = ProjectThreadPresentation.lane(thread, repositoryName: callbacks.repositoryName)
+            let row = ProjectThreadRow(thread: thread, lane: lane, theme: theme)
             row.isSelected = thread.id == active
             row.onClick = { [weak self] in self?.open(thread) }
             row.menuProvider = { [weak self] in self?.menu(for: thread) }
@@ -344,6 +375,20 @@ final class ProjectThreadsPanelContent: RightPanelContent {
         let menu = NSMenu()
         menu.addItem(ActionMenuItem("Open Thread") { [weak self] in self?.open(thread) })
         let running = thread.status == .working || thread.status == .waiting
+        if !thread.lanes.isEmpty {
+            menu.addItem(ActionMenuItem("Open Lane") { [weak self] in
+                guard let self, let target = self.target else { return }
+                self.callbacks.openLane(thread, target.id)
+            })
+            if ProjectThreadPresentation.mergeable(thread), !running {
+                menu.addItem(.separator())
+                menu.addItem(ActionMenuItem("Merge Lane") { [weak self] in self?.merge(thread, clean: false) })
+                menu.addItem(ActionMenuItem("Merge and Remove Worktrees") { [weak self] in self?.merge(thread, clean: true) })
+            }
+            if thread.lanes.contains(where: \.owned), !running {
+                menu.addItem(ActionMenuItem("Remove Worktrees…") { [weak self] in self?.clean(thread) })
+            }
+        }
         if running {
             menu.addItem(ActionMenuItem("Stop Thread") { [weak self] in self?.stop(thread) })
         } else {
@@ -353,6 +398,62 @@ final class ProjectThreadsPanelContent: RightPanelContent {
             menu.addItem(ActionMenuItem("Delete Thread") { [weak self] in self?.delete(thread) })
         }
         return menu
+    }
+
+    private func merge(_ thread: ProjectThread, clean: Bool) {
+        guard let target, let client = model.sideClient(for: target.id) else { return }
+        setBusy(true)
+        Task { @MainActor [weak self] in
+            defer { self?.setBusy(false) }
+            do {
+                let reply = try await client.projectRequest(.mergeThread(project: target.id, thread: thread.id, clean: clean))
+                guard let self, case .merged(let outcomes, let list) = reply else { return }
+                if self.target == target {
+                    self.threads = list
+                    self.render()
+                }
+                let summary = ProjectThreadPresentation.mergeSummary(outcomes)
+                self.model.presenter?.showToast(summary.text, style: summary.failed ? .error : .success)
+            } catch {
+                self?.toast("Couldn't merge the lane: \(ProjectFormat.error(error))")
+            }
+        }
+    }
+
+    private func clean(_ thread: ProjectThread) {
+        guard let target, let client = model.sideClient(for: target.id) else { return }
+        let owned = thread.lanes.filter(\.owned)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let confirmed = await self.model.presenter?.confirm(
+                title: "Remove the worktrees of “\(thread.title)”?",
+                message: "Removes \(owned.map(\.directory).joined(separator: ", ")) and archives the thread. "
+                    + "Branches whose work is merged are deleted with them.",
+                confirm: "Remove", destructive: true) ?? false
+            guard confirmed else { return }
+            do {
+                try await self.cleanRequest(client, target: target, thread: thread, force: false)
+            } catch {
+                let force = await self.model.presenter?.confirm(
+                    title: "Remove them anyway?",
+                    message: "\(ProjectFormat.error(error)) Uncommitted changes are lost; unmerged branches are kept.",
+                    confirm: "Remove Anyway", destructive: true) ?? false
+                guard force else { return }
+                do {
+                    try await self.cleanRequest(client, target: target, thread: thread, force: true)
+                } catch {
+                    self.toast("Couldn't remove the worktrees: \(ProjectFormat.error(error))")
+                }
+            }
+        }
+    }
+
+    private func cleanRequest(_ client: ServerAPI, target: ProjectPanelTarget, thread: ProjectThread,
+                              force: Bool) async throws {
+        let reply = try await client.projectRequest(.cleanThread(project: target.id, thread: thread.id, force: force))
+        guard self.target == target, case .threads(let list) = reply else { return }
+        threads = list
+        render()
     }
 
     private func setArchived(_ thread: ProjectThread, archived: Bool) {
@@ -496,10 +597,11 @@ final class ProjectThreadRow: ProjectRowView {
     private let titleLabel: NSTextField
     private let detailLabel: NSTextField
 
-    init(thread: ProjectThread, theme: AppTheme) {
+    init(thread: ProjectThread, lane: String? = nil, theme: AppTheme) {
         self.thread = thread
         titleLabel = makeLabel(thread.title.isEmpty ? "Untitled thread" : thread.title, font: AppFont.bodyMedium)
-        detailLabel = makeLabel(ProjectThreadPresentation.detail(thread), font: AppFont.small)
+        let detail = ProjectThreadPresentation.detail(thread)
+        detailLabel = makeLabel(lane.map { "\($0) · \(detail)" } ?? detail, font: AppFont.small)
         super.init(frame: .zero)
         self.theme = theme
         logo.translatesAutoresizingMaskIntoConstraints = false
@@ -535,7 +637,9 @@ final class ProjectThreadRow: ProjectRowView {
         setAccessibilityLabel("\(titleLabel.stringValue). \(detailLabel.stringValue)")
         var tipParts = [thread.title]
         if let reason = thread.routingReason, !reason.isEmpty { tipParts.append("Route: \(reason)") }
-        if let dir = thread.workingDirectory, !dir.isEmpty { tipParts.append("Directory: \(dir)") }
+        for lane in thread.lanes {
+            tipParts.append("Lane: \(lane.directory)" + (lane.branch.map { " (\($0)\(lane.base.map { " → \($0)" } ?? ""))" } ?? ""))
+        }
         toolTip = tipParts.joined(separator: "\n")
         themeDidChange()
     }

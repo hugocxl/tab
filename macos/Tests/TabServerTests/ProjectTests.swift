@@ -478,22 +478,24 @@ final class ProjectTests: XCTestCase {
                                             kind: .worktree, parentId: parentRepo.id)
         _ = try server.server.mutateRepository(RepositoryIntent(mutation: .create(workRepo)))
 
+        let lane = ProjectLane(repository: parentRepo.id, worktree: workRepo.id, name: "wt-auth", directory: workDir.path,
+                               branch: "wt-auth", base: "main")
         let started = try await server.server.agents.start(AgentProjectStart(
-            project: project.id, workingRepository: workRepo.id, provider: .claude,
+            project: project.id, lanes: [lane], provider: .claude,
             parent: coordinator, title: "Auth fix"))
         XCTAssertEqual(started.repository, workRepo.id)
         XCTAssertEqual(server.server.agents.projectId(of: started.session), project.id)
 
         guard case .threads(let listed) = try request(client, .listThreads(project: project.id)) else { return XCTFail() }
         let found = try XCTUnwrap(listed.first { $0.id == started.session })
-        XCTAssertEqual(found.workingRepository, workRepo.id)
-        XCTAssertEqual(found.workingDirectory, workDir.path)
+        XCTAssertEqual(found.lanes, [lane])
 
         let context = server.server.agents.repositoryContext(workRepo.id, started.session)
         let text = AgentContext(place: .agentPane(agent: started.session.description), repository: context).text
         XCTAssertTrue(text.contains("thread of the project Alpha"))
         XCTAssertTrue(text.contains("Ship auth"))
         XCTAssertTrue(text.contains(workDir.path))
+        XCTAssertTrue(text.contains("tab thread merge"), "a lane's thread leaves merging to its parent")
     }
 
     func testFanInGroupHoldsReportsUntilEverySiblingSettles() async throws {

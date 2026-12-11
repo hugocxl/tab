@@ -161,6 +161,179 @@ public enum ProjectThreadNotify: String, Codable, Hashable, Sendable, CaseIterab
     case onFailureOrAllDone
 }
 
+/// A repository a project works in. The link is a reference: unlinking it or deleting the
+/// project leaves the repository alone, and one repository may be linked to several projects.
+public struct ProjectRepositoryLink: Codable, Hashable, Sendable {
+    public var repository: RepositoryId
+    /// What the repository is for in this project, told to the coordinator and threads.
+    public var note: String?
+    /// The branch lanes start from and merge into; nil for the branch the repository has checked out.
+    public var baseBranch: String?
+
+    public init(repository: RepositoryId, note: String? = nil, baseBranch: String? = nil) {
+        self.repository = repository
+        self.note = note
+        self.baseBranch = baseBranch
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try TaggedDecoding(fields: decoder)
+        repository = try c("repository")
+        note = try c("note")
+        baseBranch = try c("baseBranch")
+    }
+
+    /// Longest note, in UTF-8 bytes.
+    public static let maxNote = 2_000
+
+    public func validate() throws(ErrorCode) {
+        if let note { try ProjectConfig.validateText(note, limit: Self.maxNote) }
+        if let baseBranch { try ProjectLane.validateBranch(baseBranch) }
+    }
+
+    /// Throws `.badRequest` for too many links or one repository linked twice.
+    static func validate(_ links: [ProjectRepositoryLink]) throws(ErrorCode) {
+        guard links.count <= ProjectConfig.maxRepositories,
+              Set(links.map(\.repository)).count == links.count else { throw .badRequest }
+        for link in links { try link.validate() }
+    }
+}
+
+/// One repository a thread works in: a Git worktree the project made for it, or a
+/// repository or worktree the thread was pointed at as it is. A thread's lane is the set of
+/// these, one per repository, all on the same branch name when the project made them.
+public struct ProjectLane: Codable, Hashable, Sendable {
+    /// The repository the worktree belongs to; for a thread working in place, the repository itself.
+    public var repository: RepositoryId
+    /// The catalog entry the thread works in: the worktree, or `repository` when in place.
+    public var worktree: RepositoryId
+    /// The worktree's name as the sidebar shows it.
+    public var name: String
+    public var directory: String
+    /// The branch the thread commits to.
+    public var branch: String?
+    /// The branch it merges into.
+    public var base: String?
+    /// The project made this worktree, so it may remove it once its work is merged.
+    public var owned: Bool
+
+    public init(repository: RepositoryId, worktree: RepositoryId, name: String, directory: String,
+                branch: String? = nil, base: String? = nil, owned: Bool = false) {
+        self.repository = repository
+        self.worktree = worktree
+        self.name = name
+        self.directory = directory
+        self.branch = branch
+        self.base = base
+        self.owned = owned
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try TaggedDecoding(fields: decoder)
+        repository = try c("repository")
+        worktree = try c("worktree")
+        name = try c("name")
+        directory = try c("directory")
+        branch = try c("branch")
+        base = try c("base")
+        owned = try c("owned")
+    }
+
+    /// Throws `.badRequest` unless `branch` could be a Git branch name: no spaces, control
+    /// characters, `..`, leading dash or the characters Git refuses.
+    public static func validateBranch(_ branch: String) throws(ErrorCode) {
+        let refused: Set<Character> = [" ", "~", "^", ":", "?", "*", "[", "\\"]
+        guard !branch.isEmpty, branch.utf8.count <= ProjectConfig.maxToken, !branch.hasPrefix("-"),
+              !branch.hasPrefix("/"), !branch.hasSuffix("/"), !branch.hasSuffix(".lock"), !branch.contains(".."),
+              !branch.contains("@{"), !branch.contains("//"), !Validation.hasControl(branch),
+              !branch.contains(where: refused.contains) else { throw .badRequest }
+    }
+}
+
+/// Where a lane's worktree stands against its base branch.
+public struct ProjectLaneStatus: Codable, Hashable, Sendable {
+    public var lane: ProjectLane
+    /// The worktree's folder is still there.
+    public var exists: Bool
+    /// Commits on the lane's branch that its base doesn't have.
+    public var ahead: Int
+    /// Commits on the base that the lane's branch doesn't have.
+    public var behind: Int
+    /// Files the lane's commits change against the base.
+    public var changedFiles: Int
+    /// Files changed in the worktree and not committed.
+    public var uncommitted: Int
+    /// Everything the lane's branch holds is on its base.
+    public var merged: Bool
+
+    public init(lane: ProjectLane, exists: Bool, ahead: Int = 0, behind: Int = 0, changedFiles: Int = 0,
+                uncommitted: Int = 0, merged: Bool = false) {
+        self.lane = lane
+        self.exists = exists
+        self.ahead = ahead
+        self.behind = behind
+        self.changedFiles = changedFiles
+        self.uncommitted = uncommitted
+        self.merged = merged
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try TaggedDecoding(fields: decoder)
+        lane = try c("lane")
+        exists = try c("exists")
+        ahead = try c("ahead")
+        behind = try c("behind")
+        changedFiles = try c("changedFiles")
+        uncommitted = try c("uncommitted")
+        merged = try c("merged")
+    }
+}
+
+/// What merging one repository of a thread's lane did.
+public struct ProjectMergeOutcome: Codable, Hashable, Sendable {
+    public enum Result: String, Codable, Hashable, Sendable {
+        /// The base now holds the lane's work.
+        case merged
+        /// The base already held everything; nothing changed.
+        case upToDate
+        /// Bringing the base into the lane conflicts in `files`; nothing was merged anywhere.
+        case conflicts
+        /// The merge didn't start, for the reason in `message`.
+        case blocked
+    }
+
+    public var repository: RepositoryId
+    public var name: String
+    public var branch: String?
+    public var base: String?
+    public var result: Result
+    /// The conflicting files, for `conflicts`.
+    public var files: [String]
+    public var message: String?
+
+    public init(repository: RepositoryId, name: String, branch: String? = nil, base: String? = nil,
+                result: Result, files: [String] = [], message: String? = nil) {
+        self.repository = repository
+        self.name = name
+        self.branch = branch
+        self.base = base
+        self.result = result
+        self.files = files
+        self.message = message
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try TaggedDecoding(fields: decoder)
+        repository = try c("repository")
+        name = try c("name")
+        branch = try c("branch")
+        base = try c("base")
+        result = try c("result")
+        files = try c("files")
+        message = try c("message")
+    }
+}
+
 /// A project's settings, as the server keeps them in its `project.json`.
 public struct ProjectConfig: Codable, Hashable, Sendable {
     public var project: ProjectId
@@ -190,6 +363,10 @@ public struct ProjectConfig: Codable, Hashable, Sendable {
     public var autoContinueOnReset: Bool
     /// Multi-provider routing, task profiles and rate-limit failover policy.
     public var routing: ProjectModelRouting
+    /// The repositories the project works in, in the order the coordinator is told of them.
+    public var repositories: [ProjectRepositoryLink]
+    /// Threads may work only in linked repositories and their worktrees.
+    public var onlyLinkedRepositories: Bool
     public var archived: Bool
     public var createdAt: Date?
     public var updatedAt: Date?
@@ -200,6 +377,7 @@ public struct ProjectConfig: Codable, Hashable, Sendable {
                 coordinatorEffort: AgentReasoningEffort? = nil, threadProvider: AgentChatProvider? = nil,
                 threadProviderID: String? = nil, threadModel: String? = nil, threadEffort: AgentReasoningEffort? = nil,
                 threadAuto: Bool = false, autoContinueOnReset: Bool = false, routing: ProjectModelRouting? = nil,
+                repositories: [ProjectRepositoryLink] = [], onlyLinkedRepositories: Bool = false,
                 archived: Bool = false, createdAt: Date? = nil, updatedAt: Date? = nil) {
         self.project = project
         self.name = name
@@ -221,6 +399,8 @@ public struct ProjectConfig: Codable, Hashable, Sendable {
         self.routing = effectiveRouting
         self.threadAuto = threadAuto || effectiveRouting.mode == .dynamic
         self.autoContinueOnReset = autoContinueOnReset || effectiveRouting.rateLimitPolicy != .stop
+        self.repositories = repositories
+        self.onlyLinkedRepositories = onlyLinkedRepositories
         self.archived = archived
         self.createdAt = createdAt
         self.updatedAt = updatedAt
@@ -252,6 +432,8 @@ public struct ProjectConfig: Codable, Hashable, Sendable {
             rateLimitPolicy: auto ? .waitForReset : .stop)
         threadAuto = decodedThreadAuto || routing.mode == .dynamic
         autoContinueOnReset = auto || routing.rateLimitPolicy != .stop
+        repositories = try c("repositories")
+        onlyLinkedRepositories = try c("onlyLinkedRepositories")
         archived = try c("archived")
         createdAt = try c("createdAt")
         updatedAt = try c("updatedAt")
@@ -267,6 +449,8 @@ public struct ProjectConfig: Codable, Hashable, Sendable {
     public static let maxMemory = 512_000
     /// Longest icon, model or provider ID, in UTF-8 bytes.
     public static let maxToken = 256
+    /// Most repositories one project links.
+    public static let maxRepositories = 32
 
     /// Throws `.badRequest` unless the name, description, instructions and routing are in bounds.
     public func validate() throws(ErrorCode) {
@@ -279,6 +463,12 @@ public struct ProjectConfig: Codable, Hashable, Sendable {
         try Self.validateToken(threadProviderID)
         try Self.validateToken(threadModel)
         try routing.validate()
+        try ProjectRepositoryLink.validate(repositories)
+    }
+
+    /// The link for `repository`, if the project links it.
+    public func link(_ repository: RepositoryId) -> ProjectRepositoryLink? {
+        repositories.first { $0.repository == repository }
     }
 
     static func validateName(_ name: String) throws(ErrorCode) {
@@ -312,13 +502,16 @@ public struct ProjectCreate: Codable, Hashable, Sendable {
     public var threadEffort: AgentReasoningEffort?
     public var autoContinueOnReset: Bool
     public var routing: ProjectModelRouting?
+    public var repositories: [ProjectRepositoryLink]
+    public var onlyLinkedRepositories: Bool
 
     public init(name: String, icon: String? = nil, description: String = "", instructions: String = "",
                 coordinatorProvider: AgentChatProvider? = nil, coordinatorProviderID: String? = nil,
                 coordinatorModel: String? = nil, coordinatorEffort: AgentReasoningEffort? = nil,
                 threadProvider: AgentChatProvider? = nil, threadProviderID: String? = nil, threadModel: String? = nil,
                 threadEffort: AgentReasoningEffort? = nil, autoContinueOnReset: Bool = false,
-                routing: ProjectModelRouting? = nil) {
+                routing: ProjectModelRouting? = nil, repositories: [ProjectRepositoryLink] = [],
+                onlyLinkedRepositories: Bool = false) {
         self.name = name
         self.icon = icon
         self.description = description
@@ -333,6 +526,8 @@ public struct ProjectCreate: Codable, Hashable, Sendable {
         self.threadEffort = threadEffort
         self.autoContinueOnReset = autoContinueOnReset
         self.routing = routing
+        self.repositories = repositories
+        self.onlyLinkedRepositories = onlyLinkedRepositories
     }
 
     public init(from decoder: Decoder) throws {
@@ -351,6 +546,8 @@ public struct ProjectCreate: Codable, Hashable, Sendable {
         threadEffort = try c("threadEffort")
         autoContinueOnReset = try c("autoContinueOnReset")
         routing = try c("routing")
+        repositories = try c("repositories")
+        onlyLinkedRepositories = try c("onlyLinkedRepositories")
     }
 
     public func validate() throws(ErrorCode) {
@@ -361,6 +558,7 @@ public struct ProjectCreate: Codable, Hashable, Sendable {
             try ProjectConfig.validateToken(token)
         }
         if let routing { try routing.validate() }
+        try ProjectRepositoryLink.validate(repositories)
     }
 }
 
@@ -393,6 +591,9 @@ public struct ProjectUpdate: Codable, Hashable, Sendable {
     public var threadAuto: Bool?
     public var autoContinueOnReset: Bool?
     public var routing: ProjectModelRouting?
+    /// Replaces the linked repositories.
+    public var repositories: [ProjectRepositoryLink]?
+    public var onlyLinkedRepositories: Bool?
     public var archived: Bool?
 
     public init(project: ProjectId, name: String? = nil, icon: String? = nil, clearIcon: Bool = false,
@@ -403,7 +604,8 @@ public struct ProjectUpdate: Codable, Hashable, Sendable {
                 threadProviderID: String? = nil, clearThreadProvider: Bool = false,
                 threadModel: String? = nil, threadEffort: AgentReasoningEffort? = nil,
                 clearThreadModel: Bool = false, threadAuto: Bool? = nil, autoContinueOnReset: Bool? = nil,
-                routing: ProjectModelRouting? = nil, archived: Bool? = nil) {
+                routing: ProjectModelRouting? = nil, repositories: [ProjectRepositoryLink]? = nil,
+                onlyLinkedRepositories: Bool? = nil, archived: Bool? = nil) {
         self.project = project
         self.name = name
         self.icon = icon
@@ -425,6 +627,8 @@ public struct ProjectUpdate: Codable, Hashable, Sendable {
         self.threadAuto = threadAuto
         self.autoContinueOnReset = autoContinueOnReset
         self.routing = routing
+        self.repositories = repositories
+        self.onlyLinkedRepositories = onlyLinkedRepositories
         self.archived = archived
     }
 
@@ -451,6 +655,8 @@ public struct ProjectUpdate: Codable, Hashable, Sendable {
         threadAuto = try c("threadAuto")
         autoContinueOnReset = try c("autoContinueOnReset")
         routing = try c("routing")
+        repositories = try c("repositories")
+        onlyLinkedRepositories = try c("onlyLinkedRepositories")
         archived = try c("archived")
     }
 
@@ -466,6 +672,7 @@ public struct ProjectUpdate: Codable, Hashable, Sendable {
             try ProjectConfig.validateToken(token)
         }
         if let routing { try routing.validate() }
+        if let repositories { try ProjectRepositoryLink.validate(repositories) }
     }
 }
 
@@ -570,9 +777,9 @@ public struct ProjectThread: Codable, Hashable, Sendable, Identifiable {
     public var routingReason: String?
     /// Optional fan-in group shared with sibling threads.
     public var group: String?
-    /// Repository or Git worktree this thread works in, when outside the project folder.
-    public var workingRepository: RepositoryId?
-    public var workingDirectory: String?
+    /// The repositories and worktrees the thread works in, its first where it starts;
+    /// empty when it works in the project's folder.
+    public var lanes: [ProjectLane]
     /// The conversation that started this thread (usually the coordinator, or a parent thread).
     public var parent: SessionId?
 
@@ -580,8 +787,7 @@ public struct ProjectThread: Codable, Hashable, Sendable, Identifiable {
                 status: AgentChatStatus, attention: AgentAttention.Reason? = nil, note: String? = nil,
                 startedAt: Date? = nil, updatedAt: Date? = nil, createdAt: Date? = nil, turnCount: Int = 0,
                 archived: Bool = false, profile: ProjectModelProfile? = nil, routingReason: String? = nil,
-                group: String? = nil, workingRepository: RepositoryId? = nil, workingDirectory: String? = nil,
-                parent: SessionId? = nil) {
+                group: String? = nil, lanes: [ProjectLane] = [], parent: SessionId? = nil) {
         self.id = id
         self.title = title
         self.provider = provider
@@ -598,8 +804,7 @@ public struct ProjectThread: Codable, Hashable, Sendable, Identifiable {
         self.profile = profile
         self.routingReason = routingReason
         self.group = group
-        self.workingRepository = workingRepository
-        self.workingDirectory = workingDirectory
+        self.lanes = lanes
         self.parent = parent
     }
 
@@ -621,8 +826,7 @@ public struct ProjectThread: Codable, Hashable, Sendable, Identifiable {
         profile = try? c("profile")
         routingReason = try c("routingReason")
         group = try c("group")
-        workingRepository = try c("workingRepository")
-        workingDirectory = try c("workingDirectory")
+        lanes = try c("lanes")
         parent = try c("parent")
     }
 }
@@ -645,8 +849,12 @@ public struct ProjectThreadCreate: Codable, Hashable, Sendable {
     public var group: String?
     /// When the group reports back to its parent.
     public var notify: ProjectThreadNotify?
-    /// Optional catalog repository or Git worktree this thread executes in while belonging to `project`.
-    public var workingRepository: RepositoryId?
+    /// Repositories the thread works in, its first where it starts. With `worktree`, the server
+    /// makes a worktree of each; without, the thread works in them as they are. Empty with
+    /// `worktree` means the project's one linked repository.
+    public var repositories: [RepositoryId]
+    /// The lane's name: the branch and worktree the server makes in each repository.
+    public var worktree: String?
     /// Whether this thread reports its outcome back to its parent/coordinator; defaults to true.
     public var reportToCoordinator: Bool?
 
@@ -654,7 +862,7 @@ public struct ProjectThreadCreate: Codable, Hashable, Sendable {
                 providerID: String? = nil, model: String? = nil, effort: AgentReasoningEffort? = nil,
                 profile: ProjectModelProfile? = nil, excludeProviders: [String]? = nil,
                 group: String? = nil, notify: ProjectThreadNotify? = nil,
-                workingRepository: RepositoryId? = nil, reportToCoordinator: Bool? = nil) {
+                repositories: [RepositoryId] = [], worktree: String? = nil, reportToCoordinator: Bool? = nil) {
         self.project = project
         self.title = title
         self.prompt = prompt
@@ -666,7 +874,8 @@ public struct ProjectThreadCreate: Codable, Hashable, Sendable {
         self.excludeProviders = excludeProviders
         self.group = group
         self.notify = notify
-        self.workingRepository = workingRepository
+        self.repositories = repositories
+        self.worktree = worktree
         self.reportToCoordinator = reportToCoordinator
     }
 
@@ -683,7 +892,8 @@ public struct ProjectThreadCreate: Codable, Hashable, Sendable {
         excludeProviders = try c("excludeProviders")
         group = try c("group")
         notify = try? c("notify")
-        workingRepository = try c("workingRepository")
+        repositories = try c("repositories")
+        worktree = try c("worktree")
         reportToCoordinator = try c("reportToCoordinator")
     }
 
@@ -692,10 +902,17 @@ public struct ProjectThreadCreate: Codable, Hashable, Sendable {
         try Validation.message(prompt, limit: Limits.maxInput)
         for token in [providerID, model, group] { try ProjectConfig.validateToken(token) }
         if let effort { try effort.validate() }
+        try ProjectThreadCreate.validateLane(repositories: repositories, worktree: worktree)
         if let excludeProviders {
             guard excludeProviders.count <= 32,
                   excludeProviders.allSatisfy(AgentProviderConfig.isValidID) else { throw .badRequest }
         }
+    }
+
+    static func validateLane(repositories: [RepositoryId], worktree: String?) throws(ErrorCode) {
+        guard repositories.count <= ProjectConfig.maxRepositories,
+              Set(repositories).count == repositories.count else { throw .badRequest }
+        if let worktree { try ProjectLane.validateBranch(worktree) }
     }
 }
 
@@ -716,10 +933,19 @@ public enum ProjectRequest: Codable, Hashable, Sendable {
     /// Starts a thread under the caller or coordinator and sends it its task; replies `thread`.
     case createThread(ProjectThreadCreate)
     /// Starts parallel comparison threads across 2 to 6 providers in one fan-in group; replies `threads`.
+    /// With `worktree`, each thread gets its own lane, named `<worktree>-<provider>`.
     case compareThreads(project: ProjectId, title: String?, prompt: String, providers: [String],
-                        group: String?, workingRepository: RepositoryId?)
+                        group: String?, repositories: [RepositoryId], worktree: String?)
     /// Archives or unarchives a finished thread; replies `threads`.
     case archiveThread(project: ProjectId, thread: SessionId, archived: Bool)
+    /// Where each of a thread's lanes stands against its base; replies `lanes`.
+    case laneStatus(project: ProjectId, thread: SessionId)
+    /// Merges a thread's lane into each repository's base branch, all or none started; with
+    /// `clean`, then archives the thread and removes the worktrees the project made. Replies `merged`.
+    case mergeThread(project: ProjectId, thread: SessionId, clean: Bool)
+    /// Archives a thread and removes the worktrees the project made for it. Without `force`,
+    /// refuses while one holds uncommitted or unmerged work. Replies `threads`.
+    case cleanThread(project: ProjectId, thread: SessionId, force: Bool)
     /// Starts a fresh coordinator session for the project, optionally carrying a summary; replies `snapshot`.
     case resetCoordinator(project: ProjectId, carrySummary: Bool)
     /// Replies `fileContent`.
@@ -748,9 +974,12 @@ public enum ProjectRequest: Codable, Hashable, Sendable {
         case "compareThreads":
             self = .compareThreads(project: try c("project"), title: try c("title"), prompt: try c("prompt"),
                                    providers: try c("providers"), group: try c("group"),
-                                   workingRepository: try c("workingRepository"))
+                                   repositories: try c("repositories"), worktree: try c("worktree"))
         case "archiveThread":
             self = .archiveThread(project: try c("project"), thread: try c("thread"), archived: try c("archived"))
+        case "laneStatus": self = .laneStatus(project: try c("project"), thread: try c("thread"))
+        case "mergeThread": self = .mergeThread(project: try c("project"), thread: try c("thread"), clean: try c("clean"))
+        case "cleanThread": self = .cleanThread(project: try c("project"), thread: try c("thread"), force: try c("force"))
         case "resetCoordinator":
             self = .resetCoordinator(project: try c("project"), carrySummary: try c("carrySummary"))
         case "readFile": self = .readFile(project: try c("project"), kind: try c("kind"), name: try c("name"))
@@ -786,19 +1015,34 @@ public enum ProjectRequest: Codable, Hashable, Sendable {
         case .createThread(let thread):
             var c = try TaggedEncoding(encoder, "createThread")
             try c(thread, "thread")
-        case .compareThreads(let project, let title, let prompt, let providers, let group, let workingRepository):
+        case .compareThreads(let project, let title, let prompt, let providers, let group, let repositories, let worktree):
             var c = try TaggedEncoding(encoder, "compareThreads")
             try c(project, "project")
             try c(title, "title")
             try c(prompt, "prompt")
             try c(providers, "providers")
             try c(group, "group")
-            try c(workingRepository, "workingRepository")
+            try c(repositories, "repositories")
+            try c(worktree, "worktree")
         case .archiveThread(let project, let thread, let archived):
             var c = try TaggedEncoding(encoder, "archiveThread")
             try c(project, "project")
             try c(thread, "thread")
             try c(archived, "archived")
+        case .laneStatus(let project, let thread):
+            var c = try TaggedEncoding(encoder, "laneStatus")
+            try c(project, "project")
+            try c(thread, "thread")
+        case .mergeThread(let project, let thread, let clean):
+            var c = try TaggedEncoding(encoder, "mergeThread")
+            try c(project, "project")
+            try c(thread, "thread")
+            try c(clean, "clean")
+        case .cleanThread(let project, let thread, let force):
+            var c = try TaggedEncoding(encoder, "cleanThread")
+            try c(project, "project")
+            try c(thread, "thread")
+            try c(force, "force")
         case .resetCoordinator(let project, let carrySummary):
             var c = try TaggedEncoding(encoder, "resetCoordinator")
             try c(project, "project")
@@ -839,14 +1083,16 @@ public enum ProjectRequest: Codable, Hashable, Sendable {
     /// Throws `.badRequest` for text out of bounds and `.badPath` for unsafe file names.
     public func validate() throws(ErrorCode) {
         switch self {
-        case .list, .read, .delete, .listThreads, .archiveThread, .resetCoordinator: break
+        case .list, .read, .delete, .listThreads, .archiveThread, .resetCoordinator, .laneStatus, .mergeThread,
+             .cleanThread: break
         case .create(let create): try create.validate()
         case .update(let update): try update.validate()
         case .createThread(let thread): try thread.validate()
-        case .compareThreads(_, let title, let prompt, let providers, let group, _):
+        case .compareThreads(_, let title, let prompt, let providers, let group, let repositories, let worktree):
             if let title { try ProjectConfig.validateName(title) }
             try Validation.message(prompt, limit: Limits.maxInput)
             try ProjectConfig.validateToken(group)
+            try ProjectThreadCreate.validateLane(repositories: repositories, worktree: worktree)
             guard (2...6).contains(providers.count), Set(providers).count == providers.count,
                   providers.allSatisfy(AgentProviderConfig.isValidID) else { throw .badRequest }
         case .readFile(_, _, let name), .deleteFile(_, _, let name):
@@ -874,11 +1120,16 @@ public enum ProjectReply: Codable, Hashable, Sendable {
     /// The thread `createThread` started.
     case thread(AgentChatSnapshot)
     case fileContent(name: String, data: Data)
+    case lanes([ProjectLaneStatus])
+    /// What `mergeThread` did in each repository, and the project's threads after it.
+    case merged(outcomes: [ProjectMergeOutcome], threads: [ProjectThread])
 
     public init(from decoder: Decoder) throws {
         let c = try TaggedDecoding(decoder)
         switch c.type {
         case "created": self = .created(project: try c("project"), snapshot: try c("snapshot"))
+        case "lanes": self = .lanes(try c("lanes"))
+        case "merged": self = .merged(outcomes: try c("outcomes"), threads: try c("threads"))
         case "list": self = .list(try c("projects"))
         case "snapshot": self = .snapshot(try c("snapshot"))
         case "deleted": self = .deleted(try c("project"))
@@ -914,6 +1165,13 @@ public enum ProjectReply: Codable, Hashable, Sendable {
             var c = try TaggedEncoding(encoder, "fileContent")
             try c(name, "name")
             try c(data, "data")
+        case .lanes(let lanes):
+            var c = try TaggedEncoding(encoder, "lanes")
+            try c(lanes, "lanes")
+        case .merged(let outcomes, let threads):
+            var c = try TaggedEncoding(encoder, "merged")
+            try c(outcomes, "outcomes")
+            try c(threads, "threads")
         }
     }
 
@@ -925,6 +1183,11 @@ public enum ProjectReply: Codable, Hashable, Sendable {
             guard projects.count <= Limits.maxRepositories else { throw .badRequest }
         case .threads(let threads):
             guard threads.count <= Limits.maxSessionReferences else { throw .badRequest }
+        case .lanes(let lanes):
+            guard lanes.count <= ProjectConfig.maxRepositories else { throw .badRequest }
+        case .merged(let outcomes, let threads):
+            guard outcomes.count <= ProjectConfig.maxRepositories,
+                  threads.count <= Limits.maxSessionReferences else { throw .badRequest }
         case .fileContent(let name, let data):
             try ProjectFile.validateName(name)
             guard data.count <= Limits.maxFileBytes else { throw .badRequest }

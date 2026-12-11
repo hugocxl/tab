@@ -42,15 +42,17 @@ public struct AgentContext: Hashable, Sendable {
             public var threadAuto: Bool
             /// Concise summary of the project's model routing mode and allowed provider pool.
             public var routingSummary: String?
-            /// When a thread executes in a separate repository or Git worktree rather than the project folder.
-            public var workingDirectory: String?
-            /// The name of the separate repository or Git worktree, when `workingDirectory` is set.
-            public var workingRepositoryName: String?
+            /// The repositories the project links.
+            public var repositories: [Linked]
+            /// Threads may work only in the linked repositories.
+            public var onlyLinkedRepositories: Bool
+            /// A thread's checkouts, where it starts first; empty when it works in the project's folder.
+            public var lanes: [Lane]
 
             public init(isCoordinator: Bool, description: String = "", instructions: String = "", memory: String = "",
                         memoryFiles: [String] = [], contextFiles: [String] = [], threadAuto: Bool = false,
-                        routingSummary: String? = nil, workingDirectory: String? = nil,
-                        workingRepositoryName: String? = nil) {
+                        routingSummary: String? = nil, repositories: [Linked] = [], onlyLinkedRepositories: Bool = false,
+                        lanes: [Lane] = []) {
                 self.isCoordinator = isCoordinator
                 self.description = description
                 self.instructions = instructions
@@ -59,8 +61,40 @@ public struct AgentContext: Hashable, Sendable {
                 self.contextFiles = contextFiles
                 self.threadAuto = threadAuto
                 self.routingSummary = routingSummary
-                self.workingDirectory = workingDirectory
-                self.workingRepositoryName = workingRepositoryName
+                self.repositories = repositories
+                self.onlyLinkedRepositories = onlyLinkedRepositories
+                self.lanes = lanes
+            }
+        }
+
+        /// A repository a project links.
+        public struct Linked: Hashable, Sendable {
+            public var name: String
+            public var directory: String
+            public var note: String?
+            public var baseBranch: String?
+
+            public init(name: String, directory: String, note: String? = nil, baseBranch: String? = nil) {
+                self.name = name
+                self.directory = directory
+                self.note = note
+                self.baseBranch = baseBranch
+            }
+        }
+
+        /// One checkout of a thread's lane.
+        public struct Lane: Hashable, Sendable {
+            /// The repository it is a checkout of.
+            public var repository: String
+            public var directory: String
+            public var branch: String?
+            public var base: String?
+
+            public init(repository: String, directory: String, branch: String? = nil, base: String? = nil) {
+                self.repository = repository
+                self.directory = directory
+                self.branch = branch
+                self.base = base
             }
         }
 
@@ -186,9 +220,20 @@ public struct AgentContext: Hashable, Sendable {
     private func projectRole(_ info: Repository.ProjectInfo, repository: Repository) -> String {
         guard info.isCoordinator else {
             var workNote = ""
-            if let dir = info.workingDirectory, dir != repository.directory {
-                let repoLabel = info.workingRepositoryName.map { " (\($0))" } ?? ""
-                workNote = "\n\nYour working directory for this task is `\(dir)`\(repoLabel). The project's shared memory and context files live in `\(repository.directory)`."
+            if let first = info.lanes.first {
+                let lines = info.lanes.map { lane in
+                    "- `\(lane.directory)`: \(lane.repository)"
+                        + (lane.branch.map { ", on branch `\($0)`" } ?? "")
+                        + (lane.base.map { ", from `\($0)`" } ?? "")
+                }
+                let committing = info.lanes.contains { $0.branch != nil && $0.base != nil }
+                    ? " Commit your work on the lane's branch in each checkout you change, and leave merging and "
+                        + "removing the worktrees to your parent, which merges the lane with `tab thread merge`."
+                    : ""
+                workNote = "\n\nYou work in \(info.lanes.count == 1 ? "this checkout" : "these checkouts"), starting in "
+                    + "`\(first.directory)`:\n\n" + lines.joined(separator: "\n") + "\n\n"
+                    + "Stay inside them.\(committing) The project's shared memory and context files live in "
+                    + "`\(repository.directory)`."
             }
             return """
             ## Your role
@@ -207,7 +252,7 @@ public struct AgentContext: Hashable, Sendable {
         You are the coordinator of the project \(repository.name). The user talks to you about the whole project. \
         Do small things yourself; split larger, specialist or parallel work into threads, each an agent with one clear task:
 
-        - `tab thread new [--title "<title>"] [--profile fast|balanced|deep|review] [--provider <id>] [--model <model>] [--effort <effort>] [--exclude-provider <id>] [--group <name>] [--notify each|all|failure] [--repo <repo>] [--worktree <name>] -- "<task>"` \
+        - `tab thread new [--title "<title>"] [--profile fast|balanced|deep|review] [--provider <id>] [--model <model>] [--effort <effort>] [--exclude-provider <id>] [--group <name>] [--notify each|all|failure] [--repo <repo>]... [--worktree <name>] -- "<task>"` \
         starts a thread in this project. A thread sees only its task and the project's shared context below, so \
         make the task self-contained. \(threadChoice(info))
         - Pick the right model per task: pass `--profile fast|balanced|deep|review` to let Tab pick across the \
@@ -216,17 +261,40 @@ public struct AgentContext: Hashable, Sendable {
         `--model <model>` explicitly. Use `--compare <p1,p2>` to run parallel cross-provider opinions in one batch.
         - Use `--group <name> --notify all` (or `failure`) when fanning out parallel threads so Tab delivers one \
         combined report once the whole group settles instead of waking you after each thread.
-        - When a task needs to edit code in a Git repository, pass `--repo <repo> --worktree <name>` to spin up an \
-        isolated worktree for that thread while keeping it tracked under this project (`tab repo list` lists repositories).
+        - When a task edits code, give its thread a lane: `--worktree <name>` makes a worktree on branch `<name>` \
+        in each repository named with `--repo <repo>` (repeat it for a change across repositories; leave it out when \
+        the project links one repository). Threads in parallel each get their own lane. `--repo` without \
+        `--worktree` works in a repository or existing worktree as it is.
+        - When a lane's thread reports, review its work (`tab thread status <id>` shows commits ahead and behind \
+        and uncommitted files; read the diff in its checkouts), then `tab thread merge <id>` merges the lane into \
+        each repository's base branch, all or none, and `--clean` also removes its worktrees. On conflicts, ask the \
+        thread to merge the base into its branch and resolve them. `tab thread clean <id>` drops a lane whose work \
+        you don't want.
         - `tab thread list` lists the project's threads, `tab agent list --children` lists your direct threads, \
         `tab agent read <id>` reads one, `tab agent send [--provider <id>] [--model <model>] [--effort <effort>] <id> "<message>"` \
         steers or escalates one, `tab agent stop <id>` stops one, and `tab thread archive <id>` archives finished threads.
         - When a thread or group finishes, fails or waits, Tab sends you its report as your next message, so end \
         your turn instead of waiting on it.\(routingLine)
 
+        \(Self.linkedRepositoriesText(info.repositories, only: info.onlyLinkedRepositories)
+            ?? "The project links no repositories yet; `tab repo list` lists the ones this computer has.")
+
         Keep the project's memory current: record decisions, findings and open questions in `MEMORY.md`, and \
         longer notes as files in `memory/`, both in \(repository.directory). Every thread reads them when it starts.
         """
+    }
+
+    /// The project's linked repositories as agents are told of them; nil when it links none.
+    public static func linkedRepositoriesText(_ repositories: [Repository.Linked], only: Bool) -> String? {
+        guard !repositories.isEmpty else { return nil }
+        let lines = repositories.map { linked in
+            "- \(linked.name) (`\(linked.directory)`)"
+                + (linked.baseBranch.map { ", base branch `\($0)`" } ?? "")
+                + (linked.note.map { ": \($0)" } ?? "")
+        }
+        let scope = only ? "Threads work only in these repositories and their worktrees."
+            : "Threads may also work in other repositories from `tab repo list`."
+        return "## Linked repositories\n\nThe project works in:\n\n" + lines.joined(separator: "\n") + "\n\n" + scope
     }
 
     /// How the coordinator chooses what a thread runs: the project's defaults, or its own pick per task.

@@ -33,6 +33,7 @@ extension Server {
             for session in extraThreads {
                 _ = try? Self.wait { _ = try await self.agents.handle(.close(session: session)) }
             }
+            releaseLanes(project: project)
             _ = try mutateRepository(RepositoryIntent(mutation: .delete(project)))
             try projectStore.remove(project)
             return .deleted(project)
@@ -41,20 +42,26 @@ extension Server {
             return .threads(projectThreads(project))
         case .createThread(let thread):
             return .thread(try createProjectThread(thread, caller: caller))
-        case .compareThreads(let project, let title, let prompt, let providers, let group, let workingRepository):
+        case .compareThreads(let project, let title, let prompt, let providers, let group, let repositories, let worktree):
             return .threads(try compareProjectThreads(
                 project: project, title: title, prompt: prompt, providers: providers,
-                group: group, workingRepository: workingRepository, caller: caller))
+                group: group, repositories: repositories, worktree: worktree, caller: caller))
         case .archiveThread(let project, let thread, let archived):
             try projectDescriptor(project)
-            if let caller {
-                guard let entry = agents.snapshot(caller),
-                      agents.projectId(of: caller) == project || entry.repository == project else {
-                    throw ServiceError(.unauthorized, "Only the project's agents or the user can archive its threads.")
-                }
-            }
+            try checkProjectAgent(caller, project: project, "archive its threads")
             try agents.setThreadArchived(thread, in: project, archived: archived)
             projectStore.touched()
+            return .threads(projectThreads(project))
+        case .laneStatus(let project, let thread):
+            try projectDescriptor(project)
+            return .lanes(try laneStatus(project: project, thread: thread, caller: caller))
+        case .mergeThread(let project, let thread, let clean):
+            try projectDescriptor(project)
+            let outcomes = try mergeThread(project: project, thread: thread, clean: clean, caller: caller)
+            return .merged(outcomes: outcomes, threads: projectThreads(project))
+        case .cleanThread(let project, let thread, let force):
+            try projectDescriptor(project)
+            try cleanThread(project: project, thread: thread, force: force, caller: caller)
             return .threads(projectThreads(project))
         case .resetCoordinator(let project, let carrySummary):
             try userOnly(caller, "reset a project's coordinator")
@@ -99,35 +106,50 @@ extension Server {
     }
 
     /// What agents in a project are told of it, read from its folder now.
-    static func projectContext(_ store: ProjectStore, project: RepositoryDescriptor,
-                               session: SessionId,
-                               workingRepository: RepositoryDescriptor? = nil) -> AgentContext.Repository.Kind? {
+    static func projectContext(_ store: ProjectStore, catalog: Catalog, project: RepositoryDescriptor,
+                               session: SessionId, lanes: [ProjectLane] = []) -> AgentContext.Repository.Kind? {
         guard project.isProject, let snapshot = try? store.snapshot(project.id) else { return nil }
         let isCoordinator = session == snapshot.config.coordinatorSession
         let routingSummary = isCoordinator ? Self.routingSummary(snapshot.config.routing) : nil
-        let separate = workingRepository.flatMap { $0.id == project.id ? nil : $0 }
         return .project(AgentContext.Repository.ProjectInfo(
             isCoordinator: isCoordinator, description: snapshot.config.description,
             instructions: snapshot.config.instructions, memory: snapshot.memory,
             memoryFiles: snapshot.memoryFiles.map(\.name), contextFiles: snapshot.contextFiles.map(\.name),
             threadAuto: snapshot.config.threadAuto,
             routingSummary: routingSummary,
-            workingDirectory: separate?.directory.rawValue,
-            workingRepositoryName: separate?.name))
+            repositories: linkedRepositories(snapshot.config, catalog: catalog),
+            onlyLinkedRepositories: snapshot.config.onlyLinkedRepositories,
+            lanes: lanes.map { lane in
+                AgentContext.Repository.Lane(repository: (try? catalog.repository(lane.repository))?.name ?? lane.name,
+                                             directory: lane.directory, branch: lane.branch, base: lane.base)
+            }))
+    }
+
+    /// The project's linked repositories the catalog still has, as agents are told of them.
+    static func linkedRepositories(_ config: ProjectConfig, catalog: Catalog?) -> [AgentContext.Repository.Linked] {
+        config.repositories.compactMap { link in
+            guard let repository = try? catalog?.repository(link.repository) else { return nil }
+            return AgentContext.Repository.Linked(name: repository.name, directory: repository.directory.rawValue,
+                                                  note: link.note, baseBranch: link.baseBranch)
+        }
     }
 
     /// Fingerprint + compact reminder for an already-running project session whenever project
     /// instructions, memory or shared files changed on disk since its last turn.
-    static func projectContextDelta(_ store: ProjectStore, project: ProjectId) -> (fingerprint: String, delta: String)? {
+    static func projectContextDelta(_ store: ProjectStore, catalog: Catalog? = nil,
+                                    project: ProjectId) -> (fingerprint: String, delta: String)? {
         guard let snapshot = try? store.snapshot(project) else { return nil }
         let memoryFiles = snapshot.memoryFiles.map(\.name)
         let contextFiles = snapshot.contextFiles.map(\.name)
+        let linked = linkedRepositories(snapshot.config, catalog: catalog)
+        let repositories = AgentContext.linkedRepositoriesText(linked, only: snapshot.config.onlyLinkedRepositories)
         let material = [
             snapshot.config.description,
             snapshot.config.instructions,
             snapshot.memory,
             memoryFiles.joined(separator: "\n"),
             contextFiles.joined(separator: "\n"),
+            repositories ?? "",
         ].joined(separator: "\0")
         let digest = SHA256.hash(data: Data(material.utf8)).map { String(format: "%02x", $0) }.joined()
         var parts = ["<project-context-updated>"]
@@ -151,6 +173,7 @@ extension Server {
         if !contextFiles.isEmpty {
             parts.append("Shared files in `files/`: " + contextFiles.map { "`\($0)`" }.joined(separator: ", "))
         }
+        if let repositories { parts.append(repositories) }
         parts.append("</project-context-updated>")
         return (digest, parts.joined(separator: "\n\n"))
     }
@@ -181,6 +204,7 @@ extension Server {
             coordinatorModel: create.coordinatorModel, coordinatorEffort: create.coordinatorEffort,
             threadProvider: create.threadProvider, threadProviderID: create.threadProviderID, threadModel: create.threadModel,
             threadEffort: create.threadEffort, autoContinueOnReset: autoContinue, routing: routing,
+            repositories: try checkedLinks(create.repositories), onlyLinkedRepositories: create.onlyLinkedRepositories,
             createdAt: now, updatedAt: now)
         let folder = try projectStore.create(config)
         let descriptor = RepositoryDescriptor(id: id, directory: ServerPath(folder.path), name: name, kind: .project)
@@ -214,9 +238,27 @@ extension Server {
         return .created(project: (try? catalog.repository(id)) ?? descriptor, snapshot: try projectStore.snapshot(id))
     }
 
+    /// `links` with each repository checked: in the catalog, and not Home, a project or a worktree.
+    private func checkedLinks(_ links: [ProjectRepositoryLink]) throws -> [ProjectRepositoryLink] {
+        try links.map { link in
+            let repository = try catalog.repository(link.repository)
+            if repository.home || repository.isProject {
+                throw ServiceError(.badRequest, "\(repository.name) can't be linked; link repositories the project works in.")
+            }
+            if repository.kind == .worktree {
+                throw ServiceError(.badRequest, "\(repository.name) is a worktree; link the repository it belongs to.")
+            }
+            var link = link
+            link.note = link.note?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            link.baseBranch = link.baseBranch?.trimmingCharacters(in: .whitespaces).nilIfEmpty
+            return link
+        }
+    }
+
     private func updateProject(_ update: ProjectUpdate) throws -> ProjectSnapshot {
         let project = update.project
         try projectDescriptor(project)
+        let links = try update.repositories.map(checkedLinks)
         let before = try projectStore.config(project)
         let after = try projectStore.update(project) { config in
             if let name = update.name { config.name = name.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -275,6 +317,8 @@ extension Server {
                     }
                 }
             }
+            if let links { config.repositories = links }
+            if let only = update.onlyLinkedRepositories { config.onlyLinkedRepositories = only }
             if let archived = update.archived { config.archived = archived }
         }
         if after.name != before.name {
@@ -392,16 +436,13 @@ extension Server {
                              startedAt: started, updatedAt: updated, createdAt: created, turnCount: turns.count,
                              archived: meta?.archived ?? false, profile: meta?.profile,
                              routingReason: meta?.routingReason, group: meta?.group,
-                             workingRepository: meta?.workingRepository, workingDirectory: meta?.workingDirectory,
-                             parent: snapshot.parent)
+                             lanes: meta?.lanes ?? [], parent: snapshot.parent)
     }
 
     private func createProjectThread(_ thread: ProjectThreadCreate, caller: SessionId?) throws -> AgentChatSnapshot {
         try projectDescriptor(thread.project)
         let config = try projectStore.config(thread.project)
-        if let workingRepo = thread.workingRepository {
-            _ = try catalog.repository(workingRepo)
-        }
+        for repository in thread.repositories { _ = try catalog.repository(repository) }
         // Honor caller as parent when a project thread delegates a sub-thread; fall back to coordinator.
         let parent: SessionId?
         if let caller, let callerSnap = agents.snapshot(caller),
@@ -427,8 +468,10 @@ extension Server {
         }
         let title = thread.title?.trimmingCharacters(in: .whitespacesAndNewlines)
         let notify = thread.notify ?? (thread.group != nil ? .onAllDone : .onEach)
+        let lanes = try makeLanes(project: thread.project, config: config, repositories: thread.repositories,
+                                  worktree: thread.worktree)
         let start = AgentProjectStart(
-            project: thread.project, workingRepository: thread.workingRepository,
+            project: thread.project, lanes: lanes,
             provider: decision.provider, providerID: decision.providerID,
             model: decision.model, effort: decision.effort,
             parent: parent, caller: caller, autoResume: config.autoContinueOnReset,
@@ -439,12 +482,20 @@ extension Server {
         let prompt = thread.prompt
         let reportCaller: SessionId? = (thread.reportToCoordinator ?? true) ? start.parent : nil
         let result = LockedBox<AgentChatSnapshot?>(nil)
-        try Self.wait {
-            let started = try await agents.start(start)
-            result.set(try await agents.handle(.send(session: start.session, text: prompt, model: decision.model,
-                                                     reasoningEffort: decision.effort, provider: decision.provider,
-                                                     providerID: decision.providerID),
-                                               caller: reportCaller == nil ? nil : started.parent))
+        let began = LockedBox(false)
+        do {
+            try Self.wait {
+                let started = try await agents.start(start)
+                began.set(true)
+                result.set(try await agents.handle(.send(session: start.session, text: prompt, model: decision.model,
+                                                         reasoningEffort: decision.effort, provider: decision.provider,
+                                                         providerID: decision.providerID),
+                                                   caller: reportCaller == nil ? nil : started.parent))
+            }
+        } catch {
+            // A thread that never started leaves no worktrees behind.
+            if !began.get() { for lane in lanes { _ = try? removeLaneWorktree(lane, force: true) } }
+            throw error
         }
         projectStore.touched()
         guard let snapshot = result.get() else { throw ServiceError.unknownSession(start.session) }
@@ -452,8 +503,8 @@ extension Server {
     }
 
     private func compareProjectThreads(project: ProjectId, title: String?, prompt: String,
-                                       providers providerNames: [String], group: String?,
-                                       workingRepository: RepositoryId?, caller: SessionId?) throws -> [ProjectThread] {
+                                       providers providerNames: [String], group: String?, repositories: [RepositoryId],
+                                       worktree: String?, caller: SessionId?) throws -> [ProjectThread] {
         try projectDescriptor(project)
         let groupName = group?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
             ?? "compare-\(String(UUID().uuidString.prefix(6)).lowercased())"
@@ -475,8 +526,8 @@ extension Server {
             let snapshot = try createProjectThread(ProjectThreadCreate(
                 project: project, title: threadTitle, prompt: prompt,
                 provider: resolvedProvider, providerID: resolvedID,
-                group: groupName, notify: .onAllDone,
-                workingRepository: workingRepository), caller: caller)
+                group: groupName, notify: .onAllDone, repositories: repositories,
+                worktree: worktree.map { "\($0)-\(name)" }), caller: caller)
             created.append(snapshot)
         }
         let ids = Set(created.map(\.session))

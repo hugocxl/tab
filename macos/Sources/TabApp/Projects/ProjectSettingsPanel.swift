@@ -102,6 +102,14 @@ final class ProjectSettingsSections: NSObject {
     private let descriptionBox = ProjectTextBox(placeholder: "Describe the project in a few sentences.")
     private let descriptionStatus = makeLabel("", font: AppFont.footnote)
     private let descriptionSave = PillButton("Save", style: .plain)
+    // Repositories
+    let repositoriesCard = ProjectCardView()
+    private let onlyLinkedCheck = NSButton(checkboxWithTitle: "Threads work only in these repositories",
+                                           target: nil, action: nil)
+    /// Keeps each row's field delegates alive while the rows show.
+    private var linkDelegates: [ProjectFieldDelegate] = []
+    /// The links as last shown, to tell when to rebuild the rows.
+    private var shownLinks: [ProjectRepositoryLink]?
     // Models & routing
     let modelsCard = ProjectCardView()
     let coordinatorPopups = ProjectModelPopups()
@@ -132,8 +140,12 @@ final class ProjectSettingsSections: NSObject {
         self.callbacks = callbacks
         super.init()
         let theme = model.theme
-        for section in [generalCard, modelsCard, dangerCard] { section.theme = theme }
+        for section in [generalCard, repositoriesCard, modelsCard, dangerCard] { section.theme = theme }
         buildGeneral()
+        onlyLinkedCheck.controlSize = .small
+        onlyLinkedCheck.font = AppFont.small
+        onlyLinkedCheck.target = self
+        onlyLinkedCheck.action = #selector(onlyLinkedToggled)
         buildModels()
         buildDanger()
     }
@@ -281,6 +293,7 @@ final class ProjectSettingsSections: NSObject {
         commitEdits()
         target = next
         snapshot = nil
+        shownLinks = nil
         providers = nil
         catalogs = [:]
         loadingCatalogs = []
@@ -388,10 +401,141 @@ final class ProjectSettingsSections: NSObject {
         if let policyIndex = ProjectModelRouting.RateLimitPolicy.allCases.firstIndex(of: config.routing.rateLimitPolicy) {
             rateLimitPopup.selectItem(at: policyIndex)
         }
+        renderRepositories(config)
         defaultProfilePopup.isEnabled = isDynamic
         renderProviderPool(choices: choices, allowed: config.routing.allowedProviders,
                            visible: choices.count > 1 && (isDynamic || config.routing.rateLimitPolicy == .failoverThenWait))
         archiveButton.title = config.archived ? "Unarchive Project" : "Archive Project"
+    }
+
+    /// The linked repositories: each with its folder, what it's for and the branch its lanes
+    /// merge into, a button that links another, and whether threads stay inside them.
+    private func renderRepositories(_ config: ProjectConfig) {
+        onlyLinkedCheck.state = config.onlyLinkedRepositories ? .on : .off
+        onlyLinkedCheck.isEnabled = !config.repositories.isEmpty
+        // Rebuilding while a field edits would drop what is typed.
+        guard shownLinks != config.repositories else { return }
+        if let editing = repositoriesCard.window?.firstResponder as? NSView, editing.isDescendant(of: repositoriesCard) { return }
+        shownLinks = config.repositories
+        let theme = model.theme
+        repositoriesCard.removeAll()
+        linkDelegates = []
+        let add = ChromeButton(.plus, label: "Link Repository", side: 22, glyph: 14) { [weak self] button in
+            self?.showLinkMenu(from: button)
+        }
+        add.showsFill = false
+        repositoriesCard.add(projectCardHeader("Repositories", theme: theme, trailing: [add]))
+        repositoriesCard.add(projectHint(config.repositories.isEmpty
+            ? "Link the repositories this project works in. Threads make their own worktrees of them; linking moves nothing."
+            : "Threads make their own worktrees of these and merge into each one's base branch.", theme: theme))
+        for (index, link) in config.repositories.enumerated() {
+            repositoriesCard.add(linkRow(link, index: index))
+        }
+        repositoriesCard.add(onlyLinkedCheck)
+    }
+
+    private func linkRow(_ link: ProjectRepositoryLink, index: Int) -> NSView {
+        let theme = model.theme
+        let repository = model.state.repository(link.repository)
+        let name = makeLabel(repository?.name ?? "Missing repository", font: AppFont.bodyMedium,
+                             color: repository == nil ? theme.danger : theme.fg)
+        let folder = makeLabel(repository?.directory.rawValue ?? "", font: AppFont.footnote, color: theme.fgMuted)
+        folder.lineBreakMode = .byTruncatingMiddle
+        folder.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let remove = ChromeButton(AppIcon.close, label: "Unlink \(repository?.name ?? "Repository")", side: 20, glyph: 12) { [weak self] _ in
+            self?.unlink(index)
+        }
+        remove.showsFill = false
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let top = NSStackView(views: [name, spacer, remove])
+        top.orientation = .horizontal
+        top.alignment = .centerY
+
+        func field(_ value: String?, placeholder: String, label: String, save: @escaping (String) -> Void) -> NSTextField {
+            let field = NSTextField(string: value ?? "")
+            field.font = AppFont.small
+            field.controlSize = .small
+            field.bezelStyle = .roundedBezel
+            field.placeholderString = placeholder
+            field.setAccessibilityLabel(label)
+            let delegate = ProjectFieldDelegate()
+            delegate.onEnd = { [weak field] in
+                guard let field else { return }
+                save(field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+            field.delegate = delegate
+            linkDelegates.append(delegate)
+            return field
+        }
+        let note = field(link.note, placeholder: "What it's for", label: "Note for \(repository?.name ?? "repository")") {
+            [weak self] text in self?.editLink(index) { $0.note = text.isEmpty ? nil : text }
+        }
+        let base = field(link.baseBranch, placeholder: "Base branch: the one checked out",
+                         label: "Base branch of \(repository?.name ?? "repository")") {
+            [weak self] text in self?.editLink(index) { $0.baseBranch = text.isEmpty ? nil : text }
+        }
+        let column = NSStackView(views: [top, folder, note, base])
+        column.orientation = .vertical
+        column.alignment = .leading
+        column.spacing = 4
+        for view in [top, folder, note, base] {
+            view.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
+        }
+        return column
+    }
+
+    /// The repositories of the project's computer it may link: not Home, projects, worktrees
+    /// or those it links already.
+    private func showLinkMenu(from button: NSView) {
+        guard let target, let snapshot else { return }
+        let linked = Set(snapshot.config.repositories.map(\.repository))
+        let candidates = model.state.repositories.filter {
+            $0.serverId == target.serverId && !$0.home && !$0.isProject && $0.kind != .worktree && !linked.contains($0.id)
+        }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        let menu = NSMenu()
+        if candidates.isEmpty {
+            let item = NSMenuItem(title: "No other repositories on this computer", action: nil, keyEquivalent: "")
+            item.isEnabled = false
+            menu.addItem(item)
+        }
+        for repository in candidates {
+            let item = ActionMenuItem(repository.name) { [weak self] in self?.link(repository.id) }
+            item.toolTip = repository.directory.rawValue
+            menu.addItem(item)
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height + 4), in: button)
+    }
+
+    private func link(_ repository: RepositoryId) {
+        guard let target, let snapshot else { return }
+        let links = snapshot.config.repositories + [ProjectRepositoryLink(repository: repository)]
+        update([ProjectUpdate(project: target.id, repositories: links)], failing: "Couldn't link the repository")
+    }
+
+    private func unlink(_ index: Int) {
+        guard let target, let snapshot, snapshot.config.repositories.indices.contains(index) else { return }
+        var links = snapshot.config.repositories
+        links.remove(at: index)
+        update([ProjectUpdate(project: target.id, repositories: links,
+                              onlyLinkedRepositories: links.isEmpty ? false : nil)],
+               failing: "Couldn't unlink the repository")
+    }
+
+    private func editLink(_ index: Int, _ edit: (inout ProjectRepositoryLink) -> Void) {
+        guard let target, let snapshot, snapshot.config.repositories.indices.contains(index) else { return }
+        var links = snapshot.config.repositories
+        let before = links[index]
+        edit(&links[index])
+        guard links[index] != before else { return }
+        shownLinks = links
+        update([ProjectUpdate(project: target.id, repositories: links)], failing: "Couldn't change the repository")
+    }
+
+    @objc private func onlyLinkedToggled() {
+        guard let target else { return }
+        update([ProjectUpdate(project: target.id, onlyLinkedRepositories: onlyLinkedCheck.state == .on)],
+               failing: "Couldn't change where threads work")
     }
 
     private func renderProviderPool(choices: [ProjectProviderChoice], allowed: [String]?, visible: Bool) {

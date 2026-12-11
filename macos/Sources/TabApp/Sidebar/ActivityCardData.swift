@@ -123,12 +123,16 @@ struct ActivityCardData: Equatable {
             var status: Status? = nil
             /// The project thread the row opens when clicked.
             var thread: ThreadLink? = nil
+            /// The repositories a lane's thread works in, which the card groups its rows by.
+            var lane: String? = nil
         }
 
-        /// A project thread's conversation, as `AppModel.openProjectThread` opens it.
+        /// A project thread's conversation, as `AppModel.openProjectThread` opens it, or, for a
+        /// thread with a lane, as `AppModel.openProjectLane` opens it in its worktree's tab.
         struct ThreadLink: Equatable {
             var session: SessionId
             var provider: AgentChatProvider
+            var lane: ProjectLane? = nil
         }
 
         var id: PaneId
@@ -171,6 +175,8 @@ struct ActivityCardData: Equatable {
     var offline: Bool
     /// The computer a project runs on, named when more than one could.
     var host: Host?
+    /// The projects whose threads have lanes in this repository or worktree, by name.
+    var projects: [String] = []
 
     struct Host: Equatable {
         var name: String
@@ -243,7 +249,7 @@ struct ActivityCardData: Equatable {
         let location = tab != nil ? nil : name
         // A worktree's branch usually names the feature it is for.
         let cardTitle = Self.title(rows: rows, customTitle: shownTab?.customTitle, branch: tab == nil && !primary ? branch : nil)
-        return ActivityCardData(
+        var data = ActivityCardData(
             headline: headline, title: cardTitle, name: location, branch: branch, base: info?.summary?.base, baseAhead: info?.summary?.baseAhead,
             baseBehind: info?.summary?.baseBehind, primary: primary, pullRequest: info?.pullRequest,
             status: status,
@@ -252,6 +258,19 @@ struct ActivityCardData: Equatable {
             unavailable: repository.status == .missing || model.worktreeRemovals.contains(repository.id),
             offline: !repository.serverId.isLocal && model.connectionState(repository.serverId).isOffline
         )
+        if tab == nil { data.projects = lanedProjects(repository.id, model: model) }
+        return data
+    }
+
+    /// The projects with a thread whose lane works in `repository`, either in one of its
+    /// worktrees or in it as it is; archived threads have finished there.
+    @MainActor
+    static func lanedProjects(_ repository: RepositoryId, model: AppModel) -> [String] {
+        model.projectThreads.compactMap { project, threads -> String? in
+            let lanes = threads.lazy.filter { !$0.archived }.flatMap(\.lanes)
+            guard lanes.contains(where: { $0.worktree == repository || $0.repository == repository }) else { return nil }
+            return model.state.repository(project)?.name
+        }.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
 
     /// The most pressing of the card's panes' statuses, by the same rules.
@@ -421,9 +440,13 @@ struct ActivityCardData: Equatable {
         var rows = listed.map { thread in
             // A live turn's start is newer than the one the list last read.
             let started = connection?.agent(thread.id)?.workingSince.map(date) ?? thread.startedAt
-            return PaneRow.Subtask(id: thread.id.description, icon: .agent(thread.provider.activityProvider), title: thread.title,
+            let lane = laneName(thread, model: model)
+            return PaneRow.Subtask(id: thread.id.description, icon: .agent(thread.provider.activityProvider),
+                                   title: lane.map { "\($0) · \(thread.title)" } ?? thread.title,
                                    shell: false, since: started, status: threadStatus(thread, server: server, model: model),
-                                   thread: PaneRow.ThreadLink(session: thread.id, provider: thread.provider))
+                                   thread: PaneRow.ThreadLink(session: thread.id, provider: thread.provider,
+                                                              lane: thread.lanes.first),
+                                   lane: lane)
         }
         guard let coordinator, let agents = connection?.activity.agents else { return rows }
         for agent in agents where agent.repository == project && agent.parent == coordinator
@@ -439,8 +462,17 @@ struct ActivityCardData: Equatable {
         return rows
     }
 
+    /// The repositories a lane's thread works in, which its row shows before its task; nil
+    /// for a thread in the project's folder.
+    @MainActor
+    static func laneName(_ thread: ProjectThread, model: AppModel) -> String? {
+        guard !thread.lanes.isEmpty else { return nil }
+        return thread.lanes.map { model.state.repository($0.repository)?.name ?? $0.name }.joined(separator: ", ")
+    }
+
     /// The threads a project's card lists: those at work or waiting for
-    /// you, the ones waiting first, each group in the thread list's order.
+    /// you, the ones waiting first, then those in the project's folder, then
+    /// lanes by repository, each group in the thread list's order.
     static func activeThreads(_ threads: [PaneRow.Subtask]) -> [PaneRow.Subtask] {
         let active = threads.filter {
             switch $0.status {
@@ -448,7 +480,14 @@ struct ActivityCardData: Equatable {
             default: return false
             }
         }
-        return active.filter { $0.status == .blocked } + active.filter { $0.status != .blocked }
+        func grouped(_ rows: [PaneRow.Subtask]) -> [PaneRow.Subtask] {
+            // Repositories in name order; within one, the thread list's order.
+            let names = Set(rows.compactMap(\.lane)).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+            var ordered = rows.filter { $0.lane == nil }
+            for name in names { ordered += rows.filter { $0.lane == name } }
+            return ordered
+        }
+        return grouped(active.filter { $0.status == .blocked }) + grouped(active.filter { $0.status != .blocked })
     }
 
     private static func date(_ milliseconds: UInt64) -> Date {

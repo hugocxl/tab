@@ -173,11 +173,11 @@ public final class Server: @unchecked Sendable {
         projectStore.startWatchingAll()
         agents.repositoryContext = { [weak agents] id, session in
             guard let repository = try? catalog.repository(id) else { return nil }
-            // A project thread executing in a separate repo/worktree still gets the project's context.
-            if let projectId = agents?.projectId(of: session),
+            // A project thread working in a lane of other repositories still gets the project's context.
+            if let projectId = agents?.projectId(of: session), projectId != id,
                let projectRepo = try? catalog.repository(projectId),
-               let kind = Server.projectContext(projectStore, project: projectRepo, session: session,
-                                                workingRepository: repository) {
+               let kind = Server.projectContext(projectStore, catalog: catalog, project: projectRepo, session: session,
+                                                lanes: agents?.lanes(of: session) ?? []) {
                 return AgentContext.Repository(name: projectRepo.name, directory: projectRepo.directory.rawValue, kind: kind)
             }
             let kind: AgentContext.Repository.Kind = if repository.home {
@@ -185,12 +185,12 @@ public final class Server: @unchecked Sendable {
             } else if repository.kind == .worktree {
                 .worktree(of: repository.parentId.flatMap { try? catalog.repository($0).name })
             } else {
-                Server.projectContext(projectStore, project: repository, session: session) ?? .repository
+                Server.projectContext(projectStore, catalog: catalog, project: repository, session: session) ?? .repository
             }
             return AgentContext.Repository(name: repository.name, directory: repository.directory.rawValue, kind: kind)
         }
         agents.projectContextUpdate = { project, _ in
-            Server.projectContextDelta(projectStore, project: project)
+            Server.projectContextDelta(projectStore, catalog: catalog, project: project)
         }
         let infrastructure = InfrastructureStore(url: dirs.infrastructure)
         self.infrastructure = infrastructure

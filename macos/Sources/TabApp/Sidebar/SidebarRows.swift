@@ -171,7 +171,7 @@ final class SidebarCardView: HoverView {
         listRows = list
         // Skip a name the title or the repository row already shows.
         let name = data.name.flatMap { $0 == header?.title || $0 == data.title ? nil : $0 }
-        showsLocation = name != nil || data.branch != nil || data.pullRequest != nil || data.host != nil
+        showsLocation = name != nil || data.branch != nil || data.pullRequest != nil || data.host != nil || !data.projects.isEmpty
         var locationParts: [(text: String, tone: LocationTone)] = []
         if let host = data.host { locationParts.append((host.name, .name)) }
         if let name { locationParts.append((name, .name)) }
@@ -181,6 +181,7 @@ final class SidebarCardView: HoverView {
             locationParts.append(("← \(base)\(ahead)", .detail))
         }
         if data.primary { locationParts.append(("primary", .detail)) }
+        for project in data.projects { locationParts.append(("in \(project)", .detail)) }
         if let pullRequest = data.pullRequest { locationParts.append(("#\(pullRequest)", .link)) }
         location = locationParts
         glass = data.selected ? GlassView(style: .card) : nil
@@ -211,6 +212,7 @@ final class SidebarCardView: HoverView {
         setAccessibilityRole(.button)
         let parts = [headerLabel?.stringValue, titleLabel.stringValue, data.host?.name, data.name, data.branch, data.primary ? "primary" : nil,
                      data.pullRequest.map { "pull request \($0)" }, data.offline ? "not connected" : nil]
+            + data.projects.map { "in project \($0)" }
         let paneTitles: [String] = data.panes.flatMap { [$0.title] + $0.subtasks.map(\.title) }
         setAccessibilityLabel((parts.compactMap { $0 } + paneTitles).filter { !$0.isEmpty }.joined(separator: ", "))
     }

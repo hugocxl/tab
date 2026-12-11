@@ -287,6 +287,8 @@ final class AgentSessions: @unchecked Sendable {
         var threadRoutingReason: String?
         var threadGroup: String?
         var threadNotify: ProjectThreadNotify?
+        /// The repositories and worktrees a project thread works in, its own first.
+        var threadLanes: [ProjectLane] = []
         /// Fingerprint of the project's instructions/memory/files last delivered to this conversation.
         var lastProjectContextFingerprint: String?
         /// Consecutive automatic rate-limit failovers without progress on this turn.
@@ -332,6 +334,7 @@ final class AgentSessions: @unchecked Sendable {
         var threadRoutingReason: String?
         var threadGroup: String?
         var threadNotify: ProjectThreadNotify?
+        var threadLanes: [ProjectLane]?
         var lastProjectContextFingerprint: String?
     }
 
@@ -430,6 +433,8 @@ final class AgentSessions: @unchecked Sendable {
     /// can look up a session's project without re-entering `queue`.
     let projectIndexLock = NSLock()
     var sessionProjects: [SessionId: ProjectId] = [:]
+    /// Each project thread's lanes, under `projectIndexLock`, for context built while on `queue`.
+    var sessionLanes: [SessionId: [ProjectLane]] = [:]
     /// Conversations whose saved record couldn't be read and couldn't be moved aside, with
     /// why: nothing is saved or started under their IDs, so the record is never replaced.
     private var unreadable: [SessionId: String] = [:]
@@ -531,6 +536,10 @@ final class AgentSessions: @unchecked Sendable {
                 entry.threadRoutingReason = saved.threadRoutingReason
                 entry.threadGroup = saved.threadGroup
                 entry.threadNotify = saved.threadNotify
+                entry.threadLanes = saved.threadLanes ?? []
+                if !entry.threadLanes.isEmpty {
+                    projectIndexLock.withLock { sessionLanes[entry.snapshot.session] = entry.threadLanes }
+                }
                 entry.lastProjectContextFingerprint = saved.lastProjectContextFingerprint
                 entry.resumeAfterRestart = saved.resumeAfterRestart == true && !entry.archived
                     && entry.snapshot.status == .failed
@@ -3650,6 +3659,7 @@ final class AgentSessions: @unchecked Sendable {
                           threadRoutingReason: entry.threadRoutingReason,
                           threadGroup: entry.threadGroup,
                           threadNotify: entry.threadNotify,
+                          threadLanes: entry.threadLanes.isEmpty ? nil : entry.threadLanes,
                           lastProjectContextFingerprint: entry.lastProjectContextFingerprint)
         let session = entry.snapshot.session
         let file = root.appendingPathComponent(session.description + ".json")

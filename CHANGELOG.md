@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.214.0 - 2026-12-11
+
+### Added
+
+- Projects link any number of repositories and give each thread a lane of worktrees that it merges and cleans up.
+
 ## 0.213.3 - 2026-12-11
 
 ### Fixed

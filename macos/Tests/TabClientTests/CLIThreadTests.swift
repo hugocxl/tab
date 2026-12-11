@@ -22,10 +22,10 @@ final class CLIThreadTests: XCTestCase {
         let (command, json) = try thread(["thread", "new", "--title", "Research", "--profile", "deep",
                                           "--provider", "claude-personal", "--model", "opus", "--effort", "medium",
                                           "--exclude-provider", "codex,gemini", "--group", "batch-1", "--notify", "all",
-                                          "--repo", "tab", "--worktree", "fix-auth", "--", "Do", "X"])
+                                          "--repo", "api", "--repo", "web", "--worktree", "fix-auth", "--", "Do", "X"])
         XCTAssertEqual(command, .new(project: nil, title: "Research", provider: "claude-personal", model: "opus",
                                      effort: .medium, profile: .deep, excludeProviders: ["codex", "gemini"],
-                                     group: "batch-1", notify: .onAllDone, repository: "tab", worktree: "fix-auth",
+                                     group: "batch-1", notify: .onAllDone, repositories: ["api", "web"], worktree: "fix-auth",
                                      compare: [], prompt: "Do X"))
         XCTAssertFalse(json)
     }
@@ -33,7 +33,7 @@ final class CLIThreadTests: XCTestCase {
     func testCompareAndArchiveCommands() throws {
         let (cmp, cmpJSON) = try thread(["thread", "new", "--compare", "claude,codex", "--group", "cmp-1", "--json", "--", "Review auth"])
         XCTAssertEqual(cmp, .new(project: nil, title: nil, provider: nil, model: nil, effort: nil, profile: nil,
-                                 excludeProviders: [], group: "cmp-1", notify: nil, repository: nil, worktree: nil,
+                                 excludeProviders: [], group: "cmp-1", notify: nil, repositories: [], worktree: nil,
                                  compare: ["claude", "codex"], prompt: "Review auth"))
         XCTAssertTrue(cmpJSON)
 
@@ -45,6 +45,18 @@ final class CLIThreadTests: XCTestCase {
 
         let (listed, _) = try thread(["thread", "list", "--archived"])
         XCTAssertEqual(listed, .list(project: nil, includeArchived: true))
+
+        // A lane without --repo is the project's one linked repository's.
+        let (lane, _) = try thread(["thread", "new", "--worktree", "invoice-export", "--", "Do X"])
+        XCTAssertEqual(lane, .new(project: nil, title: nil, provider: nil, model: nil, effort: nil,
+                                  worktree: "invoice-export", prompt: "Do X"))
+        let (status, statusJSON) = try thread(["thread", "status", "wispy-cedar", "--json"])
+        XCTAssertEqual(status, .status(project: nil, thread: "wispy-cedar"))
+        XCTAssertTrue(statusJSON)
+        let (merge, _) = try thread(["thread", "merge", "wispy-cedar", "--clean", "--project", "foo"])
+        XCTAssertEqual(merge, .merge(project: "foo", thread: "wispy-cedar", clean: true))
+        let (clean, _) = try thread(["thread", "clean", "wispy-cedar", "--force"])
+        XCTAssertEqual(clean, .clean(project: nil, thread: "wispy-cedar", force: true))
 
         // `agent send` accepts dynamic provider/model/effort switching flags.
         let sendInvocation = try CLIParser.parse(["agent", "send", "wispy-cedar", "Try again",
@@ -95,8 +107,8 @@ final class CLIThreadTests: XCTestCase {
                       "--profile must be fast, balanced, deep or review")
         assertRefused(["thread", "new", "--notify", "never", "--", "Do X"],
                       "--notify must be each, all or failure")
-        assertRefused(["thread", "new", "--worktree", "wt-1", "--", "Do X"],
-                      "--worktree requires --repo to name the Git repository to branch from")
+        assertRefused(["thread", "new", "--repo", "api", "--repo", "api", "--", "Do X"], "--repo names a repository twice")
+        assertRefused(["thread", "clean", "a", "b"])
         assertRefused(["thread", "new", "--compare", "claude", "--", "Do X"],
                       "--compare takes two to six different providers, such as claude,codex")
         assertRefused(["thread", "new", "--compare", "claude,codex", "--provider", "claude", "--", "Do X"],
@@ -111,5 +123,6 @@ final class CLIThreadTests: XCTestCase {
         XCTAssertTrue(CLIHelp.group(CLICommands.thread).contains("thread new"))
         XCTAssertTrue(CLIHelp.group(CLICommands.thread).contains("--profile PROFILE"))
         XCTAssertTrue(CLIHelp.group(CLICommands.thread).contains("thread archive"))
+        XCTAssertTrue(CLIHelp.group(CLICommands.thread).contains("thread merge"))
     }
 }

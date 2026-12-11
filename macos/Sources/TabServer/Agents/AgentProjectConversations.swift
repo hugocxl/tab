@@ -7,8 +7,9 @@ import TabProtocol
 struct AgentProjectStart: Sendable {
     var session = SessionId()
     var project: ProjectId
-    /// Optional repository or worktree where the thread executes while belonging to `project`.
-    var workingRepository: RepositoryId?
+    /// The repositories and worktrees the thread works in; it starts in the first one's
+    /// worktree, else in the project's folder.
+    var lanes: [ProjectLane] = []
     var provider: AgentChatProvider
     /// One of the server's `AgentProviderConfig`s of `provider`'s kind; nil for its built-in one.
     var providerID: String?
@@ -40,8 +41,7 @@ struct AgentProjectThreadMeta: Sendable {
     var profile: ProjectModelProfile?
     var routingReason: String?
     var group: String?
-    var workingRepository: RepositoryId?
-    var workingDirectory: String?
+    var lanes: [ProjectLane]
 }
 
 extension AgentSessions {
@@ -62,17 +62,21 @@ extension AgentSessions {
             }
             return access
         }
-        let targetRepository = start.workingRepository ?? start.project
+        let targetRepository = start.lanes.first?.worktree ?? start.project
         let options = AgentStartOptions(model: start.model, reasoningEffort: start.effort, accessMode: access)
         _ = try await handle(.create(session: start.session, repository: targetRepository, provider: start.provider, options: options))
         var snapshot = try queue.sync { () throws -> AgentChatSnapshot in
             guard let entry = entries[start.session] else { throw ServiceError.unknownSession(start.session) }
             entry.projectId = start.project
-            projectIndexLock.withLock { sessionProjects[start.session] = start.project }
+            projectIndexLock.withLock {
+                sessionProjects[start.session] = start.project
+                if !start.lanes.isEmpty { sessionLanes[start.session] = start.lanes }
+            }
             entry.threadProfile = start.profile
             entry.threadRoutingReason = start.routingReason
             entry.threadGroup = start.group
             entry.threadNotify = start.notify
+            entry.threadLanes = start.lanes
             if let parent = start.parent, entries[parent].map({ $0.snapshot.status != .closed }) == true {
                 entry.snapshot.parent = parent
                 parents.insert(parent)
@@ -104,12 +108,9 @@ extension AgentSessions {
         queue.sync {
             entries.values.compactMap { entry in
                 guard entry.projectId == project || entry.snapshot.repository == project else { return nil }
-                let workingRepo = entry.snapshot.repository == project ? nil : entry.snapshot.repository
-                let workingDir = workingRepo != nil ? entry.directory : nil
                 let meta = AgentProjectThreadMeta(
                     project: project, archived: entry.threadArchived, profile: entry.threadProfile,
-                    routingReason: entry.threadRoutingReason, group: entry.threadGroup,
-                    workingRepository: workingRepo, workingDirectory: workingDir)
+                    routingReason: entry.threadRoutingReason, group: entry.threadGroup, lanes: entry.threadLanes)
                 return (entry.snapshot, meta)
             }
         }
@@ -119,6 +120,31 @@ extension AgentSessions {
     /// Safe to call from any thread, including while already on `queue`.
     func projectId(of session: SessionId) -> ProjectId? {
         projectIndexLock.withLock { sessionProjects[session] }
+    }
+
+    /// The lanes of `session`, a project thread. Safe to call from any thread, as `projectId(of:)`.
+    func lanes(of session: SessionId) -> [ProjectLane] {
+        projectIndexLock.withLock { sessionLanes[session] ?? [] }
+    }
+
+    /// The lanes of `session`, a thread of `project`.
+    func threadLanes(_ session: SessionId, in project: ProjectId) throws -> [ProjectLane] {
+        try queue.sync {
+            guard let entry = entries[session], entry.projectId == project || entry.snapshot.repository == project else {
+                throw ServiceError.unknownSession(session)
+            }
+            return entry.threadLanes
+        }
+    }
+
+    /// The lanes of every conversation of `project`, open or closed.
+    func allThreadLanes(project: ProjectId) -> [(session: SessionId, lanes: [ProjectLane])] {
+        queue.sync {
+            entries.values.compactMap { entry in
+                guard entry.projectId == project, !entry.threadLanes.isEmpty else { return nil }
+                return (entry.snapshot.session, entry.threadLanes)
+            }
+        }
     }
 
     /// Marks a project thread archived or unarchived.

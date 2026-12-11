@@ -312,7 +312,7 @@ extension AgentSessions {
             let secs = max(0, Int(end.timeIntervalSince(turn.startedAt).rounded()))
             meta.append(secs >= 60 ? "\(secs / 60)m \(secs % 60)s" : "\(secs)s")
         }
-        if let project = entry.projectId, snapshot.repository != project {
+        if let project = entry.projectId, snapshot.repository != project, entry.threadLanes.isEmpty {
             meta.append("dir \(entry.directory)")
         }
         var lines: [String] = []
@@ -333,7 +333,17 @@ extension AgentSessions {
                 lines.append("\nReply" + (clipped.count < reply.count ? " (cut short):" : ":") + "\n\n" + clipped)
             }
         }
+        if !entry.threadLanes.isEmpty {
+            let lanes = entry.threadLanes.map { lane in
+                "\(lane.name) (\(lane.directory)\(lane.branch.map { ", branch \($0)" } ?? "")\(lane.base.map { " → \($0)" } ?? ""))"
+            }
+            lines.append("Lane: " + lanes.joined(separator: "; "))
+        }
         lines.append("\nRead all of it with `tab agent read \(id) --all`; follow up with `tab agent send \(id) \"…\"`.")
+        if entry.threadLanes.contains(where: { $0.branch != nil }) {
+            lines.append("Review its work with `tab thread status \(id)`, then `tab thread merge \(id)` to merge the lane, "
+                + "or `tab thread clean \(id)` to drop it.")
+        }
         return lines.joined(separator: "\n")
     }
 

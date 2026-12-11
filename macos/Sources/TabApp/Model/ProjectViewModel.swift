@@ -121,6 +121,32 @@ extension AppModel {
         return pane.id
     }
 
+    /// Shows a lane's thread in the tab of the worktree it starts in, with Source Control open
+    /// beside it, so its conversation and its changes sit together. A conversation shows in
+    /// one place, so it leaves the coordinator's side if it was there.
+    @discardableResult
+    public func openProjectLane(session: SessionId, provider: TabCore.AgentChatProvider, lane: ProjectLane,
+                                project: ProjectId) -> PaneId? {
+        guard let target = state.repository(lane.worktree), !target.isProject, target.status == .available else { return nil }
+        clearSelectedWorktreeCreation()
+        let beside = projectThreadPanes(in: project).filter { paneSession($0, in: project) == session }
+        var opened: PaneId?
+        guard edit({ state in
+            for old in beside { try state.detachPane(old) }
+            opened = try state.openAgent(lane.worktree, session: session, provider: provider)
+        }) else { return nil }
+        for old in beside { panes.remove(old) }
+        connectOnDemand(target.serverId)
+        if let sourceControl = SidePanel.sourceControl.panelId { selectRightPanel(sourceControl) }
+        focusActiveContent()
+        return opened
+    }
+
+    /// The conversation `pane`, in `project`'s tab, shows.
+    private func paneSession(_ pane: PaneId, in project: ProjectId) -> SessionId? {
+        state.repository(project)?.tabs.flatMap(\.panes).first { $0.id == pane }?.content.agentSession
+    }
+
     /// Closes the thread shown beside the coordinator, keeping its
     /// conversation on the server, and focuses the coordinator.
     public func closeProjectThread(in project: ProjectId) {

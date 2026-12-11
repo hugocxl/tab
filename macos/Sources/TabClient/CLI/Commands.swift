@@ -562,11 +562,11 @@ enum CLICommands {
     static let thread = CLIGroup(
         name: "thread", summary: "Threads of a project, each an agent with one task", section: .server,
         commands: [
-            CLICommandSpec("thread new", ["[--project PROJECT] [--title TITLE] [--profile PROFILE] [--provider PROVIDER] [--model MODEL] [--effort EFFORT] [--exclude-provider LIST] [--group GROUP] [--notify each|all|failure] [--repo REPO] [--worktree NAME] [--compare P1,P2] -- PROMPT..."],
+            CLICommandSpec("thread new", ["[--project PROJECT] [--title TITLE] [--profile PROFILE] [--provider PROVIDER] [--model MODEL] [--effort EFFORT] [--exclude-provider LIST] [--group GROUP] [--notify each|all|failure] [--repo REPO]... [--worktree NAME] [--compare P1,P2] -- PROMPT..."],
                            "Start a thread in the project and send it PROMPT; prints its ID",
                            values: ["--project", "--title", "--profile", "--provider", "--model", "--effort",
-                                    "--exclude-provider", "--group", "--notify", "--repo", "--worktree", "--compare"],
-                           json: true, literal: true) { a in
+                                    "--exclude-provider", "--group", "--notify", "--worktree", "--compare"],
+                           lists: ["--repo"], json: true, literal: true) { a in
                 var title: String?
                 if let given = a.value("--title") {
                     let trimmed = given.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -616,14 +616,15 @@ enum CLICommands {
                     }
                 }
                 let start = try agentStart(a, worktree: true)
-                let repo = a.value("--repo")
-                if start.worktree != nil, repo == nil {
-                    throw CLIError("--worktree requires --repo to name the Git repository to branch from")
+                let repositories = a.list("--repo")
+                guard Set(repositories).count == repositories.count else { throw CLIError("--repo names a repository twice") }
+                if let worktree = start.worktree, (try? ProjectLane.validateBranch(worktree)) == nil {
+                    throw CLIError("--worktree is the lane's branch name, such as invoice-export, without spaces")
                 }
                 guard let prompt = try message(a) else { throw CLIError("give the thread its task after --") }
                 return .thread(.new(project: a.value("--project"), title: title, provider: provider, model: start.model,
                                     effort: start.effort, profile: profile, excludeProviders: excludeProviders,
-                                    group: a.value("--group"), notify: notify, repository: repo,
+                                    group: a.value("--group"), notify: notify, repositories: repositories,
                                     worktree: start.worktree, compare: compare, prompt: prompt), json: a.json)
             },
             CLICommandSpec("thread list", ["[--project PROJECT] [--archived]"], "The project's threads, newest first",
@@ -634,6 +635,21 @@ enum CLICommands {
                            "Archive or unarchive a project thread",
                            words: 1 ... 1, values: ["--project"], flags: ["--undo"], json: true) { a in
                 .thread(.archive(project: a.value("--project"), thread: a.word(0), archived: !a.flag("--undo")), json: a.json)
+            },
+            CLICommandSpec("thread status", ["THREAD [--project PROJECT]"],
+                           "Where each checkout of the thread's lane stands against its base",
+                           words: 1 ... 1, values: ["--project"], json: true) { a in
+                .thread(.status(project: a.value("--project"), thread: a.word(0)), json: a.json)
+            },
+            CLICommandSpec("thread merge", ["THREAD [--project PROJECT] [--clean]"],
+                           "Merge the thread's lane into each repository's base branch",
+                           words: 1 ... 1, values: ["--project"], flags: ["--clean"], json: true) { a in
+                .thread(.merge(project: a.value("--project"), thread: a.word(0), clean: a.flag("--clean")), json: a.json)
+            },
+            CLICommandSpec("thread clean", ["THREAD [--project PROJECT] [--force]"],
+                           "Archive the thread and remove the worktrees the project made for it",
+                           words: 1 ... 1, values: ["--project"], flags: ["--force"], json: true) { a in
+                .thread(.clean(project: a.value("--project"), thread: a.word(0), force: a.flag("--force")), json: a.json)
             },
         ],
         notes: """
@@ -649,8 +665,16 @@ enum CLICommands {
         tab agent providers to pick explicitly. --compare P1,P2 runs parallel
         threads across providers in one fan-in group. --group NAME with
         --notify all|failure delivers one combined digest when the group settles.
-        Pass --repo REPO [--worktree NAME] to execute a project thread inside a
-        repository or isolated Git worktree.
+        --worktree NAME gives the thread a lane: a Git worktree on branch NAME
+        in each repository --repo names (repeat --repo for a change across
+        repositories), or in the project's one linked repository when no --repo
+        is given. --repo without --worktree works in a repository or existing
+        worktree as it is. status shows each checkout's commits ahead and behind
+        its base and its uncommitted files. merge brings each base into the
+        lane, then fast-forwards every base, all or none; on a conflict nothing
+        merges. --clean, and clean, remove the worktrees the project made once
+        their work is merged; clean --force removes them anyway and keeps an
+        unmerged branch.
         Read, message and stop a thread with tab agent, using the ID new prints.
         list prints the columns id, name, status, provider, model, title and note.
         """)

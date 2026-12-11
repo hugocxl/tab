@@ -198,6 +198,13 @@ extension AppModel {
             openThread: { [weak self] thread, repository in
                 self?.openProjectThread(session: thread.id, provider: thread.provider, in: repository)
             },
+            openLane: { [weak self] thread, repository in
+                guard let self, let lane = thread.lanes.first else { return }
+                if self.openProjectLane(session: thread.id, provider: thread.provider, lane: lane, project: repository) == nil {
+                    self.openProjectThread(session: thread.id, provider: thread.provider, in: repository)
+                }
+            },
+            repositoryName: { [weak self] id in self?.state.repository(id)?.name },
             activeThread: { [weak self] repository in
                 self?.activeProjectThread(in: repository)
             },

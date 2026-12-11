@@ -166,6 +166,37 @@ final class ProjectSidebarTests: XCTestCase {
         XCTAssertFalse(views.first?.opensPane ?? true)
     }
 
+    func testLaneThreadsGroupByRepositoryAndTheirRepositoriesNameTheProject() async throws {
+        let project = try localProject("Vitruve")
+        let api = try XCTUnwrap(model.addRepository(try ModelFixtures.folder("api")))
+        let web = try XCTUnwrap(model.addRepository(try ModelFixtures.folder("web")))
+        let worktree = RepositoryId()
+        model.projects[project] = ProjectSnapshot(revision: 1, config: ProjectConfig(project: project, name: "Vitruve",
+                                                                                     coordinatorSession: SessionId()))
+        func lane(_ repository: RepositoryId, _ name: String) -> ProjectLane {
+            ProjectLane(repository: repository, worktree: worktree, name: name, directory: "/w/\(name)", branch: name,
+                        base: "main", owned: true)
+        }
+        let webThread = ProjectThread(id: SessionId(), title: "Invoice page", provider: .claude, status: .working,
+                                      lanes: [lane(web, "invoice-page")])
+        let folderThread = ProjectThread(id: SessionId(), title: "Survey", provider: .claude, status: .working)
+        let apiThread = ProjectThread(id: SessionId(), title: "Invoice API", provider: .codex, status: .working,
+                                      lanes: [lane(api, "invoice-api")])
+        let finished = ProjectThread(id: SessionId(), title: "Old", provider: .claude, status: .idle, archived: true,
+                                     lanes: [lane(api, "old")])
+        model.projectThreads[project] = [webThread, folderThread, apiThread, finished]
+
+        let rows = try XCTUnwrap(SidebarSnapshot(model: model).projects.first?.data.panes.first?.subtasks)
+        XCTAssertEqual(rows.map(\.title), ["Survey", "api · Invoice API", "web · Invoice page"],
+                       "threads in the project's folder, then lanes by repository")
+        XCTAssertEqual(rows.map(\.thread?.lane?.branch), [nil, "invoice-api", "invoice-page"])
+
+        XCTAssertEqual(ActivityCardData.lanedProjects(api, model: model), ["Vitruve"])
+        XCTAssertEqual(ActivityCardData.lanedProjects(worktree, model: model), ["Vitruve"])
+        model.projectThreads[project] = [folderThread, finished]
+        XCTAssertEqual(ActivityCardData.lanedProjects(api, model: model), [], "an archived thread's lane is done")
+    }
+
     func testAThreadCountRowSelectsTheProjectRatherThanAPane() {
         var row = ActivityCardData.PaneRow(id: PaneId(), icon: .symbol(.layers), title: "Research", detail: nil,
                                            status: .working, workingSince: nil, active: true, topic: nil)

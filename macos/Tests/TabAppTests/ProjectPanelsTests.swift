@@ -144,6 +144,42 @@ final class ProjectPanelsTests: XCTestCase {
         XCTAssertEqual(archived, ["Open Thread", "Unarchive Thread", "Delete Thread"])
     }
 
+    func testLaneThreadsShowTheirLaneAndOfferMergeAndCleanup() throws {
+        let api = RepositoryId(), web = RepositoryId()
+        let lanes = [
+            ProjectLane(repository: api, worktree: RepositoryId(), name: "invoice", directory: "/w/api", branch: "invoice",
+                        base: "main", owned: true),
+            ProjectLane(repository: web, worktree: RepositoryId(), name: "invoice", directory: "/w/web", branch: "invoice",
+                        base: "main", owned: true),
+        ]
+        let laned = ProjectThread(id: SessionId(), title: "Invoices", provider: .claude, status: .idle, turnCount: 1,
+                                  lanes: lanes)
+        let names = [api: "api", web: "web"]
+        XCTAssertEqual(ProjectThreadPresentation.lane(laned, repositoryName: { names[$0] }), "invoice in api, web")
+        XCTAssertNil(ProjectThreadPresentation.lane(thread("a", status: .idle), repositoryName: { names[$0] }))
+        XCTAssertEqual(ProjectThreadPresentation.filter([laned], filter: .all, query: "invoice"), [laned])
+
+        let panel = ProjectThreadsPanelContent(model: try model(), callbacks: ProjectPanelCallbacks())
+        let idle = panel.menu(for: laned).items.filter { !$0.isSeparatorItem }.map(\.title)
+        XCTAssertEqual(idle, ["Open Thread", "Open Lane", "Merge Lane", "Merge and Remove Worktrees", "Remove Worktrees…",
+                              "Archive Thread", "Delete Thread"])
+        var running = laned
+        running.status = .working
+        XCTAssertEqual(panel.menu(for: running).items.map(\.title), ["Open Thread", "Open Lane", "Stop Thread"],
+                       "a lane at work isn't merged or removed under it")
+
+        XCTAssertEqual(ProjectThreadPresentation.mergeSummary([
+            ProjectMergeOutcome(repository: api, name: "api", base: "main", result: .merged),
+            ProjectMergeOutcome(repository: web, name: "web", base: "main", result: .upToDate),
+        ]).text, "Merged api into main.")
+        let conflict = ProjectThreadPresentation.mergeSummary([
+            ProjectMergeOutcome(repository: api, name: "api", result: .conflicts, files: ["a", "b", "c", "d"]),
+            ProjectMergeOutcome(repository: web, name: "web", result: .blocked),
+        ])
+        XCTAssertEqual(conflict.text, "Nothing merged: api conflicts in a, b, c….")
+        XCTAssertTrue(conflict.failed)
+    }
+
     func testThreadFilterSelectionUpdatesShownThreads() throws {
         let panel = ProjectThreadsPanelContent(model: try model(), callbacks: ProjectPanelCallbacks())
         panel.setFilter(.needsYou)

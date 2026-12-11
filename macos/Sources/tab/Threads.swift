@@ -14,21 +14,23 @@ enum Threads {
             _ = try await client.identify(.cli)
             switch command {
             case let .new(selector, title, provider, model, effort, profile, excludeProviders, group,
-                          notify, repository, worktree, compare, prompt):
+                          notify, repositorySelectors, worktree, compare, prompt):
                 let project = try await project(selector, client: client, target: target)
-                let workingRepository = try await resolveWorkingRepository(
-                    repository: repository, worktree: worktree, client: client, target: target)
+                var repositories: [RepositoryId] = []
+                for selector in repositorySelectors {
+                    repositories.append(try await Sessions.repository(selector, client: client, target: target).id)
+                }
                 if !compare.isEmpty {
                     let reply = try await client.project(.compareThreads(
                         project: project.id, title: title, prompt: prompt, providers: compare,
-                        group: group, workingRepository: workingRepository))
+                        group: group, repositories: repositories, worktree: worktree))
                     guard case .threads(let threads) = reply else { throw CLIError("invalid reply from the server") }
                     Output.list(threads.map(record), columns: ["id", "name", "status", "provider", "model", "title", "note"], json: json)
                 } else {
                     let snapshot = try await create(
                         in: project, title: title, prompt: prompt, provider: provider,
                         model: model, effort: effort, profile: profile, excludeProviders: excludeProviders,
-                        group: group, notify: notify, workingRepository: workingRepository, client: client)
+                        group: group, notify: notify, repositories: repositories, worktree: worktree, client: client)
                     Output.record(Panes.agentRecord(snapshot), columns: ["id"], json: json)
                 }
             case .list(let selector, let includeArchived):
@@ -42,20 +44,33 @@ enum Threads {
                 let thread = try await Agents.resolve(threadSelector, client: client)
                 _ = try await client.project(.archiveThread(project: project.id, thread: thread, archived: archived))
                 Output.ok(json: json)
+            case .status(let selector, let threadSelector):
+                let project = try await project(selector, client: client, target: target)
+                let thread = try await Agents.resolve(threadSelector, client: client)
+                guard case .lanes(let lanes) = try await client.project(.laneStatus(project: project.id, thread: thread))
+                else { throw CLIError("invalid reply from the server") }
+                if lanes.isEmpty, !json { throw CLIError("the thread works in the project's folder; it has no lane") }
+                Output.list(lanes.map(record), columns: ["name", "branch", "base", "ahead", "behind", "files",
+                                                         "uncommitted", "merged", "directory"], json: json)
+            case .merge(let selector, let threadSelector, let clean):
+                let project = try await project(selector, client: client, target: target)
+                let thread = try await Agents.resolve(threadSelector, client: client)
+                guard case .merged(let outcomes, _) = try await client.project(.mergeThread(project: project.id,
+                                                                                            thread: thread, clean: clean))
+                else { throw CLIError("invalid reply from the server") }
+                Output.list(outcomes.map(record), columns: ["name", "branch", "base", "result", "message"], json: json)
+                if let failed = outcomes.first(where: { $0.result == .conflicts || $0.result == .blocked }) {
+                    throw CLIError(failed.result == .conflicts
+                        ? "nothing merged: \(failed.name) conflicts in \(failed.files.joined(separator: ", "))"
+                        : "nothing merged: \(failed.message ?? "\(failed.name) can't merge")")
+                }
+            case .clean(let selector, let threadSelector, let force):
+                let project = try await project(selector, client: client, target: target)
+                let thread = try await Agents.resolve(threadSelector, client: client)
+                _ = try await client.project(.cleanThread(project: project.id, thread: thread, force: force))
+                Output.ok(json: json)
             }
         }
-    }
-
-    /// Resolves `--repo` (and optional `--worktree` branched from it) for a project thread.
-    static func resolveWorkingRepository(repository: String?, worktree: String?,
-                                         client: ServerClient, target: Target) async throws -> RepositoryId? {
-        guard let repository else { return nil }
-        let repo = try await Sessions.repository(repository, client: client, target: target)
-        guard let worktree else { return repo.id }
-        guard !repo.home, !repo.isProject else {
-            throw CLIError("\(repo.name) isn't a Git repository; give --repo a Git repository to make a worktree of")
-        }
-        return try await Repositories.newWorktree(worktree, of: repo, client: client, target: target).id
     }
 
     /// The project `selector` names, else the one this command runs in, checked to be a project.
@@ -75,7 +90,8 @@ enum Threads {
     static func create(in project: RepositoryDescriptor, title: String?, prompt: String, provider name: String?,
                        model: String?, effort: AgentReasoningEffort?, profile: ProjectModelProfile? = nil,
                        excludeProviders: [String] = [], group: String? = nil, notify: ProjectThreadNotify? = nil,
-                       workingRepository: RepositoryId? = nil, client: ServerClient) async throws -> AgentChatSnapshot {
+                       repositories: [RepositoryId] = [], worktree: String? = nil,
+                       client: ServerClient) async throws -> AgentChatSnapshot {
         var provider: AgentChatProvider?
         var providerID: String?
         if let name {
@@ -85,7 +101,7 @@ enum Threads {
             project: project.id, title: title, prompt: prompt, provider: provider,
             providerID: providerID, model: model, effort: effort, profile: profile,
             excludeProviders: excludeProviders.isEmpty ? nil : excludeProviders,
-            group: group, notify: notify, workingRepository: workingRepository)
+            group: group, notify: notify, repositories: repositories, worktree: worktree)
         do {
             try thread.validate()
         } catch {
@@ -111,8 +127,43 @@ enum Threads {
             "profile": thread.profile.map { .string($0.rawValue) } ?? .null,
             "routingReason": thread.routingReason.map(JSONValue.string) ?? .null,
             "group": thread.group.map(JSONValue.string) ?? .null,
-            "workingDirectory": thread.workingDirectory.map(JSONValue.string) ?? .null,
+            "lanes": .array(thread.lanes.map(record)),
             "parent": thread.parent.map { .string($0.description) } ?? .null,
+        ])
+    }
+
+    static func record(_ lane: ProjectLane) -> JSONValue {
+        .object([
+            "repositoryId": .string(lane.repository.description),
+            "worktreeId": .string(lane.worktree.description),
+            "name": .string(lane.name),
+            "directory": .string(lane.directory),
+            "branch": lane.branch.map(JSONValue.string) ?? .null,
+            "base": lane.base.map(JSONValue.string) ?? .null,
+            "owned": .bool(lane.owned),
+        ])
+    }
+
+    static func record(_ status: ProjectLaneStatus) -> JSONValue {
+        guard case .object(var fields) = record(status.lane) else { return .null }
+        fields["exists"] = .bool(status.exists)
+        fields["ahead"] = .int(Int64(status.ahead))
+        fields["behind"] = .int(Int64(status.behind))
+        fields["files"] = .int(Int64(status.changedFiles))
+        fields["uncommitted"] = .int(Int64(status.uncommitted))
+        fields["merged"] = .bool(status.merged)
+        return .object(fields)
+    }
+
+    static func record(_ outcome: ProjectMergeOutcome) -> JSONValue {
+        .object([
+            "repositoryId": .string(outcome.repository.description),
+            "name": .string(outcome.name),
+            "branch": outcome.branch.map(JSONValue.string) ?? .null,
+            "base": outcome.base.map(JSONValue.string) ?? .null,
+            "result": .string(outcome.result.rawValue),
+            "files": .array(outcome.files.map(JSONValue.string)),
+            "message": outcome.message.map(JSONValue.string) ?? .null,
         ])
     }
 }

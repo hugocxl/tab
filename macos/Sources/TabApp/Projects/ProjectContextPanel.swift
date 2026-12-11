@@ -145,7 +145,8 @@ final class ProjectSettingsPanelContent: RightPanelContent {
         overview.content.addSubview(overviewStack)
         overviewStack.pinEdges(to: overview.content)
         settings.onSnapshot = { [weak self] next in self?.apply(next) }
-        for section in [settings.generalCard, instructionsCard, memoryCard, filesCard, settings.modelsCard, settings.dangerCard] {
+        for section in [settings.generalCard, settings.repositoriesCard, instructionsCard, memoryCard, filesCard,
+                        settings.modelsCard, settings.dangerCard] {
             section.theme = theme
             overviewStack.addArrangedSubview(section)
             section.widthAnchor.constraint(equalTo: overviewStack.widthAnchor,

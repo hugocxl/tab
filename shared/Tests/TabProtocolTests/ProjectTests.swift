@@ -19,7 +19,8 @@ final class ProjectTests: XCTestCase {
                       coordinatorSession: SessionId(), coordinatorProvider: .claude, coordinatorModel: "opus",
                       coordinatorEffort: .high, threadProvider: .codex, threadProviderID: "work",
                       threadModel: "gpt-5", threadAuto: true, autoContinueOnReset: true,
-                      createdAt: Date(timeIntervalSince1970: 1), updatedAt: Date(timeIntervalSince1970: 2))
+                      repositories: [ProjectRepositoryLink(repository: RepositoryId(), note: "Backend", baseBranch: "main")],
+                      onlyLinkedRepositories: true, createdAt: Date(timeIntervalSince1970: 1), updatedAt: Date(timeIntervalSince1970: 2))
     }
 
     func testProjectsOfTheNewKindRoundTripAndOlderBuildsKeepThem() throws {
@@ -50,16 +51,21 @@ final class ProjectTests: XCTestCase {
             .update(ProjectUpdate(project: project, name: "Gamma", clearIcon: true, clearCoordinatorProvider: true,
                                   clearThreadProvider: true, routing: routing, archived: true)),
             .update(ProjectUpdate(project: project, threadAuto: false)),
+            .update(ProjectUpdate(project: project, repositories: [ProjectRepositoryLink(repository: RepositoryId())],
+                                  onlyLinkedRepositories: false)),
             .delete(project: project),
             .listThreads(project: project),
             .createThread(ProjectThreadCreate(project: project, title: "Survey", prompt: "Read the code",
                                               provider: .claude, effort: .low, profile: .deep,
                                               excludeProviders: ["claude-personal"], group: "batch-1",
-                                              notify: .onAllDone, workingRepository: RepositoryId(),
-                                              reportToCoordinator: true)),
+                                              notify: .onAllDone, repositories: [RepositoryId(), RepositoryId()],
+                                              worktree: "invoice-export", reportToCoordinator: true)),
             .compareThreads(project: project, title: "Compare", prompt: "Review auth",
-                            providers: ["claude", "codex"], group: "cmp-1", workingRepository: nil),
+                            providers: ["claude", "codex"], group: "cmp-1", repositories: [], worktree: "auth"),
             .archiveThread(project: project, thread: SessionId(), archived: true),
+            .laneStatus(project: project, thread: SessionId()),
+            .mergeThread(project: project, thread: SessionId(), clean: true),
+            .cleanThread(project: project, thread: SessionId(), force: false),
             .resetCoordinator(project: project, carrySummary: true),
             .readFile(project: project, kind: .memory, name: "MEMORY.md"),
             .writeMemory(project: project, name: "risks.md", content: "None yet"),
@@ -73,10 +79,12 @@ final class ProjectTests: XCTestCase {
             roundTrip(RequestBody.project(request))
             XCTAssertNoThrow(try request.validate(), "\(request)")
         }
+        let lane = ProjectLane(repository: RepositoryId(), worktree: RepositoryId(), name: "invoice-export",
+                               directory: "/tmp/wt", branch: "invoice-export", base: "main", owned: true)
         let thread = ProjectThread(id: SessionId(), title: "Survey", provider: .codex, status: .working,
                                    attention: .finished, note: "Halfway", turnCount: 2, archived: true,
                                    profile: .review, routingReason: "review · codex", group: "batch-1",
-                                   workingRepository: RepositoryId(), workingDirectory: "/tmp/wt", parent: SessionId())
+                                   lanes: [lane], parent: SessionId())
         let replies: [ProjectReply] = [
             .created(project: RepositoryDescriptor(id: project, directory: "/p/beta", name: "Beta", kind: .project),
                      snapshot: snapshot),
@@ -86,6 +94,10 @@ final class ProjectTests: XCTestCase {
             .threads([thread]),
             .thread(AgentChatSnapshot(session: SessionId(), repository: project, provider: .claude)),
             .fileContent(name: "MEMORY.md", data: Data("Remember".utf8)),
+            .lanes([ProjectLaneStatus(lane: lane, exists: true, ahead: 2, behind: 1, changedFiles: 3, uncommitted: 0)]),
+            .merged(outcomes: [ProjectMergeOutcome(repository: lane.repository, name: "api", branch: "invoice-export",
+                                                   base: "main", result: .conflicts, files: ["a.swift"])],
+                    threads: [thread]),
         ]
         for reply in replies {
             roundTrip(reply)
@@ -102,6 +114,8 @@ final class ProjectTests: XCTestCase {
         XCTAssertFalse(minimal.autoContinueOnReset)
         XCTAssertFalse(minimal.threadAuto)
         XCTAssertFalse(minimal.archived)
+        XCTAssertEqual(minimal.repositories, [])
+        XCTAssertFalse(minimal.onlyLinkedRepositories)
         XCTAssertNil(minimal.coordinatorSession)
         // The same through a plain decoder, as the server reads its own files.
         XCTAssertEqual(try JSONDecoder().decode(ProjectConfig.self,
@@ -131,8 +145,22 @@ final class ProjectTests: XCTestCase {
         refused(.update(ProjectUpdate(project: project, name: "")))
         refused(.createThread(ProjectThreadCreate(project: project, prompt: " ")))
         refused(.createThread(ProjectThreadCreate(project: project, prompt: "ok", excludeProviders: ["bad id"])))
-        refused(.compareThreads(project: project, title: nil, prompt: "ok", providers: ["claude"], group: nil, workingRepository: nil))
-        refused(.compareThreads(project: project, title: nil, prompt: "ok", providers: ["claude", "claude"], group: nil, workingRepository: nil))
+        refused(.compareThreads(project: project, title: nil, prompt: "ok", providers: ["claude"], group: nil,
+                                repositories: [], worktree: nil))
+        refused(.compareThreads(project: project, title: nil, prompt: "ok", providers: ["claude", "claude"], group: nil,
+                                repositories: [], worktree: nil))
+        let repo = RepositoryId()
+        refused(.createThread(ProjectThreadCreate(project: project, prompt: "ok", repositories: [repo, repo])))
+        for branch in ["", "-x", "a b", "a..b", "a~1", "x.lock", "/a", "a/", "a//b", "a@{1}", "a:b"] {
+            refused(.createThread(ProjectThreadCreate(project: project, prompt: "ok", worktree: branch)))
+        }
+        XCTAssertNoThrow(try ProjectThreadCreate(project: project, prompt: "ok", worktree: "feat/invoice-2").validate())
+        refused(.update(ProjectUpdate(project: project, repositories: [ProjectRepositoryLink(repository: repo),
+                                                                       ProjectRepositoryLink(repository: repo)])))
+        refused(.update(ProjectUpdate(project: project, repositories: (0...ProjectConfig.maxRepositories).map { _ in
+            ProjectRepositoryLink(repository: RepositoryId())
+        })))
+        refused(.update(ProjectUpdate(project: project, repositories: [ProjectRepositoryLink(repository: repo, baseBranch: "a b")])))
         refused(.update(ProjectUpdate(project: project, routing: ProjectModelRouting(softUsageThreshold: 0))))
         refused(.writeMemory(project: project, name: "big.md", content: String(repeating: "a", count: 512_001)))
         refused(.appendMemory(project: project, name: "../escape.md", content: "hi"), .badPath)
