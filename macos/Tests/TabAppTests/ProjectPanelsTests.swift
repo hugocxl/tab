@@ -304,6 +304,26 @@ final class ProjectPanelsTests: XCTestCase {
         _ = popups.providerPopup.target?.perform(popups.providerPopup.action, with: popups.providerPopup)
         popups.providerPopup.selectItem(at: 1)
         _ = popups.providerPopup.target?.perform(popups.providerPopup.action, with: popups.providerPopup)
-        XCTAssertEqual(autos, [true, false])
+        XCTAssertEqual(autos, [true], "Default turns Auto off with the provider change, not a second request")
+        XCTAssertEqual(picked, ["codex", "default"])
+    }
+
+    func testModelPopupsLeaveAChoiceAloneWhenNothingChanged() {
+        let popups = ProjectModelPopups()
+        let choices = [ProjectProviderChoice(id: "claude", kind: .claude, title: "Claude"),
+                       ProjectProviderChoice(id: "codex", kind: .codex, title: "Codex")]
+        popups.update(providers: choices, selected: choices[0], models: [], model: nil, efforts: [], effort: nil)
+        let menu = popups.providerPopup.menu
+        popups.providerPopup.selectItem(at: 2)
+        // A redraw with the same values, as a server push brings, must not rebuild the open menu.
+        popups.update(providers: choices, selected: choices[0], models: [], model: nil, efforts: [], effort: nil)
+        XCTAssertTrue(popups.providerPopup.menu === menu)
+        XCTAssertEqual(popups.providerPopup.titleOfSelectedItem, "Codex")
+
+        popups.forgetShown()
+        popups.update(providers: choices, selected: choices[0], models: [], model: nil, efforts: [], effort: nil)
+        XCTAssertEqual(popups.providerPopup.titleOfSelectedItem, "Claude", "a refused choice goes back")
+        popups.update(providers: choices, selected: choices[1], models: [], model: nil, efforts: [], effort: nil)
+        XCTAssertEqual(popups.providerPopup.titleOfSelectedItem, "Codex")
     }
 }

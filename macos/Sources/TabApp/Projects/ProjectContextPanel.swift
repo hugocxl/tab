@@ -106,6 +106,8 @@ final class ProjectSettingsPanelContent: RightPanelContent {
 
     private(set) var target: ProjectPanelTarget?
     private(set) var snapshot: ProjectSnapshot?
+    /// The model's copy of the project when the panel last looked at it.
+    private var modelSnapshot: ProjectSnapshot?
     private(set) var document: ProjectContextDocument?
     private var failure: String?
     private var visible = false
@@ -210,6 +212,7 @@ final class ProjectSettingsPanelContent: RightPanelContent {
         target = next
         settings.setTarget(next)
         snapshot = nil
+        modelSnapshot = nil
         failure = nil
         document = nil
         instructionsDirty = false
@@ -221,14 +224,27 @@ final class ProjectSettingsPanelContent: RightPanelContent {
     func didShow() {
         visible = true
         changes = model.changes.sink { [weak self] changes in
-            guard let self, changes.contains(.state) || changes.contains(.activity) else { return }
-            if changes.contains(.state), ProjectPanelTarget(self.model.currentRepository) != self.target {
+            guard let self, changes.contains(.state) else { return }
+            if ProjectPanelTarget(self.model.currentRepository) != self.target {
                 self.currentRepositoryDidChange(self.model.currentRepository)
-            } else if changes.contains(.state) {
-                self.reload()
+            } else {
+                self.adoptModelSnapshot()
             }
         }
         reload()
+    }
+
+    /// Shows the model's copy of the project when it changed since the panel last looked. The
+    /// server reports every project change and the model reads it again, so the panel follows
+    /// that copy instead of reading on each model change: a read here updates the model, which
+    /// would ask for another read without end.
+    private func adoptModelSnapshot() {
+        guard let target, let cached = model.projectSnapshot(for: target.id), cached != modelSnapshot else { return }
+        modelSnapshot = cached
+        guard cached != snapshot else { return }
+        snapshot = cached
+        failure = nil
+        render()
     }
 
     func didHide() {
@@ -280,7 +296,8 @@ final class ProjectSettingsPanelContent: RightPanelContent {
         guard let target else { return }
         snapshot = next
         failure = nil
-        callbacks.onSnapshotUpdated(target.id, next)
+        // Only news reaches the window: each update redraws the sidebar and every panel.
+        if model.projectSnapshot(for: target.id) != next { callbacks.onSnapshotUpdated(target.id, next) }
         render()
     }
 

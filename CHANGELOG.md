@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.214.2 - 2026-12-11
+
+### Fixed
+
+- A project's settings panel no longer reloads endlessly, so its choices stick and its spinner stops.
+
 ## 0.214.1 - 2026-12-11
 
 ### Fixed

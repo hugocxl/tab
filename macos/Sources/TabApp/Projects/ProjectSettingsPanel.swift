@@ -119,6 +119,13 @@ final class ProjectSettingsSections: NSObject {
     private let providerPoolHeader = makeLabel("Provider pool", font: AppFont.small, color: .secondaryLabelColor)
     private let providerPoolStack = NSStackView()
     private var poolButtons: [(id: String, button: NSButton)] = []
+    /// The pool as last shown, to leave the checkboxes alone while it stays the same.
+    private struct ShownPool: Equatable {
+        let choices: [ProjectProviderChoice]
+        let allowed: [String]?
+        let visible: Bool
+    }
+    private var shownPool: ShownPool?
     // Danger zone
     let dangerCard = ProjectCardView()
     private let resetCoordinatorButton = PillButton("Reset Coordinator")
@@ -294,6 +301,7 @@ final class ProjectSettingsSections: NSObject {
         target = next
         snapshot = nil
         shownLinks = nil
+        shownPool = nil
         providers = nil
         catalogs = [:]
         loadingCatalogs = []
@@ -353,7 +361,7 @@ final class ProjectSettingsSections: NSObject {
                 try update.validate()
             } catch {
                 toast("\(what): that value isn't allowed.")
-                render()
+                restore()
                 return
             }
         }
@@ -367,9 +375,17 @@ final class ProjectSettingsSections: NSObject {
                 self.onSnapshot?(latest)
             } catch {
                 self?.toast("\(what): \(ProjectFormat.error(error))")
-                self?.render()
+                self?.restore()
             }
         }
+    }
+
+    /// Shows the project's values again after a refused change, over what the person picked.
+    private func restore() {
+        coordinatorPopups.forgetShown()
+        threadPopups.forgetShown()
+        shownPool = nil
+        render()
     }
 
     private func toast(_ text: String) {
@@ -539,6 +555,9 @@ final class ProjectSettingsSections: NSObject {
     }
 
     private func renderProviderPool(choices: [ProjectProviderChoice], allowed: [String]?, visible: Bool) {
+        let shown = ShownPool(choices: choices, allowed: allowed, visible: visible)
+        guard shown != shownPool else { return }
+        shownPool = shown
         providerPoolHeader.isHidden = !visible
         providerPoolStack.isHidden = !visible
         for subview in providerPoolStack.arrangedSubviews {
@@ -766,6 +785,21 @@ final class ProjectModelPopups: ThemedView {
     private var models: [AgentModelDescriptor] = []
     private var efforts: [AgentReasoningEffort] = []
 
+    /// What `update` last listed.
+    private struct Shown: Equatable {
+        let providers: [ProjectProviderChoice]
+        let selected: ProjectProviderChoice?
+        let models: [AgentModelDescriptor]
+        let model: String?
+        let efforts: [AgentReasoningEffort]
+        let effort: AgentReasoningEffort?
+        let auto: Bool?
+    }
+    private var shown: Shown?
+
+    /// Makes the next `update` list the choices again, to put back a choice the server refused.
+    func forgetShown() { shown = nil }
+
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         translatesAutoresizingMaskIntoConstraints = false
@@ -802,6 +836,12 @@ final class ProjectModelPopups: ThemedView {
     /// A non-nil `auto` offers Auto first, and while it is on, the model and effort read as chosen per task.
     func update(providers: [ProjectProviderChoice], selected: ProjectProviderChoice?, models: [AgentModelDescriptor],
                 model: String?, efforts: [AgentReasoningEffort], effort: AgentReasoningEffort?, auto: Bool? = nil) {
+        // Rebuilding the menus while one is open drops the choice being made, so the same
+        // choices leave them alone.
+        let shown = Shown(providers: providers, selected: selected, models: models, model: model,
+                          efforts: efforts, effort: effort, auto: auto)
+        guard shown != self.shown else { return }
+        self.shown = shown
         self.providers = providers
         self.models = models
         self.efforts = efforts
@@ -870,7 +910,7 @@ final class ProjectModelPopups: ThemedView {
         }
         let defaultIndex = providerHasAuto ? 1 : 0
         if providerPopup.indexOfSelectedItem == defaultIndex {
-            if providerHasAuto { onAuto?(false) }
+            // Choosing a provider for threads turns Auto off in the same change.
             onProvider?(nil)
             return
         }

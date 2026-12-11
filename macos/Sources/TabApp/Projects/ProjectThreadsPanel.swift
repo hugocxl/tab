@@ -134,6 +134,10 @@ final class ProjectThreadsPanelContent: RightPanelContent {
 
     private(set) var target: ProjectPanelTarget?
     private(set) var threads: [ProjectThread] = []
+    /// The model's copy of the threads when the panel last looked at it.
+    private var modelThreads: [ProjectThread]?
+    /// The thread the list last showed as open.
+    private var shownActive: SessionId?
     private(set) var filter: ProjectThreadFilter = .all
     private(set) var query = ""
     private var failure: String?
@@ -216,6 +220,7 @@ final class ProjectThreadsPanelContent: RightPanelContent {
         guard next != target else { return }
         target = next
         threads = []
+        modelThreads = nil
         failure = nil
         loaded = false
         composer?.close()
@@ -242,6 +247,9 @@ final class ProjectThreadsPanelContent: RightPanelContent {
         searchBox.focus()
     }
 
+    /// Follows the model's copy of the threads, which it reads again whenever the server reports
+    /// a project change, rather than asking the server on every model change: agents change the
+    /// model many times a second, and each read rebuilt the list under the pointer.
     private func modelChanged(_ changes: Set<ModelChange>) {
         if changes.contains(.state) {
             let next = ProjectPanelTarget(model.currentRepository)
@@ -250,7 +258,18 @@ final class ProjectThreadsPanelContent: RightPanelContent {
                 return
             }
         }
-        reload()
+        guard let target else { return }
+        if let cached = model.projectThreads[target.id], cached != modelThreads {
+            modelThreads = cached
+            if cached != threads || !loaded || failure != nil {
+                threads = cached
+                failure = nil
+                loaded = true
+                render()
+                return
+            }
+        }
+        if callbacks.activeThread(target.id) != shownActive { render() }
     }
 
     // MARK: Loading
@@ -309,6 +328,7 @@ final class ProjectThreadsPanelContent: RightPanelContent {
         let theme = model.theme
         footer.title = loaded && !threads.isEmpty ? ProjectThreadPresentation.count(threads.count) : "Threads"
         addButton?.isEnabled = target != nil
+        shownActive = target.flatMap { callbacks.activeThread($0.id) }
         for view in stack.arrangedSubviews {
             stack.removeArrangedSubview(view)
             view.removeFromSuperview()
@@ -338,7 +358,7 @@ final class ProjectThreadsPanelContent: RightPanelContent {
         }
         message.isHidden = true
         scroll.isHidden = false
-        let active = target.flatMap { callbacks.activeThread($0.id) }
+        let active = shownActive
         for thread in shown {
             let lane = ProjectThreadPresentation.lane(thread, repositoryName: callbacks.repositoryName)
             let row = ProjectThreadRow(thread: thread, lane: lane, theme: theme)
