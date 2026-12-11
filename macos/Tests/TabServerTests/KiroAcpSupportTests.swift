@@ -475,4 +475,12 @@ final class KiroAcpSupportTests: XCTestCase {
         XCTAssertEqual(((params(fork)["_meta"] as? [String: Any])?["kiro"] as? [String: Any])?["messageId"] as? String, "um-9")
         XCTAssertEqual(recorder.sessions, ["fork-1"])
     }
+
+    func testSteeringNoteFilterFlushesTrailingBracketAtTurnEnd() {
+        var filter = KiroSteeringNoteFilter()
+        filter.note(["sessionUpdate": "session_info_update", "_meta": ["kiro": ["kind": "steering_injected"]]])
+        XCTAssertEqual(filter.filter("Done ["), "Done ")
+        XCTAssertEqual(filter.flush(), "[")
+        XCTAssertEqual(filter.flush(), "")
+    }
 }

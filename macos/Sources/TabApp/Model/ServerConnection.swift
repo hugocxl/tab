@@ -106,6 +106,7 @@ public final class ServerConnection {
     private var task: Task<Void, Never>?
     private var eventTask: Task<Void, Never>?
     private var sideEventTask: Task<Void, Never>?
+    private var probing = false
     private var failures = 0
     private var generation = 0
 
@@ -140,6 +141,27 @@ public final class ServerConnection {
         task?.cancel()
         task = nil
         attempt(wait: false)
+    }
+
+    /// Checks a live connection after wake and replaces it if either channel went silent;
+    /// a connection waiting on backoff tries again immediately.
+    public func probe(timeout: TimeInterval = 5) {
+        if case .reconnecting = state {
+            retryNow()
+            return
+        }
+        guard state == .ready, let main, let side, !probing else { return }
+        probing = true
+        let generation = self.generation
+        Task { [weak self] in
+            defer { self?.probing = false }
+            let mainOK = await main.answers(within: timeout)
+            let sideOK = side === main ? mainOK : await side.answers(within: timeout)
+            guard let self, self.generation == generation else { return }
+            if !mainOK || !sideOK {
+                self.dropped(generation: generation)
+            }
+        }
     }
 
     /// The server is about to restart, on its own word or because the app
@@ -245,7 +267,7 @@ public final class ServerConnection {
                 for await event in sideEvents {
                     guard let self, generation == self.generation else { return }
                     switch event {
-                    case .gitChanged, .filesChanged: self.onEvent?(self, event)
+                    case .gitChanged, .filesChanged, .agentChatChanged: self.onEvent?(self, event)
                     case .disconnected:
                         self.dropped(generation: generation)
                         return

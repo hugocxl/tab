@@ -162,6 +162,7 @@ public final class ServerModel: Identifiable {
         client?.close()
         client = nil
         for terminal in terminals.values { terminal.connectionLost() }
+        for agent in agents.values { agent.connectionLost() }
         for simulator in simulators.values { simulator.connectionLost() }
     }
 
@@ -376,6 +377,7 @@ public final class ServerModel: Identifiable {
             connectedAt = nil
             setupFailure = nil
             for terminal in terminals.values { terminal.connectionLost() }
+            for agent in agents.values { agent.connectionLost() }
             for simulator in simulators.values { simulator.connectionLost() }
             workMayHaveSettled()
             guard active else { return }

@@ -566,6 +566,20 @@ final class CodexProtocolTests: XCTestCase {
         XCTAssertTrue(recorder.messages.isEmpty, "The stopped turn isn't a fork point")
     }
 
+    func testFileChangeOutputDeltaAndMcpToolCallProgressStreamWhileRunning() {
+        let recorder = AgentRuntimeRecorder()
+        let runtime = CodexAgentRuntime { recorder.receive($0) }
+        runtime.receive(["method": "item/fileChange/outputDelta",
+                         "params": ["turnId": "t1", "itemId": "fc1", "delta": "Applying patch...\n"]])
+        XCTAssertEqual(recorder.transcript["fc1"]?.tool?.presentation, .fileChange)
+        XCTAssertEqual(recorder.transcript["fc1"]?.tool?.output, "Applying patch...\n")
+        runtime.receive(["method": "item/mcpToolCall/progress",
+                         "params": ["turnId": "t1", "itemId": "mcp1", "message": "Connecting..."]])
+        runtime.receive(["method": "item/mcpToolCall/progress",
+                         "params": ["turnId": "t1", "itemId": "mcp1", "message": "Fetched 3 rows"]])
+        XCTAssertEqual(recorder.transcript["mcp1"]?.tool?.output, "Connecting...\nFetched 3 rows")
+    }
+
     private func waitFor(_ condition: () -> Bool) async throws {
         for _ in 0..<500 {
             if condition() { return }

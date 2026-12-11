@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.214.1 - 2026-12-11
+
+### Fixed
+
+- Agent panes stream replies across providers, worktrees, reconnects and iOS instead of rendering all at once.
+
 ## 0.214.0 - 2026-12-11
 
 ### Added

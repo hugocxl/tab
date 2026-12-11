@@ -267,6 +267,15 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
         let owningRepository: () -> RepositoryId? = { [weak self, weak model] in
             self?.authoritativeRepository ?? route.repository ?? model?.state.paneRepository(pane)
         }
+        // The pane's tab picks the server; conversations in another worktree or repository on
+        // that server still talk through its connection even before the catalog lists them.
+        let paneSideClient: () -> ServerAPI? = { [weak model] in
+            guard let model else { return nil }
+            if let paneRepository = model.state.paneRepository(pane), let client = model.sideClient(for: paneRepository) {
+                return client
+            }
+            return owningRepository().flatMap { model.sideClient(for: $0) }
+        }
         onTitleChange = { [weak model] title in
             guard let model, let current = model.state.pane(pane), current.title != title else { return }
             model.edit { try $0.setPaneTitle(pane, title) }
@@ -275,14 +284,14 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
             guard let model, let repository = owningRepository() else { return }
             model.newAgent(in: repository)
         }
-        loadHistory = { [weak model] in
-            guard let model, let repository = owningRepository(), let client = model.sideClient(for: repository) else {
+        loadHistory = {
+            guard let repository = owningRepository(), let client = paneSideClient() else {
                 throw AgentPaneError.offline
             }
             return try await client.agentHistory(.init(repository: repository))
         }
-        importHistory = { [weak model] entry, target in
-            guard let model, let repository = owningRepository(), let client = model.sideClient(for: repository) else {
+        importHistory = { entry, target in
+            guard let repository = owningRepository(), let client = paneSideClient() else {
                 throw AgentPaneError.offline
             }
             return try await client.importAgentHistory(.init(session: target, repository: repository, provider: entry.provider,
@@ -300,22 +309,22 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
             return repository.name + (branch.map { $0 == repository.name ? "" : " on " + $0 } ?? "")
         }
         AgentConversationRepositoryActions.install(surface: surface, model: model, pane: pane, session: session)
-        loadCheckpoint = { [weak model] request in
-            guard let model, let repository = owningRepository(), let client = model.sideClient(for: repository) else {
+        loadCheckpoint = { request in
+            guard let client = paneSideClient() else {
                 throw AgentPaneError.offline
             }
             return try await client.agentCheckpoint(request)
         }
         keyDisplay = { [weak model] id in model?.settings.keymap.chord(id)?.display }
         surface.mediaLoader.remotePolicy = { [weak model] in model?.settings.agents.remoteImages ?? AgentSettings().remoteImages }
-        conversationRequest = { [weak model] request in
-            guard let model, let repository = owningRepository(), let client = model.sideClient(for: repository) else {
+        conversationRequest = { request in
+            guard let client = paneSideClient() else {
                 throw AgentPaneError.offline
             }
             return try await client.agentConversation(request)
         }
-        attachmentCache.fetch = { [weak model] item, attachment in
-            guard let model, let repository = owningRepository(), let client = model.sideClient(for: repository) else { throw AgentPaneError.offline }
+        attachmentCache.fetch = { item, attachment in
+            guard let client = paneSideClient() else { throw AgentPaneError.offline }
             let reply = try await client.agentAttachment(.init(session: session, item: item, attachment: attachment.id))
             guard reply.attachment.descriptor == attachment else { throw ModelError("The attachment does not match this message.") }
             return reply.attachment.data
@@ -1352,7 +1361,16 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
                     self.refreshPending = false
                     var itemsUnchanged = false
                     let result: AgentChatSnapshot
-                    if let (delta, unchanged) = try await self.readSince() {
+                    let deltaResult: (AgentChatSnapshot, itemsUnchanged: Bool)?
+                    do {
+                        deltaResult = try await self.readSince()
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        // Fall back to a full read so a failed delta never drops a streamed update.
+                        deltaResult = nil
+                    }
+                    if let (delta, unchanged) = deltaResult {
                         result = delta
                         itemsUnchanged = unchanged
                     } else {
@@ -2090,8 +2108,10 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
         let reply = try await conversationRequest(.readSince(session: session, revision: base.revision))
         guard case .delta(let delta) = reply, let applied = delta.applied(to: base),
               (try? applied.validate()) != nil else { return nil }
-        return (applied, delta.snapshot.items.isEmpty && delta.itemIDs.count == base.items.count
-                    && zip(delta.itemIDs, base.items).allSatisfy { $0 == $1.id })
+        let unchanged = self.snapshot?.revision == base.revision
+            && delta.snapshot.items.isEmpty && delta.itemIDs.count == base.items.count
+            && zip(delta.itemIDs, base.items).allSatisfy { $0 == $1.id }
+        return (applied, unchanged)
     }
 
     func accept(_ result: AgentChatSnapshot, generation: UInt64, authoritative: Bool = false, itemsUnchanged: Bool = false) {

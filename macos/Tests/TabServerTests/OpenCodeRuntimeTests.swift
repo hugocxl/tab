@@ -724,6 +724,46 @@ final class OpenCodeRuntimeTests: XCTestCase {
         let nothing = await OpenCodeUsageLimits.go(environment: [:], home: empty.path, url: url)
         XCTAssertEqual(nothing, .leaveOut)
     }
+
+    func testV1EmptyInitialPartStreamsSubsequentDeltasAndRunningToolOutputAndScopesEventStream() async throws {
+        let mock = try server(.v1)
+        mock.route("POST", "/session") { _ in .json(["id": "ses_stream"]) }
+        mock.route("POST", "/session/ses_stream/prompt_async") { _ in
+            mock.later([
+                ["type": "message.updated", "properties": ["info": ["id": "msg_1", "sessionID": "ses_stream", "role": "assistant"]]],
+                // Empty initial reasoning and text parts followed by message.part.delta chunks.
+                ["type": "message.part.updated", "properties": ["part": ["id": "p_r", "sessionID": "ses_stream", "messageID": "msg_1",
+                                                                          "type": "reasoning", "text": ""]]],
+                ["type": "message.part.delta", "properties": ["sessionID": "ses_stream", "messageID": "msg_1", "partID": "p_r",
+                                                               "field": "text", "delta": "Checking files"]],
+                ["type": "message.part.updated", "properties": ["part": ["id": "p_t", "sessionID": "ses_stream", "messageID": "msg_1",
+                                                                          "type": "tool", "tool": "bash", "callID": "call_run",
+                                                                          "state": ["status": "running", "input": ["command": "echo hi"],
+                                                                                    "metadata": ["output": "hi\n"]]]]],
+                ["type": "message.part.updated", "properties": ["part": ["id": "p_x", "sessionID": "ses_stream", "messageID": "msg_1",
+                                                                          "type": "text", "text": ""]]],
+                ["type": "message.part.delta", "properties": ["sessionID": "ses_stream", "messageID": "msg_1", "partID": "p_x",
+                                                               "field": "text", "delta": "Hello "]],
+                ["type": "message.part.delta", "properties": ["sessionID": "ses_stream", "messageID": "msg_1", "partID": "p_x",
+                                                               "field": "text", "delta": "world!"]],
+                ["type": "session.idle", "properties": ["sessionID": "ses_stream"]],
+            ])
+            return .noContent
+        }
+        let recorder = AgentRuntimeRecorder()
+        let runtime = runtime(mock, recorder: recorder)
+        try await runtime.send(text: "Stream it", model: nil, reasoningEffort: nil)
+        try await wait("turn end") { recorder.statuses.last == .idle }
+
+        XCTAssertEqual(mock.requests.first { $0.path == "/event" }?.query["directory"], "/tmp/project",
+                       "SSE stream must scope to the repository directory")
+        let transcript = recorder.transcript
+        XCTAssertEqual(transcript["opencode-reasoning:p_r"]?.detail, "Checking files")
+        XCTAssertEqual(transcript["opencode-text:p_x"]?.text, "Hello world!")
+        XCTAssertEqual(transcript["opencode-tool:call_run"]?.tool?.output, "hi\n")
+        let deltas = recorder.snapshot.compactMap { if case .textDelta(_, let text) = $0 { return text }; return nil }
+        XCTAssertTrue(deltas.contains("world!"), "second chunk must stream as a textDelta")
+    }
 }
 
 // MARK: Support

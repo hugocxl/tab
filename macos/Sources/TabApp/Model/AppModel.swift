@@ -300,6 +300,14 @@ public final class AppModel {
         Publishers.Merge3(theme.$palette.dropFirst().map { _ in () }, theme.$interface.dropFirst().map { _ in () }, theme.$accessibility.dropFirst().map { _ in () }).sink { [weak self] _ in
             DispatchQueue.main.async { [weak self] in self?.refreshTerminalAppearance() }
         }.store(in: &themeObservations)
+        NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification).sink { [weak self] _ in
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                for (server, connection) in self.connections where !server.isLocal {
+                    connection.probe()
+                }
+            }
+        }.store(in: &themeObservations)
     }
 
     private static func emergencyState() -> AppState {

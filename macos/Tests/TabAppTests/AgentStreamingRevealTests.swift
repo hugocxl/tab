@@ -73,4 +73,22 @@ final class AgentStreamingRevealTests: XCTestCase {
         let prose = try XCTUnwrap(response.sectionViews.compactMap { $0 as? AgentResponseProse }.first)
         XCTAssertEqual(prose.text.tokenFadeSpans.count, 1)
     }
+
+    /// A streaming row whose first chunk renders before the view enters a window must start
+    /// its fade display link when moved into the window so text never stays hidden until turn end.
+    func testStreamingFadeStartsWhenMovedIntoWindow() throws {
+        try XCTSkipIf(reducesMotion, "Reduce Motion shows streamed text without fading")
+        _ = NSApplication.shared
+        let response = AgentResponseView(frame: NSRect(x: 0, y: 0, width: 480, height: 200))
+        response.isStreaming = true
+        response.setContent("First streamed chunk", theme: AppTheme(systemIsDark: true))
+        let prose = try XCTUnwrap(response.sectionViews.compactMap { $0 as? AgentResponseProse }.first)
+        XCTAssertTrue(prose.text.hasActiveTokenFades)
+        XCTAssertFalse(prose.text.hasFadeDisplayLink, "Offscreen view has no display link yet")
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 200),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView?.addSubview(response)
+        defer { response.removeFromSuperview(); window.orderOut(nil) }
+        XCTAssertTrue(prose.text.hasFadeDisplayLink, "Moving into a window must start the display link for queued fades")
+    }
 }

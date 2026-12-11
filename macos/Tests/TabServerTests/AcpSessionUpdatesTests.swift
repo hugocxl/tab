@@ -75,4 +75,34 @@ final class AcpSessionUpdatesTests: XCTestCase {
         XCTAssertEqual(item.tool?.searchPatterns, ["swift 7 release"])
         XCTAssertEqual(item.tool?.webResults?.map(\.url), ["https://example.com/a", "https://example.com/b_(c)"])
     }
+
+    func testClientTerminalOutputStreamsIntoEmbeddedToolCall() async throws {
+        let queue = DispatchQueue(label: "test.acp.terminals")
+        let terminals = AcpClientTerminals(directory: FileManager.default.temporaryDirectory.path,
+                                           environment: ProcessInfo.processInfo.environment,
+                                           callbackQueue: queue)
+        let (updates, recorder) = updates()
+        updates.clientTerminalOutput = { id in terminals.snapshot(session: "s1", terminal: id)?.output }
+        terminals.onOutput = { _, id in updates.refreshTerminalTools(id) }
+
+        let terminalID = try terminals.create(session: "s1", command: "/bin/sh",
+                                              args: ["-c", "echo first; sleep 0.2; echo second"],
+                                              env: [], cwd: nil, outputByteLimit: nil)
+        try receive(updates, #"{"sessionUpdate":"tool_call","toolCallId":"t1","title":"Run shell","kind":"execute","status":"in_progress","content":[{"type":"terminal","terminalId":"\#(terminalID)"}]}"#)
+
+        let deadline = Date().addingTimeInterval(5)
+        while !(recorder.transcript["acp-tool:t1"]?.tool?.output?.contains("second") ?? false), Date() < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let output = recorder.transcript["acp-tool:t1"]?.tool?.output ?? ""
+        XCTAssertTrue(output.contains("first"), "expected streamed output, got \(output)")
+        XCTAssertTrue(output.contains("second"), "expected full streamed output, got \(output)")
+        terminals.disposeAll()
+    }
+
+    func testProviderEnvironmentSetsPythonUnbufferedForCustomAcpAgents() {
+        let custom = AgentProviderConfig(id: "custom-acp", kind: .acp, name: "Custom ACP", executable: "/usr/bin/python3")
+        let env = AgentProviderLaunch.environment(custom, base: [:])
+        XCTAssertEqual(env["PYTHONUNBUFFERED"], "1")
+    }
 }

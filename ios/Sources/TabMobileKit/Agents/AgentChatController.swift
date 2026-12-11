@@ -15,7 +15,7 @@ import TabProtocol
 @Observable
 public final class AgentChatController {
     public nonisolated let session: SessionId
-    public let repository: RepositoryId
+    public private(set) var repository: RepositoryId
     public private(set) var provider: AgentChatProvider
     public private(set) var snapshot: AgentChatSnapshot?
     /// The Mac's providers and what their last checks found; nil before the first read.
@@ -47,6 +47,8 @@ public final class AgentChatController {
     @ObservationIgnored private var reading = false
     @ObservationIgnored private var readAgain = false
     @ObservationIgnored private var wanted = false
+    @ObservationIgnored private var needsAuthoritativeSnapshot = false
+    @ObservationIgnored private var connectionGeneration: UInt64 = 0
     /// Providers whose models are being read, so a reconnect doesn't ask twice.
     @ObservationIgnored private var loadingModels: Set<String> = []
     /// A message the connection dropped under, sent again as it was once the server is back.
@@ -200,7 +202,14 @@ public final class AgentChatController {
         saveDraft(immediately: true)
     }
 
+    func connectionLost() {
+        connectionGeneration &+= 1
+        needsAuthoritativeSnapshot = true
+    }
+
     func connectionRestored(_ client: ServerClient) {
+        connectionGeneration &+= 1
+        needsAuthoritativeSnapshot = true
         resendInterrupted()
         guard wanted else { return }
         refresh()
@@ -220,7 +229,7 @@ public final class AgentChatController {
     }
 
     func changed(revision: UInt64) {
-        guard wanted, revision > (snapshot?.revision ?? 0) else { return }
+        guard wanted, needsAuthoritativeSnapshot || revision > (snapshot?.revision ?? 0) else { return }
         refresh()
     }
 
@@ -229,33 +238,67 @@ public final class AgentChatController {
             readAgain = true
             return
         }
-        guard let client = server?.client else { return }
+        guard server?.client != nil else { return }
         reading = true
         Task {
             defer { reading = false }
             repeat {
                 readAgain = false
-                let request: AgentChatRequest = created
-                    ? .read(session: session)
-                    : .create(session: session, repository: repository, provider: provider)
+                guard let client = server?.client else { return }
+                let generation = connectionGeneration
                 do {
-                    accept(try await client.agentChat(request))
+                    let next: AgentChatSnapshot
+                    if let delta = await readSince(client: client, generation: generation) {
+                        next = delta
+                    } else if created {
+                        next = try await client.agentChat(.read(session: session))
+                    } else {
+                        do {
+                            next = try await client.agentChat(.create(session: session, repository: repository, provider: provider))
+                        } catch {
+                            // The server refuses to create a conversation it already runs in
+                            // another repository (such as a worktree); read that one instead.
+                            guard let existing = try? await client.agentChat(.read(session: session)),
+                                  existing.session == session else { throw error }
+                            next = existing
+                        }
+                    }
+                    guard generation == connectionGeneration else { continue }
                     created = true
+                    accept(next, authoritative: true)
                 } catch let failure as ClientError {
+                    guard generation == connectionGeneration else { continue }
                     // A lost connection reads again once it's back.
                     if !failure.isConnectionLoss { error = failure.description }
-                    return
+                    if !readAgain { return }
                 } catch {
-                    return
+                    if !readAgain { return }
                 }
             } while readAgain
         }
     }
 
-    func accept(_ next: AgentChatSnapshot) {
-        guard next.session == session, next.revision >= (snapshot?.revision ?? 0) else { return }
+    private func readSince(client: ServerClient, generation: UInt64) async -> AgentChatSnapshot? {
+        guard created, !needsAuthoritativeSnapshot, let base = snapshot else { return nil }
+        guard let reply = try? await client.agentConversation(.readSince(session: session, revision: base.revision)),
+              generation == connectionGeneration,
+              case .delta(let delta) = reply,
+              let applied = delta.applied(to: base),
+              (try? applied.validate()) != nil else { return nil }
+        return applied
+    }
+
+    func accept(_ next: AgentChatSnapshot, authoritative: Bool = false) {
+        guard next.session == session else { return }
+        if needsAuthoritativeSnapshot {
+            guard authoritative else { return }
+            needsAuthoritativeSnapshot = false
+        } else {
+            guard next.revision >= (snapshot?.revision ?? 0) else { return }
+        }
         let first = snapshot == nil
         snapshot = next
+        repository = next.repository
         provider = next.provider
         // The conversation's own provider and model win, unless this pane chose others for its first message.
         if first || !canChangeProvider {

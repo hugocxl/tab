@@ -180,10 +180,10 @@ final class OpenCodeHTTPClient: @unchecked Sendable {
                                    message.flatMap { $0.isEmpty ? nil : $0 } ?? "The OpenCode server returned HTTP \(response.status).")
     }
 
-    /// Opens the event stream: the bytes of `GET /event` or `/api/event`.
-    func eventBytes() async throws -> URLSession.AsyncBytes {
+    /// Opens the event stream: the bytes of `GET /event` or `/api/event`, scoped to `directory` when given.
+    func eventBytes(directory: String? = nil) async throws -> URLSession.AsyncBytes {
         // Longer than the stream's own silence limit, which ends a quiet stream first.
-        let request = request("GET", generation.eventPath, accept: "text/event-stream",
+        let request = request("GET", generation.eventPath, query: location(directory), accept: "text/event-stream",
                               timeout: OpenCodeEventStream.silenceTimeout + 15)
         let (bytes, response) = try await session.bytes(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
@@ -289,6 +289,7 @@ final class OpenCodeEventStream: @unchecked Sendable {
     static let silenceTimeout: TimeInterval = 45
 
     private let client: OpenCodeHTTPClient
+    private let directory: String?
     private let silence: TimeInterval
     private let reconnectDelay: TimeInterval
     private let onEvent: @Sendable (OpenCodeEvent) -> Void
@@ -304,9 +305,10 @@ final class OpenCodeEventStream: @unchecked Sendable {
         case failed(String)
     }
 
-    init(client: OpenCodeHTTPClient, silence: TimeInterval = OpenCodeEventStream.silenceTimeout, reconnectDelay: TimeInterval = 0.5,
+    init(client: OpenCodeHTTPClient, directory: String? = nil, silence: TimeInterval = OpenCodeEventStream.silenceTimeout, reconnectDelay: TimeInterval = 0.5,
          onEvent: @escaping @Sendable (OpenCodeEvent) -> Void, onState: @escaping @Sendable (State) -> Void) {
         self.client = client
+        self.directory = directory
         self.silence = silence
         self.reconnectDelay = reconnectDelay
         self.onEvent = onEvent
@@ -351,7 +353,7 @@ final class OpenCodeEventStream: @unchecked Sendable {
 
     /// Reads one connection until it ends, goes silent or the task is cancelled.
     private func readOnce() async throws {
-        let bytes = try await client.eventBytes()
+        let bytes = try await client.eventBytes(directory: directory)
         let heard = OSAllocatedUnfairLock(initialState: Date())
         let silence = self.silence
         let reader = bytes.task

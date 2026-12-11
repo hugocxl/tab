@@ -1042,6 +1042,7 @@ final class AgentRuntimeRecorder: @unchecked Sendable {
             switch event {
             case .item(let item), .toolItem(let item, _): items[item.id] = item
             case .itemUpdate(let item): if items[item.id] != nil { items[item.id] = item }
+            case .removeItem(let id): items[id] = nil
             case .textDelta(let id, let text): items[id]?.text += text
             default: break
             }

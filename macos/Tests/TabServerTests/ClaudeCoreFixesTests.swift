@@ -413,6 +413,31 @@ final class ClaudeCoreFixesTests: XCTestCase {
         XCTAssertEqual(recorder.turnFailures.map(\.kind), [.usageLimit], "a blocking limit the turn met is the usage limit")
     }
 
+    func testServerAndMcpToolUseStreamAndMissingMessageIDStillStreams() {
+        let recorder = AgentRuntimeRecorder()
+        let runtime = ClaudeAgentRuntime { recorder.receive($0) }
+        // Proxy omits message.id in message_start; text_delta should still stream and reconcile on assistant.
+        runtime.receive(["type": "stream_event", "event": ["type": "message_start", "message": ["model": "claude-opus-5-5"]]])
+        runtime.receive(["type": "stream_event", "event": ["type": "content_block_start", "index": 0,
+                                                           "content_block": ["type": "text", "text": ""]]])
+        runtime.receive(["type": "stream_event", "event": ["type": "content_block_delta", "index": 0,
+                                                           "delta": ["type": "text_delta", "text": "Streaming "]]])
+        XCTAssertEqual(recorder.transcript.values.first(where: { $0.kind == .assistant })?.text, "Streaming ")
+        // server_tool_use and mcp_tool_use should register during content_block_start and stream input_json_delta.
+        runtime.receive(["type": "stream_event", "event": ["type": "content_block_start", "index": 1,
+                                                           "content_block": ["type": "server_tool_use", "id": "srv_1", "name": "web_search", "input": [:]]]])
+        runtime.receive(["type": "stream_event", "event": ["type": "content_block_delta", "index": 1,
+                                                           "delta": ["type": "input_json_delta", "partial_json": #"{"query":"swift"}"#]]])
+        runtime.receive(["type": "stream_event", "event": ["type": "content_block_stop", "index": 1]])
+        XCTAssertEqual(recorder.transcript["srv_1"]?.tool?.name, "web_search")
+        XCTAssertEqual(recorder.transcript["srv_1"]?.detail, #"{"query":"swift"}"#)
+        // Reconcile when assembled assistant frame arrives with a real ID.
+        runtime.receive(["type": "assistant", "message": ["id": "msg_real", "content": [["type": "text", "text": "Streaming done"]]]])
+        let assistants = recorder.transcript.values.filter { $0.kind == .assistant }
+        XCTAssertEqual(assistants.map(\.id), ["msg_real"])
+        XCTAssertEqual(assistants.first?.text, "Streaming done")
+    }
+
     private func waitUntil(timeout: TimeInterval = 5, _ condition: @escaping () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(timeout)
         while !condition() {

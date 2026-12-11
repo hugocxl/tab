@@ -101,8 +101,10 @@ final class TabViewController: UIViewController {
             let shown = visible.contains { $0.0 == id }
             if shown, controller.view.superview == nil {
                 view.insertSubview(controller.view, belowSubview: switcherGlass)
+                if view.window != nil { (controller as? AgentPaneViewController)?.controller.open() }
             } else if !shown, controller.view.superview != nil {
                 controller.view.removeFromSuperview()
+                (controller as? AgentPaneViewController)?.controller.close()
             }
         }
         view.setNeedsLayout()

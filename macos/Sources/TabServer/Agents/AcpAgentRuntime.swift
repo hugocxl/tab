@@ -875,6 +875,10 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
                 touchHold()
                 return
             }
+            let trailing = kiroSteeringNotes.flush()
+            if !trailing.isEmpty {
+                updates.receive(["sessionUpdate": "agent_message_chunk", "content": ["type": "text", "text": trailing]])
+            }
             updates.endTurn(interrupted: cancelled)
             switch reason {
             case "refusal": onEvent(.item(AgentChatItem(kind: .notice, text: "\(name) refused to continue this request.")))
@@ -1258,6 +1262,10 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         terminals = AcpClientTerminals(directory: directory, environment: environment,
                                        shellCommands: AcpClientTerminals.sendsShellSource(config) || quirks.shellCommands,
                                        callbackQueue: queue)
+        terminals?.onOutput = { [weak self] session, id in
+            guard let self, !self.closed, self.sessionID == session else { return }
+            self.updates.refreshTerminalTools(id)
+        }
         readRepair = AntigravityReadRepair()
         startupUpdates.removeAll()
         updates.clientTerminalOutput = { [weak self] id in

@@ -122,6 +122,12 @@ extension AppModel {
                 if pendingRemoteHomes.remove(server) != nil { openRemoteHome(on: server) }
             } catch {
                 report("Could not load \(serverLabel(server)): \(error.message)")
+                if connection.main === main {
+                    for (id, controller) in panes.all where state.paneServer(id) == server {
+                        (controller as? TerminalPane)?.connectionChanged()
+                        (controller as? AgentPaneController)?.connectionChanged()
+                    }
+                }
             }
         }
     }

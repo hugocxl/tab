@@ -9,6 +9,9 @@ internal final class ClaudeAgentRuntime {
     private let onEvent: @Sendable (AgentRuntimeEvent) -> Void
     private(set) var sessionID: String?
     private var messageID: String?
+    /// Synthetic ID created when `message_start` omits `message.id`, replaced once the
+    /// assembled `assistant` frame supplies the real ID.
+    private var syntheticMessageID: String?
     private var texts: [String: String] = [:]
     private var streamedIDs: Set<String> = []
     private var tools: [String: AgentChatItem] = [:]
@@ -211,6 +214,11 @@ internal final class ClaudeAgentRuntime {
                 block["type"] as? String == "text" ? block["text"] as? String : nil
             }.joined()
             if !text.isEmpty {
+                if let synthetic = syntheticMessageID, synthetic != id {
+                    syntheticMessageID = nil
+                    if texts.removeValue(forKey: synthetic) != nil { onEvent(.removeItem(id: synthetic)) }
+                    streamedIDs.remove(synthetic)
+                }
                 // The SDK can emit one assistant frame per content block with the
                 // SAME message ID. A tool-only frame must not erase prior prose,
                 // and a later text block must not replace the streamed aggregate.
@@ -607,7 +615,8 @@ internal final class ClaudeAgentRuntime {
             let type = task["task_type"] as? String ?? ""
             guard type.hasSuffix("agent") || task["subagent_type"] is String else { continue }
             guard !subagents.contains(where: { $0.id == id }), subagents.count < AgentSubagent.maxCount else { continue }
-            subagents.append(AgentSubagent(id: id, description: agentSubagentText(task["description"]) ?? "Agent",
+            subagents.append(AgentSubagent(id: id, toolUseID: task["tool_use_id"] as? String,
+                                           description: agentSubagentText(task["description"]) ?? "Agent",
                                            agentType: agentSubagentText(task["subagent_type"]), background: true,
                                            startedAt: Date()))
             changed = true
@@ -761,7 +770,14 @@ internal final class ClaudeAgentRuntime {
         switch event["type"] as? String {
         case "message_start":
             let message = event["message"] as? [String: Any]
-            messageID = message?["id"] as? String
+            if let id = message?["id"] as? String, !id.isEmpty {
+                messageID = id
+                syntheticMessageID = nil
+            } else {
+                let synthetic = "claude-stream:\(UUID().uuidString)"
+                messageID = synthetic
+                syntheticMessageID = synthetic
+            }
             streamUsage = message?["usage"] as? [String: Any]
             streamModel = message?["model"] as? String
             if let message { recordContext(message) }
@@ -778,7 +794,7 @@ internal final class ClaudeAgentRuntime {
             reasoningStreamBlocks.removeAll()
         case "content_block_start":
             guard let block = event["content_block"] as? [String: Any], let index = event["index"] as? Int else { return }
-            if block["type"] as? String == "tool_use", let id = block["id"] as? String {
+            if Self.toolUseTypes.contains(block["type"] as? String ?? ""), let id = block["id"] as? String {
                 blocks[index] = id
                 tool(block, originalInput: source?.value(at: [.key("event"), .key("content_block"), .key("input")]))
             } else if block["type"] as? String == "thinking", let messageID {

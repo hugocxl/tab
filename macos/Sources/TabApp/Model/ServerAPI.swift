@@ -13,6 +13,7 @@ public protocol ServerAPI: AnyObject, Sendable {
     /// Terminal panes attach through this.
     var terminalBackend: TerminalBackend { get }
     func close()
+    func answers(within timeout: TimeInterval) async -> Bool
 
     func sessions() async throws -> [SessionInfo]
     func agentAttachment(_ request: AgentAttachmentRequest) async throws -> AgentAttachmentReply
@@ -87,6 +88,7 @@ extension ServerClient: ServerAPI {
 }
 
 extension ServerAPI {
+    public func answers(within timeout: TimeInterval) async -> Bool { true }
     public func describeInfrastructure(_ infrastructure: Infrastructure) async throws {}
 
     public func agentAttachment(_ request: AgentAttachmentRequest) async throws -> AgentAttachmentReply {

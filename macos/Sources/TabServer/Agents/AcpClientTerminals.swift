@@ -46,6 +46,7 @@ final class AcpClientTerminals: @unchecked Sendable {
         var openPipes = 2
         var terminated: ExitStatus?
         var waiters: [(ExitStatus) -> Void] = []
+        var outputNotifying = false
         init(id: String, session: String, commandLine: String, limit: Int, process: Process) {
             self.id = id; self.session = session; self.commandLine = commandLine; self.limit = limit; self.process = process
         }
@@ -58,8 +59,10 @@ final class AcpClientTerminals: @unchecked Sendable {
     private let directory: String
     private let shellCommands: Bool
     private let environment: [String: String]
-    /// Where `wait_for_exit` answers are delivered.
+    /// Where `wait_for_exit` answers and output notifications are delivered.
     private let callbackQueue: DispatchQueue
+    /// Called on `callbackQueue` when a terminal appends new output: `(session, terminalID)`.
+    var onOutput: ((String, String) -> Void)?
 
     /// `shellCommands`: the agent sends shell source as the command, as Devin does, rather than
     /// a program and its arguments.
@@ -239,16 +242,35 @@ final class AcpClientTerminals: @unchecked Sendable {
 
     private func append(_ data: Data, to terminal: Terminal) {
         lock.lock()
-        defer { lock.unlock() }
         terminal.chunks.append(data)
         if terminal.chunks.count > terminal.limit { trim(terminal, by: terminal.chunks.count - terminal.limit) }
         var excess = terminals.values.reduce(0) { $0 + $1.chunks.count } - Self.maxTotalOutput
-        guard excess > 0 else { return }
-        for id in order {
-            guard excess > 0, let other = terminals[id] else { continue }
-            let before = other.chunks.count
-            trim(other, by: min(excess, before))
-            excess -= before - other.chunks.count
+        if excess > 0 {
+            for id in order {
+                guard excess > 0, let other = terminals[id] else { continue }
+                let before = other.chunks.count
+                trim(other, by: min(excess, before))
+                excess -= before - other.chunks.count
+            }
+        }
+        let notify: ((String, String) -> Void)?
+        if !terminal.outputNotifying, let handler = onOutput {
+            terminal.outputNotifying = true
+            notify = handler
+        } else {
+            notify = nil
+        }
+        lock.unlock()
+        if let notify {
+            callbackQueue.async { [weak self, weak terminal] in
+                guard let self, let terminal else { return }
+                self.lock.lock()
+                terminal.outputNotifying = false
+                let session = terminal.session
+                let id = terminal.id
+                self.lock.unlock()
+                notify(session, id)
+            }
         }
     }
 

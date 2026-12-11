@@ -781,8 +781,9 @@ final class PiAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         case "agent_start":
             if !busy {
                 // Pi began a turn nobody sent, such as an extension answering a finished agent.
-                beginTurn()
+                // Emit `.providerTurn` while the session is still idle so `AgentSessions` records it.
                 onEvent(.providerTurn(reason: "Pi started a response on its own."))
+                beginTurn()
             }
         case "message_start":
             let message = record["message"] as? [String: Any]
@@ -800,6 +801,22 @@ final class PiAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
             stream(record["assistantMessageEvent"] as? [String: Any] ?? [:])
         case "message_end":
             guard let message = record["message"] as? [String: Any], message["role"] as? String == "assistant" else { return }
+            if streams.isEmpty, let content = message["content"] as? [[String: Any]] {
+                for (index, block) in content.enumerated() {
+                    let kind = block["type"] as? String
+                    let id = "pi:\(turnSerial):\(messageOrdinal):\(index)"
+                    if kind == "thinking", let text = (block["thinking"] as? String) ?? (block["text"] as? String), !text.isEmpty {
+                        let item = AgentChatItem(id: id, kind: .tool, text: "Thinking", detail: text, isComplete: true,
+                                                 workContext: .init(itemType: "reasoning", sourceStatus: "completed"))
+                        streams[index] = item
+                        onEvent(.item(item))
+                    } else if kind == "text", let text = block["text"] as? String, !text.isEmpty {
+                        let item = AgentChatItem(id: id, kind: .assistant, text: text, isComplete: true)
+                        streams[index] = item
+                        onEvent(.item(item))
+                    }
+                }
+            }
             completeStreams()
             if let provider = message["provider"] as? String, let model = message["model"] as? String {
                 turnUsage.model = "\(provider)/\(model)"
@@ -892,6 +909,24 @@ final class PiAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
             if reasoning { item.workContext?.sourceStatus = "completed" }
             streams[index] = item
             onEvent(.item(item))
+        case "toolcall_start", "toolcall_delta", "toolcall_end":
+            let content = (delta["partial"] as? [String: Any])?["content"] as? [[String: Any]]
+            let block = (delta["toolCall"] as? [String: Any])
+                ?? (content.flatMap { $0.indices.contains(index) ? $0[index] : nil })
+            guard let block, let callID = block["id"] as? String, !callID.isEmpty else { return }
+            let toolName = block["name"] as? String ?? "tool"
+            let arguments = block["arguments"]
+            if let arguments { toolArguments[callID] = arguments }
+            let id = "pi-tool:\(callID)"
+            var item = tools[id] ?? AgentChatItem(id: id, kind: .tool, text: Self.toolTitle(toolName, arguments), isComplete: false,
+                                                  tool: AgentToolActivity(name: toolName, category: Self.category(toolName),
+                                                                          input: Self.inputText(arguments), status: .running,
+                                                                          startedAt: Date()))
+            item.text = Self.toolTitle(toolName, arguments)
+            if let input = Self.inputText(arguments) { item.tool?.input = input }
+            if let path = (arguments as? [String: Any])?["path"] as? String { item.tool?.filePaths = [path] }
+            tools[id] = item
+            onEvent(.item(item))
         default:
             break
         }
@@ -931,6 +966,10 @@ final class PiAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
                                               tool: AgentToolActivity(name: toolName, category: Self.category(toolName),
                                                                       input: Self.inputText(arguments), status: .running,
                                                                       startedAt: Date()))
+        if arguments != nil {
+            item.text = Self.toolTitle(toolName, arguments)
+            if let input = Self.inputText(arguments) { item.tool?.input = input }
+        }
         if let output, !output.isEmpty { item.tool?.output = String(output.suffix(64 * 1024)) }
         if let path = (arguments as? [String: Any])?["path"] as? String { item.tool?.filePaths = [path] }
         if finished {

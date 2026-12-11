@@ -76,6 +76,9 @@ internal final class OpenCodeRuntime: AgentSessionRuntime, @unchecked Sendable {
         var item: AgentChatItem
     }
     private var parts: [String: Part] = [:]
+    /// Remembers a text/reasoning part's kind even when its first `message.part.updated`
+    /// arrives empty, so subsequent `message.part.delta` chunks stream immediately.
+    private var partKinds: [String: Part.Kind] = [:]
     private var userMessages: Set<String> = []
     private var contextWindows: [String: Int] = [:]
     private var readingWindow: Set<String> = []
@@ -171,7 +174,7 @@ internal final class OpenCodeRuntime: AgentSessionRuntime, @unchecked Sendable {
             return startFallback(launch)
         }
         let silence = streamSilence
-        let stream = OpenCodeEventStream(client: lease.client, silence: silence, onEvent: { [weak self] event in
+        let stream = OpenCodeEventStream(client: lease.client, directory: directory, silence: silence, onEvent: { [weak self] event in
             self?.queue.async { self?.receive(event) }
         }, onState: { [weak self] state in
             self?.queue.async { self?.streamState(state) }
@@ -845,8 +848,12 @@ internal final class OpenCodeRuntime: AgentSessionRuntime, @unchecked Sendable {
         let ended = (part["time"] as? [String: Any])?["end"] != nil
         switch type {
         case "text":
+            if partKinds.count >= 2048, partKinds[id] == nil { partKinds.removeAll(keepingCapacity: true) }
+            partKinds[id] = .text
             text(key: id, kind: .text, whole: part["text"] as? String, delta: delta, ended: ended, child: child)
         case "reasoning":
+            if partKinds.count >= 2048, partKinds[id] == nil { partKinds.removeAll(keepingCapacity: true) }
+            partKinds[id] = .reasoning
             text(key: id, kind: .reasoning, whole: part["text"] as? String, delta: delta, ended: ended, child: child)
         case "tool":
             tool(part, child: child)
@@ -861,9 +868,11 @@ internal final class OpenCodeRuntime: AgentSessionRuntime, @unchecked Sendable {
     }
 
     private func partDelta(_ properties: [String: Any], child: String?) {
+        if let message = properties["messageID"] as? String, userMessages.contains(message) { return }
         guard let id = properties["partID"] as? String, let delta = properties["delta"] as? String,
-              (properties["field"] as? String ?? "text") == "text", let known = parts[id] else { return }
-        text(key: id, kind: known.kind, whole: nil, delta: delta, ended: false, child: child)
+              (properties["field"] as? String ?? "text") == "text",
+              let kind = parts[id]?.kind ?? partKinds[id] else { return }
+        text(key: id, kind: kind, whole: nil, delta: delta, ended: false, child: child)
     }
 
     /// A reply or reasoning block: created on first sight, then streamed or replaced.
@@ -902,7 +911,9 @@ internal final class OpenCodeRuntime: AgentSessionRuntime, @unchecked Sendable {
             }
             return
         }
-        let content = (whole ?? "") + (delta ?? "")
+        // OpenCode 1.x `message.part.updated` includes `part.text` as the full text so far
+        // alongside `delta`; use `whole` when non-empty so the first chunk isn't doubled.
+        let content = (whole?.isEmpty == false ? whole : nil) ?? (delta ?? "")
         // A block shows once it says something.
         guard !content.isEmpty else { return }
         let item: AgentChatItem = kind == .reasoning
@@ -924,7 +935,8 @@ internal final class OpenCodeRuntime: AgentSessionRuntime, @unchecked Sendable {
         let status = state["status"] as? String ?? "pending"
         let input = state["input"] as? [String: Any] ?? [:]
         let metadata = state["metadata"] as? [String: Any] ?? [:]
-        let output = (state["output"] as? String) ?? (state["error"] as? String)
+        // While running, OpenCode 1.x reports incremental command output in `state.metadata.output`.
+        let output = (state["output"] as? String) ?? (metadata["output"] as? String) ?? (state["error"] as? String)
         update(tool: tool, callID: callID, status: status, input: input, output: output, title: state["title"] as? String,
                metadata: metadata, error: state["error"] as? String, child: child)
     }
@@ -1274,7 +1286,11 @@ internal final class OpenCodeRuntime: AgentSessionRuntime, @unchecked Sendable {
             update(tool: name, callID: id, status: "running", input: input, output: nil, title: nil, metadata: [:], error: nil, child: child)
         case "session.tool.progress":
             guard let known = tools2[id] else { return }
-            update(tool: known.name, callID: id, status: "running", input: known.input, output: nil, title: nil,
+            let output = (data["output"] as? String) ?? (metadata["output"] as? String)
+                ?? (data["content"] as? [[String: Any]]).map { blocks in
+                    blocks.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }.joined(separator: "\n")
+                }.flatMap { $0.isEmpty ? nil : $0 }
+            update(tool: known.name, callID: id, status: "running", input: known.input, output: output, title: nil,
                    metadata: metadata, error: nil, child: child)
         case "session.tool.success":
             guard let known = tools2[id] else { return }

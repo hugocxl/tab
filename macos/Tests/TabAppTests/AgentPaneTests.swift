@@ -1942,5 +1942,65 @@ extension AgentPaneTests {
         XCTAssertTrue(pane.textView(composer, doCommandBy: up), "On the first line Up recalls the older prompt")
         XCTAssertEqual(composer.string, "Older")
     }
+
+    func testRefreshFallsBackToFullReadWhenReadSinceFails() async throws {
+        let backend = Backend()
+        backend.snapshot.items = [.init(id: "u1", kind: .user, text: "Hi")]
+        backend.snapshot.revision = 1
+        let pane = backend.controller()
+        defer { pane.dispose() }
+        var deltaAttempts = 0
+        pane.conversationRequest = { request in
+            if case .readSince = request {
+                deltaAttempts += 1
+                throw NSError(domain: "Offline", code: 1, userInfo: [NSLocalizedDescriptionKey: "The repository's server is offline."])
+            }
+            throw NSError(domain: "Unexpected", code: 2)
+        }
+        pane.refresh()
+        try await wait { pane.snapshot?.revision == 1 }
+        backend.snapshot.items.append(.init(id: "a1", kind: .assistant, text: "Streaming reply", isComplete: false))
+        backend.snapshot.revision = 2
+        pane.sessionChanged(session: backend.session, revision: 2)
+        try await wait { pane.snapshot?.revision == 2 }
+        XCTAssertGreaterThanOrEqual(deltaAttempts, 1)
+        XCTAssertEqual(pane.snapshot?.items.last?.text, "Streaming reply")
+        XCTAssertNil(pane.errorMessage)
+    }
+
+    func testReadSinceDoesNotSkipTranscriptUpdateWhenMidFlightAcceptChangedItems() async throws {
+        let backend = Backend()
+        let user = AgentChatItem(id: "u1", kind: .user, text: "Hi")
+        backend.snapshot.items = [user]
+        backend.snapshot.revision = 1
+        let pane = backend.controller()
+        defer { pane.dispose() }
+        var deltaGate: CheckedContinuation<AgentConversationReply, Error>?
+        pane.conversationRequest = { request in
+            guard case .readSince = request else { throw NSError(domain: "Unexpected", code: 1) }
+            return try await withCheckedThrowingContinuation { deltaGate = $0 }
+        }
+        pane.refresh()
+        try await wait { pane.snapshot?.revision == 1 }
+        pane.surface.frame.size = NSSize(width: 600, height: 600)
+        pane.surface.layoutSubtreeIfNeeded()
+        XCTAssertEqual(pane.surface.transcript.entryCount, 1)
+
+        // Start a readSince at revision 1, then accept an intermediate revision 2 that adds an item.
+        pane.sessionChanged(session: backend.session, revision: 3)
+        try await wait { deltaGate != nil }
+        let mid = AgentChatSnapshot(session: backend.session, repository: backend.repository, provider: .claude,
+                                    status: .working, revision: 2,
+                                    items: [user, .init(id: "temp", kind: .assistant, text: "Temporary", isComplete: false)])
+        pane.accept(mid, generation: pane.connectionGeneration)
+        XCTAssertEqual(pane.surface.transcript.entryCount, 2)
+
+        // Delta from revision 1 -> 3 has the same item list as revision 1 (`temp` was withdrawn).
+        let finalHeader = AgentChatSnapshot(session: backend.session, repository: backend.repository, provider: .claude,
+                                            status: .working, revision: 3, items: [])
+        deltaGate?.resume(returning: .delta(AgentChatDelta(snapshot: finalHeader, since: 1, itemIDs: [user.id])))
+        try await wait { pane.snapshot?.revision == 3 }
+        XCTAssertEqual(pane.surface.transcript.entryCount, 1, "stale mid-flight item must be removed from transcript")
+    }
 }
 

@@ -1195,6 +1195,7 @@ final class AgentRichTextView: NSTextView {
     }
     private var fadeDisplayLink: CADisplayLink?
     var hasActiveTokenFades: Bool { (layoutManager as? AgentTextLayoutManager)?.activeFades.isEmpty == false }
+    var hasFadeDisplayLink: Bool { fadeDisplayLink != nil }
     /// How a streamed chunk is cut into words that fade in one after another.
     nonisolated static func revealWordGroups(in string: NSString, range: NSRange, limit: Int) -> [NSRange] {
         AgentTextLayoutManager.wordGroups(in: string, range: range, limit: limit)
@@ -1252,7 +1253,11 @@ final class AgentRichTextView: NSTextView {
         guard range.length > 0, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
               let manager = layoutManager as? AgentTextLayoutManager else { return }
         manager.addFade(range: range)
-        guard window != nil, fadeDisplayLink == nil else { return }
+        startFadeDisplayLinkIfNeeded()
+    }
+
+    private func startFadeDisplayLinkIfNeeded() {
+        guard window != nil, fadeDisplayLink == nil, hasActiveTokenFades else { return }
         let proxy = DisplayLinkProxy(owner: self)
         let link = displayLink(target: proxy, selector: #selector(DisplayLinkProxy.step(_:)))
         link.add(to: .main, forMode: .common)
@@ -1337,6 +1342,9 @@ final class AgentRichTextView: NSTextView {
         if window == nil {
             fileLinkHover?.cancelRequests()
             stopTokenFades()
+        } else if hasActiveTokenFades {
+            startFadeDisplayLinkIfNeeded()
+            needsDisplay = true
         }
     }
 

@@ -435,6 +435,49 @@ final class PiAgentRuntimeTests: XCTestCase {
         XCTAssertEqual(inventory.commands.map(\.name), ["compact", "review"])
         XCTAssertEqual(try fixture.launches().count, 2)
     }
+
+    func testToolCallStreamingUnstreamedMessageEndAndProviderTurnOrder() async throws {
+        let recorder = AgentRuntimeRecorder()
+        let models = Self.models.replacingOccurrences(of: "ID", with: "tab-2")
+        let (runtime, _) = try runtime(#"""
+        take
+        \#(Self.state)
+        take
+        \#(Self.commands)
+        take
+        emit '\#(models)'
+        take
+        emit '{"type":"response","id":"tab-3","command":"prompt","success":true}'
+        emit '{"type":"agent_start"}'
+        emit '{"type":"message_start","message":{"role":"assistant"}}'
+        emit '{"type":"message_update","assistantMessageEvent":{"type":"toolcall_start","contentIndex":0,"partial":{"content":[{"type":"toolCall","id":"tc1","name":"bash","arguments":{"command":"echo hi"}}]}}}'
+        emit '{"type":"message_update","assistantMessageEvent":{"type":"toolcall_end","contentIndex":0,"toolCall":{"type":"toolCall","id":"tc1","name":"bash","arguments":{"command":"echo hi"}}}}'
+        emit '{"type":"tool_execution_start","toolCallId":"tc1","toolName":"bash","args":{"command":"echo hi"}}'
+        emit '{"type":"tool_execution_end","toolCallId":"tc1","toolName":"bash","result":{"content":[{"type":"text","text":"hi"}]},"isError":false}'
+        emit '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Non-streamed answer"}],"stopReason":"stop"}}'
+        emit '{"type":"agent_end"}'
+        take
+        emit '{"type":"response","id":"tab-4","command":"get_entries","success":true,"data":{"entries":[]}}'
+        emit '{"type":"agent_start"}'
+        emit '{"type":"message_start","message":{"role":"assistant"}}'
+        emit '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Follow-up"}],"stopReason":"stop"}}'
+        emit '{"type":"agent_end"}'
+        take
+        emit '{"type":"response","id":"tab-5","command":"get_entries","success":true,"data":{"entries":[]}}'
+        hold
+        """#, recorder: recorder)
+        try await runtime.send(text: "Run", model: nil, reasoningEffort: nil)
+        try await wait(recorder) { recorder.statuses.filter { $0 == .idle }.count >= 2 }
+
+        XCTAssertEqual(recorder.transcript["pi-tool:tc1"]?.tool?.output, "hi")
+        XCTAssertTrue(recorder.transcript.values.contains { $0.kind == .assistant && $0.text == "Non-streamed answer" })
+        XCTAssertTrue(recorder.transcript.values.contains { $0.kind == .assistant && $0.text == "Follow-up" })
+        let events = recorder.snapshot
+        let providerTurnIndex = try XCTUnwrap(events.firstIndex { if case .providerTurn = $0 { return true }; return false })
+        let workingAfterFirstIdle = try XCTUnwrap(events[providerTurnIndex...].firstIndex { if case .status(.working) = $0 { return true }; return false })
+        XCTAssertLessThan(providerTurnIndex, workingAfterFirstIdle, ".providerTurn must precede .status(.working)")
+        runtime.stopAndWait(timeout: 2)
+    }
 }
 
 // MARK: - Model manifest

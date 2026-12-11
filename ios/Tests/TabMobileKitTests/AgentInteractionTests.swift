@@ -111,6 +111,20 @@ final class AgentInteractionTests: XCTestCase {
         XCTAssertTrue(chat.queuedPrompts.isEmpty)
         XCTAssertNil(chat.pendingQuestion)
     }
+
+    func testConnectionLossAllowsAuthoritativeSnapshotWithLowerRevisionAfterServerRestart() {
+        let chat = controller()
+        chat.accept(snapshot(items: [.init(id: "u1", kind: .user, text: "Hi")], revision: 120))
+        XCTAssertEqual(chat.snapshot?.revision, 120)
+        chat.connectionLost()
+        // Non-authoritative replies are ignored until an authoritative read succeeds.
+        chat.accept(snapshot(items: [.init(id: "u1", kind: .user, text: "Stale")], revision: 90), authoritative: false)
+        XCTAssertEqual(chat.snapshot?.revision, 120)
+        // Authoritative snapshot with a lower revision (e.g. server restarted from disk) is accepted.
+        chat.accept(snapshot(items: [.init(id: "u1", kind: .user, text: "Recovered")], revision: 91), authoritative: true)
+        XCTAssertEqual(chat.snapshot?.revision, 91)
+        XCTAssertEqual(chat.items.first?.text, "Recovered")
+    }
 }
 
 final class AgentDraftStoreTests: XCTestCase {

@@ -333,6 +333,13 @@ struct KiroSteeringNoteFilter {
         return visible
     }
 
+    /// Releases any held trailing prefix when a turn finishes without another chunk.
+    mutating func flush() -> String {
+        let remainder = held
+        held = ""
+        return remainder
+    }
+
     /// The length of the longest end of `text` that could still grow into the marker.
     static func prefixLength(_ text: String) -> Int {
         var length = min(text.count, marker.count - 1)

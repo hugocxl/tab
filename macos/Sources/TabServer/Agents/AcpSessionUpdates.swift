@@ -885,8 +885,12 @@ internal final class AcpSessionUpdates {
         }
         if state.output.utf8.count > 4 * 1024 * 1024 { state.output = String(state.output.suffix(2 * 1024 * 1024)) }
         agentTerminals[id] = state
-        // Each tool call that embeds the terminal shows its output as it grows.
-        for callID in terminalTools[id] ?? [] {
+        refreshTerminalTools(id)
+    }
+
+    /// Re-emits every tool call embedding `terminalID` so live terminal output streams as it grows.
+    func refreshTerminalTools(_ terminalID: String) {
+        for callID in terminalTools[terminalID] ?? [] {
             let item = itemID(forToolCall: callID)
             guard items[item] != nil || carried[item] != nil, let content = toolStates[item]?["content"] else { continue }
             toolCall(["sessionUpdate": "tool_call_update", "toolCallId": callID, "content": content])

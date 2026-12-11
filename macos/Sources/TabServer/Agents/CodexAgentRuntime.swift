@@ -148,6 +148,30 @@ internal final class CodexAgentRuntime {
             item.tool = activity
             items[id] = item
             onEvent(.item(item))
+        case "item/fileChange/outputDelta":
+            guard let id = params["itemId"] as? String, let text = params["delta"] as? String, !text.isEmpty else { return }
+            var item = items[id] ?? AgentChatItem(id: id, kind: .tool, text: "File changes", isComplete: false)
+            if item.workContext == nil { item.workContext = .init(providerTurnID: params["turnId"] as? String) }
+            var activity = item.tool ?? agentToolActivity(name: "fileChange", input: nil)
+            activity.presentation = .fileChange
+            activity.category = .edit
+            activity.output = Self.bounded((activity.output ?? "") + text)
+            item.tool = activity
+            items[id] = item
+            onEvent(.item(item))
+        case "item/mcpToolCall/progress":
+            guard let id = params["itemId"] as? String, let message = params["message"] as? String, !message.isEmpty else { return }
+            var item = items[id] ?? AgentChatItem(id: id, kind: .tool, text: "mcpToolCall", isComplete: false)
+            if item.workContext == nil { item.workContext = .init(providerTurnID: params["turnId"] as? String) }
+            var activity = item.tool ?? agentToolActivity(name: "mcpToolCall", input: nil)
+            activity.presentation = .dynamicTool
+            let existing = activity.output ?? ""
+            activity.output = Self.bounded(existing.isEmpty ? message : existing + "\n" + message)
+            activity.outputIsJSON = false
+            item.tool = activity
+            item.detail = activity.output
+            items[id] = item
+            onEvent(.item(item))
         case "item/started", "item/completed":
             guard let native = params["item"] as? [String: Any], let id = native["id"] as? String,
                   let type = native["type"] as? String else { return }
@@ -304,7 +328,9 @@ internal final class CodexAgentRuntime {
                         let original = agentCodexDynamicToolOutputJSON(native, source: source, replacements: media.replacements)
                         activity.output = output as? String ?? original ?? agentRuntimeStructuredJSON(output)
                         activity.outputIsJSON = !(output is String)
-                    } else { activity.output = nil; activity.outputIsJSON = nil }
+                    } else if complete {
+                        activity.output = nil; activity.outputIsJSON = nil
+                    }
                     if !toolImages.isEmpty { item.attachments = toolImages.map(\.descriptor) }
                     item.detail = activity.output
                     if let urls = surface?.urls, !urls.isEmpty { activity.urls = urls }

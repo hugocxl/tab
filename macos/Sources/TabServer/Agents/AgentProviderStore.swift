@@ -985,10 +985,12 @@ enum AgentProviderLaunch {
         // An update a CLI starts by itself would replace it under a running conversation;
         // Tab updates it from Settings instead.
         if provider.kind == .grok { environment["GROK_DISABLE_AUTOUPDATER"] = "1" }
+        // Pipe-spawned CLIs run without a TTY; unbuffered Python stdio avoids 8 KiB
+        // block-buffering on Python-based ACP agents such as agy, Vibe, Kimi, or custom ones.
+        environment["PYTHONUNBUFFERED"] = "1"
         if provider.kind == .antigravity {
             // agy's docs give "true"; with "1" the interactive CLI keeps updating itself.
             environment["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
-            environment["PYTHONUNBUFFERED"] = "1"
             if let profile = antigravityProfile(provider) {
                 // An account of its own: its sign-in stays in a file in its own folder. The 1.5
                 // CLI keeps a Google sign-in in one keychain entry for every folder unless it
