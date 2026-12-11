@@ -621,7 +621,7 @@ final class ProjectTests: XCTestCase {
         // Claude hits a rate limit mid-turn: failover switches to Codex without sending a premature failure report.
         emitters.get()[child.session]?(.activity(AgentChatActivity(kind: .rateLimited, resumesAt: Date().addingTimeInterval(3600), message: "Usage limit reached")))
         emitters.get()[child.session]?(.failure("Usage limit reached"))
-        try await Task.sleep(for: .milliseconds(250))
+        try await waitUntil { sent.get().filter { $0.0 == child.session }.count >= 2 }
 
         XCTAssertEqual(sent.get().filter { $0.0 == coordinator.session }.count, 0,
                        "coordinator must not receive a false failure while failover runs")
@@ -632,7 +632,7 @@ final class ProjectTests: XCTestCase {
         // Codex completes the task: coordinator receives the final success report!
         emitters.get()[child.session]?(.textDelta(id: "done", text: "Migration complete"))
         emitters.get()[child.session]?(.status(.idle))
-        try await Task.sleep(for: .milliseconds(200))
+        try await waitUntil { !sent.get().filter { $0.0 == coordinator.session }.isEmpty }
         let reports = sent.get().filter { $0.0 == coordinator.session }.map(\.2)
         XCTAssertEqual(reports.count, 1)
         XCTAssertTrue(reports.first?.contains("Migration complete") == true)
@@ -673,6 +673,15 @@ final class ProjectTests: XCTestCase {
     }
 
     // MARK: Helpers
+
+    /// Waits for work the sessions queue does asynchronously; slower machines take longer.
+    private func waitUntil(_ timeout: TimeInterval = 10, _ condition: () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition() {
+            guard Date() < deadline else { return XCTFail("Timed out") }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
 
     private func makeStore() throws -> ProjectStore {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("project-" + UUID().uuidString)

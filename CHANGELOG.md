@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.213.3 - 2026-12-11
+
+### Fixed
+
+- Releases no longer fail on a project failover check that timed out on slower build machines.
+
 ## 0.213.2 - 2026-12-11
 
 ### Fixed
