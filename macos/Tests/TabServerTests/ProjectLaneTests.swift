@@ -222,6 +222,145 @@ final class ProjectLaneTests: XCTestCase {
                        "the unmerged branch keeps its commits")
     }
 
+    func testAThreadAtWorkIsNotMerged() async throws {
+        let fixture = try Fixture()
+        let api = try fixture.repository("api")
+        let (project, config) = try fixture.project(links: [ProjectRepositoryLink(repository: api.id)])
+        let lanes = try fixture.server.server.makeLanes(project: project.id, config: config, repositories: [],
+                                                         worktree: "busy")
+        let thread = try await fixture.start(project: project.id, config: config, lanes: lanes)
+        try fixture.commit(in: lanes[0].directory, file: "work.txt", "work\n")
+        let main = try GitTestRepo.git(api.directory.rawValue, "rev-parse", "main")
+
+        for status in [AgentChatStatus.working, .waiting] {
+            fixture.setStatus(thread, status)
+            XCTAssertThrowsError(try fixture.server.server.mergeThread(project: project.id, thread: thread, clean: false,
+                                                                        caller: nil)) { error in
+                XCTAssertEqual((error as? ServiceError)?.message, "The thread is still at work; stop it first.")
+            }
+            XCTAssertEqual(try GitTestRepo.git(api.directory.rawValue, "rev-parse", "main"), main)
+        }
+        fixture.setStatus(thread, .idle)
+        guard case .merged(let outcomes, _) = try fixture.request(.mergeThread(project: project.id, thread: thread, clean: false))
+        else { return XCTFail() }
+        XCTAssertEqual(outcomes.map(\.result), [.merged])
+    }
+
+    func testAnUntrackedFileInABaseCheckoutBlocksEveryRepositoryBeforeAnyMerges() async throws {
+        let fixture = try Fixture()
+        let api = try fixture.repository("api")
+        let web = try fixture.repository("web")
+        let (project, config) = try fixture.project(links: [ProjectRepositoryLink(repository: api.id),
+                                                            ProjectRepositoryLink(repository: web.id)])
+        let lanes = try fixture.server.server.makeLanes(project: project.id, config: config,
+                                                         repositories: [api.id, web.id], worktree: "feature")
+        let thread = try await fixture.start(project: project.id, config: config, lanes: lanes)
+        try fixture.commit(in: lanes[0].directory, file: "api.txt", "lane\n")
+        try fixture.commit(in: lanes[1].directory, file: "page.html", "lane\n")
+        // The second base checkout has the lane's new file lying around untracked: its
+        // fast-forward would fail after the first base had moved.
+        try "local\n".write(toFile: web.directory.rawValue + "/page.html", atomically: true, encoding: .utf8)
+        let apiMain = try GitTestRepo.git(api.directory.rawValue, "rev-parse", "main")
+        let webMain = try GitTestRepo.git(web.directory.rawValue, "rev-parse", "main")
+        let heads = try lanes.map { try GitTestRepo.git($0.directory, "rev-parse", "HEAD") }
+
+        guard case .merged(let outcomes, _) = try fixture.request(.mergeThread(project: project.id, thread: thread, clean: true))
+        else { return XCTFail() }
+        XCTAssertEqual(outcomes.map(\.result), [.blocked, .blocked])
+        XCTAssertTrue(outcomes[1].message?.contains("main checked out with uncommitted changes") == true)
+        XCTAssertTrue(outcomes[0].message?.contains("another repository") == true)
+        XCTAssertEqual(try GitTestRepo.git(api.directory.rawValue, "rev-parse", "main"), apiMain, "no base moved")
+        XCTAssertEqual(try GitTestRepo.git(web.directory.rawValue, "rev-parse", "main"), webMain)
+        XCTAssertEqual(try lanes.map { try GitTestRepo.git($0.directory, "rev-parse", "HEAD") }, heads, "no lane took its base")
+        XCTAssertTrue(lanes.allSatisfy { FileManager.default.fileExists(atPath: $0.directory) })
+    }
+
+    func testAConflictInOneRepositoryUndoesTheBaseMergedIntoAnother() async throws {
+        let fixture = try Fixture()
+        let api = try fixture.repository("api")
+        let web = try fixture.repository("web")
+        let (project, config) = try fixture.project(links: [ProjectRepositoryLink(repository: api.id),
+                                                            ProjectRepositoryLink(repository: web.id)])
+        let lanes = try fixture.server.server.makeLanes(project: project.id, config: config,
+                                                         repositories: [api.id, web.id], worktree: "rename")
+        let thread = try await fixture.start(project: project.id, config: config, lanes: lanes)
+        try fixture.commit(in: lanes[0].directory, file: "api.txt", "lane\n")
+        try fixture.commit(in: lanes[1].directory, file: "README.md", "lane\n")
+        // api's base moves on cleanly, so its lane takes a merge commit; web's conflicts.
+        try fixture.commit(in: api.directory.rawValue, file: "other.txt", "base\n")
+        try fixture.commit(in: web.directory.rawValue, file: "README.md", "base\nchanged\n")
+        let mains = try [api, web].map { try GitTestRepo.git($0.directory.rawValue, "rev-parse", "main") }
+        let heads = try lanes.map { try GitTestRepo.git($0.directory, "rev-parse", "HEAD") }
+
+        guard case .merged(let outcomes, _) = try fixture.request(.mergeThread(project: project.id, thread: thread, clean: true))
+        else { return XCTFail() }
+        XCTAssertEqual(outcomes.map(\.result), [.blocked, .conflicts])
+        XCTAssertEqual(outcomes[1].files, ["README.md"])
+        XCTAssertEqual(try [api, web].map { try GitTestRepo.git($0.directory.rawValue, "rev-parse", "main") }, mains)
+        XCTAssertEqual(try lanes.map { try GitTestRepo.git($0.directory, "rev-parse", "HEAD") }, heads,
+                       "api's lane is back on its own commit, without the base merged in")
+        for lane in lanes {
+            XCTAssertEqual(try GitTestRepo.git(lane.directory, "status", "--porcelain"), "")
+        }
+    }
+
+    func testAThreadInTheRepositoryOnItsBaseBranchHasNothingToMerge() async throws {
+        let fixture = try Fixture()
+        let api = try fixture.repository("api")
+        let (project, config) = try fixture.project(links: [ProjectRepositoryLink(repository: api.id, baseBranch: "main")])
+        let lanes = try fixture.server.server.makeLanes(project: project.id, config: config, repositories: [api.id],
+                                                         worktree: nil)
+        XCTAssertEqual(lanes.map(\.branch), ["main"])
+        XCTAssertEqual(lanes.map(\.base), [nil], "the base branch itself isn't a lane to merge")
+        let thread = try await fixture.start(project: project.id, config: config, lanes: lanes)
+        XCTAssertEqual(try fixture.errorCode(.mergeThread(project: project.id, thread: thread, clean: true)), .badRequest)
+
+        // On another branch of the repository, the configured base is still the one to merge into.
+        try GitTestRepo.git(api.directory.rawValue, "switch", "-q", "-c", "topic")
+        let topic = try fixture.server.server.makeLanes(project: project.id, config: config, repositories: [api.id],
+                                                         worktree: nil)
+        XCTAssertEqual(topic.map(\.branch), ["topic"])
+        XCTAssertEqual(topic.map(\.base), ["main"])
+    }
+
+    func testAThreadsDiffShowsItsLaneAgainstItsBase() async throws {
+        let fixture = try Fixture()
+        let api = try fixture.repository("api")
+        let (project, config) = try fixture.project(links: [ProjectRepositoryLink(repository: api.id)])
+        let lanes = try fixture.server.server.makeLanes(project: project.id, config: config, repositories: [],
+                                                         worktree: "invoice")
+        let thread = try await fixture.start(project: project.id, config: config, lanes: lanes)
+        try fixture.commit(in: lanes[0].directory, file: "invoice.swift", "struct Invoice {}\n")
+        try fixture.commit(in: api.directory.rawValue, file: "base-only.txt", "base\n")
+        try "draft\n".write(toFile: lanes[0].directory + "/README.md", atomically: true, encoding: .utf8)
+
+        let diffs = try fixture.server.server.threadDiff(project: project.id, thread: thread, caller: nil)
+        XCTAssertEqual(diffs.count, 1)
+        let diff = try XCTUnwrap(diffs.first)
+        XCTAssertEqual(diff.branch, "invoice")
+        XCTAssertEqual(diff.base, "main")
+        XCTAssertTrue(diff.stat.contains("invoice.swift"))
+        XCTAssertFalse(diff.stat.contains("base-only.txt"), "only the lane's side of the base")
+        XCTAssertTrue(diff.stat.contains("Uncommitted changes:\n M README.md"))
+        XCTAssertTrue(diff.diff.contains("+struct Invoice {}"))
+        XCTAssertTrue(diff.diff.contains("Uncommitted changes:\n"))
+        XCTAssertTrue(diff.diff.contains("+draft"))
+        XCTAssertFalse(diff.truncated)
+
+        // Cut to the budget on a scalar boundary.
+        try fixture.commit(in: lanes[0].directory, file: "notes.txt", String(repeating: "é", count: 4_000) + "\n")
+        let cut = fixture.server.server.laneGit.diff(lanes[0], maxBytes: 1_001)
+        XCTAssertTrue(cut.truncated)
+        XCTAssertLessThanOrEqual(cut.diff.utf8.count, 1_001)
+        XCTAssertFalse(cut.diff.contains("\u{FFFD}"))
+        XCTAssertTrue(cut.stat.contains("notes.txt"), "the stat stays whole")
+
+        // A gone lane has nothing to show.
+        var gone = lanes[0]
+        gone.directory += "-gone"
+        XCTAssertEqual(fixture.server.server.laneGit.diff(gone, maxBytes: 1_000).diff, "")
+    }
+
     func testDeletingAProjectRemovesOnlyItsMergedWorktrees() async throws {
         let fixture = try Fixture()
         let api = try fixture.repository("api")
@@ -276,6 +415,11 @@ private final class Fixture {
     func start(project: ProjectId, config: ProjectConfig, lanes: [ProjectLane]) async throws -> SessionId {
         try await server.server.agents.start(AgentProjectStart(project: project, lanes: lanes, provider: .claude,
                                                                parent: config.coordinatorSession, title: "Lane")).session
+    }
+
+    func setStatus(_ session: SessionId, _ status: AgentChatStatus) {
+        let agents = server.server.agents
+        agents.queue.sync { agents.entries[session]?.snapshot.status = status }
     }
 
     func commit(in directory: String, file: String, _ content: String) throws {

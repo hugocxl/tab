@@ -106,7 +106,8 @@ final class ProjectPanelsTests: XCTestCase {
 
         XCTAssertEqual(ProjectThreadPresentation.filter(all, filter: .all, query: ""), [working, waiting, failed, finished, done])
         XCTAssertEqual(ProjectThreadPresentation.filter(all, filter: .active, query: ""), [working, waiting])
-        XCTAssertEqual(ProjectThreadPresentation.filter(all, filter: .needsYou, query: ""), [waiting, failed, finished])
+        XCTAssertEqual(ProjectThreadPresentation.filter(all, filter: .needsYou, query: ""), [waiting, failed],
+                       "a finished reply isn't something the person has to act on")
         XCTAssertEqual(ProjectThreadPresentation.filter(all, filter: .archived, query: ""), [old])
         XCTAssertEqual(ProjectThreadPresentation.filter(all, filter: .all, query: "  LOGIN "), [working])
         XCTAssertEqual(ProjectThreadPresentation.filter(all, filter: .all, query: "new set"), [done])
@@ -117,7 +118,13 @@ final class ProjectPanelsTests: XCTestCase {
     func testThreadStatusAndDetail() {
         XCTAssertEqual(ProjectThreadPresentation.mark(thread("a", status: .working)), .working)
         XCTAssertEqual(ProjectThreadPresentation.mark(thread("a", status: .waiting)), .attention)
-        XCTAssertEqual(ProjectThreadPresentation.mark(thread("a", status: .idle, attention: .finished)), .attention)
+        XCTAssertEqual(ProjectThreadPresentation.mark(thread("a", status: .idle, attention: .finished)), .none)
+        XCTAssertEqual(ProjectThreadPresentation.mark(thread("a", status: .idle, attention: .finished, turns: 2)), .done)
+        XCTAssertFalse(ProjectThreadPresentation.needsYou(thread("a", status: .idle, attention: .finished, turns: 2)))
+        XCTAssertEqual(ProjectThreadPresentation.mark(thread("a", status: .idle, attention: .needsInput)), .attention)
+        XCTAssertEqual(ProjectThreadPresentation.mark(thread("a", status: .idle, attention: .needsApproval)), .attention)
+        XCTAssertEqual(ProjectThreadPresentation.mark(thread("a", status: .idle, attention: .failed)), .failed)
+        XCTAssertTrue(ProjectThreadPresentation.needsYou(thread("a", status: .idle, attention: .needsInput)))
         XCTAssertEqual(ProjectThreadPresentation.mark(thread("a", status: .failed)), .failed)
         XCTAssertEqual(ProjectThreadPresentation.mark(thread("a", status: .idle, turns: 1)), .done)
         XCTAssertEqual(ProjectThreadPresentation.mark(thread("a", status: .idle)), .none)
@@ -178,6 +185,46 @@ final class ProjectPanelsTests: XCTestCase {
         ])
         XCTAssertEqual(conflict.text, "Nothing merged: api conflicts in a, b, c….")
         XCTAssertTrue(conflict.failed)
+    }
+
+    func testComposerStartsThreadsThatDontReportBackUnlessAsked() throws {
+        _ = NSApplication.shared
+        let project = ProjectId()
+        let api = RepositoryId(), web = RepositoryId()
+        let composer = ProjectThreadComposer(theme: try model().theme, repositories: [(api, "api"), (web, "web")])
+        _ = composer.view
+        XCTAssertEqual(composer.wherePopup.itemTitles, ["Project folder", "api", "web"])
+
+        var draft = composer.draft
+        draft.prompt = "Fix the build"
+        let plain = try draft.request(project: project)
+        XCTAssertEqual(plain.reportToCoordinator, false, "a thread the person starts reports to them, not the coordinator")
+        XCTAssertEqual(plain.repositories, [])
+        XCTAssertNil(plain.worktree)
+
+        composer.branchField.stringValue = "ignored"
+        XCTAssertNil(composer.draft.branch, "a branch counts only in a linked repository")
+        composer.selectRepository(web)
+        composer.branchField.stringValue = "  invoice-page "
+        composer.reportCheckbox.state = .on
+        draft = composer.draft
+        draft.prompt = "Build the invoice page"
+        let laned = try draft.request(project: project)
+        XCTAssertEqual(laned.repositories, [web])
+        XCTAssertEqual(laned.worktree, "invoice-page")
+        XCTAssertEqual(laned.reportToCoordinator, true)
+
+        composer.branchField.stringValue = ""
+        draft = composer.draft
+        draft.prompt = "Look around"
+        let inPlace = try draft.request(project: project)
+        XCTAssertEqual(inPlace.repositories, [web])
+        XCTAssertNil(inPlace.worktree, "no branch works in the repository as it is")
+
+        draft.branch = "bad branch"
+        XCTAssertThrowsError(try draft.request(project: project))
+        composer.selectRepository(nil)
+        XCTAssertNil(composer.draft.repository)
     }
 
     func testThreadFilterSelectionUpdatesShownThreads() throws {
@@ -259,6 +306,28 @@ final class ProjectPanelsTests: XCTestCase {
                       AgentModelDescriptor(id: "b", title: "B", reasoningEfforts: [.medium, .high], isDefault: true)]
         XCTAssertEqual(ProjectModelRules.efforts(models, model: "a"), [.low])
         XCTAssertEqual(ProjectModelRules.efforts(models, model: nil), [.medium, .high])
+    }
+
+    func testRoutingRulesSetTheThresholdAndProfileOverrides() {
+        XCTAssertEqual(ProjectModelRules.thresholds(current: 90), [70, 80, 90, 95, 100])
+        XCTAssertEqual(ProjectModelRules.thresholds(current: 85), [70, 80, 85, 90, 95, 100], "a custom value stays choosable")
+
+        let routing = ProjectModelRouting.dynamicDefault
+        let lowered = ProjectModelRules.routing(routing, threshold: 70)
+        XCTAssertEqual(lowered.softUsageThreshold, 70)
+        XCTAssertEqual(lowered.mode, routing.mode, "only the threshold changes")
+
+        let codex = ProjectProviderChoice(id: "codex-work", kind: .codex, title: "Codex Work")
+        let deep = ProjectModelRules.routing(lowered, profile: .deep, choice: codex)
+        XCTAssertEqual(deep.profiles["deep"], [ProjectModelTarget(provider: .codex, providerID: "codex-work")])
+        XCTAssertEqual(deep.softUsageThreshold, 70)
+        XCTAssertNoThrow(try deep.validate())
+        XCTAssertEqual(ProjectModelRules.profileChoice(deep, profile: .deep, choices: [codex]), codex)
+        XCTAssertNil(ProjectModelRules.profileChoice(deep, profile: .fast, choices: [codex]))
+
+        let automatic = ProjectModelRules.routing(deep, profile: .deep, choice: nil)
+        XCTAssertNil(automatic.profiles["deep"])
+        XCTAssertTrue(automatic.profiles.isEmpty)
     }
 
     func testModelPopupsAlwaysOfferDefaultProviderToClearSelection() {

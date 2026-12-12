@@ -134,7 +134,7 @@ final class NewProjectDialog: NSObject {
         let description = summary.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard description.utf8.count <= ProjectConfig.maxDescription else { return fail("Shorten what you want to work on.") }
         let request = ProjectCreate(name: projectName, icon: icon.rawValue, description: description,
-                                    autoContinueOnReset: true, routing: .dynamicDefault)
+                                    routing: .dynamicDefault)
         let server = targetHost
         error.isHidden = true
         setCreating(true)

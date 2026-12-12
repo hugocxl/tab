@@ -415,7 +415,7 @@ final class ProjectTests: XCTestCase {
         let server = try CoreTestServer()
         let client = try server.connect()
         guard case .created(let descriptor, let created) = try request(client, .create(ProjectCreate(
-            name: "Sync", coordinatorProvider: .claude, coordinatorModel: "sonnet", autoContinueOnReset: false)))
+            name: "Sync", coordinatorProvider: .claude, coordinatorModel: "sonnet")))
         else { return XCTFail() }
         let coordinator = try XCTUnwrap(created.config.coordinatorSession)
         let threadSnap = try await server.server.agents.start(AgentProjectStart(
@@ -655,7 +655,10 @@ final class ProjectTests: XCTestCase {
                                              FanInRuntime(sent: sent, emitters: emitters, emit: emit)
                                          })
         defer { sessions.shutdown() }
-        sessions.projectContextUpdate = { id, _ in Server.projectContextDelta(store, project: id) }
+        let tracker = ProjectContextTracker()
+        sessions.projectContextUpdate = { id, session in
+            Server.projectContextDelta(store, project: id, session: session, tracker: tracker)
+        }
 
         let coordinator = try await sessions.start(AgentProjectStart(project: project, provider: .claude))
         _ = try await sessions.handle(.send(session: coordinator.session, text: "Turn 1", model: nil))
@@ -672,6 +675,166 @@ final class ProjectTests: XCTestCase {
         XCTAssertTrue(secondPrompt.contains("Rule v2"))
         XCTAssertTrue(secondPrompt.contains("Key fact"))
         XCTAssertTrue(secondPrompt.hasSuffix("Turn 2"))
+        emitters.get()[coordinator.session]?(.status(.idle))
+        try await Task.sleep(for: .milliseconds(50))
+
+        // The coordinator's own memory write isn't echoed back to it.
+        try store.writeMemory(project, name: "MEMORY.md", content: "Key fact\nOwn note")
+        tracker.recordMemoryWrite(project: project, session: coordinator.session, memory: try store.snapshot(project).memory)
+        _ = try await sessions.handle(.send(session: coordinator.session, text: "Turn 3", model: nil))
+        XCTAssertEqual(sent.get().last?.1, "Turn 3", "nothing but its own write changed")
+        emitters.get()[coordinator.session]?(.status(.idle))
+        try await Task.sleep(for: .milliseconds(50))
+
+        // Only the section that changed is delivered.
+        _ = try store.update(project) { $0.instructions = "Rule v3" }
+        _ = try await sessions.handle(.send(session: coordinator.session, text: "Turn 4", model: nil))
+        let fourthPrompt = try XCTUnwrap(sent.get().last?.1)
+        XCTAssertTrue(fourthPrompt.contains("Rule v3"))
+        XCTAssertFalse(fourthPrompt.contains("Key fact"), "unchanged memory isn't repeated")
+        XCTAssertTrue(fourthPrompt.hasSuffix("Turn 4"))
+    }
+
+    func testContextTrackerSendsOnlyChangedSectionsAndSkipsTheWritersOwnMemory() throws {
+        let store = try makeStore()
+        let project = RepositoryId()
+        _ = try store.create(ProjectConfig(project: project, name: "Live", description: "Goal", instructions: "Rule v1"))
+        let tracker = ProjectContextTracker()
+        let writer = SessionId(), reader = SessionId()
+        func update(_ session: SessionId) -> (fingerprint: String, delta: String)? {
+            Server.projectContextDelta(store, project: project, session: session, tracker: tracker)
+        }
+        // A cold session hears everything it has; empty sections are left out.
+        let cold = try XCTUnwrap(update(writer))
+        XCTAssertTrue(cold.delta.contains("Rule v1"))
+        XCTAssertFalse(cold.delta.contains("now empty"))
+        _ = update(reader)
+        XCTAssertNil(update(writer), "nothing changed")
+
+        try store.writeMemory(project, name: "MEMORY.md", content: "Decided: weekly releases")
+        tracker.recordMemoryWrite(project: project, session: writer, memory: try store.snapshot(project).memory)
+        XCTAssertNil(update(writer), "a writer isn't told of its own write")
+        let read = try XCTUnwrap(update(reader))
+        XCTAssertTrue(read.delta.contains("weekly releases"))
+        XCTAssertFalse(read.delta.contains("Rule v1"), "unchanged instructions aren't repeated")
+        XCTAssertFalse(read.delta.contains("## Project goal"))
+
+        // Another change after the write reaches the writer, without its memory; each delta is new.
+        _ = try store.update(project) { $0.instructions = "Rule v2" }
+        let changed = try XCTUnwrap(update(writer))
+        XCTAssertTrue(changed.delta.contains("Rule v2"))
+        XCTAssertFalse(changed.delta.contains("weekly releases"))
+        XCTAssertNotEqual(changed.fingerprint, cold.fingerprint)
+        // A cleared section says so.
+        _ = try store.update(project) { $0.instructions = "" }
+        XCTAssertTrue(try XCTUnwrap(update(writer)).delta.contains("instructions are now empty"))
+    }
+
+    // MARK: Thread management
+
+    func testUserStartedThreadsReportToTheCoordinatorOnlyWhenAsked() async throws {
+        let server = try CoreTestServer()
+        let client = try server.connect()
+        guard case .created(let descriptor, let snapshot) = try request(client, .create(ProjectCreate(name: "Work")))
+        else { return XCTFail() }
+        let coordinator = try XCTUnwrap(snapshot.config.coordinatorSession)
+        let config = try server.server.projectStore.config(descriptor.id)
+        let worker = try await server.server.agents.start(AgentProjectStart(project: descriptor.id, provider: .claude,
+                                                                            parent: coordinator, title: "Worker"))
+        func plan(_ report: Bool?, caller: SessionId?) throws -> Server.ThreadPlan {
+            try server.server.planThread(ProjectThreadCreate(project: descriptor.id, prompt: "Do X",
+                                                             reportToCoordinator: report),
+                                         config: config, caller: caller)
+        }
+        let byUser = try plan(nil, caller: nil)
+        XCTAssertNil(byUser.parent, "a thread the user starts doesn't wake the coordinator")
+        XCTAssertNil(byUser.reportTo)
+        let reporting = try plan(true, caller: nil)
+        XCTAssertEqual(reporting.parent, coordinator)
+        XCTAssertEqual(reporting.reportTo, coordinator)
+
+        let byCoordinator = try plan(nil, caller: coordinator)
+        XCTAssertEqual(byCoordinator.parent, coordinator)
+        XCTAssertEqual(byCoordinator.reportTo, coordinator)
+        let byThread = try plan(nil, caller: worker.session)
+        XCTAssertEqual(byThread.parent, worker.session, "a delegating thread is its sub-thread's parent")
+        XCTAssertEqual(byThread.reportTo, worker.session)
+        let quiet = try plan(false, caller: worker.session)
+        XCTAssertEqual(quiet.parent, worker.session)
+        XCTAssertNil(quiet.reportTo)
+    }
+
+    func testCompareRefusesAnUnknownProviderBeforeStartingAnyThread() throws {
+        let server = try CoreTestServer()
+        let client = try server.connect()
+        guard case .created(let descriptor, _) = try request(client, .create(ProjectCreate(name: "Cmp")))
+        else { return XCTFail() }
+        let before = server.server.agents.snapshots(project: descriptor.id).map(\.session)
+        XCTAssertEqual(try errorCode(client, .compareThreads(
+            project: descriptor.id, title: nil, prompt: "Review", providers: ["claude", "no-such-provider"],
+            model: nil, effort: nil, group: nil, notify: nil, repositories: [], worktree: "review")), .badRequest)
+        XCTAssertEqual(server.server.agents.snapshots(project: descriptor.id).map(\.session), before,
+                       "the first provider's thread never started")
+        XCTAssertEqual(server.server.catalog.repositories().filter { $0.kind == .worktree }, [], "no worktree was made")
+    }
+
+    func testDeleteThreadForgetsAnIdleThreadButNotTheCoordinator() async throws {
+        let server = try CoreTestServer()
+        let client = try server.connect()
+        guard case .created(let descriptor, let snapshot) = try request(client, .create(ProjectCreate(name: "Del")))
+        else { return XCTFail() }
+        let coordinator = try XCTUnwrap(snapshot.config.coordinatorSession)
+        let thread = try await server.server.agents.start(AgentProjectStart(project: descriptor.id, provider: .claude,
+                                                                            parent: coordinator, title: "Done"))
+        let kept = try await server.server.agents.start(AgentProjectStart(project: descriptor.id, provider: .claude,
+                                                                          parent: coordinator, title: "Kept"))
+        // Only the project's agents or the user may delete its threads.
+        let outsider = SessionId()
+        _ = try await server.server.agents.handle(.create(session: outsider, repository: try client.home(), provider: .claude))
+        XCTAssertThrowsError(try server.server.project(.deleteThread(project: descriptor.id, thread: thread.session,
+                                                                     force: false), caller: outsider)) { error in
+            XCTAssertEqual((error as? ServiceError)?.code, .unauthorized)
+        }
+        XCTAssertEqual(try errorCode(client, .deleteThread(project: descriptor.id, thread: coordinator, force: true)),
+                       .badRequest, "the coordinator is reset, not deleted")
+
+        guard case .threads(let threads) = try request(client, .deleteThread(project: descriptor.id,
+                                                                             thread: thread.session, force: false))
+        else { return XCTFail() }
+        XCTAssertEqual(threads.map(\.id), [kept.session])
+        XCTAssertNil(server.server.agents.projectThreads(project: descriptor.id).first { $0.snapshot.session == thread.session })
+        XCTAssertEqual(try errorCode(client, .deleteThread(project: descriptor.id, thread: thread.session, force: false)),
+                       .unknownSession)
+    }
+
+    func testFollowUpKeepsTheThreadsModelUnlessRerouted() async throws {
+        let server = try CoreTestServer()
+        let client = try server.connect()
+        guard case .created(let descriptor, let snapshot) = try request(client, .create(ProjectCreate(name: "Send")))
+        else { return XCTFail() }
+        let coordinator = try XCTUnwrap(snapshot.config.coordinatorSession)
+        let thread = try await server.server.agents.start(AgentProjectStart(
+            project: descriptor.id, provider: .claude, model: "sonnet", effort: .high, parent: coordinator, title: "T"))
+        func followUp(profile: ProjectModelProfile? = nil, model: String? = nil,
+                      to session: SessionId? = nil) throws -> AgentChatRequest {
+            try server.server.followUpRequest(project: descriptor.id, thread: session ?? thread.session, prompt: "Next",
+                                              profile: profile, provider: nil, providerID: nil, model: model,
+                                              effort: nil, excludeProviders: nil, caller: coordinator)
+        }
+        XCTAssertEqual(try followUp(), .send(session: thread.session, text: "Next", model: "sonnet", reasoningEffort: .high))
+        XCTAssertEqual(try followUp(model: "opus"),
+                       .send(session: thread.session, text: "Next", model: "opus", reasoningEffort: .high))
+        // A profile reroutes through the project's router, naming the provider to move to.
+        guard case .send(_, _, let model, _, let provider, _, _) = try followUp(profile: .deep, model: "opus")
+        else { return XCTFail() }
+        XCTAssertEqual(provider, .claude)
+        XCTAssertEqual(model, "opus")
+        XCTAssertThrowsError(try followUp(to: coordinator)) { error in
+            XCTAssertEqual((error as? ServiceError)?.code, .badRequest)
+        }
+        XCTAssertEqual(try errorCode(client, .sendThread(project: descriptor.id, thread: SessionId(), prompt: "x",
+                                                         profile: nil, provider: nil, providerID: nil, model: nil,
+                                                         effort: nil, excludeProviders: nil)), .unknownSession)
     }
 
     // MARK: Helpers

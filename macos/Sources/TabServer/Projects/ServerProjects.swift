@@ -42,10 +42,26 @@ extension Server {
             return .threads(projectThreads(project))
         case .createThread(let thread):
             return .thread(try createProjectThread(thread, caller: caller))
-        case .compareThreads(let project, let title, let prompt, let providers, let group, let repositories, let worktree):
+        case .compareThreads(let project, let title, let prompt, let providers, let model, let effort, let group,
+                             let notify, let repositories, let worktree):
             return .threads(try compareProjectThreads(
-                project: project, title: title, prompt: prompt, providers: providers,
-                group: group, repositories: repositories, worktree: worktree, caller: caller))
+                project: project, title: title, prompt: prompt, providers: providers, model: model, effort: effort,
+                group: group, notify: notify, repositories: repositories, worktree: worktree, caller: caller))
+        case .deleteThread(let project, let thread, let force):
+            try projectDescriptor(project)
+            try checkProjectAgent(caller, project: project, "delete its threads")
+            try deleteProjectThread(project: project, thread: thread, force: force)
+            return .threads(projectThreads(project))
+        case .threadDiff(let project, let thread):
+            try projectDescriptor(project)
+            return .diff(try threadDiff(project: project, thread: thread, caller: caller))
+        case .sendThread(let project, let thread, let prompt, let profile, let provider, let providerID, let model,
+                         let effort, let excludeProviders):
+            try projectDescriptor(project)
+            try checkProjectAgent(caller, project: project, "message its threads")
+            return .thread(try sendProjectThread(
+                project: project, thread: thread, prompt: prompt, profile: profile, provider: provider,
+                providerID: providerID, model: model, effort: effort, excludeProviders: excludeProviders, caller: caller))
         case .archiveThread(let project, let thread, let archived):
             try projectDescriptor(project)
             try checkProjectAgent(caller, project: project, "archive its threads")
@@ -72,11 +88,11 @@ extension Server {
         case .writeMemory(let project, let name, let content):
             try projectDescriptor(project)
             try projectStore.writeMemory(project, name: name, content: content)
-            return .snapshot(try projectStore.snapshot(project))
+            return .snapshot(try memoryWritten(project, name: name, caller: caller))
         case .appendMemory(let project, let name, let content):
             try projectDescriptor(project)
             try projectStore.appendMemory(project, name: name, content: content)
-            return .snapshot(try projectStore.snapshot(project))
+            return .snapshot(try memoryWritten(project, name: name, caller: caller))
         case .deleteFile(let project, let kind, let name):
             try projectDescriptor(project)
             try projectStore.delete(project, kind: kind, name: name)
@@ -102,7 +118,18 @@ extension Server {
             usageLimits: { await limitsService.snapshot(maxWait: 2) },
             models: { repo, config in
                 (try? await catalogService.handle(.init(repository: repo, provider: config.kind, providerID: config.id)))?.models ?? []
-            })
+            },
+            activeThreadCounts: { [weak agents = self.agents] in agents?.activeThreadCounts() ?? [:] })
+    }
+
+    /// The snapshot after an agent or the user changed project memory; an agent's own write to
+    /// `MEMORY.md` is remembered so it isn't echoed back to it on its next turn.
+    private func memoryWritten(_ project: ProjectId, name: String, caller: SessionId?) throws -> ProjectSnapshot {
+        let snapshot = try projectStore.snapshot(project)
+        if let caller, name == ProjectFile.mainMemory {
+            projectContextTracker.recordMemoryWrite(project: project, session: caller, memory: snapshot.memory)
+        }
+        return snapshot
     }
 
     /// What agents in a project are told of it, read from its folder now.
@@ -134,48 +161,72 @@ extension Server {
         }
     }
 
-    /// Fingerprint + compact reminder for an already-running project session whenever project
-    /// instructions, memory or shared files changed on disk since its last turn.
-    static func projectContextDelta(_ store: ProjectStore, catalog: Catalog? = nil,
-                                    project: ProjectId) -> (fingerprint: String, delta: String)? {
-        guard let snapshot = try? store.snapshot(project) else { return nil }
+    /// One part of what a project session is told of its project, with the text a warm session
+    /// gets when that part changes.
+    struct ProjectContextSection: Sendable {
+        var key: String
+        var hash: String
+        var text: String
+        /// The project has nothing in it, so a cold start leaves it out.
+        var isEmpty: Bool
+    }
+
+    /// The parts of a project's shared context, read from its folder now.
+    static func projectContextSections(_ snapshot: ProjectSnapshot, catalog: Catalog?) -> [ProjectContextSection] {
+        func section(_ key: String, _ material: String, _ text: String) -> ProjectContextSection {
+            ProjectContextSection(key: key, hash: ProjectContextTracker.hash(material), text: text,
+                                  isEmpty: material.isEmpty)
+        }
+        let goal = snapshot.config.description.trimmingCharacters(in: .whitespacesAndNewlines)
+        let instructions = snapshot.config.instructions.trimmingCharacters(in: .whitespacesAndNewlines)
+        let memory = snapshot.memory.trimmingCharacters(in: .whitespacesAndNewlines)
         let memoryFiles = snapshot.memoryFiles.map(\.name)
         let contextFiles = snapshot.contextFiles.map(\.name)
         let linked = linkedRepositories(snapshot.config, catalog: catalog)
         let repositories = AgentContext.linkedRepositoriesText(linked, only: snapshot.config.onlyLinkedRepositories)
-        let material = [
-            snapshot.config.description,
-            snapshot.config.instructions,
-            snapshot.memory,
-            memoryFiles.joined(separator: "\n"),
-            contextFiles.joined(separator: "\n"),
-            repositories ?? "",
-        ].joined(separator: "\0")
-        let digest = SHA256.hash(data: Data(material.utf8)).map { String(format: "%02x", $0) }.joined()
-        var parts = ["<project-context-updated>"]
-        let goal = snapshot.config.description.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !goal.isEmpty { parts.append("## Project goal\n\n\(goal)") }
-        let instructions = snapshot.config.instructions.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !instructions.isEmpty { parts.append("## Project instructions\n\n\(instructions)") }
-        let memory = snapshot.memory.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !memory.isEmpty {
-            let maxBytes = AgentContext.maxInlineMemoryBytes
-            if memory.utf8.count > maxBytes {
-                let prefix = AgentSessions.utf8Prefix(memory, bytes: maxBytes)
-                parts.append("## Project memory (MEMORY.md, truncated)\n\n\(prefix)\n\n[…truncated]")
-            } else {
-                parts.append("## Project memory (MEMORY.md)\n\n\(memory)")
-            }
+        let memoryText: String
+        if memory.isEmpty {
+            memoryText = "## Project memory (MEMORY.md)\n\n`MEMORY.md` is now empty."
+        } else if memory.utf8.count > AgentContext.maxInlineMemoryBytes {
+            let prefix = AgentSessions.utf8Prefix(memory, bytes: AgentContext.maxInlineMemoryBytes)
+            memoryText = "## Project memory (MEMORY.md, truncated)\n\n\(prefix)\n\n[…truncated]"
+        } else {
+            memoryText = "## Project memory (MEMORY.md)\n\n\(memory)"
         }
-        if !memoryFiles.isEmpty {
-            parts.append("Memory notes in `memory/`: " + memoryFiles.map { "`\($0)`" }.joined(separator: ", "))
-        }
-        if !contextFiles.isEmpty {
-            parts.append("Shared files in `files/`: " + contextFiles.map { "`\($0)`" }.joined(separator: ", "))
-        }
-        if let repositories { parts.append(repositories) }
-        parts.append("</project-context-updated>")
-        return (digest, parts.joined(separator: "\n\n"))
+        return [
+            section("goal", goal, goal.isEmpty ? "## Project goal\n\nThe project's goal is now empty."
+                : "## Project goal\n\n\(goal)"),
+            section("instructions", instructions, instructions.isEmpty
+                ? "## Project instructions\n\nThe project's instructions are now empty."
+                : "## Project instructions\n\n\(instructions)"),
+            section("memory", memory, memoryText),
+            section("memoryFiles", memoryFiles.joined(separator: "\n"), memoryFiles.isEmpty
+                ? "No memory notes are in `memory/` now."
+                : "Memory notes in `memory/`: " + memoryFiles.map { "`\($0)`" }.joined(separator: ", ")),
+            section("contextFiles", contextFiles.joined(separator: "\n"), contextFiles.isEmpty
+                ? "No shared files are in `files/` now."
+                : "Shared files in `files/`: " + contextFiles.map { "`\($0)`" }.joined(separator: ", ")),
+            section("repositories", repositories ?? "", repositories ?? "The project links no repositories now."),
+        ]
+    }
+
+    /// Fingerprint + compact reminder of the project's whole shared context, as a session that
+    /// starts cold is told it.
+    static func projectContextDelta(_ store: ProjectStore, catalog: Catalog? = nil,
+                                    project: ProjectId) -> (fingerprint: String, delta: String)? {
+        guard let snapshot = try? store.snapshot(project) else { return nil }
+        let sections = projectContextSections(snapshot, catalog: catalog)
+        return (ProjectContextTracker.fingerprint(sections), ProjectContextTracker.whole(sections))
+    }
+
+    /// What a project session should hear of its project before its next turn: on its first call,
+    /// everything (its instructions already hold it); later, only the sections that changed since
+    /// it last heard, leaving out its own write to `MEMORY.md`. Nil when nothing needs saying.
+    static func projectContextDelta(_ store: ProjectStore, catalog: Catalog? = nil, project: ProjectId,
+                                    session: SessionId,
+                                    tracker: ProjectContextTracker) -> (fingerprint: String, delta: String)? {
+        guard let snapshot = try? store.snapshot(project) else { return nil }
+        return tracker.update(projectContextSections(snapshot, catalog: catalog), project: project, session: session)
     }
 
     static func routingSummary(_ routing: ProjectModelRouting) -> String {
@@ -195,15 +246,12 @@ extension Server {
         let id = RepositoryId()
         let name = create.name.trimmingCharacters(in: .whitespacesAndNewlines)
         let now = Date()
-        let routing = create.routing ?? ProjectModelRouting(
-            mode: .fixed, rateLimitPolicy: create.autoContinueOnReset ? .waitForReset : .stop)
-        let autoContinue = create.autoContinueOnReset || routing.rateLimitPolicy != .stop
         var config = ProjectConfig(
             project: id, name: name, icon: create.icon, description: create.description, instructions: create.instructions,
             coordinatorProvider: create.coordinatorProvider, coordinatorProviderID: create.coordinatorProviderID,
             coordinatorModel: create.coordinatorModel, coordinatorEffort: create.coordinatorEffort,
             threadProvider: create.threadProvider, threadProviderID: create.threadProviderID, threadModel: create.threadModel,
-            threadEffort: create.threadEffort, autoContinueOnReset: autoContinue, routing: routing,
+            threadEffort: create.threadEffort, routing: create.routing,
             repositories: try checkedLinks(create.repositories), onlyLinkedRepositories: create.onlyLinkedRepositories,
             createdAt: now, updatedAt: now)
         let folder = try projectStore.create(config)
@@ -218,7 +266,7 @@ extension Server {
             let (provider, providerID) = resolveProvider(create.coordinatorProvider, create.coordinatorProviderID)
             let start = AgentProjectStart(project: id, provider: provider, providerID: providerID,
                                           model: create.coordinatorModel, effort: create.coordinatorEffort,
-                                          autoResume: autoContinue)
+                                          autoResume: config.autoContinueOnReset)
             let agents = self.agents
             try Self.wait { _ = try await agents.start(start) }
             config = try projectStore.update(id) {
@@ -297,26 +345,7 @@ extension Server {
                     if let effort = update.threadEffort { config.threadEffort = effort }
                 }
             }
-            if let routing = update.routing {
-                config.routing = routing
-                config.threadAuto = routing.mode == .dynamic
-                config.autoContinueOnReset = routing.rateLimitPolicy != .stop
-            } else {
-                if let auto = update.threadAuto {
-                    config.threadAuto = auto
-                    config.routing.mode = auto ? .dynamic : .fixed
-                }
-                if let auto = update.autoContinueOnReset {
-                    config.autoContinueOnReset = auto
-                    if auto {
-                        if config.routing.rateLimitPolicy == .stop {
-                            config.routing.rateLimitPolicy = .failoverThenWait
-                        }
-                    } else {
-                        config.routing.rateLimitPolicy = .stop
-                    }
-                }
-            }
+            if let routing = update.routing { config.routing = routing }
             if let links { config.repositories = links }
             if let only = update.onlyLinkedRepositories { config.onlyLinkedRepositories = only }
             if let archived = update.archived { config.archived = archived }
@@ -359,11 +388,8 @@ extension Server {
         let oldSummary: String? = if carrySummary, let oldSession, let old = agents.snapshot(oldSession) {
             Self.coordinatorCarryoverSummary(old: old, threads: projectThreads(project))
         } else { nil }
-        if let oldSession, agents.snapshot(oldSession).map({ $0.status != .closed }) == true {
-            let agents = self.agents
-            _ = try? Self.wait { _ = try await agents.handle(.stop(session: oldSession, descendants: false)) }
-            _ = try? Self.wait { _ = try await agents.handle(.close(session: oldSession)) }
-        }
+        // The new coordinator starts and takes over the old one's threads before the old one
+        // closes, so running threads report to it and it can manage and stop them.
         let (provider, providerID) = resolveProvider(config.coordinatorProvider, config.coordinatorProviderID)
         let start = AgentProjectStart(
             project: project, provider: provider, providerID: providerID,
@@ -375,6 +401,14 @@ extension Server {
             $0.coordinatorSession = start.session
             $0.coordinatorProvider = provider
             $0.coordinatorProviderID = providerID
+        }
+        if let oldSession {
+            agents.reparentThreads(in: project, from: oldSession, to: start.session)
+            if agents.snapshot(oldSession).map({ $0.status != .closed }) == true {
+                _ = try? Self.wait { _ = try await agents.handle(.stop(session: oldSession, descendants: false)) }
+                _ = try? Self.wait { _ = try await agents.handle(.close(session: oldSession)) }
+            }
+            projectContextTracker.forget(oldSession)
         }
         let newPane = Pane(content: .agent(session: start.session, provider: provider))
         let repoTabs = tabs.snapshot().repositories.first { $0.repository == project }?.tabs ?? []
@@ -439,99 +473,206 @@ extension Server {
                              lanes: meta?.lanes ?? [], parent: snapshot.parent)
     }
 
+    /// A thread routed and ready to start: what it runs, who it reports to.
+    struct ThreadPlan {
+        var thread: ProjectThreadCreate
+        var config: ProjectConfig
+        var decision: ModelRouteDecision
+        var parent: SessionId?
+        /// The conversation its outcome is reported to; nil when it reports to no one.
+        var reportTo: SessionId?
+    }
+
     private func createProjectThread(_ thread: ProjectThreadCreate, caller: SessionId?) throws -> AgentChatSnapshot {
         try projectDescriptor(thread.project)
         let config = try projectStore.config(thread.project)
+        let plan = try planThread(thread, config: config, caller: caller)
+        let start = try startThread(plan, caller: caller)
+        let snapshot = try sendFirstPrompt(plan, start: start)
+        projectStore.touched()
+        return snapshot
+    }
+
+    /// Picks the thread's parent and route; makes nothing yet.
+    func planThread(_ thread: ProjectThreadCreate, config: ProjectConfig,
+                            caller: SessionId?) throws -> ThreadPlan {
         for repository in thread.repositories { _ = try catalog.repository(repository) }
-        // Honor caller as parent when a project thread delegates a sub-thread; fall back to coordinator.
         let parent: SessionId?
-        if let caller, let callerSnap = agents.snapshot(caller),
-           agents.projectId(of: caller) == thread.project || callerSnap.repository == thread.project {
-            parent = caller
+        let reports: Bool
+        if let caller {
+            // A project agent delegating: its sub-thread reports to it unless told otherwise.
+            let inProject = agents.snapshot(caller).map {
+                agents.projectId(of: caller) == thread.project || $0.repository == thread.project
+            } ?? false
+            parent = inProject ? caller : config.coordinatorSession
+            reports = thread.reportToCoordinator ?? true
         } else {
-            parent = config.coordinatorSession
+            // The user starting a thread: it wakes the coordinator only when asked to.
+            reports = thread.reportToCoordinator ?? false
+            parent = reports ? config.coordinatorSession : nil
         }
-        let callerKind = parent.flatMap { agents.snapshot($0)?.provider }
+        let callerKind = (caller ?? config.coordinatorSession).flatMap { agents.snapshot($0)?.provider }
         let router = makeModelRouter()
-        let routeRequest = ModelRouteRequest(
+        let request = ModelRouteRequest(
             project: thread.project, config: config, profile: thread.profile,
             provider: thread.provider, providerID: thread.providerID,
             model: thread.model, effort: thread.effort,
             excludeProviders: thread.excludeProviders ?? [],
             preferDifferentKindFrom: thread.profile == .review ? callerKind : nil)
-        let decisionBox = LockedBox<ModelRouteDecision?>(nil)
-        try Self.wait {
-            decisionBox.set(try await router.route(routeRequest))
-        }
-        guard let decision = decisionBox.get() else {
-            throw ServiceError(.badRequest, "Could not select a provider for this thread.")
-        }
+        let decision = try Self.result { try await router.route(request) }
+        return ThreadPlan(thread: thread, config: config, decision: decision, parent: parent,
+                          reportTo: reports ? parent : nil)
+    }
+
+    /// Makes the thread's lane and starts its conversation, idle; a thread that doesn't start
+    /// leaves no worktrees behind.
+    private func startThread(_ plan: ThreadPlan, caller: SessionId?) throws -> AgentProjectStart {
+        let thread = plan.thread
         let title = thread.title?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let notify = thread.notify ?? (thread.group != nil ? .onAllDone : .onEach)
-        let lanes = try makeLanes(project: thread.project, config: config, repositories: thread.repositories,
+        let lanes = try makeLanes(project: thread.project, config: plan.config, repositories: thread.repositories,
                                   worktree: thread.worktree)
         let start = AgentProjectStart(
             project: thread.project, lanes: lanes,
-            provider: decision.provider, providerID: decision.providerID,
-            model: decision.model, effort: decision.effort,
-            parent: parent, caller: caller, autoResume: config.autoContinueOnReset,
+            provider: plan.decision.provider, providerID: plan.decision.providerID,
+            model: plan.decision.model, effort: plan.decision.effort,
+            parent: plan.parent, caller: caller, autoResume: plan.config.autoContinueOnReset,
             title: title.flatMap { $0.isEmpty ? nil : $0 },
-            profile: decision.profile, routingReason: decision.reason,
-            group: thread.group, notify: notify)
+            profile: plan.decision.profile, routingReason: plan.decision.reason,
+            group: thread.group, groupSize: thread.groupSize,
+            notify: thread.notify ?? (thread.group != nil ? .onAllDone : .onEach))
         let agents = self.agents
-        let prompt = thread.prompt
-        let reportCaller: SessionId? = (thread.reportToCoordinator ?? true) ? start.parent : nil
-        let result = LockedBox<AgentChatSnapshot?>(nil)
-        let began = LockedBox(false)
         do {
-            try Self.wait {
-                let started = try await agents.start(start)
-                began.set(true)
-                result.set(try await agents.handle(.send(session: start.session, text: prompt, model: decision.model,
-                                                         reasoningEffort: decision.effort, provider: decision.provider,
-                                                         providerID: decision.providerID),
-                                                   caller: reportCaller == nil ? nil : started.parent))
-            }
+            try Self.wait { _ = try await agents.start(start) }
         } catch {
-            // A thread that never started leaves no worktrees behind.
-            if !began.get() { for lane in lanes { _ = try? removeLaneWorktree(lane, force: true) } }
+            for lane in lanes { _ = try? removeLaneWorktree(lane, force: true) }
             throw error
         }
-        projectStore.touched()
-        guard let snapshot = result.get() else { throw ServiceError.unknownSession(start.session) }
-        return snapshot
+        return start
     }
 
+    /// Sends a started thread its task, reported back to its parent when it reports.
+    private func sendFirstPrompt(_ plan: ThreadPlan, start: AgentProjectStart) throws -> AgentChatSnapshot {
+        let agents = self.agents
+        let decision = plan.decision
+        let prompt = plan.thread.prompt
+        // The parent only counts while it is open; `start` drops a closed one.
+        let reportTo = plan.reportTo.flatMap { _ in agents.snapshot(start.session)?.parent }
+        return try Self.result {
+            try await agents.handle(.send(session: start.session, text: prompt, model: decision.model,
+                                          reasoningEffort: decision.effort, provider: decision.provider,
+                                          providerID: decision.providerID),
+                                    caller: reportTo)
+        }
+    }
+
+    /// Starts one thread per provider in one fan-in group: every provider and lane name is
+    /// checked and every thread started before any gets its task, or nothing is left behind.
     private func compareProjectThreads(project: ProjectId, title: String?, prompt: String,
-                                       providers providerNames: [String], group: String?, repositories: [RepositoryId],
+                                       providers providerNames: [String], model: String?, effort: AgentReasoningEffort?,
+                                       group: String?, notify: ProjectThreadNotify?, repositories: [RepositoryId],
                                        worktree: String?, caller: SessionId?) throws -> [ProjectThread] {
         try projectDescriptor(project)
+        let config = try projectStore.config(project)
         let groupName = group?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
             ?? "compare-\(String(UUID().uuidString.prefix(6)).lowercased())"
         let configured = agentProviders.settings.providers
-        var created: [AgentChatSnapshot] = []
+        var threads: [ProjectThreadCreate] = []
         for name in providerNames {
-            let resolvedProvider: AgentChatProvider?
-            let resolvedID: String?
+            let resolved: (AgentChatProvider, String?)
             if let matched = configured.first(where: { $0.id == name }) {
-                resolvedProvider = matched.kind
-                resolvedID = matched.id
+                resolved = (matched.kind, matched.id)
             } else if let kind = AgentChatProvider(rawValue: name) {
-                resolvedProvider = kind
-                resolvedID = nil
+                resolved = (kind, nil)
             } else {
                 throw ServiceError(.badRequest, "Unknown provider \(name).")
             }
-            let threadTitle = title.map { "\($0) (\(name))" } ?? "Compare (\(name))"
-            let snapshot = try createProjectThread(ProjectThreadCreate(
-                project: project, title: threadTitle, prompt: prompt,
-                provider: resolvedProvider, providerID: resolvedID,
-                group: groupName, notify: .onAllDone, repositories: repositories,
-                worktree: worktree.map { "\($0)-\(name)" }), caller: caller)
-            created.append(snapshot)
+            let lane = worktree.map { "\($0)-\(name)" }
+            if let lane, (try? ProjectLane.validateBranch(lane)) == nil {
+                throw ServiceError(.badRequest, "\(lane) can't be a branch name.")
+            }
+            threads.append(ProjectThreadCreate(
+                project: project, title: title.map { "\($0) (\(name))" } ?? "Compare (\(name))", prompt: prompt,
+                provider: resolved.0, providerID: resolved.1, model: model, effort: effort,
+                group: groupName, groupSize: providerNames.count, notify: notify ?? .onAllDone,
+                repositories: repositories, worktree: lane))
         }
-        let ids = Set(created.map(\.session))
+        // Routing makes nothing, so every provider is checked before any worktree or thread.
+        let plans = try threads.map { try planThread($0, config: config, caller: caller) }
+        var started: [AgentProjectStart] = []
+        do {
+            for plan in plans { started.append(try startThread(plan, caller: caller)) }
+        } catch {
+            let agents = self.agents
+            for start in started {
+                _ = try? Self.wait { try await agents.closeAndDelete(start.session) }
+                for lane in start.lanes { _ = try? removeLaneWorktree(lane, force: true) }
+            }
+            throw error
+        }
+        for (plan, start) in zip(plans, started) { _ = try sendFirstPrompt(plan, start: start) }
+        projectStore.touched()
+        let ids = Set(started.map(\.session))
         return projectThreads(project).filter { ids.contains($0.id) }
+    }
+
+    /// Stops a thread, removes the worktrees the project made for it and deletes its conversation.
+    /// Without `force`, refuses while it runs or before removing anything a lane would lose.
+    private func deleteProjectThread(project: ProjectId, thread: SessionId, force: Bool) throws {
+        let lanes = try agents.threadLanes(thread, in: project)
+        if thread == (try projectStore.config(project)).coordinatorSession {
+            throw ServiceError(.badRequest, "That is the project's coordinator; reset it instead.")
+        }
+        if let snapshot = agents.snapshot(thread), snapshot.status == .working || snapshot.status == .waiting, !force {
+            throw ServiceError(.badRequest, "The thread is still at work; stop it first, or pass force.")
+        }
+        // Lanes first, so unmerged or uncommitted work refuses before the conversation is gone.
+        if lanes.contains(where: \.owned) { try cleanLanes(lanes, force: force) }
+        let agents = self.agents
+        try Self.wait { try await agents.closeAndDelete(thread) }
+        projectContextTracker.forget(thread)
+        for repository in Set(lanes.filter(\.owned).map(\.repository)) { broadcast(.gitChanged(repository: repository)) }
+        projectStore.touched()
+    }
+
+    /// Sends a thread of `project` a follow-up; a profile, provider or exclusion reroutes it first.
+    private func sendProjectThread(project: ProjectId, thread: SessionId, prompt: String,
+                                   profile: ProjectModelProfile?, provider: AgentChatProvider?, providerID: String?,
+                                   model: String?, effort: AgentReasoningEffort?, excludeProviders: [String]?,
+                                   caller: SessionId?) throws -> AgentChatSnapshot {
+        let request = try followUpRequest(project: project, thread: thread, prompt: prompt, profile: profile,
+                                          provider: provider, providerID: providerID, model: model, effort: effort,
+                                          excludeProviders: excludeProviders, caller: caller)
+        let agents = self.agents
+        let snapshot = try Self.result { try await agents.handle(request, caller: caller) }
+        projectStore.touched()
+        return snapshot
+    }
+
+    /// The message a thread of `project` is sent: rerouted when a profile, provider or exclusion
+    /// is given, else on its current provider with its current model and effort unless overridden.
+    func followUpRequest(project: ProjectId, thread: SessionId, prompt: String, profile: ProjectModelProfile?,
+                         provider: AgentChatProvider?, providerID: String?, model: String?,
+                         effort: AgentReasoningEffort?, excludeProviders: [String]?,
+                         caller: SessionId?) throws -> AgentChatRequest {
+        _ = try agents.threadLanes(thread, in: project)
+        let config = try projectStore.config(project)
+        if thread == config.coordinatorSession {
+            throw ServiceError(.badRequest, "That is the project's coordinator, not one of its threads.")
+        }
+        guard let current = agents.snapshot(thread) else { throw ServiceError.unknownSession(thread) }
+        guard profile != nil || provider != nil || providerID != nil || excludeProviders != nil else {
+            return .send(session: thread, text: prompt, model: model ?? current.model,
+                         reasoningEffort: effort ?? current.reasoningEffort)
+        }
+        let callerKind = (caller ?? current.parent).flatMap { agents.snapshot($0)?.provider }
+        let router = makeModelRouter()
+        let route = ModelRouteRequest(
+            project: project, config: config, profile: profile, provider: provider, providerID: providerID,
+            model: model, effort: effort, excludeProviders: excludeProviders ?? [],
+            preferDifferentKindFrom: profile == .review ? callerKind : nil)
+        let decision = try Self.result { try await router.route(route) }
+        return .send(session: thread, text: prompt, model: decision.model, reasoningEffort: decision.effort,
+                     provider: decision.provider, providerID: decision.providerID)
     }
 
     // MARK: Helpers
@@ -593,4 +734,72 @@ extension Server {
 
 private extension String {
     var nilIfEmpty: String? { isEmpty ? nil : self }
+}
+
+/// What each project session was last told of its project, section by section, so a warm
+/// session hears only what changed, and not its own write to `MEMORY.md` echoed back.
+final class ProjectContextTracker: @unchecked Sendable {
+    private let lock = NSLock()
+    /// Per session, the hash of each section it last heard.
+    private var delivered: [SessionId: [String: String]] = [:]
+    /// Per session, how many deltas it was given, so each one has a fingerprint of its own.
+    private var deliveries: [SessionId: Int] = [:]
+    /// Per project, the agent that last wrote `MEMORY.md` and what it left there.
+    private var memoryWriters: [ProjectId: (session: SessionId, memoryHash: String)] = [:]
+
+    init() {}
+
+    /// Records that `session` wrote `MEMORY.md`, which now reads `memory`.
+    func recordMemoryWrite(project: ProjectId, session: SessionId, memory: String) {
+        let hash = Self.hash(memory.trimmingCharacters(in: .whitespacesAndNewlines))
+        lock.withLock { memoryWriters[project] = (session, hash) }
+    }
+
+    func forget(_ session: SessionId) {
+        lock.withLock {
+            delivered[session] = nil
+            deliveries[session] = nil
+        }
+    }
+
+    /// The fingerprint and text to tell `session` of `sections`: all of them the first time, then
+    /// only those that changed; nil when nothing changed but its own memory write.
+    func update(_ sections: [Server.ProjectContextSection], project: ProjectId,
+                session: SessionId) -> (fingerprint: String, delta: String)? {
+        let fingerprint = Self.fingerprint(sections)
+        let current = Dictionary(sections.map { ($0.key, $0.hash) }, uniquingKeysWith: { a, _ in a })
+        return lock.withLock { () -> (fingerprint: String, delta: String)? in
+            guard let previous = delivered[session] else {
+                delivered[session] = current
+                return (fingerprint, Self.whole(sections))
+            }
+            delivered[session] = current
+            var changed = sections.filter { previous[$0.key] != $0.hash }
+            if let writer = memoryWriters[project], writer.session == session,
+               writer.memoryHash == current["memory"] {
+                changed.removeAll { $0.key == "memory" }
+            }
+            guard !changed.isEmpty else { return nil }
+            let count = (deliveries[session] ?? 0) + 1
+            deliveries[session] = count
+            return ("\(fingerprint)-\(count)", Self.wrap(changed.map(\.text)))
+        }
+    }
+
+    /// Every section with something in it, as a session starting cold hears them.
+    static func whole(_ sections: [Server.ProjectContextSection]) -> String {
+        wrap(sections.filter { !$0.isEmpty }.map(\.text))
+    }
+
+    static func wrap(_ parts: [String]) -> String {
+        (["<project-context-updated>"] + parts + ["</project-context-updated>"]).joined(separator: "\n\n")
+    }
+
+    static func fingerprint(_ sections: [Server.ProjectContextSection]) -> String {
+        hash(sections.map(\.hash).joined(separator: "\0"))
+    }
+
+    static func hash(_ text: String) -> String {
+        SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
 }

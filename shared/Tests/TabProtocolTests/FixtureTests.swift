@@ -2,13 +2,13 @@ import XCTest
 @testable import TabProtocol
 
 /// Messages and screens as protocol version 4 encodes them, kept in
-/// `Fixtures/v4`: a change to their shape fails here, and needs a new
+/// `Fixtures/v5`: a change to their shape fails here, and needs a new
 /// protocol version. A missing fixture is written from the current encoder;
 /// set `TAB_UPDATE_FIXTURES=1` to rewrite them all (only while version 4 is unreleased).
 final class FixtureTests: XCTestCase {
     private static let directory = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent()
-        .appendingPathComponent("Fixtures/v4")
+        .appendingPathComponent("Fixtures/v5")
 
     private struct Fixture {
         let name: String

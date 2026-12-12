@@ -49,12 +49,24 @@ extension AppModel {
                 guard case .list(let snapshots) = try await main.project(.list) else { return }
                 guard let self, !Task.isCancelled, self.connections[server]?.main === main else { return }
                 self.applyProjectList(snapshots, server: server)
-                for snapshot in snapshots where !snapshot.config.archived {
-                    let project = snapshot.config.project
-                    guard case .threads(let threads) = try await main.project(.listThreads(project: project)),
-                          !Task.isCancelled else { continue }
-                    self.projectThreads[project] = threads
+                let projects = snapshots.filter { !$0.config.archived }.map(\.config.project)
+                // Every project's threads at once, applied together, rather than one round trip after another.
+                let lists = await withTaskGroup(of: (ProjectId, [ProjectThread]?).self) { group in
+                    for project in projects {
+                        group.addTask {
+                            guard case .threads(let threads)? = try? await main.project(.listThreads(project: project))
+                            else { return (project, nil) }
+                            return (project, threads)
+                        }
+                    }
+                    var lists: [ProjectId: [ProjectThread]] = [:]
+                    for await (project, threads) in group {
+                        if let threads { lists[project] = threads }
+                    }
+                    return lists
                 }
+                guard !Task.isCancelled, self.connections[server]?.main === main else { return }
+                for (project, threads) in lists { self.projectThreads[project] = threads }
                 self.notify(.state)
                 self.notify(.activity)
             } catch is CancellationError {

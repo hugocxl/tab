@@ -14,6 +14,9 @@ struct AgentPromptInbox: Codable {
         /// The agent this conversation started that the prompt reports on, written by the
         /// server; see `AgentReports`.
         var report: SessionId?
+        /// The fan-in group of threads this conversation started that the prompt digests;
+        /// reading one member never withdraws it.
+        var reportGroup: String?
         /// The agent that started this conversation queued it, so the turn it starts is
         /// reported back to that agent.
         var byParent: Bool?
@@ -68,10 +71,30 @@ struct AgentPromptInbox: Codable {
         records[records.count - 1].report = agent
     }
 
+    /// Queues `prompt` as the digest of thread group `group`; one still waiting in the queue
+    /// takes the new text instead.
+    mutating func reportGroup(_ prompt: AgentPrompt, group: String) throws {
+        if let index = records.firstIndex(where: { $0.reportGroup == group && $0.display?.state == .queued }),
+           var queued = records[index].prompt {
+            queued.text = prompt.text
+            try queued.validate()
+            records[index].prompt = queued
+            records[index].fingerprint = try Self.fingerprint(queued)
+            records[index].display?.text = queued.text
+            records[index].display?.revision += 1
+            return
+        }
+        try submit(prompt)
+        records[records.count - 1].reportGroup = group
+    }
+
     /// Drops the report on `agent` still waiting in the queue, as when the parent read the
-    /// agent itself. Reports already being delivered stay. Returns whether one went.
+    /// agent itself. Reports already being delivered stay, and so does a group digest, which
+    /// covers more than `agent`. Returns whether one went.
     mutating func withdrawReport(on agent: SessionId) -> Bool {
-        guard let index = records.firstIndex(where: { $0.report == agent && $0.display?.state == .queued }) else {
+        guard let index = records.firstIndex(where: {
+            $0.report == agent && $0.reportGroup == nil && $0.display?.state == .queued
+        }) else {
             return false
         }
         records[index].prompt = nil
@@ -80,7 +103,9 @@ struct AgentPromptInbox: Codable {
     }
 
     /// Whether the queued prompt `id` is a report from an agent this conversation started.
-    func isReport(_ id: String) -> Bool { records.contains { $0.id == id && $0.report != nil } }
+    func isReport(_ id: String) -> Bool {
+        records.contains { $0.id == id && ($0.report != nil || $0.reportGroup != nil) }
+    }
 
     func index(_ id: String, revision: UInt64) throws -> Int {
         guard let index = records.firstIndex(where: { $0.id == id }),

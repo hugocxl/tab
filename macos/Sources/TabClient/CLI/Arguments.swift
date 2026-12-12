@@ -40,6 +40,8 @@ public enum CLICommand: Hashable, Sendable {
     case integrations(CLIIntegrations, json: Bool)
     /// Threads of a project on a server: this computer's, or the one `--host` names.
     case thread(CLIThread, json: Bool)
+    /// A project's settings, memory and files on a server: this computer's, or the one `--host` names.
+    case project(CLIProject, json: Bool)
     /// Joins stdin and stdout to the server, for clients on other computers.
     case stdio(BridgeStart)
     /// Answers an ssh prompt for the running app.
@@ -102,8 +104,8 @@ public enum CLIThread: Hashable, Sendable {
     /// Starts a thread (or parallel comparison threads when `compare` is non-empty) with `prompt` as its task.
     case new(project: String?, title: String?, provider: String?, model: String?, effort: AgentReasoningEffort?,
              profile: ProjectModelProfile? = nil, excludeProviders: [String] = [], group: String? = nil,
-             notify: ProjectThreadNotify? = nil, repositories: [String] = [], worktree: String? = nil,
-             compare: [String] = [], prompt: String)
+             groupSize: Int? = nil, notify: ProjectThreadNotify? = nil, repositories: [String] = [],
+             worktree: String? = nil, compare: [String] = [], prompt: String)
     case list(project: String?, includeArchived: Bool = false)
     case archive(project: String?, thread: String, archived: Bool)
     /// Where each checkout of the thread's lane stands against its base.
@@ -112,6 +114,29 @@ public enum CLIThread: Hashable, Sendable {
     case merge(project: String?, thread: String, clean: Bool)
     /// Archives the thread and removes the worktrees the project made for it.
     case clean(project: String?, thread: String, force: Bool)
+    /// What each checkout of the thread's lane changes against its base.
+    case diff(project: String?, thread: String)
+    /// Sends the thread a follow-up; a profile, provider or exclusion reroutes it first.
+    case send(project: String?, thread: String, text: String, profile: ProjectModelProfile? = nil,
+              provider: String? = nil, model: String? = nil, effort: AgentReasoningEffort? = nil,
+              excludeProviders: [String] = [])
+    /// Stops the thread, removes the worktrees the project made for it and deletes its conversation.
+    case delete(project: String?, thread: String, force: Bool)
+}
+
+/// A project's settings, memory and files. A missing project is the one this command runs in.
+public enum CLIProject: Hashable, Sendable {
+    case list
+    /// Its settings, goal, linked repositories and file counts.
+    case info(project: String?)
+    /// `MEMORY.md`, or a note in `memory/`.
+    case memoryRead(project: String?, file: String)
+    /// Replaces `MEMORY.md`, or a note in `memory/`.
+    case memoryWrite(project: String?, file: String, text: String)
+    /// Appends a note to `MEMORY.md`, or to a note in `memory/`, without racing other writers.
+    case memoryAppend(project: String?, file: String, text: String)
+    /// The files in `memory/` and `files/`.
+    case files(project: String?)
 }
 
 /// Prompts the server sends to a new agent on a schedule.

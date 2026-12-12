@@ -107,6 +107,10 @@ extension AgentSessions {
                 throw ServiceError(.badRequest, "Close this conversation before deleting it.")
             }
             entries.removeValue(forKey: session)
+            projectIndexLock.withLock {
+                sessionProjects[session] = nil
+                sessionLanes[session] = nil
+            }
             changed(session, entry.snapshot.revision &+ 1)
             return Saved(snapshot: entry.snapshot, directory: entry.directory, archived: entry.archived ? true : nil,
                          closedAt: entry.closedAt, retention: entry.retention)
@@ -243,6 +247,7 @@ extension AgentSessions {
                             text: continuationText, model: decision.model, effort: decision.effort,
                             provider: decision.provider, providerID: decision.providerID,
                             planMode: entry.snapshot.planMode == true)
+                        entry.failoverPromptID = prompt.id
                         do {
                             _ = try self.handleInbox(.submit(session: session, prompt: prompt),
                                                      entry: entry, byParent: preservedReport)

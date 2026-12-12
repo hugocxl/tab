@@ -194,4 +194,109 @@ final class AgentModelRouterTests: XCTestCase {
         XCTAssertEqual(decision.provider, .codex)
         XCTAssertTrue(decision.reason.contains("failover"))
     }
+
+    // MARK: Ordering and load
+
+    /// Three accounts on separate sign-ins, all ready, with no catalogs.
+    private func pool(_ ids: [String], used: [String: Double], active: [String: Int] = [:],
+                      models: @escaping @Sendable (RepositoryId, AgentProviderConfig) async -> [AgentModelDescriptor] = { _, _ in [] })
+        -> AgentModelRouter {
+        let configs = ids.map { makeConfig(id: $0, kind: .claude, name: $0, home: "~/.\($0)") }
+        let state = AgentProvidersState(settings: AgentProviderSettings(providers: configs), health: ids.map(readyHealth))
+        let usage = ids.compactMap { id in used[id].map { limits(.claude, id: id, used: $0) } }
+        return AgentModelRouter(providersState: { state }, usageLimits: { usage }, models: models,
+                                activeThreadCounts: { active })
+    }
+
+    func testCandidateOrderIsTransitiveAcrossUsageLevels() async throws {
+        let config = ProjectConfig(project: project, name: "Order", routing: .dynamicDefault)
+        let used: [String: Double] = ["a": 50, "b": 35, "c": 20]
+        // Pairwise "20 points apart" rules made a cycle here (a<b by order, b<c by order, c<a by
+        // usage), so the pick depended on the order `min` met them. Every order picks the same one.
+        var picks: Set<String?> = []
+        for ids in [["a", "b", "c"], ["a", "c", "b"], ["b", "a", "c"], ["b", "c", "a"], ["c", "a", "b"], ["c", "b", "a"]] {
+            var routing = ProjectModelRouting.dynamicDefault
+            routing.allowedProviders = ids
+            let ordered = ProjectConfig(project: project, name: "Order", routing: routing)
+            let decision = try await pool(["a", "b", "c"], used: used).route(
+                ModelRouteRequest(project: project, config: ordered, profile: .balanced))
+            // b and c share the 20–40% band; a (40–60%) never wins, the earlier of b and c does.
+            XCTAssertEqual(decision.providerID, ids.first { $0 != "a" })
+            picks.insert(decision.providerID)
+        }
+        XCTAssertEqual(picks, ["b", "c"])
+        let decision = try await pool(["a", "b", "c"], used: ["a": 50, "b": 45, "c": 41]).route(
+            ModelRouteRequest(project: project, config: config, profile: .balanced))
+        XCTAssertEqual(decision.providerID, "a", "within one band, pool order decides")
+    }
+
+    func testParallelThreadsSpreadAcrossHealthyAccounts() async throws {
+        let config = ProjectConfig(project: project, name: "Spread", routing: .dynamicDefault)
+        let ids = ["a", "b", "c"]
+        let idle = try await pool(ids, used: [:]).route(ModelRouteRequest(project: project, config: config, profile: .fast))
+        XCTAssertEqual(idle.providerID, "a")
+        let one = try await pool(ids, used: [:], active: ["a": 1])
+            .route(ModelRouteRequest(project: project, config: config, profile: .fast))
+        XCTAssertEqual(one.providerID, "b")
+        let two = try await pool(ids, used: [:], active: ["a": 1, "b": 1])
+            .route(ModelRouteRequest(project: project, config: config, profile: .fast))
+        XCTAssertEqual(two.providerID, "c")
+        // Usage bands and running threads add up: a quiet account 20% further on beats a busy one.
+        let mixed = try await pool(ids, used: ["a": 5, "b": 25, "c": 5], active: ["a": 2, "c": 2])
+            .route(ModelRouteRequest(project: project, config: config, profile: .fast))
+        XCTAssertEqual(mixed.providerID, "b")
+    }
+
+    func testCatalogsAreFetchedTogether() async throws {
+        let inFlight = LockedBox<(now: Int, peak: Int)>((0, 0))
+        let lock = NSLock()
+        let router = pool(["a", "b", "c"], used: ["a": 95, "b": 30, "c": 10]) { _, config in
+            lock.withLock {
+                var value = inFlight.get()
+                value.now += 1
+                value.peak = max(value.peak, value.now)
+                inFlight.set(value)
+            }
+            try? await Task.sleep(for: .milliseconds(200))
+            lock.withLock {
+                var value = inFlight.get()
+                value.now -= 1
+                inFlight.set(value)
+            }
+            return [AgentModelDescriptor(id: "sonnet-\(config.id)", title: "Sonnet", reasoningEfforts: [.medium])]
+        }
+        let config = ProjectConfig(project: project, name: "Fetch", routing: .dynamicDefault)
+        let decision = try await router.route(ModelRouteRequest(project: project, config: config, profile: .balanced))
+        XCTAssertEqual(decision.providerID, "c", "the hot account loses; the lowest band wins")
+        XCTAssertEqual(decision.model, "sonnet-c", "each account's own catalog")
+        XCTAssertGreaterThan(inFlight.get().peak, 1, "catalogs load at the same time, not one after another")
+    }
+
+    func testAntigravityWithoutACatalogAndEveryBucketSpentIsSkipped() async throws {
+        let agy = makeConfig(id: "antigravity", kind: .antigravity, name: "Antigravity")
+        let codex = makeConfig(id: "codex", kind: .codex, name: "Codex")
+        let state = AgentProvidersState(settings: AgentProviderSettings(providers: [agy, codex]),
+                                        health: [readyHealth("antigravity"), readyHealth("codex")])
+        let spent = AgentUsageLimits(provider: .antigravity, providerId: "antigravity", windows: [
+            AgentUsageWindow(id: "gemini-5h", kind: .session, label: "Session · Gemini", usedPercent: 100,
+                             resetsAt: Date().addingTimeInterval(3600)),
+            AgentUsageWindow(id: "3p-5h", kind: .session, label: "Session · Claude/GPT", usedPercent: 100,
+                             resetsAt: Date().addingTimeInterval(3600)),
+        ])
+        // The catalog fetch failed, so no model is picked and model-scoped buckets wouldn't apply.
+        let router = AgentModelRouter(providersState: { state },
+                                      usageLimits: { [spent, self.limits(.codex, id: "codex", used: 60)] },
+                                      models: { _, _ in [] })
+        let config = ProjectConfig(project: project, name: "Spent", routing: .dynamicDefault)
+        let decision = try await router.route(ModelRouteRequest(project: project, config: config, profile: .deep))
+        XCTAssertEqual(decision.provider, .codex)
+
+        // With one bucket left, Antigravity still runs.
+        var halfSpent = spent
+        halfSpent.windows[1].usedPercent = 40
+        let partial = halfSpent
+        let open = AgentModelRouter(providersState: { state }, usageLimits: { [partial] }, models: { _, _ in [] })
+        let kept = try await open.route(ModelRouteRequest(project: project, config: config, profile: .deep))
+        XCTAssertEqual(kept.provider, .antigravity)
+    }
 }

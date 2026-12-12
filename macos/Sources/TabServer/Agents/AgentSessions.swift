@@ -286,6 +286,10 @@ final class AgentSessions: @unchecked Sendable {
         var threadProfile: ProjectModelProfile?
         var threadRoutingReason: String?
         var threadGroup: String?
+        /// Expected total number of threads in `threadGroup`, so the fan-in waits for siblings not started yet.
+        var threadGroupSize: Int?
+        /// Already reported early (`onFailureOrAllDone`) but still counts toward its group's digest.
+        var groupReportedEarly = false
         var threadNotify: ProjectThreadNotify?
         /// The repositories and worktrees a project thread works in, its own first.
         var threadLanes: [ProjectLane] = []
@@ -297,6 +301,9 @@ final class AgentSessions: @unchecked Sendable {
         var failedLimitProviders: [String] = []
         /// True while an async rate-limit failover lookup is in flight.
         var failoverInFlight = false
+        /// The queued prompt automatic failover submitted, which carries on the failed turn
+        /// rather than starting a new one, even when it repeats the user's words.
+        var failoverPromptID: String?
 
         init(_ snapshot: AgentChatSnapshot, directory: String) {
             self.snapshot = snapshot
@@ -336,6 +343,8 @@ final class AgentSessions: @unchecked Sendable {
         var threadNotify: ProjectThreadNotify?
         var threadLanes: [ProjectLane]?
         var lastProjectContextFingerprint: String?
+        var threadGroupSize: Int?
+        var groupReportedEarly: Bool?
     }
 
     /// Where a request's snapshot goes: a waiting caller, or a queued delivery that
@@ -535,6 +544,8 @@ final class AgentSessions: @unchecked Sendable {
                 entry.threadProfile = saved.threadProfile
                 entry.threadRoutingReason = saved.threadRoutingReason
                 entry.threadGroup = saved.threadGroup
+                entry.threadGroupSize = saved.threadGroupSize
+                entry.groupReportedEarly = saved.groupReportedEarly == true
                 entry.threadNotify = saved.threadNotify
                 entry.threadLanes = saved.threadLanes ?? []
                 if !entry.threadLanes.isEmpty {
@@ -1483,8 +1494,13 @@ final class AgentSessions: @unchecked Sendable {
                 entry.owesReport = delivering ? entry.deliveringByParent : caller != nil && caller == entry.snapshot.parent
             }
             entry.resumeAfterRestart = false
+            let failingOver = delivering && entry.failoverPromptID.map { id in
+                entry.inbox.records.contains { $0.id == id && $0.display?.state == .delivering }
+            } == true
+            if failingOver { entry.failoverPromptID = nil }
             // A non-automatic user turn resets any consecutive rate-limit failover tracking.
-            if !restartResume, !reported, text != AgentUsageResume.failoverPrompt, text != AgentUsageResume.prompt {
+            if !restartResume, !reported, !failingOver,
+               text != AgentUsageResume.failoverPrompt, text != AgentUsageResume.prompt {
                 entry.failoverAttempts = 0
                 entry.failedLimitProviders = []
             }
@@ -1608,12 +1624,20 @@ final class AgentSessions: @unchecked Sendable {
             if let runtime = entry.runtime {
                 var environment = launchEnvironment
                 environment["TAB_AGENT_ID"] = id.description
+                if let project = entry.projectId { environment["TAB_PROJECT_ID"] = project.description }
                 environment[AgentContext.providedVariable] = "1"
                 let context = AgentContext(place: .agentPane(agent: id.description),
                                            repository: repositoryContext(entry.snapshot.repository, id),
                                            cli: cliDirectory.map { ($0 as NSString).appendingPathComponent(Executable.cli) },
                                            infrastructure: infrastructure(), machine: machine)
                 if let project = entry.projectId, let update = projectContextUpdate?(project, id) {
+                    // Claude and Codex apply the launch instructions on resume too; other providers
+                    // only on a fresh session, so a resumed one gets what changed as a delta.
+                    let instructionsDelivered = entry.snapshot.providerSession == nil
+                        || entry.snapshot.provider == .claude || entry.snapshot.provider == .codex
+                    if !instructionsDelivered, update.fingerprint != entry.lastProjectContextFingerprint {
+                        projectDelta = update.delta
+                    }
                     entry.lastProjectContextFingerprint = update.fingerprint
                 }
                 // A fork carries the conversation's title to the provider's new thread.
@@ -1872,17 +1896,19 @@ final class AgentSessions: @unchecked Sendable {
                                                          text: text, isComplete: false), entry: entry))
             }
         case .status(let status):
-            if status == .idle, entry.interrupting == nil,
-               entry.snapshot.status == .working || entry.snapshot.status == .waiting {
+            // A turn the provider reported failed ends failed, though its runtime goes on.
+            let failedTurn = entry.snapshot.turns?.last.map { $0.completedAt == nil && $0.failure != nil } == true
+            let ended = status == .idle && entry.interrupting == nil
+                && (entry.snapshot.status == .working || entry.snapshot.status == .waiting)
+            // Only a turn that ended by itself counts as progress; a failed one (such as a usage
+            // limit) keeps its failover count and failed providers, so failover stops after
+            // `AgentUsageResume.maxFailovers` and never returns to a provider that already failed.
+            if ended, !failedTurn {
                 entry.hasSuccessfulTurn = true
                 entry.failoverAttempts = 0
                 entry.failedLimitProviders = []
             }
-            let ended = status == .idle && entry.interrupting == nil
-                && (entry.snapshot.status == .working || entry.snapshot.status == .waiting)
             entry.snapshot.status = status
-            // A turn the provider reported failed ends failed, though its runtime goes on.
-            let failedTurn = entry.snapshot.turns?.last.map { $0.completedAt == nil && $0.failure != nil } == true
             let outcome: AgentChatTurn.Outcome? = status == .idle ? (entry.interrupting == nil ? (failedTurn ? .failed : .completed) : .interrupted)
                 : status == .failed ? .failed : status == .closed ? .cancelled : nil
             updateTurn(entry, status: status, outcome: outcome)
@@ -2328,7 +2354,8 @@ final class AgentSessions: @unchecked Sendable {
         fresh.commands = archived.commands; fresh.commandDescriptors = archived.commandDescriptors
         // Clearing keeps it in its tree: it still stops with, and reports to, its parent.
         fresh.parent = archived.parent
-        let replacement = Saved(snapshot: fresh, directory: entry.directory, hasSuccessfulTurn: false)
+        var replacement = Saved(snapshot: fresh, directory: entry.directory, hasSuccessfulTurn: false)
+        Self.carryProjectThread(from: entry, to: &replacement)
         entry.resetting = true
         retireRuntime(entry)
         let next = fresh
@@ -2363,6 +2390,7 @@ final class AgentSessions: @unchecked Sendable {
                     let replacement = Entry(next, directory: entry.directory)
                     // Keep delivery identities so delayed retries cannot replay old messages.
                     replacement.inbox = entry.inbox
+                    carryProjectThread(from: entry, to: replacement)
                     let archive = Entry(previous, directory: entry.directory)
                     archive.archived = true
                     archive.closedAt = saved.closedAt
@@ -2382,6 +2410,39 @@ final class AgentSessions: @unchecked Sendable {
                     reply.resume(throwing: error)
                 }
             }
+        }
+    }
+
+    /// What makes `entry` a project thread, for the record that replaces it after a clear or
+    /// rewind. The archive is history, not a thread, so it never gets these.
+    private static func carryProjectThread(from entry: Entry, to saved: inout Saved) {
+        saved.projectId = entry.projectId
+        saved.threadArchived = entry.threadArchived ? true : nil
+        saved.threadProfile = entry.threadProfile
+        saved.threadRoutingReason = entry.threadRoutingReason
+        saved.threadGroup = entry.threadGroup
+        saved.threadGroupSize = entry.threadGroupSize
+        saved.threadNotify = entry.threadNotify
+        saved.threadLanes = entry.threadLanes.isEmpty ? nil : entry.threadLanes
+        saved.lastProjectContextFingerprint = entry.lastProjectContextFingerprint
+    }
+
+    /// As `carryProjectThread(from:to:)` for the replacing entry, keeping the project index in
+    /// step. Call on `queue`.
+    private func carryProjectThread(from entry: Entry, to replacement: Entry) {
+        replacement.projectId = entry.projectId
+        replacement.threadArchived = entry.threadArchived
+        replacement.threadProfile = entry.threadProfile
+        replacement.threadRoutingReason = entry.threadRoutingReason
+        replacement.threadGroup = entry.threadGroup
+        replacement.threadGroupSize = entry.threadGroupSize
+        replacement.threadNotify = entry.threadNotify
+        replacement.threadLanes = entry.threadLanes
+        replacement.lastProjectContextFingerprint = entry.lastProjectContextFingerprint
+        let session = replacement.snapshot.session
+        projectIndexLock.withLock {
+            sessionProjects[session] = entry.projectId
+            sessionLanes[session] = entry.threadLanes.isEmpty ? nil : entry.threadLanes
         }
     }
 
@@ -2920,10 +2981,11 @@ final class AgentSessions: @unchecked Sendable {
         fresh.items.append(AgentChatItem(kind: .notice, text: restoredFiles.isEmpty
             ? "Rewound to before a message. The full conversation is kept in history."
             : "Rewound to before a message and restored \(restoredFiles.count == 1 ? "1 file" : "\(restoredFiles.count) files"). The full conversation is kept in history."))
-        let replacement = Saved(turnForkPoints: forkPoints, alwaysAllowedTools: entry.alwaysAllowedTools.isEmpty ? nil : entry.alwaysAllowedTools.sorted(),
+        var replacement = Saved(turnForkPoints: forkPoints, alwaysAllowedTools: entry.alwaysAllowedTools.isEmpty ? nil : entry.alwaysAllowedTools.sorted(),
             snapshot: fresh, directory: entry.directory, hasSuccessfulTurn: !first,
             forkSource: point?.session, forkPoint: point?.message, lastProviderMessage: point?.message,
             handoffFrom: handoffTitle)
+        Self.carryProjectThread(from: entry, to: &replacement)
         let oldEarlier = earlierFile(session: session)
         let newEarlier = root.appendingPathComponent("earlier", isDirectory: true)
             .appendingPathComponent(session.description + "-" + id.description + ".jsonl")
@@ -2997,6 +3059,7 @@ final class AgentSessions: @unchecked Sendable {
                     replacementEntry.forkPoint = point?.message
                     replacementEntry.lastProviderMessage = point?.message
                     replacementEntry.handoffFrom = handoffTitle
+                    carryProjectThread(from: entry, to: replacementEntry)
                     // The reservation moves to the conversation that replaces this one.
                     replacementEntry.reverts = entry.reverts
                     if keepsRuntime, let runtime = entry.runtime, runtime.leaveSession() {
@@ -3660,7 +3723,9 @@ final class AgentSessions: @unchecked Sendable {
                           threadGroup: entry.threadGroup,
                           threadNotify: entry.threadNotify,
                           threadLanes: entry.threadLanes.isEmpty ? nil : entry.threadLanes,
-                          lastProjectContextFingerprint: entry.lastProjectContextFingerprint)
+                          lastProjectContextFingerprint: entry.lastProjectContextFingerprint,
+                          threadGroupSize: entry.threadGroupSize,
+                          groupReportedEarly: entry.groupReportedEarly ? true : nil)
         let session = entry.snapshot.session
         let file = root.appendingPathComponent(session.description + ".json")
         // An unreadable record kept in place under this ID is never written over.

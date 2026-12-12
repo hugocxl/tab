@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.215.0 - 2026-12-12
+
+### Added
+
+- Projects gain memory and thread commands, lane diffs, routing settings and more reliable failover and merges.
+
 ## 0.214.3 - 2026-12-11
 
 ### Changed

@@ -14,7 +14,7 @@ enum Threads {
             _ = try await client.identify(.cli)
             switch command {
             case let .new(selector, title, provider, model, effort, profile, excludeProviders, group,
-                          notify, repositorySelectors, worktree, compare, prompt):
+                          groupSize, notify, repositorySelectors, worktree, compare, prompt):
                 let project = try await project(selector, client: client, target: target)
                 var repositories: [RepositoryId] = []
                 for selector in repositorySelectors {
@@ -23,14 +23,16 @@ enum Threads {
                 if !compare.isEmpty {
                     let reply = try await client.project(.compareThreads(
                         project: project.id, title: title, prompt: prompt, providers: compare,
-                        group: group, repositories: repositories, worktree: worktree))
+                        model: model, effort: effort, group: group, notify: notify,
+                        repositories: repositories, worktree: worktree))
                     guard case .threads(let threads) = reply else { throw CLIError("invalid reply from the server") }
-                    Output.list(threads.map(record), columns: ["id", "name", "status", "provider", "model", "title", "note"], json: json)
+                    Output.list(threads.map(record), columns: listColumns, json: json)
                 } else {
                     let snapshot = try await create(
                         in: project, title: title, prompt: prompt, provider: provider,
                         model: model, effort: effort, profile: profile, excludeProviders: excludeProviders,
-                        group: group, notify: notify, repositories: repositories, worktree: worktree, client: client)
+                        group: group, groupSize: groupSize, notify: notify, repositories: repositories,
+                        worktree: worktree, client: client)
                     Output.record(Panes.agentRecord(snapshot), columns: ["id"], json: json)
                 }
             case .list(let selector, let includeArchived):
@@ -38,7 +40,7 @@ enum Threads {
                 let reply = try await client.project(.listThreads(project: project.id))
                 guard case .threads(let all) = reply else { throw CLIError("invalid reply from the server") }
                 let threads = includeArchived ? all : all.filter { !$0.archived }
-                Output.list(threads.map(record), columns: ["id", "name", "status", "provider", "model", "title", "note"], json: json)
+                Output.list(threads.map(record), columns: listColumns, json: json)
             case .archive(let selector, let threadSelector, let archived):
                 let project = try await project(selector, client: client, target: target)
                 let thread = try await Agents.resolve(threadSelector, client: client)
@@ -69,13 +71,50 @@ enum Threads {
                 let thread = try await Agents.resolve(threadSelector, client: client)
                 _ = try await client.project(.cleanThread(project: project.id, thread: thread, force: force))
                 Output.ok(json: json)
+            case .diff(let selector, let threadSelector):
+                let project = try await project(selector, client: client, target: target)
+                let thread = try await Agents.resolve(threadSelector, client: client)
+                guard case .diff(let diffs) = try await client.project(.threadDiff(project: project.id, thread: thread))
+                else { throw CLIError("invalid reply from the server") }
+                if json {
+                    Output.json(.array(diffs.map(record)))
+                } else {
+                    if diffs.isEmpty { throw CLIError("the thread works in the project's folder; it has no lane") }
+                    for diff in diffs { printDiff(diff) }
+                }
+            case let .send(selector, threadSelector, text, profile, providerName, model, effort, excludeProviders):
+                let project = try await project(selector, client: client, target: target)
+                let thread = try await Agents.resolve(threadSelector, client: client)
+                let (provider, providerID) = try await provider(providerName, client: client)
+                let request = ProjectRequest.sendThread(
+                    project: project.id, thread: thread, prompt: text, profile: profile, provider: provider,
+                    providerID: providerID, model: model, effort: effort,
+                    excludeProviders: excludeProviders.isEmpty ? nil : excludeProviders)
+                do { try request.validate() } catch {
+                    throw CLIError("the message or options are too long, or hold characters a thread can't take")
+                }
+                guard case .thread(let snapshot) = try await client.project(request)
+                else { throw CLIError("invalid reply from the server") }
+                Output.record(Panes.agentRecord(snapshot), columns: ["id"], json: json)
+            case .delete(let selector, let threadSelector, let force):
+                let project = try await project(selector, client: client, target: target)
+                let thread = try await Agents.resolve(threadSelector, client: client)
+                _ = try await client.project(.deleteThread(project: project.id, thread: thread, force: force))
+                Output.ok(json: json)
             }
         }
     }
 
+    static let listColumns = ["id", "name", "status", "provider", "model", "profile", "group", "lane", "title", "note"]
+
     /// The project `selector` names, else the one this command runs in, checked to be a project.
-    static func project(_ selector: String?, client: ServerClient,
-                        target: Target) async throws -> RepositoryDescriptor {
+    /// A thread working in a lane's worktree finds its project from `TAB_PROJECT_ID`.
+    static func project(_ selector: String?, client: ServerClient, target: Target,
+                        environment: [String: String] = ProcessInfo.processInfo.environment) async throws -> RepositoryDescriptor {
+        if selector == nil, let id = hostingProject(server: client.server.server, environment: environment),
+           let project = try await client.catalog().repositories.first(where: { $0.id == id }), project.isProject {
+            return project
+        }
         let project = try await Sessions.repository(selector, client: client, target: target)
         guard project.isProject else {
             throw CLIError(selector == nil
@@ -85,23 +124,38 @@ enum Threads {
         return project
     }
 
+    /// The project of the Tab agent this command runs in, when its server set one and is this server.
+    static func hostingProject(server: ServerId, environment: [String: String]) -> ProjectId? {
+        guard let inherited = environment["TAB_SERVER_ID"].flatMap(ServerId.init(string:)), inherited == server else {
+            return nil
+        }
+        return environment["TAB_PROJECT_ID"].flatMap(ProjectId.init(string:))
+    }
+
+    /// The provider kind and configuration `name` means: one of the server's provider IDs, else a
+    /// kind. The server's router checks sign-in and usage and picks the account.
+    static func provider(_ name: String?, client: ServerClient) async throws -> (AgentChatProvider?, String?) {
+        guard let name else { return (nil, nil) }
+        let configured = try await client.agentProviders().settings.providers
+        if let config = configured.first(where: { $0.id == name }) { return (config.kind, config.id) }
+        if let kind = AgentChatProvider(rawValue: name) { return (kind, nil) }
+        let choices = configured.filter(\.enabled).map(\.id).joined(separator: ", ")
+        throw CLIError("no provider \(name)" + (choices.isEmpty ? "" : "; the server has \(choices)"))
+    }
+
     /// Starts a thread in `project` with `prompt` as its task. Server-side routing validates
     /// provider health and usage limits for explicit, profile and default starts alike.
     static func create(in project: RepositoryDescriptor, title: String?, prompt: String, provider name: String?,
                        model: String?, effort: AgentReasoningEffort?, profile: ProjectModelProfile? = nil,
-                       excludeProviders: [String] = [], group: String? = nil, notify: ProjectThreadNotify? = nil,
-                       repositories: [RepositoryId] = [], worktree: String? = nil,
+                       excludeProviders: [String] = [], group: String? = nil, groupSize: Int? = nil,
+                       notify: ProjectThreadNotify? = nil, repositories: [RepositoryId] = [], worktree: String? = nil,
                        client: ServerClient) async throws -> AgentChatSnapshot {
-        var provider: AgentChatProvider?
-        var providerID: String?
-        if let name {
-            (provider, providerID) = try await Agents.provider(name, sending: true, model: model, client: client)
-        }
+        let (provider, providerID) = try await self.provider(name, client: client)
         let thread = ProjectThreadCreate(
             project: project.id, title: title, prompt: prompt, provider: provider,
             providerID: providerID, model: model, effort: effort, profile: profile,
             excludeProviders: excludeProviders.isEmpty ? nil : excludeProviders,
-            group: group, notify: notify, repositories: repositories, worktree: worktree)
+            group: group, groupSize: groupSize, notify: notify, repositories: repositories, worktree: worktree)
         do {
             try thread.validate()
         } catch {
@@ -128,8 +182,41 @@ enum Threads {
             "routingReason": thread.routingReason.map(JSONValue.string) ?? .null,
             "group": thread.group.map(JSONValue.string) ?? .null,
             "lanes": .array(thread.lanes.map(record)),
+            "lane": laneSummary(thread.lanes).map(JSONValue.string) ?? .null,
             "parent": thread.parent.map { .string($0.description) } ?? .null,
         ])
+    }
+
+    /// A thread's lane in a few words: its branch and the repositories it spans.
+    static func laneSummary(_ lanes: [ProjectLane]) -> String? {
+        guard !lanes.isEmpty else { return nil }
+        let names = lanes.map(\.name).joined(separator: ",")
+        let branches = Set(lanes.compactMap(\.branch))
+        guard branches.count == 1, let branch = branches.first else { return names }
+        return lanes.count == 1 ? branch : "\(branch) (\(lanes.count) repos)"
+    }
+
+    static func record(_ diff: ProjectLaneDiff) -> JSONValue {
+        .object([
+            "repositoryId": .string(diff.repository.description),
+            "name": .string(diff.name),
+            "branch": diff.branch.map(JSONValue.string) ?? .null,
+            "base": diff.base.map(JSONValue.string) ?? .null,
+            "stat": .string(diff.stat),
+            "diff": .string(diff.diff),
+            "truncated": .bool(diff.truncated),
+        ])
+    }
+
+    static func printDiff(_ diff: ProjectLaneDiff) {
+        let range = [diff.branch, diff.base].compactMap { $0 }.joined(separator: " against ")
+        Output.line("== \(diff.name)" + (range.isEmpty ? "" : " (\(range))") + " ==")
+        let stat = diff.stat.trimmingCharacters(in: .newlines)
+        Output.line(stat.isEmpty ? "no changes" : stat)
+        let body = diff.diff.trimmingCharacters(in: .newlines)
+        if !body.isEmpty { Output.line("\n" + body) }
+        if diff.truncated { Output.line("[diff truncated]") }
+        Output.line("")
     }
 
     static func record(_ lane: ProjectLane) -> JSONValue {

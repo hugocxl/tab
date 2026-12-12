@@ -35,17 +35,20 @@ struct AgentModelRouter: Sendable {
     var providersState: @Sendable () -> AgentProvidersState
     var usageLimits: @Sendable () async -> [AgentUsageLimits]
     var models: @Sendable (RepositoryId, AgentProviderConfig) async -> [AgentModelDescriptor]
+    var activeThreadCounts: @Sendable () -> [String: Int]
     var manifest: AgentModelManifest
     var now: @Sendable () -> Date
 
     init(providersState: @escaping @Sendable () -> AgentProvidersState,
          usageLimits: @escaping @Sendable () async -> [AgentUsageLimits],
          models: @escaping @Sendable (RepositoryId, AgentProviderConfig) async -> [AgentModelDescriptor],
+         activeThreadCounts: @escaping @Sendable () -> [String: Int] = { [:] },
          manifest: AgentModelManifest = .shared,
          now: @escaping @Sendable () -> Date = { Date() }) {
         self.providersState = providersState
         self.usageLimits = usageLimits
         self.models = models
+        self.activeThreadCounts = activeThreadCounts
         self.manifest = manifest
         self.now = now
     }
@@ -286,7 +289,42 @@ struct AgentModelRouter: Sendable {
         var isDifferentKind: Bool
         var underThreshold: Bool
         var usedPercent: Double
+        var activeCount: Int
         var orderIndex: Int
+
+        /// Usage band (each 20% of quota used) plus the threads already running on the account:
+        /// lower wins, so parallel threads spread across healthy accounts instead of piling onto the first.
+        var effectiveLoad: Int { Int(max(0, usedPercent) / 20) + activeCount }
+    }
+
+    /// Strict weak ordering of candidates: compares one fixed key lexicographically, so the order
+    /// is transitive whatever the usage levels.
+    private static func ranksBefore(_ a: ScoredCandidate, _ b: ScoredCandidate, profile: ProjectModelProfile) -> Bool {
+        // 1. A candidate under the soft usage threshold beats a hot one.
+        if a.underThreshold != b.underThreshold { return a.underThreshold }
+        // 2. Explicit profile targets beat automatic pool picks.
+        if a.isExplicitTarget != b.isExplicitTarget { return a.isExplicitTarget }
+        // 3. For the review profile, a different provider family.
+        if profile == .review, a.isDifferentKind != b.isDifferentKind { return a.isDifferentKind }
+        // 4. A model matching the desired tier.
+        if a.matchesDesiredTier != b.matchesDesiredTier { return a.matchesDesiredTier }
+        if a.underThreshold {
+            // 5. Healthy: the lighter load (usage band plus running threads).
+            if a.effectiveLoad != b.effectiveLoad { return a.effectiveLoad < b.effectiveLoad }
+        } else {
+            // 6. Hot: the most headroom, then the fewest running threads.
+            if a.usedPercent != b.usedPercent { return a.usedPercent < b.usedPercent }
+            if a.activeCount != b.activeCount { return a.activeCount < b.activeCount }
+        }
+        return a.orderIndex < b.orderIndex
+    }
+
+    /// Threads running on `config`'s account: its own and those of configs sharing its sign-in.
+    private static func activeCount(_ config: AgentProviderConfig, counts: [String: Int],
+                                    configs: [AgentProviderConfig]) -> Int {
+        guard !counts.isEmpty else { return 0 }
+        let sharing = configs.filter { $0.id != config.id && $0.sharesSignIn(with: config) }.map(\.id)
+        return ([config.id] + sharing).reduce(0) { $0 + (counts[$1] ?? 0) }
     }
 
     private func pickBestCandidate(for request: ModelRouteRequest, profile: ProjectModelProfile,
@@ -295,6 +333,7 @@ struct AgentModelRouter: Sendable {
                                    now: Date, prefix: String) async -> ModelRouteDecision? {
         let threshold = Double(request.config.routing.softUsageThreshold)
         let excluded = Set(request.excludeProviders.map { $0.lowercased() })
+        let counts = activeThreadCounts()
         var scored: [ScoredCandidate] = []
 
         // A. Explicit targets configured for this profile win first (in configured order) when healthy and under threshold.
@@ -312,22 +351,41 @@ struct AgentModelRouter: Sendable {
                     config: config, model: chosenModel, effort: request.effort ?? target.effort, usage: usage,
                     isExplicitTarget: true, matchesDesiredTier: true,
                     isDifferentKind: request.preferDifferentKindFrom.map { $0 != config.kind } ?? false,
-                    underThreshold: used < threshold, usedPercent: used, orderIndex: index))
+                    underThreshold: used < threshold, usedPercent: used,
+                    activeCount: Self.activeCount(config, counts: counts, configs: configs), orderIndex: index))
             }
         }
 
         // B. Pool candidates scored using live catalogs + manifest tiers + usage headroom.
         let desiredTier = Self.desiredTier(for: profile)
-        for (index, config) in pool.enumerated() {
-            let health = state.health(config.id)
+        // Provider-level availability first (enabled, installed, signed in, not broken, account not spent).
+        let ready: [(index: Int, config: AgentProviderConfig, usage: AgentUsageLimits?)] = pool.enumerated().compactMap { index, config in
             let usage = Self.usage(for: config, in: limits, providers: configs)
-            // First check provider-level availability (enabled, installed, signed in, not broken, account not spent).
-            if refusal(config, health: health, usage: usage, model: nil, now: now) != nil { continue }
-
-            let availableModels = await models(request.project, config)
+            guard refusal(config, health: state.health(config.id), usage: usage, model: nil, now: now) == nil else { return nil }
+            return (index, config, usage)
+        }
+        // Fetch every ready account's catalog at once, then score in pool order.
+        let project = request.project
+        let fetch = models
+        let catalogs = await withTaskGroup(of: (Int, [AgentModelDescriptor]).self) { group in
+            for candidate in ready {
+                let config = candidate.config
+                let index = candidate.index
+                group.addTask { (index, await fetch(project, config)) }
+            }
+            var catalogs: [Int: [AgentModelDescriptor]] = [:]
+            for await (index, models) in group { catalogs[index] = models }
+            return catalogs
+        }
+        for (index, config, usage) in ready {
+            let health = state.health(config.id)
+            let availableModels = catalogs[index] ?? []
             let pick = pickModel(for: profile, desiredTier: desiredTier, requestedModel: request.model,
                                  requestedEffort: request.effort, in: availableModels, config: config,
                                  usage: usage, now: now)
+            // Without a catalog no model is picked, so model-scoped windows (Antigravity's Gemini and
+            // Claude/GPT buckets) don't apply; an account whose every window is spent can't run anything.
+            if availableModels.isEmpty, pick.model == nil, let usage, Self.everyWindowSpent(usage, now: now) { continue }
             // Verify the chosen model isn't blocked by a model-scoped window.
             if refusal(config, health: health, usage: usage, model: pick.model, now: now) != nil { continue }
             let used = Self.maxUsedPercent(usage, model: pick.model, now: now) ?? 0
@@ -335,24 +393,11 @@ struct AgentModelRouter: Sendable {
                 config: config, model: pick.model, effort: pick.effort, usage: usage,
                 isExplicitTarget: false, matchesDesiredTier: pick.matchedTier,
                 isDifferentKind: request.preferDifferentKindFrom.map { $0 != config.kind } ?? false,
-                underThreshold: used < threshold, usedPercent: used, orderIndex: index))
+                underThreshold: used < threshold, usedPercent: used,
+                activeCount: Self.activeCount(config, counts: counts, configs: configs), orderIndex: index))
         }
 
-        guard let best = scored.min(by: { a, b in
-            // 1. Always prefer a candidate under the soft usage threshold.
-            if a.underThreshold != b.underThreshold { return a.underThreshold }
-            // 2. Explicit profile overrides beat automatic pool picks.
-            if a.isExplicitTarget != b.isExplicitTarget { return a.isExplicitTarget }
-            // 3. For review profile, prefer a different provider family when available.
-            if profile == .review, a.isDifferentKind != b.isDifferentKind { return a.isDifferentKind }
-            // 4. Prefer a model that matches the requested tier.
-            if a.matchesDesiredTier != b.matchesDesiredTier { return a.matchesDesiredTier }
-            // 5. If both are hot (>= threshold), pick whichever has more headroom; otherwise respect pool order.
-            if !a.underThreshold, a.usedPercent != b.usedPercent { return a.usedPercent < b.usedPercent }
-            // 6. Within healthy band, if usage differs significantly (> 20%), favor the provider with more room.
-            if abs(a.usedPercent - b.usedPercent) >= 20 { return a.usedPercent < b.usedPercent }
-            return a.orderIndex < b.orderIndex
-        }) else { return nil }
+        guard let best = scored.min(by: { Self.ranksBefore($0, $1, profile: profile) }) else { return nil }
 
         return ModelRouteDecision(
             provider: best.config.kind, providerID: best.config.isBuiltIn ? nil : best.config.id,
@@ -479,6 +524,15 @@ struct AgentModelRouter: Sendable {
                   window.resetsAt.map({ $0 > now }) ?? true else { return false }
             return applies(window, provider: usage.provider, model: model)
         }.max { ($0.resetsAt ?? .distantFuture) < ($1.resetsAt ?? .distantFuture) }
+    }
+
+    /// Whether `usage` has active quota windows (spend caps aside) and every one is used up.
+    static func everyWindowSpent(_ usage: AgentUsageLimits, now: Date = Date()) -> Bool {
+        guard usage.failure == nil else { return false }
+        let active = usage.windows.filter { window in
+            (window.kind != .monthly || !window.id.contains("spend")) && (window.resetsAt.map { $0 > now } ?? true)
+        }
+        return !active.isEmpty && active.allSatisfy { $0.usedPercent >= 100 }
     }
 
     private static func applies(_ window: AgentUsageWindow, provider: AgentChatProvider, model: String?) -> Bool {

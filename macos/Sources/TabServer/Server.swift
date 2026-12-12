@@ -60,6 +60,8 @@ public final class Server: @unchecked Sendable {
     let agentTitles: AgentTitles
     /// The folders of projects, under `projects/`.
     let projectStore: ProjectStore
+    /// What each project session was last told of its project, for per-section deltas.
+    let projectContextTracker: ProjectContextTracker
     let shellIntegration: ShellIntegration?
     let lifecycle = DispatchQueue(label: "tab.server.lifecycle", qos: .utility)
     /// Ends the terminals of closed panes, which can take a while, away from
@@ -189,8 +191,11 @@ public final class Server: @unchecked Sendable {
             }
             return AgentContext.Repository(name: repository.name, directory: repository.directory.rawValue, kind: kind)
         }
-        agents.projectContextUpdate = { project, _ in
-            Server.projectContextDelta(projectStore, catalog: catalog, project: project)
+        let projectContextTracker = ProjectContextTracker()
+        self.projectContextTracker = projectContextTracker
+        agents.projectContextUpdate = { project, session in
+            Server.projectContextDelta(projectStore, catalog: catalog, project: project, session: session,
+                                       tracker: projectContextTracker)
         }
         let infrastructure = InfrastructureStore(url: dirs.infrastructure)
         self.infrastructure = infrastructure

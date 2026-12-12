@@ -44,15 +44,19 @@ enum ProjectThreadPresentation {
         }
     }
 
-    /// Whether the thread waits on the person: a question, an approval, a failure or an unseen result.
+    /// Whether the thread waits on the person: a question, an approval or a failure. A finished
+    /// reply the person hasn't read doesn't count; it shows as done.
     static func needsYou(_ thread: ProjectThread) -> Bool {
-        thread.attention != nil || thread.status == .waiting || thread.status == .failed
+        thread.status == .waiting || thread.status == .failed
+            || thread.attention == .needsApproval || thread.attention == .needsInput || thread.attention == .failed
     }
 
     static func mark(_ thread: ProjectThread) -> ProjectStatusMark.State {
         if thread.status == .failed || thread.attention == .failed { return .failed }
         if thread.status == .working { return .working }
-        if thread.status == .waiting || thread.attention != nil { return .attention }
+        if thread.status == .waiting || thread.attention == .needsApproval || thread.attention == .needsInput {
+            return .attention
+        }
         if thread.status == .idle && thread.turnCount > 0 { return .done }
         return .none
     }
@@ -505,21 +509,39 @@ final class ProjectThreadsPanelContent: RightPanelContent {
     }
 
     private func delete(_ thread: ProjectThread) {
-        guard let target, let client = model.client(for: target.id) else { return }
+        guard let target, let client = model.sideClient(for: target.id) else { return }
         Task { @MainActor [weak self] in
-            let confirmed = await self?.model.presenter?.confirm(
+            guard let self else { return }
+            let worktrees = thread.lanes.contains(where: \.owned) ? " The worktrees the project made for it are removed too." : ""
+            let confirmed = await self.model.presenter?.confirm(
                 title: "Delete “\(thread.title)”?",
-                message: "Its conversation is removed for good.", confirm: "Delete", destructive: true) ?? true
+                message: "Its conversation is removed for good.\(worktrees)", confirm: "Delete", destructive: true) ?? false
             guard confirmed else { return }
             do {
-                _ = try await client.agentConversation(.delete(session: thread.id))
-                self?.threads.removeAll { $0.id == thread.id }
-                self?.render()
+                try await self.deleteRequest(client, target: target, thread: thread, force: false)
             } catch {
-                self?.toast("Couldn't delete the thread: \(ProjectFormat.error(error))")
+                let force = await self.model.presenter?.confirm(
+                    title: "Delete anyway?",
+                    message: "\(ProjectFormat.error(error)) Uncommitted changes in its worktrees are lost.",
+                    confirm: "Delete Anyway", destructive: true) ?? false
+                guard force else { return }
+                do {
+                    try await self.deleteRequest(client, target: target, thread: thread, force: true)
+                } catch {
+                    self.toast("Couldn't delete the thread: \(ProjectFormat.error(error))")
+                }
             }
-            self?.reload()
         }
+    }
+
+    private func deleteRequest(_ client: ServerAPI, target: ProjectPanelTarget, thread: ProjectThread,
+                               force: Bool) async throws {
+        let wasOpen = callbacks.activeThread(target.id) == thread.id
+        let reply = try await client.projectRequest(.deleteThread(project: target.id, thread: thread.id, force: force))
+        if wasOpen { model.closeProjectThread(in: target.id) }
+        guard self.target == target, case .threads(let list) = reply else { return }
+        threads = list
+        render()
     }
 
     private func toast(_ text: String) {
@@ -531,14 +553,18 @@ final class ProjectThreadsPanelContent: RightPanelContent {
     private func showComposer() {
         guard let target, let anchor = addButton else { return }
         composer?.close()
-        let controller = ProjectThreadComposer(theme: model.theme)
+        let links = model.projectSnapshot(for: target.id)?.config.repositories ?? []
+        let repositories = links.map { link in
+            (id: link.repository, name: callbacks.repositoryName(link.repository) ?? "Repository")
+        }
+        let controller = ProjectThreadComposer(theme: model.theme, repositories: repositories)
         let popover = NSPopover()
         popover.behavior = .transient
         popover.contentViewController = controller
         controller.onCancel = { [weak popover] in popover?.close() }
-        controller.onSubmit = { [weak self, weak controller] title, prompt, route in
+        controller.onSubmit = { [weak self, weak controller] draft in
             controller?.setBusy(true)
-            self?.createThread(title: title, prompt: prompt, route: route) { ok in
+            self?.createThread(draft) { ok in
                 controller?.setBusy(false)
                 if ok { popover.close() }
             }
@@ -556,27 +582,18 @@ final class ProjectThreadsPanelContent: RightPanelContent {
         }
     }
 
-    private func createThread(title: String?, prompt: String, route: ProjectThreadComposer.RouteChoice,
-                              completion: @escaping @MainActor (Bool) -> Void) {
+    private func createThread(_ draft: ProjectThreadComposer.Draft, completion: @escaping @MainActor (Bool) -> Void) {
         guard let target, let client = model.sideClient(for: target.id) else {
             toast("Not connected to the project's computer.")
             completion(false)
             return
         }
         let request: ProjectThreadCreate
-        switch route {
-        case .projectDefault:
-            request = ProjectThreadCreate(project: target.id, title: title, prompt: prompt)
-        case .profile(let profile):
-            request = ProjectThreadCreate(project: target.id, title: title, prompt: prompt, profile: profile)
-        case .provider(let choice):
-            request = ProjectThreadCreate(project: target.id, title: title, prompt: prompt,
-                                          provider: choice.kind, providerID: choice.id)
-        }
         do {
-            try request.validate()
+            request = try draft.request(project: target.id)
         } catch {
-            toast("The title or task is too long.")
+            toast(draft.branch.map { (try? ProjectLane.validateBranch($0)) == nil } == true
+                ? "That branch name isn't valid." : "The title or task is too long.")
             completion(false)
             return
         }
@@ -588,7 +605,7 @@ final class ProjectThreadsPanelContent: RightPanelContent {
                 guard let self else { return }
                 await self.load()
                 let thread = self.threads.first { $0.id == snapshot.session }
-                    ?? ProjectThread(id: snapshot.session, title: title ?? Self.title(from: prompt),
+                    ?? ProjectThread(id: snapshot.session, title: draft.title ?? Self.title(from: draft.prompt),
                                      provider: snapshot.provider, providerID: snapshot.providerID,
                                      model: snapshot.model, status: snapshot.status)
                 self.callbacks.openThread(thread, target.id)
@@ -841,7 +858,7 @@ final class ProjectPill: HoverView {
     }
 }
 
-/// The New Thread popover: an optional title, routing/provider choice and the task.
+/// The New Thread popover: an optional title, routing/provider choice, where it works and the task.
 final class ProjectThreadComposer: NSViewController {
     enum RouteChoice: Equatable {
         case projectDefault
@@ -849,26 +866,66 @@ final class ProjectThreadComposer: NSViewController {
         case provider(ProjectProviderChoice)
     }
 
-    var onSubmit: ((String?, String, RouteChoice) -> Void)?
+    /// What the person filled in, turned into a request by `request(project:)`.
+    struct Draft: Equatable {
+        var title: String?
+        var prompt: String
+        var route: RouteChoice = .projectDefault
+        /// The linked repository the thread works in; nil for the project's folder.
+        var repository: RepositoryId?
+        /// The branch of a new worktree lane in `repository`; nil to work in it as it is.
+        var branch: String?
+        var reportToCoordinator = false
+
+        func request(project: ProjectId) throws(ErrorCode) -> ProjectThreadCreate {
+            var request: ProjectThreadCreate
+            switch route {
+            case .projectDefault:
+                request = ProjectThreadCreate(project: project, title: title, prompt: prompt)
+            case .profile(let profile):
+                request = ProjectThreadCreate(project: project, title: title, prompt: prompt, profile: profile)
+            case .provider(let choice):
+                request = ProjectThreadCreate(project: project, title: title, prompt: prompt,
+                                              provider: choice.kind, providerID: choice.id)
+            }
+            if let repository {
+                request.repositories = [repository]
+                request.worktree = branch
+            }
+            request.reportToCoordinator = reportToCoordinator
+            try request.validate()
+            return request
+        }
+    }
+
+    typealias RepositoryChoice = (id: RepositoryId, name: String)
+
+    var onSubmit: ((Draft) -> Void)?
     var onCancel: (() -> Void)?
     private let theme: AppTheme
+    private let repositories: [RepositoryChoice]
     private let titleField = NSTextField(string: "")
     private let routePopup = NSPopUpButton()
     private var routeChoices: [RouteChoice] = [.projectDefault] + ProjectModelProfile.allCases.map(RouteChoice.profile)
+    let wherePopup = NSPopUpButton()
+    let branchField = NSTextField(string: "")
+    private var branchRow: NSView?
+    let reportCheckbox = NSButton(checkboxWithTitle: "Report to coordinator", target: nil, action: nil)
     private let prompt = ProjectTextBox(placeholder: "What should the thread do?")
     private let startButton = PillButton("Start Thread", style: .primary)
     private let cancelButton = PillButton("Cancel")
     private let spinner = Spinner()
 
-    init(theme: AppTheme) {
+    init(theme: AppTheme, repositories: [RepositoryChoice] = []) {
         self.theme = theme
+        self.repositories = repositories
         super.init(nibName: nil, bundle: nil)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     override func loadView() {
-        let root = ThemedView(frame: NSRect(x: 0, y: 0, width: 320, height: 276))
+        let root = ThemedView(frame: NSRect(x: 0, y: 0, width: 320, height: 330))
         root.theme = theme
         let heading = makeLabel("New thread", font: AppFont.header, color: theme.fg)
         titleField.placeholderString = "Title (optional)"
@@ -879,10 +936,30 @@ final class ProjectThreadComposer: NSViewController {
         routePopup.font = AppFont.small
         routePopup.setAccessibilityLabel("Model routing")
         rebuildRouteMenu(providers: [])
-        let routeRow = NSStackView(views: [makeLabel("Model", font: AppFont.small, color: theme.fgMuted), routePopup])
-        routeRow.orientation = .horizontal
-        routeRow.alignment = .centerY
-        routeRow.spacing = Metrics.gutter
+        let routeRow = row("Model", routePopup)
+
+        wherePopup.controlSize = .small
+        wherePopup.font = AppFont.small
+        wherePopup.setAccessibilityLabel("Where the thread works")
+        wherePopup.addItem(withTitle: "Project folder")
+        for repository in repositories { wherePopup.addItem(withTitle: repository.name) }
+        wherePopup.target = self
+        wherePopup.action = #selector(whereChanged)
+        let whereRow = row("Where", wherePopup)
+        whereRow.isHidden = repositories.isEmpty
+        branchField.placeholderString = "New worktree branch (optional)"
+        branchField.font = AppFont.small
+        branchField.controlSize = .small
+        branchField.bezelStyle = .roundedBezel
+        branchField.setAccessibilityLabel("Branch")
+        branchField.delegate = self
+        let branchRow = row("Branch", branchField)
+        branchRow.isHidden = true
+        self.branchRow = branchRow
+        reportCheckbox.state = .off
+        reportCheckbox.font = AppFont.small
+        reportCheckbox.controlSize = .small
+
         prompt.theme = theme
         prompt.textView.onSave = { [weak self] in self?.submit() }
         prompt.onChange = { [weak self] _ in self?.updateButton() }
@@ -897,14 +974,15 @@ final class ProjectThreadComposer: NSViewController {
         let buttons = NSStackView(views: [spinner, spacer, cancelButton, startButton])
         buttons.orientation = .horizontal
         buttons.spacing = Metrics.gutter
-        let column = NSStackView(views: [heading, titleField, routeRow, prompt, buttons])
+        let column = NSStackView(views: [heading, titleField, routeRow, whereRow, branchRow, reportCheckbox, prompt, buttons])
         column.orientation = .vertical
         column.alignment = .leading
         column.spacing = 10
+        column.detachesHiddenViews = true
         column.edgeInsets = NSEdgeInsets(top: 14, left: 14, bottom: 14, right: 14)
         root.addSubview(column)
         column.pinEdges(to: root)
-        for view in [titleField, routeRow, prompt, buttons] as [NSView] {
+        for view in [titleField, routeRow, whereRow, branchRow, prompt, buttons] as [NSView] {
             view.widthAnchor.constraint(equalTo: column.widthAnchor, constant: -28).isActive = true
         }
         NSLayoutConstraint.activate([
@@ -913,6 +991,18 @@ final class ProjectThreadComposer: NSViewController {
         ])
         view = root
         updateButton()
+    }
+
+    /// A muted label beside a control, the control taking the rest of the width.
+    private func row(_ label: String, _ control: NSView) -> NSStackView {
+        let title = makeLabel(label, font: AppFont.small, color: theme.fgMuted)
+        title.setContentHuggingPriority(.required, for: .horizontal)
+        control.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let row = NSStackView(views: [title, control])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = Metrics.gutter
+        return row
     }
 
     func setProviders(_ providers: [ProjectProviderChoice]) {
@@ -943,6 +1033,39 @@ final class ProjectThreadComposer: NSViewController {
         return routeChoices.indices.contains(index) ? routeChoices[index] : .projectDefault
     }
 
+    /// The linked repository chosen under Where; nil for the project's folder.
+    private var selectedRepository: RepositoryId? {
+        let index = wherePopup.indexOfSelectedItem - 1
+        return repositories.indices.contains(index) ? repositories[index].id : nil
+    }
+
+    /// Chooses where the thread works: a linked repository, or nil for the project's folder.
+    func selectRepository(_ repository: RepositoryId?) {
+        let index = repository.flatMap { id in repositories.firstIndex { $0.id == id } }
+        wherePopup.selectItem(at: index.map { $0 + 1 } ?? 0)
+        whereChanged()
+    }
+
+    @objc private func whereChanged() {
+        branchRow?.isHidden = selectedRepository == nil
+        updateButton()
+    }
+
+    private var branch: String? {
+        guard selectedRepository != nil else { return nil }
+        let branch = branchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        return branch.isEmpty ? nil : branch
+    }
+
+    /// What the popover would start now.
+    var draft: Draft {
+        let title = titleField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        return Draft(title: title.isEmpty ? nil : title,
+                     prompt: prompt.string.trimmingCharacters(in: .whitespacesAndNewlines),
+                     route: selectedRoute, repository: selectedRepository, branch: branch,
+                     reportToCoordinator: reportCheckbox.state == .on)
+    }
+
     func focus() {
         view.window?.makeFirstResponder(prompt.textView)
     }
@@ -950,21 +1073,37 @@ final class ProjectThreadComposer: NSViewController {
     func setBusy(_ busy: Bool) {
         spinner.isHidden = !busy
         busy ? spinner.startAnimation(nil) : spinner.stopAnimation(nil)
-        startButton.isEnabled = !busy && hasPrompt
         titleField.isEnabled = !busy
         routePopup.isEnabled = !busy
+        wherePopup.isEnabled = !busy
+        branchField.isEnabled = !busy
+        reportCheckbox.isEnabled = !busy
         prompt.isEditable = !busy
+        startButton.isEnabled = !busy && canStart
     }
 
     private var hasPrompt: Bool { !prompt.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
+    /// A task, and a branch Git would take when one is typed.
+    private var canStart: Bool {
+        guard hasPrompt else { return false }
+        guard let branch else { return true }
+        return (try? ProjectLane.validateBranch(branch)) != nil
+    }
+
     private func updateButton() {
-        startButton.isEnabled = hasPrompt
+        startButton.isEnabled = canStart
+        branchField.textColor = branch.map { (try? ProjectLane.validateBranch($0)) == nil } == true ? theme.danger : theme.fg
     }
 
     private func submit() {
-        guard hasPrompt, startButton.isEnabled else { return }
-        let title = titleField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        onSubmit?(title.isEmpty ? nil : title, prompt.string.trimmingCharacters(in: .whitespacesAndNewlines), selectedRoute)
+        guard canStart, startButton.isEnabled else { return }
+        onSubmit?(draft)
+    }
+}
+
+extension ProjectThreadComposer: NSTextFieldDelegate {
+    func controlTextDidChange(_ notification: Notification) {
+        updateButton()
     }
 }

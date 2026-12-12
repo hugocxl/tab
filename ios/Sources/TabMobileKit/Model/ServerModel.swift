@@ -356,7 +356,14 @@ public final class ServerModel: Identifiable {
             case .activity: Task { try? await readActivity() }
             case .simulators: listSimulators()
             case .agentProviders: refreshAgentProviders()
-            case .sessions, .remoteAccess, .projects, .unknown: break
+            case .projects:
+                // Projects reach the phone as catalog entries and their agents' activity: a project
+                // made, renamed, archived or changed on the Mac shows here once both are read again.
+                Task {
+                    try? await readCatalog()
+                    try? await readActivity()
+                }
+            case .sessions, .remoteAccess, .unknown: break
             }
         case .agentChatChanged(let session, let revision):
             agents[session]?.changed(revision: revision)

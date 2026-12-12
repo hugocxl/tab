@@ -65,6 +65,74 @@ final class CLIThreadTests: XCTestCase {
             agent: "wispy-cedar", text: "Try again", provider: "codex", model: "o3-pro", effort: .high)))))
     }
 
+    func testGroupSizeDiffSendAndDelete() throws {
+        let (sized, _) = try thread(["thread", "new", "--group", "batch", "--group-size", "3", "--notify", "all",
+                                     "--profile", "fast", "--", "Part 1"])
+        XCTAssertEqual(sized, .new(project: nil, title: nil, provider: nil, model: nil, effort: nil, profile: .fast,
+                                   group: "batch", groupSize: 3, notify: .onAllDone, prompt: "Part 1"))
+        assertRefused(["thread", "new", "--group", "batch", "--group-size", "65", "--", "X"],
+                      "--group-size must be a whole number from 1 to 64")
+        assertRefused(["thread", "new", "--group", "batch", "--group-size", "0", "--", "X"],
+                      "--group-size must be a whole number from 1 to 64")
+        assertRefused(["thread", "new", "--group-size", "2", "--", "X"], "--group-size needs --group")
+
+        let (diff, diffJSON) = try thread(["thread", "diff", "wispy-cedar", "--project", "foo", "--json"])
+        XCTAssertEqual(diff, .diff(project: "foo", thread: "wispy-cedar"))
+        XCTAssertTrue(diffJSON)
+
+        let (send, _) = try thread(["thread", "send", "wispy-cedar", "--profile", "review", "--exclude-provider",
+                                    "claude", "--effort", "high", "--", "Review", "--all"])
+        XCTAssertEqual(send, .send(project: nil, thread: "wispy-cedar", text: "Review --all", profile: .review,
+                                   effort: .high, excludeProviders: ["claude"]))
+        let (plain, _) = try thread(["thread", "send", "wispy-cedar", "--project", "foo", "--provider", "codex",
+                                     "--model", "gpt-5", "--", "Go on"])
+        XCTAssertEqual(plain, .send(project: "foo", thread: "wispy-cedar", text: "Go on", provider: "codex",
+                                    model: "gpt-5"))
+        assertRefused(["thread", "send", "wispy-cedar"], "give the thread its message after --")
+        assertRefused(["thread", "send", "--", "Go on"])
+        assertRefused(["thread", "send", "wispy-cedar", "--profile", "turbo", "--", "Go"],
+                      "--profile must be fast, balanced, deep or review")
+
+        let (delete, _) = try thread(["thread", "delete", "wispy-cedar", "--force"])
+        XCTAssertEqual(delete, .delete(project: nil, thread: "wispy-cedar", force: true))
+        let (gentle, _) = try thread(["thread", "delete", "wispy-cedar", "--project", "foo"])
+        XCTAssertEqual(gentle, .delete(project: "foo", thread: "wispy-cedar", force: false))
+    }
+
+    private func project(_ words: [String]) throws -> (CLIProject, Bool) {
+        guard case .project(let project, let json) = try CLIParser.parse(words).command else {
+            throw CLIError("\(words) is not a project command")
+        }
+        return (project, json)
+    }
+
+    func testProjectCommands() throws {
+        XCTAssertEqual(try project(["project", "list", "--json"]).0, .list)
+        XCTAssertTrue(try project(["project", "list", "--json"]).1)
+        XCTAssertEqual(try project(["project", "info"]).0, .info(project: nil))
+        XCTAssertEqual(try project(["project", "info", "beta"]).0, .info(project: "beta"))
+        XCTAssertEqual(try project(["project", "info", "--project", "beta"]).0, .info(project: "beta"))
+        assertRefused(["project", "info", "beta", "--project", "gamma"], "give the project once, as a word or with --project")
+
+        XCTAssertEqual(try project(["project", "memory", "read"]).0, .memoryRead(project: nil, file: "MEMORY.md"))
+        XCTAssertEqual(try project(["project", "memory", "read", "--file", "risks.md", "--project", "beta"]).0,
+                       .memoryRead(project: "beta", file: "risks.md"))
+        XCTAssertEqual(try project(["project", "memory", "write", "--", "Fresh", "start"]).0,
+                       .memoryWrite(project: nil, file: "MEMORY.md", text: "Fresh start"))
+        XCTAssertEqual(try project(["project", "memory", "append", "--file", "log.md", "--", "- Decided", "--x"]).0,
+                       .memoryAppend(project: nil, file: "log.md", text: "- Decided --x"))
+        assertRefused(["project", "memory", "append"], "give the note after --")
+        assertRefused(["project", "memory", "write"], "give the memory's text after --")
+        assertRefused(["project", "memory", "read", "--file", "../project.json"],
+                      "--file is a file name in memory/, such as decisions.md")
+        XCTAssertEqual(try project(["project", "files", "--project", "beta"]).0, .files(project: "beta"))
+
+        let remote = try CLIParser.parse(["--host", "dev@box", "project", "memory", "read"])
+        XCTAssertEqual(remote.host?.destination, "dev@box")
+        XCTAssertTrue(CLIHelp.root.contains("  project "))
+        XCTAssertTrue(CLIHelp.group(CLICommands.project).contains("project memory append"))
+    }
+
     func testNewLeavesDefaultsToTheProject() throws {
         let (command, json) = try thread(["thread", "new", "--", "Do Y"])
         XCTAssertEqual(command, .new(project: nil, title: nil, provider: nil, model: nil, effort: nil, prompt: "Do Y"))
@@ -124,5 +192,8 @@ final class CLIThreadTests: XCTestCase {
         XCTAssertTrue(CLIHelp.group(CLICommands.thread).contains("--profile PROFILE"))
         XCTAssertTrue(CLIHelp.group(CLICommands.thread).contains("thread archive"))
         XCTAssertTrue(CLIHelp.group(CLICommands.thread).contains("thread merge"))
+        for command in ["thread diff", "thread send", "thread delete", "--group-size N"] {
+            XCTAssertTrue(CLIHelp.group(CLICommands.thread).contains(command), command)
+        }
     }
 }

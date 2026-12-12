@@ -98,7 +98,7 @@ enum CLICommands {
     }
 
     static let groups: [CLIGroup] = [
-        session, agent, thread, automation, mcp, repository, worktree, exec, git, files, activity, settings, mobile, server, simulator, forward,
+        session, agent, thread, project, automation, mcp, repository, worktree, exec, git, files, activity, settings, mobile, server, simulator, forward,
         pane, tab, browser, integrations, stdio,
     ]
 
@@ -562,10 +562,11 @@ enum CLICommands {
     static let thread = CLIGroup(
         name: "thread", summary: "Threads of a project, each an agent with one task", section: .server,
         commands: [
-            CLICommandSpec("thread new", ["[--project PROJECT] [--title TITLE] [--profile PROFILE] [--provider PROVIDER] [--model MODEL] [--effort EFFORT] [--exclude-provider LIST] [--group GROUP] [--notify each|all|failure] [--repo REPO]... [--worktree NAME] [--compare P1,P2] -- PROMPT..."],
+            CLICommandSpec("thread new", ["[--project PROJECT] [--title TITLE] [--profile PROFILE] [--provider PROVIDER] [--model MODEL] [--effort EFFORT] [--exclude-provider LIST] [--group GROUP] [--group-size N] [--notify each|all|failure] [--repo REPO]... [--worktree NAME] [--compare P1,P2] -- PROMPT..."],
                            "Start a thread in the project and send it PROMPT; prints its ID",
                            values: ["--project", "--title", "--profile", "--provider", "--model", "--effort",
-                                    "--exclude-provider", "--group", "--notify", "--worktree", "--compare"],
+                                    "--exclude-provider", "--group", "--group-size", "--notify", "--worktree",
+                                    "--compare"],
                            lists: ["--repo"], json: true, literal: true) { a in
                 var title: String?
                 if let given = a.value("--title") {
@@ -575,24 +576,13 @@ enum CLICommands {
                     }
                     title = trimmed
                 }
-                var profile: ProjectModelProfile?
-                if let given = a.value("--profile") {
-                    guard let parsed = ProjectModelProfile(rawValue: given.lowercased()) else {
-                        throw CLIError("--profile must be fast, balanced, deep or review")
-                    }
-                    profile = parsed
-                }
-                let provider = a.value("--provider")
-                if let provider, !AgentProviderConfig.isValidID(provider) {
-                    throw CLIError("--provider is a provider's ID from tab agent providers, such as claude-work, or a kind such as claude or codex")
-                }
-                var excludeProviders: [String] = []
-                if let raw = a.value("--exclude-provider") {
-                    let parts = raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-                    guard !parts.isEmpty, parts.allSatisfy(AgentProviderConfig.isValidID) else {
-                        throw CLIError("--exclude-provider takes one or more provider IDs or kinds, comma-separated")
-                    }
-                    excludeProviders = parts
+                let profile = try threadProfile(a)
+                let provider = try threadProvider(a)
+                let excludeProviders = try excludedProviders(a)
+                var groupSize: Int?
+                if a.value("--group-size") != nil {
+                    guard a.value("--group") != nil else { throw CLIError("--group-size needs --group") }
+                    groupSize = try a.number("--group-size", default: 1, 1 ... ProjectThreadCreate.maxGroupSize)
                 }
                 var compare: [String] = []
                 if let raw = a.value("--compare") {
@@ -624,7 +614,8 @@ enum CLICommands {
                 guard let prompt = try message(a) else { throw CLIError("give the thread its task after --") }
                 return .thread(.new(project: a.value("--project"), title: title, provider: provider, model: start.model,
                                     effort: start.effort, profile: profile, excludeProviders: excludeProviders,
-                                    group: a.value("--group"), notify: notify, repositories: repositories,
+                                    group: a.value("--group"), groupSize: groupSize, notify: notify,
+                                    repositories: repositories,
                                     worktree: start.worktree, compare: compare, prompt: prompt), json: a.json)
             },
             CLICommandSpec("thread list", ["[--project PROJECT] [--archived]"], "The project's threads, newest first",
@@ -651,6 +642,26 @@ enum CLICommands {
                            words: 1 ... 1, values: ["--project"], flags: ["--force"], json: true) { a in
                 .thread(.clean(project: a.value("--project"), thread: a.word(0), force: a.flag("--force")), json: a.json)
             },
+            CLICommandSpec("thread diff", ["THREAD [--project PROJECT]"],
+                           "What each checkout of the thread's lane changes against its base",
+                           words: 1 ... 1, values: ["--project"], json: true) { a in
+                .thread(.diff(project: a.value("--project"), thread: a.word(0)), json: a.json)
+            },
+            CLICommandSpec("thread send", ["THREAD [--project PROJECT] [--profile PROFILE] [--provider PROVIDER] [--model MODEL] [--effort EFFORT] [--exclude-provider LIST] -- MESSAGE..."],
+                           "Send the thread a follow-up, rerouting it first with a profile or provider",
+                           words: 1 ... 1, values: ["--project", "--profile", "--provider", "--model", "--effort",
+                                                    "--exclude-provider"], json: true, literal: true) { a in
+                let start = try agentStart(a, worktree: false)
+                guard let text = try message(a) else { throw CLIError("give the thread its message after --") }
+                return .thread(.send(project: a.value("--project"), thread: a.word(0), text: text,
+                                     profile: try threadProfile(a), provider: try threadProvider(a), model: start.model,
+                                     effort: start.effort, excludeProviders: try excludedProviders(a)), json: a.json)
+            },
+            CLICommandSpec("thread delete", ["THREAD [--project PROJECT] [--force]"],
+                           "Stop the thread, remove its worktrees and delete its conversation",
+                           words: 1 ... 1, values: ["--project"], flags: ["--force"], json: true) { a in
+                .thread(.delete(project: a.value("--project"), thread: a.word(0), force: a.flag("--force")), json: a.json)
+            },
         ],
         notes: """
         A project is one conversation with its coordinator, plus the
@@ -664,7 +675,9 @@ enum CLICommands {
         provider pool using live usage headroom, or --provider and --model from
         tab agent providers to pick explicitly. --compare P1,P2 runs parallel
         threads across providers in one fan-in group. --group NAME with
-        --notify all|failure delivers one combined digest when the group settles.
+        --notify all|failure delivers one combined digest when the group settles;
+        --group-size N names how many threads the group holds in all, so it
+        waits for siblings not started yet.
         --worktree NAME gives the thread a lane: a Git worktree on branch NAME
         in each repository --repo names (repeat --repo for a change across
         repositories), or in the project's one linked repository when no --repo
@@ -674,9 +687,61 @@ enum CLICommands {
         lane, then fast-forwards every base, all or none; on a conflict nothing
         merges. --clean, and clean, remove the worktrees the project made once
         their work is merged; clean --force removes them anyway and keeps an
-        unmerged branch.
-        Read, message and stop a thread with tab agent, using the ID new prints.
-        list prints the columns id, name, status, provider, model, title and note.
+        unmerged branch. diff prints each checkout's diff against its base.
+        send messages a thread; --profile, --provider or --exclude-provider
+        reroutes it first, and --model and --effort alone keep its provider.
+        delete stops a thread, removes the worktrees the project made for it and
+        deletes its conversation; without --force it refuses while the thread
+        works or a worktree holds work not on its base.
+        Read and stop a thread with tab agent, using the ID new prints.
+        list prints the columns id, name, status, provider, model, profile,
+        group, lane, title and note.
+        """)
+
+    static let project = CLIGroup(
+        name: "project", summary: "A project's settings, memory and files", section: .server,
+        commands: [
+            CLICommandSpec("project list", [""], "The server's projects", json: true) { a in
+                .project(.list, json: a.json)
+            },
+            CLICommandSpec("project info", ["[PROJECT]", "[--project PROJECT]"],
+                           "The project's goal, routing, linked repositories and files",
+                           words: 0 ... 1, values: ["--project"], json: true) { a in
+                guard a.optional(0) == nil || a.value("--project") == nil else {
+                    throw CLIError("give the project once, as a word or with --project")
+                }
+                return .project(.info(project: a.optional(0) ?? a.value("--project")), json: a.json)
+            },
+            CLICommandSpec("project memory read", ["[--file NAME] [--project PROJECT]"],
+                           "Print MEMORY.md, or a note in memory/", values: ["--file", "--project"], json: true) { a in
+                .project(.memoryRead(project: a.value("--project"), file: try memoryFile(a)), json: a.json)
+            },
+            CLICommandSpec("project memory write", ["[--file NAME] [--project PROJECT] -- TEXT..."],
+                           "Replace MEMORY.md, or a note in memory/, with TEXT",
+                           values: ["--file", "--project"], json: true, literal: true) { a in
+                guard let text = try message(a) else { throw CLIError("give the memory's text after --") }
+                return .project(.memoryWrite(project: a.value("--project"), file: try memoryFile(a), text: text),
+                                json: a.json)
+            },
+            CLICommandSpec("project memory append", ["[--file NAME] [--project PROJECT] -- TEXT..."],
+                           "Append TEXT to MEMORY.md, or to a note in memory/",
+                           values: ["--file", "--project"], json: true, literal: true) { a in
+                guard let text = try message(a) else { throw CLIError("give the note after --") }
+                return .project(.memoryAppend(project: a.value("--project"), file: try memoryFile(a), text: text),
+                                json: a.json)
+            },
+            CLICommandSpec("project files", ["[--project PROJECT]"], "The files in memory/ and files/",
+                           values: ["--project"], json: true) { a in
+                .project(.files(project: a.value("--project")), json: a.json)
+            },
+        ],
+        notes: """
+        PROJECT defaults to the project this command runs in, including from a
+        thread's worktree. memory append adds a note atomically, so threads
+        writing at once don't overwrite each other; prefer it to editing
+        MEMORY.md directly. --file NAME reads or writes a note in memory/
+        instead of MEMORY.md. list prints the columns id, name, mode,
+        repositories and goal; files prints kind, name and size.
         """)
 
     static let activity = CLIGroup(
@@ -1196,6 +1261,40 @@ enum CLICommands {
     }
 
     /// The first message for a new agent: the words after `--`.
+    private static func threadProfile(_ a: CLIArguments) throws -> ProjectModelProfile? {
+        guard let given = a.value("--profile") else { return nil }
+        guard let parsed = ProjectModelProfile(rawValue: given.lowercased()) else {
+            throw CLIError("--profile must be fast, balanced, deep or review")
+        }
+        return parsed
+    }
+
+    private static func threadProvider(_ a: CLIArguments) throws -> String? {
+        let provider = a.value("--provider")
+        if let provider, !AgentProviderConfig.isValidID(provider) {
+            throw CLIError("--provider is a provider's ID from tab agent providers, such as claude-work, or a kind such as claude or codex")
+        }
+        return provider
+    }
+
+    private static func excludedProviders(_ a: CLIArguments) throws -> [String] {
+        guard let raw = a.value("--exclude-provider") else { return [] }
+        let parts = raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        guard !parts.isEmpty, parts.allSatisfy(AgentProviderConfig.isValidID) else {
+            throw CLIError("--exclude-provider takes one or more provider IDs or kinds, comma-separated")
+        }
+        return parts
+    }
+
+    /// `--file NAME`, else `MEMORY.md`.
+    private static func memoryFile(_ a: CLIArguments) throws -> String {
+        guard let name = a.value("--file") else { return ProjectFile.mainMemory }
+        guard (try? ProjectFile.validateName(name)) != nil else {
+            throw CLIError("--file is a file name in memory/, such as decisions.md")
+        }
+        return name
+    }
+
     private static func message(_ a: CLIArguments) throws -> String? {
         guard let message = a.literal?.joined(separator: " ") else { return nil }
         guard !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {

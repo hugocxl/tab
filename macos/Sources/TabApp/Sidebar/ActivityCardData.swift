@@ -398,7 +398,14 @@ struct ActivityCardData: Equatable {
         var statuses: [PaneRow.Status] = [coordinator.map { sessionStatus($0, server: server, model: model) } ?? .idle]
         statuses += repository.tabs.flatMap(\.panes).map { paneStatus($0, server: server, model: model) }
         let threads = threadRows(project: repository.id, coordinator: coordinator, server: server, model: model)
-        statuses += threads.map { $0.status ?? .idle }
+        // A thread's finished reply shows on its own row; only work, waits and failures in threads
+        // lift the project's card, since the coordinator owns the project's unread reply.
+        statuses += threads.compactMap { thread in
+            switch thread.status {
+            case .blocked?, .error?, .working?, .progress?, .paused?: thread.status
+            default: nil
+            }
+        }
         let lead = statuses.max { $0.urgency < $1.urgency } ?? .idle
         let subtasks = activeThreads(threads)
         let since: Date?
@@ -436,7 +443,9 @@ struct ActivityCardData: Equatable {
     @MainActor
     static func threadRows(project: ProjectId, coordinator: SessionId?, server: ServerId, model: AppModel) -> [PaneRow.Subtask] {
         let connection = model.connections[server]
-        let listed = model.projectThreads[project] ?? []
+        let all = model.projectThreads[project] ?? []
+        // Archived threads are put away: their failures and unseen replies never color the card.
+        let listed = all.filter { !$0.archived }
         var rows = listed.map { thread in
             // A live turn's start is newer than the one the list last read.
             let started = connection?.agent(thread.id)?.workingSince.map(date) ?? thread.startedAt
@@ -450,7 +459,7 @@ struct ActivityCardData: Equatable {
         }
         guard let coordinator, let agents = connection?.activity.agents else { return rows }
         for agent in agents where agent.repository == project && agent.parent == coordinator
-            && !listed.contains(where: { $0.id == agent.session }) {
+            && !all.contains(where: { $0.id == agent.session }) {
             let provider = AgentChatProvider.allCases.first { $0.activityProvider == agent.provider } ?? .claude
             let title = agent.title?.trimmingCharacters(in: .whitespaces)
             rows.append(PaneRow.Subtask(id: agent.session.description, icon: .agent(agent.provider),

@@ -197,6 +197,33 @@ final class ProjectSidebarTests: XCTestCase {
         XCTAssertEqual(ActivityCardData.lanedProjects(api, model: model), [], "an archived thread's lane is done")
     }
 
+    func testArchivedAndFinishedThreadsLeaveAnIdleProjectCardCalm() async throws {
+        let project = try localProject("Research")
+        model.projects[project] = ProjectSnapshot(revision: 1, config: ProjectConfig(project: project, name: "Research",
+                                                                                     coordinatorSession: SessionId()))
+        func card() throws -> ActivityCardData { try XCTUnwrap(SidebarSnapshot(model: model).projects.first?.data) }
+
+        model.projectThreads[project] = [
+            ProjectThread(id: SessionId(), title: "Old failure", provider: .claude, status: .failed, attention: .failed,
+                          turnCount: 1, archived: true),
+            ProjectThread(id: SessionId(), title: "Old question", provider: .claude, status: .idle, attention: .needsInput,
+                          turnCount: 1, archived: true),
+        ]
+        XCTAssertEqual(try card().status, .idle, "archived threads never color the card")
+        XCTAssertEqual(try card().panes.first?.subtasks, [])
+
+        model.projectThreads[project] = [
+            ProjectThread(id: SessionId(), title: "Wrote the notes", provider: .claude, status: .idle, attention: .finished,
+                          turnCount: 2),
+        ]
+        XCTAssertEqual(try card().status, .idle, "a thread's finished reply doesn't ask for the whole project")
+
+        model.projectThreads[project] = [
+            ProjectThread(id: SessionId(), title: "Broke", provider: .claude, status: .failed, turnCount: 1),
+        ]
+        XCTAssertEqual(try card().status, .error, "a live failure still shows")
+    }
+
     func testAThreadCountRowSelectsTheProjectRatherThanAPane() {
         var row = ActivityCardData.PaneRow(id: PaneId(), icon: .symbol(.layers), title: "Research", detail: nil,
                                            status: .working, workingSince: nil, active: true, topic: nil)

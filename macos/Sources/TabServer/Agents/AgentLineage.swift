@@ -191,8 +191,10 @@ extension AgentSessions {
         // Most conversations never start one; they skip the scan.
         guard parents.contains(id) else { return snapshot }
         let reporting = Set(entry.inbox.records.compactMap { $0.prompt == nil ? nil : $0.report })
+        let reportingGroups = Set(entry.inbox.records.compactMap { $0.prompt == nil ? nil : $0.reportGroup })
         let children = entries.values.filter { child in
-            child.snapshot.parent == id && (child.owesReport || reporting.contains(child.snapshot.session))
+            child.snapshot.parent == id && (child.owesReport || reporting.contains(child.snapshot.session)
+                || child.threadGroup.map(reportingGroups.contains) == true)
         }
         guard !children.isEmpty else { return snapshot }
         let listed = children.map { child -> AgentSubagent in
@@ -257,9 +259,17 @@ extension AgentSessions {
                                  headline: "is waiting \(asks) in its pane. You can't answer that for it; tell the user if it holds you up.",
                                  includesReply: false)
         case .idle:
-            if snapshot.turns?.last?.outcome == .interrupted {
+            let last = snapshot.turns?.last
+            if last?.outcome == .interrupted {
                 return ReportOutcome(key: "\(turn):stopped", final: true, headline: "was stopped before it finished.",
                                      includesReply: true)
+            }
+            if last?.outcome == .failed {
+                // The provider carries on, but this turn failed, such as at a usage limit.
+                let notice = last?.failure?.message
+                    ?? snapshot.items.last(where: { $0.kind == .notice })?.text ?? "the turn failed"
+                return ReportOutcome(key: "\(turn):failed", final: true, headline: "failed: \(notice)", includesReply: true,
+                                     finished: false)
             }
             return ReportOutcome(key: "\(turn):finished", final: true, headline: "finished.", includesReply: true,
                                  finished: true)
@@ -350,7 +360,15 @@ extension AgentSessions {
     /// Combined report for a fan-in group of project threads once every thread in the group settles.
     static func groupReportText(group: String, members: [(entry: Entry, outcome: ReportOutcome)]) -> String {
         let finished = members.filter { $0.outcome.finished }.count
-        var sections = ["Thread group \"\(group)\" settled (\(finished)/\(members.count) finished):"]
+        let failed = members.filter { $0.outcome.key.hasSuffix(":failed") }.count
+        let stopped = members.filter { $0.outcome.key.hasSuffix(":stopped") || $0.outcome.key.hasSuffix(":closed") }.count
+        var counts = ["\(finished)/\(members.count) finished"]
+        if failed > 0 { counts.append("\(failed) failed") }
+        if stopped > 0 { counts.append("\(stopped) stopped") }
+        var sections = ["Thread group \"\(group)\" settled (" + counts.joined(separator: ", ") + "):"]
+        // Each reply gets a fair share, and all of them stay well under one prompt's limit.
+        let perThreadLimit = min(max(2048, (reportReplyBytes * 2) / max(1, min(members.count, 4))),
+                                 max(512, (Limits.maxInput / 2) / max(1, members.count)))
         for (entry, outcome) in members {
             let snapshot = entry.snapshot
             let id = snapshot.session.description
@@ -358,23 +376,45 @@ extension AgentSessions {
             let providerLabel = snapshot.providerID ?? snapshot.provider.rawValue
             let modelPart = snapshot.model.map { "/\($0)" } ?? ""
             var header = "### \(title) (\(SessionName.of(snapshot.session)), \(id)) — \(providerLabel)\(modelPart) — \(outcome.headline)"
-            if let project = entry.projectId, snapshot.repository != project {
+            if !entry.threadLanes.isEmpty {
+                let lanes = entry.threadLanes.map { lane in
+                    "\(lane.directory)\(lane.branch.map { ", branch \($0)" } ?? "")\(lane.base.map { " → \($0)" } ?? "")"
+                }
+                header += "\nLane: " + lanes.joined(separator: "; ")
+            } else if let project = entry.projectId, snapshot.repository != project {
                 header += "\nWorking directory: \(entry.directory)"
             }
             if let note = snapshot.statusNote?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty {
                 header += "\nStatus note: \(note)"
             }
+            if let checkpoint = snapshot.turns?.last?.checkpoint, checkpoint.totalFiles > 0 {
+                let listed = checkpoint.files.prefix(6).map(\.path)
+                let extra = checkpoint.totalFiles > listed.count ? " (+\(checkpoint.totalFiles - listed.count) more)" : ""
+                header += "\nChanged files (\(checkpoint.totalFiles)): " + listed.joined(separator: ", ") + extra
+            }
             if outcome.includesReply {
                 let reply = latestReply(snapshot).trimmingCharacters(in: .whitespacesAndNewlines)
                 if !reply.isEmpty {
-                    let perThreadLimit = max(1024, reportReplyBytes / max(1, min(members.count, 4)))
                     let clipped = utf8Prefix(reply, bytes: perThreadLimit)
                     header += "\n\n" + clipped + (clipped.count < reply.count ? "\n[…cut; read all with `tab agent read \(id) --all`]" : "")
                 }
             }
+            if entry.threadLanes.contains(where: { $0.branch != nil }) {
+                header += "\nReview with `tab thread status \(id)`, then `tab thread merge \(id)` or `tab thread clean \(id)`."
+            }
             sections.append(header)
         }
         return sections.joined(separator: "\n\n")
+    }
+
+    /// Whether `entry` failed in a way automatic failover or a scheduled usage resume may
+    /// still undo, so its parent shouldn't hear of it yet. Call on `queue`.
+    func holdsFailureReport(_ entry: Entry) -> Bool {
+        let failed = entry.snapshot.status == .failed
+            || (entry.snapshot.status == .idle && entry.snapshot.turns?.last?.outcome == .failed)
+        guard failed else { return false }
+        return entry.failoverInFlight
+            || entry.inbox.records.contains(where: { $0.usageResume == true && $0.display?.state == .queued })
     }
 
     /// Queues a report to `entry`'s parent when work the parent asked for reached a new
@@ -384,10 +424,7 @@ extension AgentSessions {
               let outcome = Self.reportOutcome(entry.snapshot), outcome.key != entry.reportedOutcome else { return }
         // While automatic rate-limit failover or a scheduled usage resume is pending,
         // hold the failure report so the parent isn't woken by a transient limit stop.
-        if entry.snapshot.status == .failed {
-            if entry.failoverInFlight { return }
-            if entry.inbox.records.contains(where: { $0.usageResume == true && $0.display?.state == .queued }) { return }
-        }
+        if holdsFailureReport(entry) { return }
         // A turn that ended to wait on its own agents hasn't finished what the parent asked;
         // it reports once their reports are in and it is done.
         if outcome.finished, awaitsAgents(entry) { return }
@@ -396,33 +433,20 @@ extension AgentSessions {
         if let group = entry.threadGroup, let notify = entry.threadNotify, notify != .onEach {
             let wakeEarly = notify == .onFailureOrAllDone && !outcome.finished
             if !wakeEarly {
-                let siblings = entries.values.filter {
-                    $0.snapshot.parent == parentID && $0.threadGroup == group && $0.owesReport
-                }
-                let stillPending = siblings.contains { sibling in
-                    if sibling === entry { return false }
-                    guard let sibOutcome = Self.reportOutcome(sibling.snapshot) else { return true }
-                    if sibOutcome.finished, awaitsAgents(sibling) { return true }
-                    if sibling.snapshot.status == .failed && (sibling.failoverInFlight
-                        || sibling.inbox.records.contains(where: { $0.usageResume == true && $0.display?.state == .queued })) {
-                        return true
-                    }
-                    return !sibOutcome.final
-                }
-                if stillPending { return }
-                // All threads in the group have settled: emit one combined digest and clear `owesReport` on all.
-                let settled: [(entry: Entry, outcome: ReportOutcome)] = siblings.compactMap { sibling in
-                    guard let sibOutcome = Self.reportOutcome(sibling.snapshot) else { return nil }
-                    return (sibling, sibOutcome)
-                }.sorted { ($0.entry.snapshot.turns?.first?.startedAt ?? .distantPast) < ($1.entry.snapshot.turns?.first?.startedAt ?? .distantPast) }
-                for (sibling, sibOutcome) in settled {
-                    sibling.reportedOutcome = sibOutcome.key
-                    if sibOutcome.final { sibling.owesReport = false }
-                    persist(sibling)
-                }
+                settleGroup(group, under: parentID)
+                return
+            }
+            if outcome.final {
+                // It tells the parent now, and still counts toward the group's digest.
+                entry.groupReportedEarly = true
+                entry.owesReport = false
+                entry.reportedOutcome = outcome.key
+                persist(entry)
+                // The last of the group to settle: the digest says it all, in one wake.
+                if settleGroup(group, under: parentID) { return }
                 guard let parent = entries[parentID], parent.snapshot.status != .closed, !parent.resetting else { return }
-                let text = Self.groupReportText(group: group, members: settled)
-                deliverReport(text, on: entry.snapshot.session, headline: "group \"\(group)\" settled.", to: parent)
+                deliverReport(Self.projectThreadReportText(entry, outcome), on: entry.snapshot.session,
+                              headline: outcome.headline, to: parent)
                 return
             }
         }
@@ -438,10 +462,59 @@ extension AgentSessions {
         deliverReport(text, on: entry.snapshot.session, headline: outcome.headline, to: parent)
     }
 
+    /// Delivers the digest of thread group `group` under `parentID` once every member of
+    /// its wave has settled and as many as it expects have started. Returns whether it did.
+    /// Call on `queue`.
+    @discardableResult
+    private func settleGroup(_ group: String, under parentID: SessionId) -> Bool {
+        let siblings = entries.values.filter {
+            $0.snapshot.parent == parentID && $0.threadGroup == group && ($0.owesReport || $0.groupReportedEarly)
+        }
+        let expectedSize = siblings.compactMap(\.threadGroupSize).max() ?? 0
+        if siblings.isEmpty || (expectedSize > 0 && siblings.count < expectedSize) { return false }
+        let stillPending = siblings.contains { sibling in
+            // One that reported early has settled.
+            guard sibling.owesReport else { return false }
+            guard let outcome = Self.reportOutcome(sibling.snapshot) else { return true }
+            if outcome.finished, awaitsAgents(sibling) { return true }
+            if holdsFailureReport(sibling) { return true }
+            return !outcome.final
+        }
+        if stillPending { return false }
+        let settled: [(entry: Entry, outcome: ReportOutcome)] = siblings.compactMap { sibling in
+            guard let outcome = Self.reportOutcome(sibling.snapshot) else { return nil }
+            return (sibling, outcome)
+        }.sorted { ($0.entry.snapshot.turns?.first?.startedAt ?? .distantPast) < ($1.entry.snapshot.turns?.first?.startedAt ?? .distantPast) }
+        for (sibling, outcome) in settled {
+            sibling.reportedOutcome = outcome.key
+            sibling.owesReport = false
+            sibling.groupReportedEarly = false
+            persist(sibling)
+        }
+        guard let parent = entries[parentID], parent.snapshot.status != .closed, !parent.resetting else { return true }
+        let text = Self.groupReportText(group: group, members: settled)
+        let prompt = reportPrompt(text, for: parent)
+        do {
+            try mutateInbox(parent) { try $0.reportGroup(prompt, group: group) }
+        } catch {
+            parent.snapshot.items.append(AgentChatItem(kind: .notice, text:
+                "Thread group \"\(group)\" settled. Its report couldn't be queued: \(error.localizedDescription)"))
+            touch(parent)
+            persist(parent)
+            return true
+        }
+        if parent.snapshot.status == .idle { drainInbox(parent) }
+        return true
+    }
+
+    private func reportPrompt(_ text: String, for parent: Entry) -> AgentPrompt {
+        AgentPrompt(text: text, model: parent.snapshot.model,
+                    effort: parent.snapshot.reasoningEffort, provider: parent.snapshot.provider,
+                    providerID: parent.snapshot.providerID, planMode: parent.snapshot.planMode == true)
+    }
+
     private func deliverReport(_ text: String, on child: SessionId, headline: String, to parent: Entry) {
-        let prompt = AgentPrompt(text: text, model: parent.snapshot.model,
-                                 effort: parent.snapshot.reasoningEffort, provider: parent.snapshot.provider,
-                                 providerID: parent.snapshot.providerID, planMode: parent.snapshot.planMode == true)
+        let prompt = reportPrompt(text, for: parent)
         do {
             try mutateInbox(parent) { try $0.report(prompt, on: child) }
         } catch {
@@ -461,7 +534,7 @@ extension AgentSessions {
     func awaitsAgents(_ entry: Entry) -> Bool {
         let id = entry.snapshot.session
         guard parents.contains(id) else { return false }
-        if entry.inbox.records.contains(where: { $0.report != nil && $0.prompt != nil }) { return true }
+        if entry.inbox.records.contains(where: { ($0.report != nil || $0.reportGroup != nil) && $0.prompt != nil }) { return true }
         return entries.values.contains { $0.snapshot.parent == id && $0.owesReport && $0.snapshot.status != .closed }
     }
 

@@ -220,13 +220,17 @@ public struct AgentContext: Hashable, Sendable {
     private func projectRole(_ info: Repository.ProjectInfo, repository: Repository) -> String {
         guard info.isCoordinator else {
             var workNote = ""
+            if info.lanes.isEmpty,
+               let linked = Self.linkedRepositoriesText(info.repositories, only: info.onlyLinkedRepositories) {
+                workNote = "\n\n" + linked
+            }
             if let first = info.lanes.first {
                 let lines = info.lanes.map { lane in
                     "- `\(lane.directory)`: \(lane.repository)"
                         + (lane.branch.map { ", on branch `\($0)`" } ?? "")
                         + (lane.base.map { ", from `\($0)`" } ?? "")
                 }
-                let committing = info.lanes.contains { $0.branch != nil && $0.base != nil }
+                let committing = info.lanes.contains { $0.branch != nil && $0.base != nil && $0.branch != $0.base }
                     ? " Commit your work on the lane's branch in each checkout you change, and leave merging and "
                         + "removing the worktrees to your parent, which merges the lane with `tab thread merge`."
                     : ""
@@ -252,35 +256,38 @@ public struct AgentContext: Hashable, Sendable {
         You are the coordinator of the project \(repository.name). The user talks to you about the whole project. \
         Do small things yourself; split larger, specialist or parallel work into threads, each an agent with one clear task:
 
-        - `tab thread new [--title "<title>"] [--profile fast|balanced|deep|review] [--provider <id>] [--model <model>] [--effort <effort>] [--exclude-provider <id>] [--group <name>] [--notify each|all|failure] [--repo <repo>]... [--worktree <name>] -- "<task>"` \
+        - `tab thread new [--title "<title>"] [--profile fast|balanced|deep|review] [--provider <id>] [--model <model>] [--effort <effort>] [--exclude-provider <id>] [--group <name> --group-size <N>] [--notify each|all|failure] [--repo <repo>]... [--worktree <name>] -- "<task>"` \
         starts a thread in this project. A thread sees only its task and the project's shared context below, so \
-        make the task self-contained. \(threadChoice(info))
-        - Pick the right model per task: pass `--profile fast|balanced|deep|review` to let Tab pick across the \
-        project's provider pool using live quota headroom and model capabilities, or run `tab agent providers` \
-        (use `--json` for capability tiers, context windows and usage windows) and pass `--provider <id>` and \
-        `--model <model>` explicitly. Use `--compare <p1,p2>` to run parallel cross-provider opinions in one batch.
-        - Use `--group <name> --notify all` (or `failure`) when fanning out parallel threads so Tab delivers one \
-        combined report once the whole group settles instead of waking you after each thread.
+        make the task self-contained. \(threadChoice(info)) `--compare <p1,p2>` runs parallel cross-provider \
+        opinions in one batch.
+        - When fanning out parallel threads, give them one `--group <name>`, the group's total with \
+        `--group-size <N>` and `--notify all` (or `failure`): Tab then waits for every sibling, even ones not started \
+        yet, and delivers one combined report once the whole group settles instead of waking you after each thread.
         - When a task edits code, give its thread a lane: `--worktree <name>` makes a worktree on branch `<name>` \
         in each repository named with `--repo <repo>` (repeat it for a change across repositories; leave it out when \
         the project links one repository). Threads in parallel each get their own lane. `--repo` without \
         `--worktree` works in a repository or existing worktree as it is.
-        - When a lane's thread reports, review its work (`tab thread status <id>` shows commits ahead and behind \
-        and uncommitted files; read the diff in its checkouts), then `tab thread merge <id>` merges the lane into \
-        each repository's base branch, all or none, and `--clean` also removes its worktrees. On conflicts, ask the \
-        thread to merge the base into its branch and resolve them. `tab thread clean <id>` drops a lane whose work \
-        you don't want.
-        - `tab thread list` lists the project's threads, `tab agent list --children` lists your direct threads, \
-        `tab agent read <id>` reads one, `tab agent send [--provider <id>] [--model <model>] [--effort <effort>] <id> "<message>"` \
-        steers or escalates one, `tab agent stop <id>` stops one, and `tab thread archive <id>` archives finished threads.
+        - When a lane's thread reports, review its work: `tab thread status <id>` shows commits ahead and behind \
+        and uncommitted files, and `tab thread diff <id>` prints each checkout's changes against its base. Then \
+        `tab thread merge <id>` merges the lane into each repository's base branch, all or none, and `--clean` also \
+        removes its worktrees. On conflicts, ask the thread to merge the base into its branch and resolve them. \
+        `tab thread clean <id>` drops a lane whose work you don't want, and `tab thread delete <id>` removes a \
+        thread and its conversation.
+        - `tab thread send <id> [--profile <profile>] [--provider <id>] [--model <model>] [--effort <effort>] -- "<message>"` \
+        steers a thread or escalates it to another profile, provider or model. `tab thread list` lists the project's \
+        threads, `tab agent list --children` your direct ones, `tab agent read <id>` reads one, `tab agent stop <id>` stops one, and `tab thread archive <id>` \
+        archives finished threads.
         - When a thread or group finishes, fails or waits, Tab sends you its report as your next message, so end \
         your turn instead of waiting on it.\(routingLine)
 
         \(Self.linkedRepositoriesText(info.repositories, only: info.onlyLinkedRepositories)
             ?? "The project links no repositories yet; `tab repo list` lists the ones this computer has.")
 
-        Keep the project's memory current: record decisions, findings and open questions in `MEMORY.md`, and \
-        longer notes as files in `memory/`, both in \(repository.directory). Every thread reads them when it starts.
+        Keep the project's memory current: record decisions, findings and open questions with \
+        `tab project memory append -- "<note>"` (or `write` to replace it; `--file <name>` for longer notes in \
+        `memory/`), which threads writing at once can't race on, rather than editing `MEMORY.md` in \
+        \(repository.directory) directly. `tab project memory read`, `tab project info` and `tab project files` \
+        read it back. Every thread reads the memory when it starts.
         """
     }
 
@@ -297,16 +304,19 @@ public struct AgentContext: Hashable, Sendable {
         return "## Linked repositories\n\nThe project works in:\n\n" + lines.joined(separator: "\n") + "\n\n" + scope
     }
 
-    /// How the coordinator chooses what a thread runs: the project's defaults, or its own pick per task.
+    /// How the coordinator chooses what a thread runs: the project's defaults, or a profile per task.
     private func threadChoice(_ info: Repository.ProjectInfo) -> String {
-        guard info.threadAuto else { return "Leave out the options to use the project's thread defaults." }
-        return "The user asked you to choose what each thread runs. Before starting threads, run "
-            + "`tab agent providers` to see the providers you can use, with each one's sign-in, usage left and models. "
-            + "For each task, pick the provider, model and effort that fit it: a fast, light model at low effort for "
-            + "simple, mechanical work such as searching, renaming or summarizing; the strongest model at high effort "
-            + "for hard reasoning, design, debugging or large changes; something between for the rest. Skip providers "
-            + "that are signed out or out of usage, spread parallel threads across providers with room, and always "
-            + "pass `--provider`, `--model` and `--effort`."
+        guard info.threadAuto else {
+            return "Leave out the options to use the project's thread defaults; `--profile fast|balanced|deep|review`, "
+                + "or `--provider <id>` and `--model <model>` from `tab agent providers`, still override them per task."
+        }
+        return "The user asked Tab to route threads dynamically: for each task pass `--profile fast|balanced|deep|review`, "
+            + "and Tab picks the provider, model and effort across the project's provider pool using live quota headroom "
+            + "and model capabilities. Use `fast` for simple, mechanical work such as searching, renaming or summarizing, "
+            + "`deep` for hard reasoning, design, debugging or large changes, `balanced` for the rest, and `review` "
+            + "with `--exclude-provider <id>` (the author's) for an independent cross-provider review. Pass `--provider`, "
+            + "`--model` or `--effort` only to override with a specific provider or model; `tab agent providers` "
+            + "(`--json` for capability tiers, context windows and usage) lists them."
     }
 
     /// The goal, instructions, memory and files every agent in the project shares.

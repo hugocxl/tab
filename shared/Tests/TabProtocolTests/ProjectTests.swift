@@ -18,7 +18,7 @@ final class ProjectTests: XCTestCase {
         ProjectConfig(project: project, name: "Beta", icon: "flag", description: "Ship it", instructions: "Be brief.",
                       coordinatorSession: SessionId(), coordinatorProvider: .claude, coordinatorModel: "opus",
                       coordinatorEffort: .high, threadProvider: .codex, threadProviderID: "work",
-                      threadModel: "gpt-5", threadAuto: true, autoContinueOnReset: true,
+                      threadModel: "gpt-5", routing: .dynamicDefault,
                       repositories: [ProjectRepositoryLink(repository: RepositoryId(), note: "Backend", baseBranch: "main")],
                       onlyLinkedRepositories: true, createdAt: Date(timeIntervalSince1970: 1), updatedAt: Date(timeIntervalSince1970: 2))
     }
@@ -44,13 +44,12 @@ final class ProjectTests: XCTestCase {
             profiles: ["deep": [ProjectModelTarget(provider: .claude, providerID: "claude-work", model: "opus", effort: .high)]],
             defaultProfile: .balanced, softUsageThreshold: 85, rateLimitPolicy: .failoverThenWait)
         let requests: [ProjectRequest] = [
-            .create(ProjectCreate(name: "Beta", description: "Ship it", threadProvider: .codex,
-                                  autoContinueOnReset: true, routing: routing)),
+            .create(ProjectCreate(name: "Beta", description: "Ship it", threadProvider: .codex, routing: routing)),
             .list,
             .read(project: project),
             .update(ProjectUpdate(project: project, name: "Gamma", clearIcon: true, clearCoordinatorProvider: true,
                                   clearThreadProvider: true, routing: routing, archived: true)),
-            .update(ProjectUpdate(project: project, threadAuto: false)),
+            .update(ProjectUpdate(project: project, routing: ProjectModelRouting(mode: .fixed))),
             .update(ProjectUpdate(project: project, repositories: [ProjectRepositoryLink(repository: RepositoryId())],
                                   onlyLinkedRepositories: false)),
             .delete(project: project),
@@ -58,10 +57,20 @@ final class ProjectTests: XCTestCase {
             .createThread(ProjectThreadCreate(project: project, title: "Survey", prompt: "Read the code",
                                               provider: .claude, effort: .low, profile: .deep,
                                               excludeProviders: ["claude-personal"], group: "batch-1",
-                                              notify: .onAllDone, repositories: [RepositoryId(), RepositoryId()],
+                                              groupSize: 3, notify: .onAllDone, repositories: [RepositoryId(), RepositoryId()],
                                               worktree: "invoice-export", reportToCoordinator: true)),
             .compareThreads(project: project, title: "Compare", prompt: "Review auth",
-                            providers: ["claude", "codex"], group: "cmp-1", repositories: [], worktree: "auth"),
+                            providers: ["claude", "codex"], model: "gpt-5", effort: .high, group: "cmp-1",
+                            notify: .onFailureOrAllDone, repositories: [], worktree: "auth"),
+            .compareThreads(project: project, title: nil, prompt: "Review auth", providers: ["claude", "codex"],
+                            model: nil, effort: nil, group: nil, notify: nil, repositories: [], worktree: nil),
+            .deleteThread(project: project, thread: SessionId(), force: true),
+            .threadDiff(project: project, thread: SessionId()),
+            .sendThread(project: project, thread: SessionId(), prompt: "Now add tests", profile: .review,
+                        provider: .codex, providerID: "codex-work", model: "gpt-5", effort: .medium,
+                        excludeProviders: ["claude-personal"]),
+            .sendThread(project: project, thread: SessionId(), prompt: "Carry on", profile: nil, provider: nil,
+                        providerID: nil, model: nil, effort: nil, excludeProviders: nil),
             .archiveThread(project: project, thread: SessionId(), archived: true),
             .laneStatus(project: project, thread: SessionId()),
             .mergeThread(project: project, thread: SessionId(), clean: true),
@@ -98,6 +107,9 @@ final class ProjectTests: XCTestCase {
             .merged(outcomes: [ProjectMergeOutcome(repository: lane.repository, name: "api", branch: "invoice-export",
                                                    base: "main", result: .conflicts, files: ["a.swift"])],
                     threads: [thread]),
+            .diff([ProjectLaneDiff(repository: lane.repository, name: "api", branch: "invoice-export", base: "main",
+                                   stat: " a.swift | 2 +-", diff: "@@ -1 +1 @@\n-a\n+b\n", truncated: true)]),
+            .diff([]),
         ]
         for reply in replies {
             roundTrip(reply)
@@ -111,6 +123,7 @@ final class ProjectTests: XCTestCase {
         let minimal = try WireJSON.decode(ProjectConfig.self, from: Data(#"{"project":"\#(project)","name":"Old"}"#.utf8))
         XCTAssertEqual(minimal.name, "Old")
         XCTAssertEqual(minimal.description, "")
+        XCTAssertEqual(minimal.routing, ProjectModelRouting())
         XCTAssertFalse(minimal.autoContinueOnReset)
         XCTAssertFalse(minimal.threadAuto)
         XCTAssertFalse(minimal.archived)
@@ -129,6 +142,27 @@ final class ProjectTests: XCTestCase {
         XCTAssertEqual(create, ProjectCreate(name: "Plain"))
         let update = try JSONDecoder().decode(ProjectUpdate.self, from: Data(#"{"project":"\#(project)"}"#.utf8))
         XCTAssertEqual(update, ProjectUpdate(project: project))
+        XCTAssertNil(update.routing)
+    }
+
+    func testRoutingIsTheOneSourceOfAutoAndContinueSettings() throws {
+        var config = config
+        XCTAssertTrue(config.threadAuto)
+        XCTAssertTrue(config.autoContinueOnReset)
+        config.routing.mode = .fixed
+        config.routing.rateLimitPolicy = .stop
+        XCTAssertFalse(config.threadAuto)
+        XCTAssertFalse(config.autoContinueOnReset)
+        config.routing.rateLimitPolicy = .waitForReset
+        XCTAssertTrue(config.autoContinueOnReset)
+        // Only `routing` is written: the derived settings never reach the file or the wire.
+        let json = try XCTUnwrap(String(data: try WireJSON.encode(config), encoding: .utf8))
+        XCTAssertFalse(json.contains("threadAuto"))
+        XCTAssertFalse(json.contains("autoContinueOnReset"))
+        XCTAssertTrue(json.contains("routing"))
+        roundTrip(config)
+        // A create without routing takes the fixed default.
+        XCTAssertEqual(ProjectCreate(name: "Plain").routing, ProjectModelRouting())
     }
 
     func testValidationBoundsTextAndRefusesUnsafeNames() {
@@ -145,10 +179,36 @@ final class ProjectTests: XCTestCase {
         refused(.update(ProjectUpdate(project: project, name: "")))
         refused(.createThread(ProjectThreadCreate(project: project, prompt: " ")))
         refused(.createThread(ProjectThreadCreate(project: project, prompt: "ok", excludeProviders: ["bad id"])))
-        refused(.compareThreads(project: project, title: nil, prompt: "ok", providers: ["claude"], group: nil,
-                                repositories: [], worktree: nil))
-        refused(.compareThreads(project: project, title: nil, prompt: "ok", providers: ["claude", "claude"], group: nil,
-                                repositories: [], worktree: nil))
+        func compare(providers: [String] = ["claude", "codex"], model: String? = nil,
+                     effort: AgentReasoningEffort? = nil) -> ProjectRequest {
+            .compareThreads(project: project, title: nil, prompt: "ok", providers: providers, model: model,
+                            effort: effort, group: nil, notify: nil, repositories: [], worktree: nil)
+        }
+        refused(compare(providers: ["claude"]))
+        refused(compare(providers: ["claude", "claude"]))
+        refused(compare(model: String(repeating: "m", count: ProjectConfig.maxToken + 1)))
+        refused(compare(model: "bad\nmodel"))
+        refused(compare(effort: AgentReasoningEffort(rawValue: "")))
+        XCTAssertNoThrow(try compare(model: "opus", effort: .high).validate())
+        for size in [0, -1, ProjectThreadCreate.maxGroupSize + 1] {
+            refused(.createThread(ProjectThreadCreate(project: project, prompt: "ok", group: "g", groupSize: size)))
+        }
+        XCTAssertNoThrow(try ProjectThreadCreate(project: project, prompt: "ok", group: "g", groupSize: 1).validate())
+        XCTAssertNoThrow(try ProjectThreadCreate(project: project, prompt: "ok", group: "g",
+                                                 groupSize: ProjectThreadCreate.maxGroupSize).validate())
+        func send(prompt: String = "ok", providerID: String? = nil, model: String? = nil,
+                  effort: AgentReasoningEffort? = nil, excluding: [String]? = nil) -> ProjectRequest {
+            .sendThread(project: project, thread: SessionId(), prompt: prompt, profile: nil, provider: nil,
+                        providerID: providerID, model: model, effort: effort, excludeProviders: excluding)
+        }
+        refused(send(prompt: " "))
+        refused(send(prompt: String(repeating: "a", count: Limits.maxInput + 1)))
+        refused(send(providerID: "bad\nid"))
+        refused(send(model: String(repeating: "m", count: ProjectConfig.maxToken + 1)))
+        refused(send(effort: AgentReasoningEffort(rawValue: "")))
+        refused(send(excluding: ["bad id"]))
+        refused(send(excluding: (0...32).map { "p\($0)" }))
+        XCTAssertNoThrow(try send(providerID: "codex-work", model: "gpt-5", effort: .low, excluding: ["claude"]).validate())
         let repo = RepositoryId()
         refused(.createThread(ProjectThreadCreate(project: project, prompt: "ok", repositories: [repo, repo])))
         for branch in ["", "-x", "a b", "a..b", "a~1", "x.lock", "/a", "a/", "a//b", "a@{1}", "a:b"] {
@@ -176,5 +236,15 @@ final class ProjectTests: XCTestCase {
         XCTAssertNoThrow(try ProjectFile.validateName(String(repeating: "a", count: 255)))
         XCTAssertNoThrow(try ProjectFile.validateName("Résumé 2026.pdf"))
         XCTAssertThrowsError(try ProjectReply.fileContent(name: "x", data: Data(count: Limits.maxFileBytes + 1)).validate())
+        func laneDiff(stat: String = "", diff: String = "") -> ProjectLaneDiff {
+            ProjectLaneDiff(repository: repo, name: "api", stat: stat, diff: diff)
+        }
+        // The byte bound covers every repository's stat and diff together.
+        let half = Limits.maxFileBytes / 2
+        XCTAssertNoThrow(try ProjectReply.diff([laneDiff(diff: String(repeating: "a", count: half)),
+                                                laneDiff(diff: String(repeating: "a", count: half))]).validate())
+        XCTAssertThrowsError(try ProjectReply.diff([laneDiff(stat: "s", diff: String(repeating: "a", count: half)),
+                                                    laneDiff(diff: String(repeating: "a", count: half))]).validate())
+        XCTAssertThrowsError(try ProjectReply.diff((0...ProjectConfig.maxRepositories).map { _ in laneDiff() }).validate())
     }
 }

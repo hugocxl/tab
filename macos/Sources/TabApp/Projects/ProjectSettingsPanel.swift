@@ -41,6 +41,38 @@ enum ProjectModelRules {
         return descriptor?.reasoningEfforts ?? []
     }
 
+    /// The usage thresholds offered, with the project's own when it isn't one of them.
+    static func thresholds(current: Int) -> [Int] {
+        let presets = [70, 80, 90, 95, 100]
+        return presets.contains(current) ? presets : (presets + [current]).sorted()
+    }
+
+    /// `routing` with providers skipped once their usage window is `threshold` percent full.
+    static func routing(_ routing: ProjectModelRouting, threshold: Int) -> ProjectModelRouting {
+        var routing = routing
+        routing.softUsageThreshold = threshold
+        return routing
+    }
+
+    /// `routing` with `profile` sent to `choice` first, or back to automatic picking with nil.
+    static func routing(_ routing: ProjectModelRouting, profile: ProjectModelProfile,
+                        choice: ProjectProviderChoice?) -> ProjectModelRouting {
+        var routing = routing
+        if let choice {
+            routing.profiles[profile.rawValue] = [ProjectModelTarget(provider: choice.kind, providerID: choice.id)]
+        } else {
+            routing.profiles[profile.rawValue] = nil
+        }
+        return routing
+    }
+
+    /// The provider a profile goes to first, if the project names one.
+    static func profileChoice(_ routing: ProjectModelRouting, profile: ProjectModelProfile,
+                              choices: [ProjectProviderChoice]) -> ProjectProviderChoice? {
+        guard let target = routing.profiles[profile.rawValue]?.first else { return nil }
+        return selected(choices, kind: target.provider, id: target.providerID)
+    }
+
     /// The change that picks `choice` for `role`, or clears the provider back to Default with nil.
     static func providerUpdate(_ project: ProjectId, role: ProjectAgentRole,
                                choice: ProjectProviderChoice?) -> ProjectUpdate {
@@ -116,6 +148,21 @@ final class ProjectSettingsSections: NSObject {
     let threadPopups = ProjectModelPopups()
     private let defaultProfilePopup = NSPopUpButton()
     private let rateLimitPopup = NSPopUpButton()
+    let thresholdPopup = NSPopUpButton()
+    private var thresholdChoices: [Int] = []
+    private var thresholdGridRow: NSGridRow?
+    private let profilesHeader = makeLabel("Profile overrides", font: AppFont.small, color: .secondaryLabelColor)
+    private let profilesGrid = NSGridView(numberOfColumns: 2, rows: 0)
+    /// Each profile's popup and the providers it lists after Automatic.
+    private(set) var profilePopups: [(profile: ProjectModelProfile, popup: NSPopUpButton)] = []
+    private var profileChoices: [ProjectProviderChoice] = []
+    /// The overrides as last shown, to leave an open menu alone while they stay the same.
+    private struct ShownProfiles: Equatable {
+        let choices: [ProjectProviderChoice]
+        let selected: [ProjectProviderChoice?]
+        let visible: Bool
+    }
+    private var shownProfiles: ShownProfiles?
     private let providerPoolHeader = makeLabel("Provider pool", font: AppFont.small, color: .secondaryLabelColor)
     private let providerPoolStack = NSStackView()
     private var poolButtons: [(id: String, button: NSButton)] = []
@@ -227,6 +274,7 @@ final class ProjectSettingsSections: NSObject {
         for (popup, label, action) in [
             (defaultProfilePopup, "Default profile", #selector(defaultProfileChanged)),
             (rateLimitPopup, "Usage limits", #selector(rateLimitPolicyChanged)),
+            (thresholdPopup, "Usage threshold", #selector(thresholdChanged)),
         ] {
             popup.controlSize = .small
             popup.font = AppFont.small
@@ -249,13 +297,36 @@ final class ProjectSettingsSections: NSObject {
         let routingGrid = NSGridView(views: [
             [makeLabel("Default profile", font: AppFont.small, color: theme.fgMuted), defaultProfilePopup],
             [makeLabel("Usage limits", font: AppFont.small, color: theme.fgMuted), rateLimitPopup],
+            [makeLabel("Usage threshold", font: AppFont.small, color: theme.fgMuted), thresholdPopup],
         ])
+        thresholdPopup.toolTip = "Skip a provider once this much of its usage window is used, while another has room."
         routingGrid.rowSpacing = 6
         routingGrid.columnSpacing = Metrics.gutter
         routingGrid.column(at: 0).xPlacement = .leading
         routingGrid.rowAlignment = .firstBaseline
         routingGrid.translatesAutoresizingMaskIntoConstraints = false
         modelsCard.add(routingGrid)
+        thresholdGridRow = routingGrid.row(at: 2)
+
+        profilesHeader.textColor = theme.fgMuted
+        profilesGrid.rowSpacing = 6
+        profilesGrid.columnSpacing = Metrics.gutter
+        profilesGrid.column(at: 0).xPlacement = .leading
+        profilesGrid.rowAlignment = .firstBaseline
+        profilesGrid.translatesAutoresizingMaskIntoConstraints = false
+        for profile in ProjectModelProfile.allCases {
+            let popup = NSPopUpButton()
+            popup.controlSize = .small
+            popup.font = AppFont.small
+            popup.target = self
+            popup.action = #selector(profileOverrideChanged(_:))
+            popup.setAccessibilityLabel("\(profile.title) profile")
+            popup.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            profilesGrid.addRow(with: [makeLabel(profile.title, font: AppFont.small, color: theme.fgMuted), popup])
+            profilePopups.append((profile, popup))
+        }
+        modelsCard.add(profilesHeader)
+        modelsCard.add(profilesGrid)
 
         providerPoolHeader.textColor = theme.fgMuted
         providerPoolStack.orientation = .vertical
@@ -302,6 +373,7 @@ final class ProjectSettingsSections: NSObject {
         snapshot = nil
         shownLinks = nil
         shownPool = nil
+        shownProfiles = nil
         providers = nil
         catalogs = [:]
         loadingCatalogs = []
@@ -385,6 +457,7 @@ final class ProjectSettingsSections: NSObject {
         coordinatorPopups.forgetShown()
         threadPopups.forgetShown()
         shownPool = nil
+        shownProfiles = nil
         render()
     }
 
@@ -407,7 +480,7 @@ final class ProjectSettingsSections: NSObject {
         renderPopups(coordinatorPopups, choices: choices, kind: config.coordinatorProvider,
                      id: config.coordinatorProviderID, model: config.coordinatorModel, effort: config.coordinatorEffort,
                      auto: nil)
-        let isDynamic = config.threadAuto || config.routing.mode == .dynamic
+        let isDynamic = config.threadAuto
         renderPopups(threadPopups, choices: choices, kind: config.threadProvider,
                      id: config.threadProviderID, model: config.threadModel, effort: config.threadEffort,
                      auto: isDynamic)
@@ -419,8 +492,11 @@ final class ProjectSettingsSections: NSObject {
         }
         renderRepositories(config)
         defaultProfilePopup.isEnabled = isDynamic
+        let failsOver = config.routing.rateLimitPolicy == .failoverThenWait
         renderProviderPool(choices: choices, allowed: config.routing.allowedProviders,
-                           visible: choices.count > 1 && (isDynamic || config.routing.rateLimitPolicy == .failoverThenWait))
+                           visible: choices.count > 1 && (isDynamic || failsOver))
+        renderThreshold(config.routing.softUsageThreshold, visible: isDynamic || failsOver)
+        renderProfiles(config.routing, choices: choices, visible: isDynamic && !choices.isEmpty)
         archiveButton.title = config.archived ? "Unarchive Project" : "Archive Project"
     }
 
@@ -577,6 +653,43 @@ final class ProjectSettingsSections: NSObject {
         }
     }
 
+    private func renderThreshold(_ threshold: Int, visible: Bool) {
+        thresholdGridRow?.isHidden = !visible
+        let choices = ProjectModelRules.thresholds(current: threshold)
+        if choices != thresholdChoices {
+            thresholdChoices = choices
+            thresholdPopup.removeAllItems()
+            for value in choices { thresholdPopup.addItem(withTitle: "\(value)%") }
+        }
+        if let index = choices.firstIndex(of: threshold), thresholdPopup.indexOfSelectedItem != index {
+            thresholdPopup.selectItem(at: index)
+        }
+    }
+
+    /// One popup per profile: Automatic, or a provider from the pool it goes to first.
+    private func renderProfiles(_ routing: ProjectModelRouting, choices: [ProjectProviderChoice], visible: Bool) {
+        let pool = routing.allowedProviders.map { allowed in choices.filter { allowed.contains($0.id) } } ?? choices
+        let selected = ProjectModelProfile.allCases.map {
+            ProjectModelRules.profileChoice(routing, profile: $0, choices: choices)
+        }
+        let shown = ShownProfiles(choices: pool, selected: selected, visible: visible)
+        guard shown != shownProfiles else { return }
+        shownProfiles = shown
+        profilesHeader.isHidden = !visible
+        profilesGrid.isHidden = !visible
+        // A provider left out of the pool still shows while a profile names it.
+        var listed = pool
+        for choice in selected.compactMap(\.self) where !listed.contains(choice) { listed.append(choice) }
+        profileChoices = listed
+        for (index, entry) in profilePopups.enumerated() {
+            entry.popup.removeAllItems()
+            entry.popup.addItem(withTitle: "Automatic")
+            for choice in listed { entry.popup.addItem(withTitle: choice.title) }
+            let position = selected[index].flatMap { listed.firstIndex(of: $0) }
+            entry.popup.selectItem(at: position.map { $0 + 1 } ?? 0)
+        }
+    }
+
     private func renderPopups(_ popups: ProjectModelPopups, choices: [ProjectProviderChoice], kind: AgentChatProvider?,
                               id: String?, model selectedModel: String?, effort: AgentReasoningEffort?, auto: Bool?) {
         var shown = choices
@@ -639,13 +752,17 @@ final class ProjectSettingsSections: NSObject {
     private func chooseProvider(_ choice: ProjectProviderChoice?, role: ProjectAgentRole) {
         guard let target else { return }
         var change = ProjectModelRules.providerUpdate(target.id, role: role, choice: choice)
-        if role == .threads { change.threadAuto = false }
+        if role == .threads, var routing = snapshot?.config.routing, routing.mode != .fixed {
+            routing.mode = .fixed
+            change.routing = routing
+        }
         update([change], failing: "Couldn't change the provider")
     }
 
     private func chooseAuto(_ on: Bool) {
-        guard let target, let config = snapshot?.config, config.threadAuto != on else { return }
-        update([ProjectUpdate(project: target.id, threadAuto: on)], failing: on ? "Couldn't turn on Auto" : "Couldn't turn off Auto")
+        guard let target, var routing = snapshot?.config.routing, (routing.mode == .dynamic) != on else { return }
+        routing.mode = on ? .dynamic : .fixed
+        update([ProjectUpdate(project: target.id, routing: routing)], failing: on ? "Couldn't turn on Auto" : "Couldn't turn off Auto")
     }
 
     private func chooseModel(_ model: String?, role: ProjectAgentRole) {
@@ -674,6 +791,24 @@ final class ProjectSettingsSections: NSObject {
         guard ProjectModelRouting.RateLimitPolicy.allCases.indices.contains(index) else { return }
         routing.rateLimitPolicy = ProjectModelRouting.RateLimitPolicy.allCases[index]
         update([ProjectUpdate(project: target.id, routing: routing)], failing: "Couldn't change usage-limit policy")
+    }
+
+    @objc private func thresholdChanged() {
+        guard let target, let routing = snapshot?.config.routing else { return }
+        let index = thresholdPopup.indexOfSelectedItem
+        guard thresholdChoices.indices.contains(index), thresholdChoices[index] != routing.softUsageThreshold else { return }
+        update([ProjectUpdate(project: target.id, routing: ProjectModelRules.routing(routing, threshold: thresholdChoices[index]))],
+               failing: "Couldn't change the usage threshold")
+    }
+
+    @objc private func profileOverrideChanged(_ sender: NSPopUpButton) {
+        guard let target, let routing = snapshot?.config.routing,
+              let profile = profilePopups.first(where: { $0.popup === sender })?.profile else { return }
+        let index = sender.indexOfSelectedItem - 1
+        let choice = profileChoices.indices.contains(index) ? profileChoices[index] : nil
+        let next = ProjectModelRules.routing(routing, profile: profile, choice: choice)
+        guard next != routing else { return }
+        update([ProjectUpdate(project: target.id, routing: next)], failing: "Couldn't change the \(profile.title) profile")
     }
 
     @objc private func providerPoolToggled(_ sender: NSButton) {

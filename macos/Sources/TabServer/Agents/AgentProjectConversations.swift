@@ -30,6 +30,8 @@ struct AgentProjectStart: Sendable {
     var routingReason: String?
     /// Optional fan-in group shared across parallel threads.
     var group: String?
+    /// Expected total number of threads in `group`, so the barrier waits for siblings not started yet.
+    var groupSize: Int?
     /// When the group reports back to its parent.
     var notify: ProjectThreadNotify?
 }
@@ -75,6 +77,7 @@ extension AgentSessions {
             entry.threadProfile = start.profile
             entry.threadRoutingReason = start.routingReason
             entry.threadGroup = start.group
+            entry.threadGroupSize = start.group == nil ? nil : start.groupSize
             entry.threadNotify = start.notify
             entry.threadLanes = start.lanes
             if let parent = start.parent, entries[parent].map({ $0.snapshot.status != .closed }) == true {
@@ -97,9 +100,10 @@ extension AgentSessions {
     }
 
     /// Every conversation belonging to `project`, open or closed (including worktree threads).
+    /// The history a Clear or Rewind keeps isn't a thread of its own, so it isn't listed.
     func snapshots(project: ProjectId) -> [AgentChatSnapshot] {
         queue.sync {
-            entries.values.filter { $0.projectId == project || $0.snapshot.repository == project }.map(\.snapshot)
+            entries.values.filter { !$0.archived && ($0.projectId == project || $0.snapshot.repository == project) }.map(\.snapshot)
         }
     }
 
@@ -107,7 +111,7 @@ extension AgentSessions {
     func projectThreads(project: ProjectId) -> [(snapshot: AgentChatSnapshot, meta: AgentProjectThreadMeta)] {
         queue.sync {
             entries.values.compactMap { entry in
-                guard entry.projectId == project || entry.snapshot.repository == project else { return nil }
+                guard !entry.archived, entry.projectId == project || entry.snapshot.repository == project else { return nil }
                 let meta = AgentProjectThreadMeta(
                     project: project, archived: entry.threadArchived, profile: entry.threadProfile,
                     routingReason: entry.threadRoutingReason, group: entry.threadGroup, lanes: entry.threadLanes)
@@ -198,6 +202,49 @@ extension AgentSessions {
     /// The conversation's latest snapshot, if the server has it.
     func snapshot(_ session: SessionId) -> AgentChatSnapshot? {
         queue.sync { entries[session]?.snapshot }
+    }
+
+    /// Moves open threads in `project` whose parent was `oldParent` under `newParent`.
+    /// Reports still owed go to `newParent`, and any already due are delivered to it now.
+    func reparentThreads(in project: ProjectId, from oldParent: SessionId, to newParent: SessionId) {
+        queue.sync {
+            guard oldParent != newParent, entries[newParent] != nil else { return }
+            let moving = entries.values.filter { entry in
+                !entry.archived && entry.projectId == project && entry.snapshot.parent == oldParent
+                    && (entry.snapshot.status != .closed || entry.owesReport || entry.groupReportedEarly)
+            }
+            guard !moving.isEmpty else { return }
+            parents.insert(newParent)
+            for entry in moving {
+                entry.snapshot.parent = newParent
+                entry.shownToParent = nil
+                touch(entry)
+                persist(entry)
+            }
+            for entry in moving where entry.owesReport { reportIfDue(entry) }
+        }
+    }
+
+    /// Count of currently active (`.working` or `.waiting`) project threads keyed by provider config ID.
+    func activeThreadCounts() -> [String: Int] {
+        queue.sync {
+            var counts: [String: Int] = [:]
+            for entry in entries.values where entry.projectId != nil
+                && (entry.snapshot.status == .working || entry.snapshot.status == .waiting) {
+                counts[providers(entry.snapshot.providerID, entry.snapshot.provider).id, default: 0] += 1
+            }
+            return counts
+        }
+    }
+
+    /// Stops/closes `session` if needed, clears project indices, and deletes its conversation files.
+    func closeAndDelete(_ session: SessionId) async throws {
+        let open = try queue.sync { () throws -> Bool in
+            guard let entry = entries[session] else { throw ServiceError.unknownSession(session) }
+            return entry.snapshot.status != .closed
+        }
+        if open { _ = try await handle(.close(session: session)) }
+        _ = try await delete(session)
     }
 
     private static func lower(_ a: AgentAccessMode, _ b: AgentAccessMode) -> AgentAccessMode {

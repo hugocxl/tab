@@ -241,7 +241,7 @@ extension AgentSessions {
               var prompt = entry.inbox.records[index].prompt else {
             throw AgentRuntimeError("Wait for the current interaction before delivering this prompt.")
         }
-        let report = entry.inbox.records[index].report != nil
+        let report = entry.inbox.records[index].report != nil || entry.inbox.records[index].reportGroup != nil
         var coalescedIndices: [Int] = []
         if report {
             // Coalesce any other ready queued reports into one digest turn so a parent with
@@ -249,7 +249,7 @@ extension AgentSessions {
             var texts = [prompt.text]
             for other in entry.inbox.records.indices where other != index {
                 let record = entry.inbox.records[other]
-                guard record.report != nil, record.display?.state == .queued, record.notBefore == nil,
+                guard record.report != nil || record.reportGroup != nil, record.display?.state == .queued, record.notBefore == nil,
                       let extra = record.prompt?.text else { continue }
                 let candidate = texts.joined(separator: "\n\n---\n\n") + "\n\n---\n\n" + extra
                 guard candidate.utf8.count <= Limits.maxInput else { break }

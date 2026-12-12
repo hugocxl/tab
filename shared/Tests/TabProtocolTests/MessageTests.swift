@@ -147,7 +147,7 @@ final class MessageTests: XCTestCase {
     }
 
     func testProtocolVersionNegotiation() {
-        XCTAssertEqual(ProtocolVersion.negotiate([.v4, ProtocolVersion(9)]), .v4)
+        XCTAssertEqual(ProtocolVersion.negotiate([.v5, ProtocolVersion(9)]), .v5)
         XCTAssertNil(ProtocolVersion.negotiate([ProtocolVersion(9)]))
         XCTAssertNil(ProtocolVersion.negotiate([ProtocolVersion(3)]), "A peer on protocol 3 is refused")
     }

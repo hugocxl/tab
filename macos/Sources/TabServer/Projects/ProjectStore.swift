@@ -21,8 +21,11 @@ final class ProjectStore: @unchecked Sendable {
     private var currentRevision = UInt64(max(0, Date().timeIntervalSince1970 * 1000))
     /// Watches each project's folder so direct edits by agents on disk raise `revision`.
     private var watchers: [ProjectId: AgentPathWatcher] = [:]
-    /// Suppresses duplicate watcher bumps right after our own store write.
-    private var lastStoreWriteAt: [ProjectId: Date] = [:]
+    /// When the store last wrote each watched path, so the watcher skips only the changes the
+    /// store made itself (already reported) and never an agent's edit that lands alongside.
+    private var lastStoreWriteAt: [String: Date] = [:]
+    /// How long after its own write the store takes a watched path's change as its own.
+    static let ownWriteWindow: TimeInterval = 0.5
 
     static let configName = "project.json"
     static let instructionsName = "INSTRUCTIONS.md"
@@ -47,11 +50,15 @@ final class ProjectStore: @unchecked Sendable {
         let paths = watchedPaths(project)
         let shouldStart = lock.withLock { watchers[project] == nil }
         guard shouldStart else { return }
-        let watcher = AgentPathWatcher(paths: paths, delay: .milliseconds(300)) { [weak self] _ in
+        let watcher = AgentPathWatcher(paths: paths, delay: .milliseconds(300)) { [weak self] changedPaths in
             guard let self else { return }
             let revision: UInt64? = self.lock.withLock {
                 guard self.watchers[project] != nil else { return nil }
-                if let last = self.lastStoreWriteAt[project], Date().timeIntervalSince(last) < 0.5 { return nil }
+                let now = Date()
+                let ownWrites = !changedPaths.isEmpty && changedPaths.allSatisfy { path in
+                    self.lastStoreWriteAt[Self.watchKey(path)].map { now.timeIntervalSince($0) < Self.ownWriteWindow } ?? false
+                }
+                if ownWrites { return nil }
                 self.currentRevision += 1
                 return self.currentRevision
             }
@@ -86,6 +93,19 @@ final class ProjectStore: @unchecked Sendable {
         ]
     }
 
+    /// The key a watched path is tracked under, standardized as `AgentPathWatcher` reports it.
+    private static func watchKey(_ path: String) -> String {
+        (path as NSString).standardizingPath
+    }
+
+    /// The watched paths a write to `url` changes: the file itself and, for one inside
+    /// `memory/` or `files/`, that folder.
+    private func watchedTargets(_ url: URL) -> [URL] {
+        let parent = url.deletingLastPathComponent()
+        let name = parent.lastPathComponent
+        return name == Self.memoryFolder || name == Self.filesFolder ? [url, parent] : [url]
+    }
+
     var revision: UInt64 { lock.withLock { currentRevision } }
 
     // MARK: Projects
@@ -107,7 +127,7 @@ final class ProjectStore: @unchecked Sendable {
     /// Makes the project's folder with its settings, empty memory and empty folders.
     @discardableResult
     func create(_ config: ProjectConfig) throws -> URL {
-        let created = try mutate(project: config.project) {
+        let created = try mutate {
             let folder = folder(config.project)
             guard !FileManager.default.fileExists(atPath: folder.path) else {
                 throw ServiceError(.badRequest, "The project's folder already exists")
@@ -141,7 +161,8 @@ final class ProjectStore: @unchecked Sendable {
     /// Changes the project's settings and writes them back; returns them.
     @discardableResult
     func update(_ project: ProjectId, _ edit: (inout ProjectConfig) throws -> Void) throws -> ProjectConfig {
-        try mutate(project: project) {
+        try mutate(writing: [folder(project).appendingPathComponent(Self.configName),
+                             folder(project).appendingPathComponent(Self.instructionsName)]) {
             var config = try readConfig(project)
             let before = config
             try edit(&config)
@@ -156,7 +177,7 @@ final class ProjectStore: @unchecked Sendable {
     /// Deletes the project's folder and everything in it.
     func remove(_ project: ProjectId) throws {
         stopWatching(project)
-        try mutate(project: project) {
+        try mutate {
             let folder = folder(project)
             guard FileManager.default.fileExists(atPath: folder.path) else { return }
             do { try FileManager.default.removeItem(at: folder) } catch { throw failed(error) }
@@ -196,9 +217,9 @@ final class ProjectStore: @unchecked Sendable {
         guard content.utf8.count <= ProjectConfig.maxMemory else {
             throw ServiceError(.badRequest, "Memory files hold at most \(ProjectConfig.maxMemory) bytes")
         }
-        try mutate(project: project) {
+        let url = try fileURL(project, kind: .memory, name: name)
+        try mutate(writing: watchedTargets(url)) {
             _ = try readConfig(project)
-            let url = try fileURL(project, kind: .memory, name: name)
             try refuseLink(url)
             try write(Data(content.utf8), to: url)
         }
@@ -206,9 +227,9 @@ final class ProjectStore: @unchecked Sendable {
 
     /// Atomically appends `content` to `MEMORY.md` or a file in `memory/` under the store lock.
     func appendMemory(_ project: ProjectId, name: String, content: String) throws {
-        try mutate(project: project) {
+        let url = try fileURL(project, kind: .memory, name: name)
+        try mutate(writing: watchedTargets(url)) {
             _ = try readConfig(project)
-            let url = try fileURL(project, kind: .memory, name: name)
             try refuseLink(url)
             let existing = (try? readRegular(url, limit: ProjectConfig.maxMemory)).map {
                 String(decoding: $0, as: UTF8.self)
@@ -227,9 +248,9 @@ final class ProjectStore: @unchecked Sendable {
         guard data.count <= Limits.maxFileBytes else {
             throw ServiceError(.badRequest, "Context files sent this way hold at most \(Limits.maxFileBytes) bytes")
         }
-        try mutate(project: project) {
+        let url = try fileURL(project, kind: .contextFile, name: name)
+        try mutate(writing: watchedTargets(url)) {
             _ = try readConfig(project)
-            let url = try fileURL(project, kind: .contextFile, name: name)
             try refuseLink(url)
             try write(data, to: url)
         }
@@ -237,9 +258,9 @@ final class ProjectStore: @unchecked Sendable {
 
     /// Moves `source`, a finished upload, into `files/` as `name`, replacing a file of that name.
     func importContextFile(_ project: ProjectId, from source: URL, name: String) throws {
-        try mutate(project: project) {
+        let url = try fileURL(project, kind: .contextFile, name: name)
+        try mutate(writing: watchedTargets(url)) {
             _ = try readConfig(project)
-            let url = try fileURL(project, kind: .contextFile, name: name)
             try refuseLink(url)
             guard regularSize(source) != nil else { throw ServiceError(.badPath, "The upload is not a file") }
             do {
@@ -253,9 +274,9 @@ final class ProjectStore: @unchecked Sendable {
 
     /// Deletes a context file or a file in `memory/`; for `MEMORY.md`, empties it.
     func delete(_ project: ProjectId, kind: ProjectFile.Kind, name: String) throws {
-        try mutate(project: project) {
+        let url = try fileURL(project, kind: kind, name: name)
+        try mutate(writing: watchedTargets(url)) {
             _ = try readConfig(project)
-            let url = try fileURL(project, kind: kind, name: name)
             try refuseLink(url)
             if kind == .memory, name == ProjectFile.mainMemory {
                 try write(Data(), to: url)
@@ -296,12 +317,17 @@ final class ProjectStore: @unchecked Sendable {
 
     // MARK: Private
 
-    /// Runs a change under the lock, then reports the new revision.
-    private func mutate<T>(project: ProjectId? = nil, _ body: () throws -> T) throws -> T {
+    /// Runs a change under the lock, then reports the new revision. `writing` names the
+    /// watched paths the change writes, so the watcher doesn't report them again.
+    private func mutate<T>(writing paths: [URL] = [], _ body: () throws -> T) throws -> T {
         let (value, revision) = try lock.withLock { () throws -> (T, UInt64) in
             let value = try body()
             currentRevision += 1
-            if let project { lastStoreWriteAt[project] = Date() }
+            if !paths.isEmpty {
+                let now = Date()
+                lastStoreWriteAt = lastStoreWriteAt.filter { now.timeIntervalSince($0.value) < Self.ownWriteWindow }
+                for url in paths { lastStoreWriteAt[Self.watchKey(url.path)] = now }
+            }
             return (value, currentRevision)
         }
         onChange?(revision)
@@ -324,11 +350,19 @@ final class ProjectStore: @unchecked Sendable {
             throw ServiceError(.persistenceFailed, "The project's settings can't be read")
         }
         config.project = project
-        if let instructions = try? readRegular(folder.appendingPathComponent(Self.instructionsName),
-                                               limit: ProjectConfig.maxInstructions * 4) {
-            config.instructions = String(decoding: instructions, as: UTF8.self)
+        if let instructions = try? readPrefix(folder.appendingPathComponent(Self.instructionsName),
+                                              limit: ProjectConfig.maxInstructions * 4) {
+            config.instructions = Self.boundedInstructions(String(decoding: instructions, as: UTF8.self))
         }
         return config
+    }
+
+    /// `text` as `ProjectConfig` accepts it: no NULs, and cut on a scalar boundary to at
+    /// most `ProjectConfig.maxInstructions` UTF-8 bytes, so an `INSTRUCTIONS.md` edited on
+    /// disk never makes the settings invalid.
+    static func boundedInstructions(_ text: String) -> String {
+        let text = text.contains("\0") ? text.replacingOccurrences(of: "\0", with: "") : text
+        return AgentSessions.utf8Prefix(text, bytes: ProjectConfig.maxInstructions)
     }
 
     private func save(_ config: ProjectConfig, in folder: URL) throws {
@@ -371,6 +405,18 @@ final class ProjectStore: @unchecked Sendable {
         var info = stat()
         if lstat(url.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFLNK {
             throw ServiceError(.badPath, "\(url.lastPathComponent) is a link")
+        }
+    }
+
+    /// At most the first `limit` bytes of a plain file that isn't a link.
+    private func readPrefix(_ url: URL, limit: Int) throws -> Data {
+        guard regularSize(url) != nil else { throw ServiceError(.badPath, "There is no file \(url.lastPathComponent)") }
+        do {
+            let handle = try FileHandle(forReadingFrom: url)
+            defer { try? handle.close() }
+            return try handle.read(upToCount: limit) ?? Data()
+        } catch {
+            throw failed(error)
         }
     }
 
