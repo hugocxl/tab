@@ -83,6 +83,8 @@ public struct CardPane: Hashable, Sendable {
         case command(AppIcon)
         /// An editor's or diff's file, drawn with its file type's icon.
         case file(String)
+        /// A UI glyph, such as a project's icon.
+        case symbol(AppIcon)
 
         /// The icon drawn.
         public var mark: AppIcon {
@@ -91,6 +93,7 @@ public struct CardPane: Hashable, Sendable {
             case .agent(let provider): provider.mark
             case .command(let icon): icon
             case .file(let name): FileTypeIcon.resolve(name).icon
+            case .symbol(let icon): icon
             }
         }
 
@@ -99,7 +102,7 @@ public struct CardPane: Hashable, Sendable {
             switch self {
             case .command(let icon): icon.signatureHue ?? .green
             case .file(let name): FileTypeIcon.resolve(name).hue
-            case .kind, .agent: mark.signatureHue ?? .gray
+            case .kind, .agent, .symbol: mark.signatureHue ?? .gray
             }
         }
 
@@ -108,7 +111,7 @@ public struct CardPane: Hashable, Sendable {
         public var artwork: AppIcon.Artwork {
             switch self {
             case .agent, .file: .mark
-            case .kind, .command: .stroke
+            case .kind, .command, .symbol: .stroke
             }
         }
     }
@@ -244,6 +247,22 @@ extension ServerModel {
         }.map(\.element.0)
     }
 
+    /// The open tabs of Home, repositories and worktrees: `cards` without
+    /// the projects'.
+    public var repositoryCards: [TabCard] {
+        cards.filter { !$0.repository.isProject }
+    }
+
+    /// Each project's tab not archived, oldest first, as the desktop's
+    /// Projects section lists them.
+    public var projectCards: [TabCard] {
+        Self.projectCards(cards, projects: projects)
+    }
+
+    static func projectCards(_ cards: [TabCard], projects: [ProjectId: ProjectConfig]) -> [TabCard] {
+        cards.filter { $0.repository.isProject && projects[$0.repository.id]?.archived != true }
+    }
+
     /// `cards` grouped by repository, as the desktop's Repositories layout groups
     /// them: Home's first, then each repository in the server's order with its
     /// worktrees', each group keeping the Open Tabs order. A repository with no
@@ -276,6 +295,17 @@ extension ServerModel {
         // A repository's own checkout, as the desktop marks it.
         let primary = !repository.home && repository.parentId == nil && git != nil
         let rows = tab.layout.leaves.compactMap { tab.pane($0).map(row) }
+        if repository.isProject {
+            // A project's card is one row named for the project and led by its icon, as the
+            // desktop's is, with no folder or repository row.
+            let row = projectRow(repository, panes: rows)
+            return TabCard(
+                server: id, repository: repository, tab: tab, title: row.title,
+                rows: [row], location: nil, branch: nil, base: nil, baseAhead: nil, primary: false,
+                status: status(of: [row]), repositoryName: nil, iconRepository: nil,
+                panes: tab.panes.map { summary(of: $0) }, offline: !isConnected
+            )
+        }
         return TabCard(
             server: id, repository: repository, tab: tab,
             // A worktree's branch usually names the feature it is for.
@@ -289,6 +319,12 @@ extension ServerModel {
             panes: tab.panes.map { summary(of: $0) },
             offline: !isConnected
         )
+    }
+
+    /// `tab`'s panes in reading order, as its card lists them, for a tab
+    /// view's pane switcher to show the same icons and statuses.
+    public func rows(of tab: Tab) -> [CardPane] {
+        tab.layout.leaves.compactMap { tab.pane($0).map(row) }
     }
 
     private func row(_ pane: Pane) -> CardPane {
@@ -414,6 +450,77 @@ extension ServerModel {
         "psql", "mysql", "sqlite3", "redis-cli", "mongosh",
         "claude", "codex", "opencode", "cursor-agent", "copilot", "droid", "gemini", "aider", "amp", "kiro-cli",
     ]
+
+    /// A project's card row: its icon and name, the most pressing of what its coordinator,
+    /// its panes and its threads are doing, and what its coordinator says, else how
+    /// many threads work or wait. As on the desktop, only work, waits and failures in
+    /// threads lift the card: the coordinator owns the project's unread reply.
+    private func projectRow(_ repository: RepositoryDescriptor, panes: [CardPane]) -> CardPane {
+        let config = projects[repository.id]
+        let coordinator = config?.coordinatorSession
+        let agent = coordinator.flatMap(agentActivity)
+        var statuses = panes.map(\.status)
+        if let coordinator { statuses.append(paneStatus(session: coordinator, agent: agent)) }
+        let threads = (projectThreads[repository.id] ?? []).filter { !$0.archived }.map { threadStatus($0) }
+        let lifted = Self.liftingThreads(threads)
+        statuses += lifted
+        let lead = statuses.max { $0.urgency < $1.urgency } ?? .idle
+        let since: Date? = switch lead {
+        case .working, .blocked, .paused: agent?.workingSince.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) }
+        default: nil
+        }
+        let note = agent?.note.flatMap { $0.isEmpty ? nil : $0 } ?? Self.threadsNote(threads)
+        return CardPane(id: PaneId(uuid: repository.id.uuid), icon: .symbol(ProjectIconCatalog.icon(for: config?.icon)),
+                        title: config?.name ?? repository.name, detail: note, status: lead, workingSince: since, topic: nil)
+    }
+
+    /// What a project's thread is doing: its live activity once the server reports
+    /// it, else what the project's thread list said.
+    func threadStatus(_ thread: ProjectThread) -> CardPane.Status {
+        if let agent = agentActivity(thread.id) { return paneStatus(session: thread.id, agent: agent) }
+        return Self.listedStatus(thread)
+    }
+
+    /// A thread's status from the thread list alone.
+    static func listedStatus(_ thread: ProjectThread) -> CardPane.Status {
+        switch thread.status {
+        case .working: return .working
+        case .waiting: return .blocked
+        case .failed: return .error
+        case .idle, .closed: break
+        }
+        switch thread.attention {
+        case .needsApproval?, .needsInput?: return .blocked
+        case .failed?: return .error
+        case .finished?: return .done
+        default: return .idle
+        }
+    }
+
+    /// The thread statuses that lift a project's card: work, waits and failures.
+    static func liftingThreads(_ statuses: [CardPane.Status]) -> [CardPane.Status] {
+        statuses.filter {
+            switch $0 {
+            case .blocked, .error, .working, .progress, .paused: true
+            default: false
+            }
+        }
+    }
+
+    /// `2 threads working · 1 needs you`; nil while none works or waits.
+    static func threadsNote(_ statuses: [CardPane.Status]) -> String? {
+        let waiting = statuses.filter { $0 == .blocked || $0 == .error }.count
+        let working = statuses.filter {
+            switch $0 {
+            case .working, .progress, .paused: true
+            default: false
+            }
+        }.count
+        var parts: [String] = []
+        if working > 0 { parts.append(working == 1 ? "1 thread working" : "\(working) threads working") }
+        if waiting > 0 { parts.append(waiting == 1 ? "1 needs you" : "\(waiting) need you") }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
 
     public func summary(of pane: Pane) -> PaneSummary {
         switch pane.content {

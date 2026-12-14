@@ -1,3 +1,4 @@
+import TabCommon
 import UIKit
 
 /// A section's header in the tab list: a Mac's name, or a repository's, which
@@ -15,11 +16,17 @@ final class TabSectionHeader: UICollectionViewListCell, UIGestureRecognizerDeleg
         addGestureRecognizer(tap)
         disclosureButton.addAction(UIAction { [weak self] _ in self?.onToggle?() }, for: .primaryActionTriggered)
         menuButton.showsMenuAsPrimaryAction = true
-        menuButton.configuration?.image = UIImage(systemName: "ellipsis")
+        menuButton.configuration?.image = ChromeIcon.ellipsis.systemImage
         for button in [menuButton, disclosureButton] {
             button.configuration?.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(textStyle: .footnote)
             button.configuration?.baseForegroundColor = .secondaryLabel
             button.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 6)
+            // A small glyph, but a full-size target.
+            button.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                button.widthAnchor.constraint(greaterThanOrEqualToConstant: 44),
+                button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+            ])
         }
     }
 
@@ -37,7 +44,7 @@ final class TabSectionHeader: UICollectionViewListCell, UIGestureRecognizerDeleg
         self.onToggle = onToggle
         menuButton.menu = menu
         menuButton.accessibilityLabel = "\(name) Actions"
-        disclosureButton.configuration?.image = UIImage(systemName: collapsed ? "chevron.right" : "chevron.down")
+        disclosureButton.configuration?.image = (collapsed ? AppIcon.chevronRight : AppIcon.chevronDown).systemImage
         disclosureButton.accessibilityLabel = collapsed ? "Show \(name) Tabs" : "Hide \(name) Tabs"
         guard accessories.isEmpty else { return }
         accessories = [menuButton, disclosureButton].map { button in

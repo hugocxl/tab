@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.216.0 - 2026-12-14
+
+### Added
+
+- The iPhone app gains Repositories and Projects tabs, project threads, source control, files and richer panes.
+
 ## 0.215.0 - 2026-12-12
 
 ### Added

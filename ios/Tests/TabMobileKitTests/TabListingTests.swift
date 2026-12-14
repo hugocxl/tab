@@ -104,6 +104,25 @@ final class TabListingTests: XCTestCase {
         XCTAssertTrue(ServerModel.groups([], repositories: [home, app]).isEmpty)
     }
 
+    /// The Projects tab lists each project's tab but the archived ones, and a
+    /// project whose settings aren't read yet counts as not archived.
+    func testProjectCardsLeaveOutRepositoriesAndArchivedProjects() {
+        let app = RepositoryDescriptor(directory: ServerPath("/app"), name: "app")
+        let active = RepositoryDescriptor(directory: ServerPath("/p/active"), name: "active", kind: .project)
+        let archived = RepositoryDescriptor(directory: ServerPath("/p/archived"), name: "archived", kind: .project)
+        let unread = RepositoryDescriptor(directory: ServerPath("/p/unread"), name: "unread", kind: .project)
+        func card(_ repository: RepositoryDescriptor) -> TabCard {
+            TabCard(server: ServerId(), repository: repository, tab: Tab(pane: Pane(content: .terminal(session: nil))),
+                    title: repository.name, rows: [], primary: false, status: .idle, panes: [])
+        }
+        let projects = [
+            active.id: ProjectConfig(project: active.id, name: "Active"),
+            archived.id: ProjectConfig(project: archived.id, name: "Archived", archived: true),
+        ]
+        let cards = ServerModel.projectCards([card(app), card(active), card(archived), card(unread)], projects: projects)
+        XCTAssertEqual(cards.map(\.repository.name), ["active", "unread"])
+    }
+
     func testElapsedTimeReadsLikeTheDesktop() {
         XCTAssertEqual(ServerModel.elapsedText(43), "43s")
         XCTAssertEqual(ServerModel.elapsedText(185), "3m")

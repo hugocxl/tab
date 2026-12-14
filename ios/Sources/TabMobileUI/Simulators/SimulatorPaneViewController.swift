@@ -31,12 +31,23 @@ final class SimulatorPaneViewController: UIViewController {
     private static func control(_ symbol: String, label: String) -> UIButton {
         let button = UIButton(configuration: .glass())
         button.configuration?.image = UIImage(systemName: symbol)
+        // Grows with the reader's text size, as the labels it stands for would.
+        button.configuration?.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(textStyle: .body)
         button.configuration?.cornerStyle = .capsule
+        Self.minimumTarget(button)
         button.accessibilityLabel = label
         button.largeContentTitle = label
         button.showsLargeContentViewer = true
         button.addInteraction(UILargeContentViewerInteraction())
         return button
+    }
+
+    /// At least 44 points each way, so every control is easy to hit.
+    private static func minimumTarget(_ button: UIButton) {
+        NSLayoutConstraint.activate([
+            button.widthAnchor.constraint(greaterThanOrEqualToConstant: 44),
+            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+        ])
     }
 
     override func viewDidLoad() {
@@ -57,6 +68,8 @@ final class SimulatorPaneViewController: UIViewController {
 
         cancelButton.configuration?.title = "Cancel"
         cancelButton.configuration?.cornerStyle = .capsule
+        cancelButton.accessibilityHint = "Goes back to the simulator shown before."
+        Self.minimumTarget(cancelButton)
         backButton.addAction(UIAction { [weak self] _ in self?.controller.press(.back) }, for: .primaryActionTriggered)
         homeButton.addAction(UIAction { [weak self] _ in self?.controller.press(.home) }, for: .primaryActionTriggered)
         rotateButton.addAction(UIAction { [weak self] _ in self?.controller.rotate(by: 1) }, for: .primaryActionTriggered)
@@ -80,7 +93,9 @@ final class SimulatorPaneViewController: UIViewController {
             screen.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -12),
             screen.bottomAnchor.constraint(equalTo: controls.topAnchor, constant: -12),
             controls.centerXAnchor.constraint(equalTo: guide.centerXAnchor),
-            controls.heightAnchor.constraint(equalToConstant: 48),
+            controls.heightAnchor.constraint(greaterThanOrEqualToConstant: 48),
+            controls.leadingAnchor.constraint(greaterThanOrEqualTo: guide.leadingAnchor, constant: 12),
+            controls.trailingAnchor.constraint(lessThanOrEqualTo: guide.trailingAnchor, constant: -12),
             controls.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor, constant: -12),
             picker.topAnchor.constraint(equalTo: view.topAnchor),
             picker.leadingAnchor.constraint(equalTo: view.leadingAnchor),

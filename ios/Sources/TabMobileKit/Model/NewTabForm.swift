@@ -27,7 +27,14 @@ public final class NewTabForm {
     }
 
     public private(set) var server: ServerModel
-    public var kind: MobilePaneKind
+    public var kind: MobilePaneKind {
+        didSet { if case .agent(let next) = kind, provider?.kind != next { provider = nil } }
+    }
+    /// Which of the Mac's providers an agent starts on; nil for its kind's first.
+    public var provider: AgentProviderConfig?
+    /// Repositories tabs opened in last on this Mac, newest first, listed first.
+    public private(set) var recent: [RepositoryId] = []
+    @ObservationIgnored private let history: RecentRepositories
     public private(set) var location: RepositoryId
     public var checkout: Checkout
     /// The new worktree's branch as typed; `#482` checks out that pull request.
@@ -43,9 +50,12 @@ public final class NewTabForm {
 
     /// A form for `server`'s tab of `kind` in `location`, Home when nil or
     /// gone; nil while the server hasn't reported its repositories.
-    public init?(server: ServerModel, kind: MobilePaneKind, location: RepositoryId?, checkout: Checkout) {
+    public init?(server: ServerModel, kind: MobilePaneKind, location: RepositoryId?, checkout: Checkout,
+                 history: RecentRepositories = RecentRepositories()) {
         guard let home = server.home else { return nil }
         self.server = server
+        self.history = history
+        recent = history.recent(on: server.id)
         self.kind = kind
         self.location = location.flatMap(server.repository)?.id ?? home
         self.checkout = checkout
@@ -57,6 +67,8 @@ public final class NewTabForm {
     public func choose(server next: ServerModel) {
         guard next !== server, let home = next.home else { return }
         server = next
+        provider = nil
+        recent = history.recent(on: next.id)
         choose(location: home)
     }
 
@@ -68,9 +80,20 @@ public final class NewTabForm {
         loadGitState()
     }
 
+    /// The recent repositories, then the rest in the desktop's New in
+    /// Repository order.
+    public var locations: [RepositoryDescriptor] {
+        RecentRepositories.ordered(catalogLocations, recent: recent)
+    }
+
+    /// Whether `repository` leads the list as a recent one.
+    public func isRecent(_ repository: RepositoryId) -> Bool {
+        recent.contains(repository) && server.repository(repository)?.home == false
+    }
+
     /// Repositories and their worktrees, each repository followed by its own,
     /// then Home: the desktop's New in Repository order.
-    public var locations: [RepositoryDescriptor] {
+    var catalogLocations: [RepositoryDescriptor] {
         let repositories = server.repositories
         var ordered: [RepositoryDescriptor] = []
         for parent in repositories where !parent.home && parent.parentId == nil {
@@ -135,7 +158,7 @@ public final class NewTabForm {
     public var summary: String {
         let what = switch kind {
         case .terminal: "a terminal"
-        case .agent(let provider): provider.name
+        case .agent(let kind): provider?.title ?? kind.name
         case .simulator: "a simulator"
         }
         guard makesWorktree else {
@@ -165,11 +188,15 @@ public final class NewTabForm {
         defer { isCreating = false }
         do {
             guard makesWorktree, case .loaded(let root, _, _) = gitState else {
-                return try server.newTab(kind, in: location, size: size)
+                let tab = try server.newTab(kind, provider: provider, in: location, size: size)
+                if locationRepository?.home == false { history.note(location, on: server.id) }
+                return tab
             }
             let made = try await server.quickWorktree(repository: root, name: name, base: base, fromRemote: fromRemote,
                                                       approve: approve)
-            return try server.newTab(kind, in: made.repository, setup: made.setup, size: size)
+            let tab = try server.newTab(kind, provider: provider, in: made.repository, setup: made.setup, size: size)
+            history.note(made.repository, on: server.id)
+            return tab
         } catch {
             failure = error.localizedDescription
             return nil

@@ -35,7 +35,11 @@ final class AgentChangesViewController: UITableViewController {
     func inSheet() -> UINavigationController {
         let navigation = UINavigationController(rootViewController: self)
         navigation.modalPresentationStyle = .pageSheet
-        navigation.sheetPresentationController?.prefersGrabberVisible = true
+        if let sheet = navigation.sheetPresentationController {
+            sheet.detents = [.medium(), .large()]
+            sheet.prefersGrabberVisible = true
+            sheet.prefersScrollingExpandsWhenScrolledToEdge = true
+        }
         navigation.isToolbarHidden = false
         return navigation
     }
@@ -43,7 +47,8 @@ final class AgentChangesViewController: UITableViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         navigationItem.subtitle = "+\(checkpoint.additions) −\(checkpoint.deletions)"
-        navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in
+        // Close leads, as on every sheet; Add to Message is the confirming action, in the toolbar.
+        navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in
             self?.dismiss(animated: true)
         })
         tableView.register(UITableViewCell.self, forCellReuseIdentifier: "file")
@@ -127,7 +132,7 @@ final class AgentChangesViewController: UITableViewController {
             notes.append("\(totalFiles - files.count) more files changed. Open them on the Mac.")
         }
         if checkpoint.truncated { notes.append("This turn changed more than Tab recorded.") }
-        notes.append("Tap lines in a diff to comment on them. Comments stay with your message until you add them.")
+        notes.append("Tap lines in a diff to comment on them, or touch and hold a line. Comments stay with your message until you add them.")
         return notes.joined(separator: "\n")
     }
 
@@ -442,6 +447,27 @@ final class AgentDiffViewController: UIViewController, UITableViewDataSource, UI
 
     func tableView(_ tableView: UITableView, shouldHighlightRowAt indexPath: IndexPath) -> Bool { side(indexPath.row) != nil }
 
+    /// Touch and hold a line to comment on it, or on the selection it is part of, or copy it.
+    func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath,
+                   point: CGPoint) -> UIContextMenuConfiguration? {
+        guard let diff, side(indexPath.row) != nil else { return nil }
+        let row = indexPath.row
+        let inSelection = selection?.rows.contains(row) == true
+        let rows = inSelection ? selection.map { Array($0.rows) } ?? [row] : [row]
+        return UIContextMenuConfiguration(identifier: IndexPath(row: row, section: 0) as NSIndexPath, previewProvider: nil) { [weak self] _ in
+            let comment = UIAction(title: rows.count > 1 ? "Comment on Lines" : "Comment on Line",
+                                   image: AppIcon.commentText.systemImage) { [weak self] _ in
+                guard let self else { return }
+                if !inSelection { self.select(row, extend: false) }
+                self.addComment()
+            }
+            let copy = UIAction(title: rows.count > 1 ? "Copy Lines" : "Copy", image: UIImage(systemName: "doc.on.doc")) { _ in
+                UIPasteboard.general.string = rows.map { diff.rows[$0].text }.joined(separator: "\n")
+            }
+            return UIMenu(children: [comment, copy])
+        }
+    }
+
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: false)
         // Tapping the selection clears it; another line extends it.
@@ -459,25 +485,38 @@ private final class DiffLineCell: UITableViewCell {
     private let numbers = UILabel()
     private let line = UILabel()
     private let marker = UIImageView(image: AppIcon.commentText.systemImage)
+    private var numbersColumn: NSLayoutConstraint?
+
+    /// Room for two four-digit line numbers in the scaled font.
+    private static func numbersWidth(_ traits: UITraitCollection) -> CGFloat {
+        UIFontMetrics(forTextStyle: .footnote).scaledValue(for: 72, compatibleWith: traits)
+    }
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
-        let font = UIFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+        // Monospaced, and as large as the reader's footnote text.
+        let font = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: .monospacedSystemFont(ofSize: 12, weight: .regular))
         numbers.font = font
+        numbers.adjustsFontForContentSizeCategory = true
         numbers.textColor = .tertiaryLabel
         numbers.textAlignment = .right
         line.font = font
+        line.adjustsFontForContentSizeCategory = true
         line.numberOfLines = 0
         line.lineBreakMode = .byCharWrapping
         marker.tintColor = .tintColor
-        marker.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 9)
+        marker.preferredSymbolConfiguration = UIImage.SymbolConfiguration(textStyle: .caption2)
         marker.translatesAutoresizingMaskIntoConstraints = false
         for view in [numbers, line] as [UIView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             contentView.addSubview(view)
         }
         contentView.addSubview(marker)
-        let column = numbers.widthAnchor.constraint(equalToConstant: 72)
+        let column = numbers.widthAnchor.constraint(equalToConstant: Self.numbersWidth(traitCollection))
+        numbersColumn = column
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: Self, _) in
+            self.numbersColumn?.constant = Self.numbersWidth(self.traitCollection)
+        }
         NSLayoutConstraint.activate([
             column,
             numbers.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),

@@ -37,8 +37,16 @@ public final class AgentChatController {
     public private(set) var draftGeneration = 0
     /// The saved draft has been read, so the composer may edit it.
     public private(set) var draftRestored = false
+    /// `snapshot` with the earlier messages loaded from the server's archive above its own.
+    public private(set) var transcript: AgentChatSnapshot?
+    /// How many older messages the conversation no longer holds and haven't been loaded.
+    public private(set) var earlierHidden = 0
+    /// A page of earlier messages is on its way.
+    public private(set) var loadingEarlier = false
 
     @ObservationIgnored public private(set) var draft = AgentDraft()
+    /// The provider the pane was opened for, which its first snapshot takes on.
+    @ObservationIgnored var openingProvider: AgentProviderConfig?
     @ObservationIgnored private weak var server: ServerModel?
     @ObservationIgnored private let drafts: AgentDraftStore?
     @ObservationIgnored private var draftRevision: UInt64 = 0
@@ -51,6 +59,12 @@ public final class AgentChatController {
     @ObservationIgnored private var connectionGeneration: UInt64 = 0
     /// Providers whose models are being read, so a reconnect doesn't ask twice.
     @ObservationIgnored private var loadingModels: Set<String> = []
+    @ObservationIgnored private var timeline = AgentEarlierTimeline()
+    /// The revision last marked seen, so it's sent once.
+    @ObservationIgnored private var seenRevision: UInt64?
+    /// Skills and commands by provider kind, and the repository's files, read once each.
+    @ObservationIgnored private var composerContexts: [AgentChatProvider: AgentComposerContextReply] = [:]
+    @ObservationIgnored private var files: [String]?
     /// A message the connection dropped under, sent again as it was once the server is back.
     @ObservationIgnored private var interrupted: Submission? {
         didSet { if waitingToSend != (interrupted != nil) { waitingToSend = interrupted != nil } }
@@ -298,6 +312,7 @@ public final class AgentChatController {
         }
         let first = snapshot == nil
         snapshot = next
+        refreshTranscript()
         repository = next.repository
         provider = next.provider
         // The conversation's own provider and model win, unless this pane chose others for its first message.
@@ -305,9 +320,72 @@ public final class AgentChatController {
             selection = AgentSelection(provider: next.provider, providerID: next.providerID, model: next.model)
             effort = next.reasoningEffort
         }
+        // A pane opened for one of the Mac's providers, such as from a New Pane menu, starts on it.
+        if first, let opening = openingProvider {
+            openingProvider = nil
+            if canChangeProvider { selection = AgentSelection(provider: opening.kind, providerID: opening.id) }
+        }
         reconcileSelection()
         error = nil
         forgetAnsweredQuestions()
+    }
+
+    private func refreshTranscript() {
+        guard let snapshot else { return }
+        transcript = timeline.observe(snapshot)
+        if earlierHidden != timeline.hidden { earlierHidden = timeline.hidden }
+    }
+
+    // MARK: Earlier messages
+
+    /// Reads the page of archived messages before the oldest one shown.
+    public func loadEarlier() {
+        Task { _ = await readEarlier() }
+    }
+
+    /// Reads earlier pages until `id` is shown, or the archive's start; returns whether it is.
+    public func loadEarlier(until id: String) async -> Bool {
+        var pages = 0
+        while !timeline.holds(id), timeline.canLoadMore, pages < 50 {
+            guard await readEarlier() else { return false }
+            pages += 1
+        }
+        return timeline.holds(id)
+    }
+
+    private func readEarlier() async -> Bool {
+        guard !loadingEarlier, timeline.canLoadMore, let client = server?.client, let snapshot else { return false }
+        loadingEarlier = true
+        defer { loadingEarlier = false }
+        let before = timeline.cursor
+        do {
+            let reply = try await client.agentConversation(.earlier(session: session, before: before, limit: 50))
+            guard case .earlier(let page) = reply, timeline.accept(page, before: before, resetID: snapshot.resetID) else {
+                return false
+            }
+            refreshTranscript()
+            return true
+        } catch let failure as ClientError {
+            error = failure.description
+            return false
+        } catch {
+            return false
+        }
+    }
+
+    // MARK: Seen
+
+    /// The person read the conversation here: a finished or failed turn stops wanting
+    /// them on the Mac too. Questions and approvals keep theirs until answered.
+    public func markSeen() {
+        guard wanted, let snapshot, let attention = snapshot.attention, !attention.waitsForAnswer,
+              seenRevision.map({ $0 < snapshot.revision }) ?? true, let client = server?.client else { return }
+        seenRevision = snapshot.revision
+        let request = AgentConversationRequest.markSeen(session: session, revision: snapshot.revision)
+        Task {
+            guard case .snapshot(let next)? = try? await client.agentConversation(request) else { return }
+            accept(next)
+        }
     }
 
     private func loadModels() {
@@ -364,6 +442,195 @@ public final class AgentChatController {
         guard let client = server?.client else { throw ClientError.disconnected }
         let request = AgentAttachmentRequest(session: session, item: item, attachment: id)
         return try await client.agentAttachment(request).attachment
+    }
+
+    // MARK: Conversation
+
+    private func connectedClient() throws -> ServerClient {
+        guard let client = server?.client else { throw ClientError.disconnected }
+        return client
+    }
+
+    /// Takes the snapshot a conversation request answered with, if it carries one.
+    private func acceptReply(_ reply: AgentConversationReply) {
+        switch reply {
+        case .snapshot(let next), .conversation(let next): accept(next)
+        case .rewound(let rewound): if let next = rewound.snapshot { accept(next) }
+        default: break
+        }
+    }
+
+    /// A new conversation that starts with everything said so far, or, with `item`, only
+    /// what came before that sent message. The caller opens it beside this pane.
+    public func fork(at item: String? = nil) async throws -> AgentChatSnapshot {
+        let client = try connectedClient()
+        let target = SessionId()
+        guard let item else { return try await client.agentChat(.fork(session: target, from: session)) }
+        guard case .forked(let snapshot) = try await client.agentConversation(.fork(session: target, from: session,
+                                                                                  repository: nil, at: item)) else {
+            throw AgentConversationFailure.unexpectedReply
+        }
+        return snapshot
+    }
+
+    /// Edit from Here: the conversation goes back to before `item`, which returns to the
+    /// draft with its files, ahead of what's typed. Throws `AgentFileConflict` when files
+    /// changed since stop it, and then nothing changed.
+    public func rewind(to item: AgentChatItem, restoreFiles: Bool, force: Bool = false) async throws {
+        let client = try connectedClient()
+        guard let snapshot else { throw ClientError.disconnected }
+        // Read before the message leaves the conversation.
+        var files: [AgentChatAttachment] = []
+        for descriptor in item.attachments ?? [] {
+            if let file = try? await attachment(item: item.id, id: descriptor.id) { files.append(file) }
+        }
+        let reply = try await client.agentConversation(.rewind(session: session, at: item.id, archive: SessionId(),
+                                                               revision: snapshot.revision, restoreFiles: restoreFiles,
+                                                               force: force))
+        guard case .rewound(let rewound) = reply else { throw AgentConversationFailure.unexpectedReply }
+        guard let next = rewound.snapshot else { throw AgentFileConflict(paths: rewound.files.conflicts) }
+        accept(next)
+        let typed = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        draft.text = typed.isEmpty ? item.text : item.text + "\n\n" + draft.text
+        for file in files where AgentDraftAttachments.problem(adding: file, to: draft.attachments) == nil {
+            draft.attachments.append(file)
+        }
+        draftGeneration += 1
+        saveDraft(immediately: true)
+    }
+
+    /// Puts the files a turn changed back as they were before it. Throws `AgentFileConflict`
+    /// when some changed again since, unless `force`.
+    public func revert(_ checkpoint: AgentTurnCheckpoint, force: Bool = false) async throws -> AgentRevertReply {
+        let client = try connectedClient()
+        guard case .revert(let reply) = try await client.agentConversation(.revert(session: session, checkpoint: checkpoint.id,
+                                                                                 paths: nil, force: force)) else {
+            throw AgentConversationFailure.unexpectedReply
+        }
+        if !reply.conflicts.isEmpty, reply.reverted.isEmpty { throw AgentFileConflict(paths: reply.conflicts) }
+        return reply
+    }
+
+    /// Records a turn's file changes again after recording them failed.
+    public func retryCheckpoint(turn: String) async throws {
+        acceptReply(try await connectedClient().agentConversation(.retryCheckpoint(session: session, turn: turn)))
+    }
+
+    /// The steps of the agent the tool call `toolUseID` started.
+    public func subagentSteps(_ toolUseID: String) async throws -> AgentSubagentSteps {
+        guard case .subagentSteps(let steps) = try await connectedClient().agentConversation(
+            .subagentSteps(session: session, toolUseID: toolUseID)) else { throw AgentConversationFailure.unexpectedReply }
+        return steps
+    }
+
+    /// Saved steps of that agent before position `before`, or the newest saved when nil.
+    public func subagentEarlier(_ toolUseID: String, before: Int?) async throws -> AgentEarlierItems {
+        guard case .earlier(let page) = try await connectedClient().agentConversation(
+            .subagentEarlier(session: session, toolUseID: toolUseID, before: before, limit: 100)) else {
+            throw AgentConversationFailure.unexpectedReply
+        }
+        return page
+    }
+
+    /// The whole output of a tool step the transcript keeps only part of.
+    public func toolOutput(_ item: String) async throws -> AgentToolOutput {
+        guard case .toolOutput(let output) = try await connectedClient().agentConversation(
+            .toolOutput(session: session, item: item)) else { throw AgentConversationFailure.unexpectedReply }
+        return output
+    }
+
+    /// Stops one background task or agent, leaving the rest running.
+    public func stopTask(_ id: String) async throws {
+        acceptReply(try await connectedClient().agentConversation(.stopTask(session: session, task: id)))
+    }
+
+    /// Archived messages that may match `query`, scanning back from `before`.
+    public func searchEarlier(_ query: String, before: Int?) async throws -> AgentArchiveSearchPage {
+        guard case .archiveSearch(let page) = try await connectedClient().agentConversation(
+            .searchEarlier(session: session, query: query, before: before)) else { throw AgentConversationFailure.unexpectedReply }
+        return page
+    }
+
+    /// The provider's own permission modes, such as Claude Code's Accept edits.
+    public var nativePermissionModes: [AgentNativePermissionMode] {
+        guard let snapshot, snapshot.status != .closed else { return [] }
+        return AgentNativePermissionMode.available(for: snapshot.provider)
+    }
+
+    /// Sets the provider's own permission mode from the next message; nil is its default.
+    public func setNativePermissionMode(_ mode: AgentNativePermissionMode?) async throws {
+        acceptReply(try await connectedClient().agentConversation(.setNativePermissionMode(session: session, mode: mode)))
+    }
+
+    /// Starts over while the agent is free: the conversation so far stays in the Mac's
+    /// history and this pane begins a new one.
+    public func clear() async throws {
+        let client = try connectedClient()
+        guard let snapshot else { throw ClientError.disconnected }
+        accept(try await client.agentChat(.clear(session: session, archive: SessionId(), expectedRevision: snapshot.revision)))
+    }
+
+    /// How much of the model's context the conversation uses.
+    public var contextMeter: AgentContextMeter? { AgentContextMeter(snapshot?.contextUsage) }
+
+    /// The repositories whose conversations a mention can link to: this one, its
+    /// checkout, and when it works for a project, the project's and their worktrees.
+    private var relatedRepositories: Set<RepositoryId> {
+        guard let server else { return [repository] }
+        var related: Set<RepositoryId> = [repository]
+        if let parent = server.repository(repository)?.parentId { related.insert(parent) }
+        for project in server.projects.values
+        where related.contains(project.project) || project.repositories.contains(where: { related.contains($0.repository) }) {
+            related.insert(project.project)
+            related.formUnion(project.repositories.map(\.repository))
+        }
+        for descriptor in server.repositories where descriptor.parentId.map(related.contains) == true {
+            related.insert(descriptor.id)
+        }
+        return related
+    }
+
+    /// Whether the conversation works for a project rather than a single repository.
+    public var inProject: Bool {
+        guard let server else { return false }
+        if server.repository(repository)?.isProject == true { return true }
+        let parent = server.repository(repository)?.parentId
+        return server.projects.values.contains { project in
+            project.repositories.contains { $0.repository == repository || $0.repository == parent }
+        }
+    }
+
+    /// Other conversations a mention can link to.
+    public var mentionThreads: [AgentMentionThread] {
+        guard let server else { return [] }
+        let related = relatedRepositories
+        return server.activity.agents.compactMap { agent in
+            guard agent.session != session, related.contains(agent.repository) else { return nil }
+            let title = agent.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return AgentMentionThread(session: agent.session, repository: agent.repository,
+                                      title: title.isEmpty ? agent.provider.displayName : title)
+        }
+    }
+
+    /// The provider's skills and commands for this repository, read once per kind.
+    public func composerContext() async throws -> AgentComposerContextReply {
+        let kind = selection.provider
+        if let cached = composerContexts[kind] { return cached }
+        let reply = try await connectedClient().agentComposerContext(AgentComposerContextRequest(repository: repository,
+                                                                                              provider: kind))
+        composerContexts[kind] = reply
+        return reply
+    }
+
+    /// The repository's files, relative to its folder, read once.
+    public func repositoryFiles() async throws -> [String] {
+        if let files { return files }
+        let request = FilesRequest(repository: repository, action: .searchFiles(limit: 20_000))
+        guard case .fileList(let list) = try await connectedClient().files(request) else {
+            throw AgentConversationFailure.unexpectedReply
+        }
+        files = list.paths
+        return list.paths
     }
 
     // MARK: Draft
@@ -548,8 +815,31 @@ public final class AgentChatController {
         self.effort = effort
     }
 
-    public func approve(_ item: AgentChatItem, allow: Bool) {
-        run(.approve(session: session, request: item.id, allow: allow))
+    /// Answers an approval; `always` also lets the same tool run without asking for the
+    /// rest of the conversation.
+    public func approve(_ item: AgentChatItem, allow: Bool, always: Bool = false) {
+        run(.approve(session: session, request: item.id, allow: allow, always: always ? true : nil))
+    }
+
+    /// The approval the agent is waiting on, answered in its panel above the composer.
+    public var pendingApproval: AgentChatItem? {
+        items.first { $0.kind == .approval && !$0.isComplete && $0.questionnaire == nil }
+    }
+
+    /// The provider's own commands the conversation offers, by name.
+    public var providerCommands: Set<String> {
+        Set((snapshot?.commands ?? []) + (snapshot?.commandDescriptors ?? []).map(\.name))
+    }
+
+    /// Compacting runs the provider's `/compact` as a prompt of its own.
+    public var canCompact: Bool { canSend && !busy && providerCommands.contains("compact") }
+
+    /// Summarizes the conversation so far to free context, leaving the draft alone.
+    public func compact() {
+        guard canCompact else { return }
+        let prompt = AgentPrompt(text: "/compact", model: selection.model, effort: effort, provider: selection.provider,
+                                 providerID: selection.providerID, planMode: planMode, attachments: [])
+        run(.submit(session: session, prompt: prompt))
     }
 
     /// Answers the pending question, or dismisses it when `cancelled`.

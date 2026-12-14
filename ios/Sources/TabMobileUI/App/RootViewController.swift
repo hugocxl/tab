@@ -2,16 +2,30 @@ import SwiftUI
 import TabMobileKit
 import TabProtocol
 import UIKit
+import UserNotifications
 
 /// The app's window content: the welcome screen until a Mac is paired, then
-/// the tab list beside the chosen tab.
+/// the Repositories and Projects navigation tabs, each its list beside the
+/// chosen tab, and a search tab over both.
 public final class RootViewController: UIViewController {
     private let app: AppModel
-    private var split: UISplitViewController?
-    private var list: TabListViewController?
+    private var tabs: UITabBarController?
+    private var columns: [TabListViewController.Scope: TabColumn] = [:]
     private var welcome: WelcomeViewController?
-    /// Whether the detail column shows a tab; until then a phone shows the list.
-    private var showsDetail = false
+    /// The phone's accessory above the tab bar, while an agent needs you.
+    private lazy var accessoryView: AgentAccessoryView = {
+        let view = AgentAccessoryView()
+        view.addAction(UIAction { [weak self] _ in self?.openUrgentAgent() }, for: .touchUpInside)
+        return view
+    }()
+    private var shownAccessory: UrgentAgent?
+    /// The app icon's badge as last set, so it's set only when it changes.
+    private var iconBadge: Int?
+    private var shownQuickActions: [QuickActionItem]?
+    /// A Home Screen quick action waiting for its Mac to list repositories.
+    private var pendingQuickAction: QuickAction?
+    /// The navigation tab shown last time, shown again at launch.
+    private static let scopeKey = "navigationTab"
     private lazy var pairing: PairingFlow = {
         let flow = PairingFlow(app: app, presenter: self)
         flow.onPaired = { [weak self] server in self?.paired(server) }
@@ -45,6 +59,105 @@ public final class RootViewController: UIViewController {
         } else {
             showTabs()
             openPending()
+            runPendingQuickAction()
+        }
+        updateAttention()
+        updateQuickActions()
+    }
+
+    // MARK: Attention
+
+    /// Badges each navigation tab and the app icon with the tabs that need
+    /// you, and puts the agent that most needs you above a phone's tab bar.
+    private func updateAttention() {
+        guard let tabs else {
+            setIconBadge(0)
+            return
+        }
+        var total = 0
+        for scope in TabListViewController.Scope.navigation {
+            let count = app.servers.reduce(0) { $0 + ServerModel.attentionCount(scope.cards(on: $1)) }
+            total += count
+            let badge = count > 0 ? "\(count)" : nil
+            if let tab = tabs.tab(forIdentifier: scope.rawValue), tab.badgeValue != badge { tab.badgeValue = badge }
+        }
+        setIconBadge(total)
+        // An iPad lists every tab beside the one it shows; the accessory is a phone's shortcut.
+        guard traitCollection.userInterfaceIdiom == .phone else { return }
+        let urgent = ServerModel.mostUrgent(app.servers.flatMap(\.cards))
+        guard urgent != shownAccessory else { return }
+        shownAccessory = urgent
+        if let urgent {
+            accessoryView.show(urgent)
+            if tabs.bottomAccessory == nil { tabs.setBottomAccessory(UITabAccessory(contentView: accessoryView), animated: true) }
+        } else if tabs.bottomAccessory != nil {
+            tabs.setBottomAccessory(nil, animated: true)
+        }
+    }
+
+    private func setIconBadge(_ count: Int) {
+        guard iconBadge != count else { return }
+        iconBadge = count
+        UNUserNotificationCenter.current().setBadgeCount(count)
+    }
+
+    /// The accessory, tapped: the agent's tab, on its pane.
+    private func openUrgentAgent() {
+        guard let urgent = shownAccessory,
+              let server = app.servers.first(where: { $0.cards.contains { $0.id == urgent.card.id } }),
+              let card = server.cards.first(where: { $0.id == urgent.card.id }) else { return }
+        columns[TabListViewController.Scope(card)]?.list.open(card, on: server, focus: urgent.pane.id)
+    }
+
+    // MARK: Quick actions
+
+    /// The Home Screen quick actions follow the agent and repository used last.
+    private func updateQuickActions() {
+        let items = app.quickActions()
+        guard items != shownQuickActions else { return }
+        shownQuickActions = items
+        UIApplication.shared.shortcutItems = items.map { item in
+            let icon: UIApplicationShortcutIcon = switch item.action {
+            case .newTerminal: UIApplicationShortcutIcon(systemImageName: "apple.terminal")
+            case .newAgent: UIApplicationShortcutIcon(systemImageName: "sparkles")
+            case .newAgentIn: UIApplicationShortcutIcon(systemImageName: "folder")
+            }
+            return UIApplicationShortcutItem(type: item.action.type, localizedTitle: item.title, localizedSubtitle: item.subtitle,
+                                             icon: icon, userInfo: item.action.userInfo as [String: NSSecureCoding])
+        }
+    }
+
+    /// Runs a Home Screen quick action, now or once its Mac lists repositories.
+    public func perform(_ item: UIApplicationShortcutItem) {
+        guard let action = QuickAction(type: item.type, userInfo: item.userInfo) else { return }
+        pendingQuickAction = action
+        if presentedViewController != nil { dismiss(animated: true) }
+        setNeedsUpdateProperties()
+    }
+
+    private func runPendingQuickAction() {
+        guard let action = pendingQuickAction, columns[.repositories] != nil else { return }
+        switch action {
+        case .newTerminal, .newAgent:
+            guard let server = app.servers.first(where: { $0.board != nil }) else { return }
+            pendingQuickAction = nil
+            if case .newAgent(let id) = action {
+                let provider = server.agentChoices.first { $0.id == id } ?? AgentChoiceMemory().choice(from: server.agentChoices)
+                repositoriesList?.newTab(provider.map { .agent($0.kind) } ?? .terminal, provider: provider)
+            } else {
+                repositoriesList?.newTab(.terminal)
+            }
+        case .newAgentIn(let id, let repository, let providerId):
+            guard let server = app.server(id) else {
+                pendingQuickAction = nil
+                return
+            }
+            guard server.board != nil else { return }
+            pendingQuickAction = nil
+            guard server.repository(repository) != nil,
+                  let provider = server.agentChoices.first(where: { $0.id == providerId })
+                    ?? AgentChoiceMemory().choice(from: server.agentChoices) else { return }
+            repositoriesList?.newTab(.agent(provider.kind), provider: provider, in: repository, on: server)
         }
     }
 
@@ -56,10 +169,32 @@ public final class RootViewController: UIViewController {
             app.pendingOpen = nil
             return
         }
-        guard let card = server.card(showing: pending.session) else { return }
+        guard let (card, pane) = server.pane(showing: pending.session) else { return }
         app.pendingOpen = nil
         if presentedViewController != nil { dismiss(animated: true) }
-        show(card, on: server)
+        // Through the list, so it selects the card and remembers it.
+        columns[TabListViewController.Scope(card)]?.list.open(card, on: server, focus: pane)
+    }
+
+    /// The navigation tab on screen.
+    private var current: TabColumn? {
+        guard let identifier = tabs?.selectedTab?.identifier, let scope = TabListViewController.Scope(rawValue: identifier) else {
+            return nil
+        }
+        return columns[scope]
+    }
+
+    private var list: TabListViewController? { current?.list }
+
+    /// The Repositories list, shown, for shortcuts that make tabs.
+    private var repositoriesList: TabListViewController? {
+        select(.repositories)
+        return columns[.repositories]?.list
+    }
+
+    private func select(_ scope: TabListViewController.Scope) {
+        guard let tabs, let tab = tabs.tab(forIdentifier: scope.rawValue), tabs.selectedTab !== tab else { return }
+        tabs.selectedTab = tab
     }
 
     public override func viewDidAppear(_ animated: Bool) {
@@ -71,7 +206,7 @@ public final class RootViewController: UIViewController {
 
     /// The desktop's shortcuts for tabs, so an iPad with a keyboard works the same.
     public override var keyCommands: [UIKeyCommand]? {
-        guard split != nil else { return nil }
+        guard tabs != nil else { return nil }
         var commands = [
             UIKeyCommand(title: "New Terminal Tab", action: #selector(newTerminalTab), input: "t", modifierFlags: .command),
             UIKeyCommand(title: "New Agent Tab", action: #selector(newAgentTab), input: "a", modifierFlags: [.command, .alternate]),
@@ -93,13 +228,21 @@ public final class RootViewController: UIViewController {
         return commands
     }
 
-    @objc private func newTerminalTab() { list?.newTab(.terminal) }
-    @objc private func newAgentTab() { list?.newTab(.agent(.claude)) }
-    @objc private func newTerminalInRepository() { list?.showNewTab(kind: .terminal) }
-    @objc private func newAgentInRepository() { list?.showNewTab(kind: .agent(.claude)) }
+    @objc private func newTerminalTab() { repositoriesList?.newTab(.terminal) }
+    @objc private func newAgentTab() { repositoriesList?.newAgentTab() }
+    @objc private func newTerminalInRepository() { repositoriesList?.showNewTab(kind: .terminal) }
+    @objc private func newAgentInRepository() {
+        let kind = AgentChoiceMemory().kind ?? .claude
+        repositoriesList?.showNewTab(kind: .agent(kind))
+    }
     @objc private func nextTab() { list?.selectAdjacentTab(1) }
     @objc private func previousTab() { list?.selectAdjacentTab(-1) }
-    @objc private func filterTabs() { list?.focusFilter() }
+
+    /// Focuses the list's search field, or the search tab where lists have none.
+    @objc private func filterTabs() {
+        guard list?.focusFilter() != true, let tabs, let search = tabs.tabs.first(where: { $0 is UISearchTab }) else { return }
+        tabs.selectedTab = search
+    }
     @objc private func settingsCommand() { showSettings() }
 
     @objc private func selectNumberedTab(_ command: UIKeyCommand) {
@@ -108,7 +251,7 @@ public final class RootViewController: UIViewController {
     }
 
     @objc private func toggleSidebarCommand() {
-        guard let split else { return }
+        guard let split = current?.split else { return }
         let hidden = split.displayMode == .secondaryOnly
         split.preferredDisplayMode = hidden ? .oneBesideSecondary : .secondaryOnly
     }
@@ -144,30 +287,41 @@ public final class RootViewController: UIViewController {
         controller.onPaste = { [weak self] in self?.pairing.askForLink(message: nil) }
         swap(to: controller)
         welcome = controller
-        split = nil
-        list = nil
+        tabs = nil
+        columns = [:]
+        shownAccessory = nil
     }
 
     private func showTabs() {
-        guard split == nil else { return }
-        let list = TabListViewController(app: app)
-        list.onOpen = { [weak self] server, card in self?.show(card, on: server) }
-        list.onSettings = { [weak self] in self?.showSettings() }
-        list.onPair = { [weak self] in self?.pairing.scan() }
-        let split = UISplitViewController(style: .doubleColumn)
-        split.delegate = self
-        split.preferredDisplayMode = .oneBesideSecondary
-        split.preferredSplitBehavior = .tile
-        split.primaryBackgroundStyle = .sidebar
-        split.preferredPrimaryColumnWidthFraction = 0.32
-        split.minimumPrimaryColumnWidth = 340
-        split.maximumPrimaryColumnWidth = 400
-        split.setViewController(list, for: .primary)
-        split.setViewController(PlaceholderViewController(), for: .secondary)
-        split.show(.primary)
-        swap(to: split)
-        self.split = split
-        self.list = list
+        guard tabs == nil else { return }
+        var columns: [TabListViewController.Scope: TabColumn] = [:]
+        let tabs = UITabBarController()
+        var items: [UITab] = TabListViewController.Scope.navigation.map { scope in
+            let column = TabColumn(app: app, scope: scope)
+            column.list.onOpen = { [weak self] server, card, focus in self?.show(card, on: server, focus: focus) }
+            column.list.onSettings = { [weak self] in self?.showSettings() }
+            column.list.onPair = { [weak self] in self?.pairing.scan() }
+            columns[scope] = column
+            return UITab(title: scope.title, image: scope.image, identifier: scope.rawValue) { _ in column.split }
+        }
+        // Searches both lists; a tab found opens in its own list.
+        let search = TabListViewController(app: app, scope: .search)
+        search.onOpen = { [weak self] server, card, focus in self?.show(card, on: server, focus: focus) }
+        let searchNavigation = UINavigationController(rootViewController: search)
+        let searchTab = UISearchTab { _ in searchNavigation }
+        searchTab.automaticallyActivatesSearch = true
+        items.append(searchTab)
+        tabs.tabs = items
+        // Each tab's split view keeps its own list as the sidebar.
+        tabs.mode = .tabBar
+        // A phone's bar shrinks while its lists scroll down, leaving the cards the room.
+        tabs.tabBarMinimizeBehavior = traitCollection.userInterfaceIdiom == .phone ? .onScrollDown : .automatic
+        let saved = UserDefaults.standard.string(forKey: Self.scopeKey)
+        if let saved, let tab = tabs.tab(forIdentifier: saved) { tabs.selectedTab = tab }
+        tabs.delegate = self
+        swap(to: tabs)
+        self.tabs = tabs
+        self.columns = columns
         welcome = nil
     }
 
@@ -184,36 +338,20 @@ public final class RootViewController: UIViewController {
         controller.didMove(toParent: self)
     }
 
-    private func show(_ card: TabCard, on server: ServerModel) {
-        guard let split else { return }
-        showsDetail = true
+    /// Shows `card` beside the list it belongs in, on `focus` when given,
+    /// switching to that navigation tab.
+    private func show(_ card: TabCard, on server: ServerModel, focus: PaneId? = nil) {
+        let scope = TabListViewController.Scope(card)
+        guard let column = columns[scope] else { return }
+        // Found by search: the card's own list selects and remembers it.
+        if tabs?.selectedTab is UISearchTab {
+            select(scope)
+            column.list.open(card, on: server, focus: focus)
+            return
+        }
+        select(scope)
         server.watchGit(card.repository.id)
-        // The same tab when the detail already shows it: refocus, no reload.
-        if let current = (split.viewController(for: .secondary) as? UINavigationController)?.viewControllers.first
-            as? TabViewController, current.server === server, current.tabId == card.tab.id {
-            split.show(.secondary)
-            return
-        }
-        let tab = TabViewController(server: server, tab: card.tab.id)
-        tab.onClosed = { [weak self, weak tab] in
-            guard let tab else { return }
-            self?.leave(tab)
-        }
-        split.setViewController(UINavigationController(rootViewController: tab), for: .secondary)
-        split.show(.secondary)
-    }
-
-    /// Leaves a tab that closed while it showed: back to the list on a
-    /// phone, the placeholder beside it on an iPad.
-    private func leave(_ tab: TabViewController) {
-        guard let split, (split.viewController(for: .secondary) as? UINavigationController)?.viewControllers.first === tab else { return }
-        showsDetail = false
-        list?.clearSelection()
-        if split.isCollapsed {
-            split.show(.primary)
-            return
-        }
-        split.setViewController(PlaceholderViewController(), for: .secondary)
+        column.show(card, on: server, focus: focus)
     }
 
     private func showSettings() {
@@ -232,9 +370,68 @@ public final class RootViewController: UIViewController {
     }
 }
 
-extension RootViewController: UISplitViewControllerDelegate {
-    public func splitViewController(_ split: UISplitViewController,
-                                    topColumnForCollapsingToProposedTopColumn proposed: UISplitViewController.Column)
+extension RootViewController: UITabBarControllerDelegate {
+    public func tabBarController(_ tabBarController: UITabBarController, didSelectTab selectedTab: UITab, previousTab: UITab?) {
+        UserDefaults.standard.set(selectedTab.identifier, forKey: Self.scopeKey)
+    }
+}
+
+/// One navigation tab: its list beside the tab chosen from it.
+@MainActor
+private final class TabColumn: NSObject, UISplitViewControllerDelegate {
+    let split = UISplitViewController(style: .doubleColumn)
+    let list: TabListViewController
+    /// Whether the detail column shows a tab; until then a phone shows the list.
+    private var showsDetail = false
+
+    init(app: AppModel, scope: TabListViewController.Scope) {
+        list = TabListViewController(app: app, scope: scope)
+        super.init()
+        split.delegate = self
+        split.preferredDisplayMode = .oneBesideSecondary
+        split.preferredSplitBehavior = .tile
+        split.primaryBackgroundStyle = .sidebar
+        split.preferredPrimaryColumnWidthFraction = 0.32
+        split.minimumPrimaryColumnWidth = 340
+        split.maximumPrimaryColumnWidth = 400
+        split.setViewController(list, for: .primary)
+        split.setViewController(PlaceholderViewController(), for: .secondary)
+        split.show(.primary)
+    }
+
+    func show(_ card: TabCard, on server: ServerModel, focus: PaneId? = nil) {
+        showsDetail = true
+        // The same tab when the detail already shows it: refocus, no reload.
+        if let current = (split.viewController(for: .secondary) as? UINavigationController)?.viewControllers.first
+            as? TabViewController, current.server === server, current.tabId == card.tab.id {
+            if let focus { current.focus(focus) }
+            split.show(.secondary)
+            return
+        }
+        let tab = TabViewController(server: server, tab: card.tab.id, focus: focus)
+        tab.onClosed = { [weak self, weak tab] in
+            guard let tab else { return }
+            self?.leave(tab)
+        }
+        split.setViewController(UINavigationController(rootViewController: tab), for: .secondary)
+        split.show(.secondary)
+    }
+
+    /// Leaves a tab that closed while it showed: back to the list on a
+    /// phone, the placeholder beside it on an iPad.
+    private func leave(_ tab: TabViewController) {
+        guard (split.viewController(for: .secondary) as? UINavigationController)?.viewControllers.first === tab else { return }
+        showsDetail = false
+        list.clearSelection()
+        if split.isCollapsed {
+            split.show(.primary)
+            return
+        }
+        split.setViewController(PlaceholderViewController(), for: .secondary)
+    }
+
+    func splitViewController(_ split: UISplitViewController,
+                             topColumnForCollapsingToProposedTopColumn proposed: UISplitViewController.Column)
         -> UISplitViewController.Column {
         showsDetail ? proposed : .primary
     }

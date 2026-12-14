@@ -13,6 +13,8 @@ final class MarkdownView: UIView {
     private var source: String?
     private var textColor: UIColor = .label
     private var textStyle: UIFont.TextStyle = .body
+    /// The text size the blocks were drawn at; another one draws them again.
+    private var category: UIContentSizeCategory?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -32,7 +34,10 @@ final class MarkdownView: UIView {
     required init?(coder: NSCoder) { fatalError("not used") }
 
     func show(_ markdown: String, textColor: UIColor = .label, textStyle: UIFont.TextStyle = .body) {
-        guard markdown != source || textColor != self.textColor || textStyle != self.textStyle else { return }
+        let size = UIApplication.shared.preferredContentSizeCategory
+        guard markdown != source || textColor != self.textColor || textStyle != self.textStyle || size != category else { return }
+        if category != nil, size != category { stack.arrangedSubviews.forEach { $0.removeFromSuperview() } }
+        category = size
         source = markdown
         self.textColor = textColor
         self.textStyle = textStyle
@@ -113,7 +118,8 @@ final class MarkdownTextBlockView: MarkdownBlockView {
         guard case .text(let markdown) = block else { return }
         if let shown, shown.0 == markdown, shown.1 == textColor, shown.2 == textStyle { return }
         shown = (markdown, textColor, textStyle)
-        let key = "\(textStyle.rawValue)|\(textColor.hash)|\(markdown)" as NSString
+        let size = UIApplication.shared.preferredContentSizeCategory.rawValue
+        let key = "\(size)|\(textStyle.rawValue)|\(textColor.hash)|\(markdown)" as NSString
         if let cached = Self.cache.object(forKey: key) {
             text.attributedText = cached
             return
@@ -122,6 +128,9 @@ final class MarkdownTextBlockView: MarkdownBlockView {
         Self.cache.setObject(rendered, forKey: key)
         text.attributedText = rendered
     }
+
+    /// Forgets rendered text, as when the text size changes.
+    static func clearCache() { cache.removeAllObjects() }
 
     /// Rows scrolling back into view reuse their text instead of parsing it again.
     private static let cache: NSCache<NSString, NSAttributedString> = {

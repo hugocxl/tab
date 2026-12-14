@@ -34,8 +34,11 @@ final class SimulatorPickerView: UIView, UICollectionViewDelegate {
             content.secondaryTextProperties.color = .secondaryLabel
             content.image = UIImage(systemName: info.isTablet ? "ipad" : "iphone")
             content.imageProperties.tintColor = info.booted ? .tintColor : .secondaryLabel
+            content.imageProperties.preferredSymbolConfiguration = UIImage.SymbolConfiguration(textStyle: .body)
             cell.contentConfiguration = content
             cell.accessories = ref == chosen ? [.checkmark()] : []
+            cell.accessibilityTraits = ref == chosen ? [.button, .selected] : .button
+            cell.accessibilityHint = info.booted ? "Shows its screen." : "Starts it and shows its screen."
         }
         let header = UICollectionView.SupplementaryRegistration<UICollectionViewListCell>(
             elementKind: UICollectionView.elementKindSectionHeader

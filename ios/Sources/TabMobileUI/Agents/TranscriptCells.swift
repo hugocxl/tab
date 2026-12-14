@@ -3,8 +3,16 @@ import TabMobileKit
 import TabProtocol
 import UIKit
 
-/// A text view that sizes to its text and keeps selection and links.
-final class TranscriptTextView: UITextView {
+/// Opens another conversation from a `tab-thread://` link in a reply; the agent pane
+/// takes it from the responder chain.
+@MainActor
+protocol AgentThreadOpening: AnyObject {
+    func openThread(_ link: AgentThreadLink)
+}
+
+/// A text view that sizes to its text and keeps selection and links. A link to another
+/// conversation opens it in Tab; other links open as usual.
+final class TranscriptTextView: UITextView, UITextViewDelegate {
     init() {
         super.init(frame: .zero, textContainer: nil)
         isEditable = false
@@ -15,9 +23,36 @@ final class TranscriptTextView: UITextView {
         adjustsFontForContentSizeCategory = true
         linkTextAttributes = [.foregroundColor: UIColor.tintColor]
         setContentCompressionResistancePriority(.required, for: .vertical)
+        delegate = self
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
+
+    func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction) -> UIAction? {
+        guard case .link(let url) = textItem.content, let link = AgentThreadLink(url) else { return defaultAction }
+        return UIAction(title: "Open Conversation") { [weak self] _ in self?.open(link) }
+    }
+
+    func textView(_ textView: UITextView, menuConfigurationFor textItem: UITextItem,
+                  defaultMenu: UIMenu) -> UITextItem.MenuConfiguration? {
+        guard case .link(let url) = textItem.content, let link = AgentThreadLink(url) else {
+            return UITextItem.MenuConfiguration(menu: defaultMenu)
+        }
+        return UITextItem.MenuConfiguration(menu: UIMenu(children: [
+            UIAction(title: "Open Conversation", image: AppIcon.conversation.systemImage) { [weak self] _ in self?.open(link) },
+        ]))
+    }
+
+    private func open(_ link: AgentThreadLink) {
+        var responder: UIResponder? = self
+        while let current = responder {
+            if let opener = current as? AgentThreadOpening {
+                opener.openThread(link)
+                return
+            }
+            responder = current.next
+        }
+    }
 }
 
 /// A user message in a tinted bubble on the trailing side, its images above it.
@@ -790,88 +825,42 @@ final class ThinkingCell: UICollectionViewCell {
     }
 }
 
-/// An agent asking to run something: what it wants, with Deny and Allow.
-final class ApprovalCell: UICollectionViewCell {
-    private let title = UILabel()
-    private let detail = UILabel()
-    private let deny = UIButton(configuration: .glass())
-    private let allow = UIButton(configuration: .prominentGlass())
-    var onAnswer: ((Bool) -> Void)?
+/// "Load Earlier Messages" above the oldest message shown, for what a long
+/// conversation no longer holds; a spinner while a page loads.
+final class EarlierCell: UICollectionViewCell {
+    private let button = UIButton(configuration: .plain())
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         let column = ReadableColumn.guide(in: contentView)
-        let card = UIView()
-        card.backgroundColor = UIColor.systemOrange.withAlphaComponent(0.12)
-        card.layer.cornerRadius = 20
-        card.layer.cornerCurve = .continuous
-        card.layer.borderWidth = 1
-        card.layer.borderColor = UIColor.systemOrange.withAlphaComponent(0.35).cgColor
-        title.font = .preferredFont(forTextStyle: .headline)
-        title.adjustsFontForContentSizeCategory = true
-        title.numberOfLines = 0
-        detail.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: .monospacedSystemFont(ofSize: 13, weight: .regular))
-        detail.adjustsFontForContentSizeCategory = true
-        detail.numberOfLines = 12
-        detail.textColor = .secondaryLabel
-        deny.configuration?.title = "Deny"
-        allow.configuration?.title = "Allow"
-        allow.tintColor = .systemOrange
-        deny.addAction(UIAction { [weak self] _ in self?.answer(false) }, for: .primaryActionTriggered)
-        allow.addAction(UIAction { [weak self] _ in self?.answer(true) }, for: .primaryActionTriggered)
-        let buttons = UIStackView(arrangedSubviews: [deny, allow])
-        buttons.distribution = .fillEqually
-        buttons.spacing = 10
-        let icon = UIImageView(image: AppIcon.hand.systemImage)
-        icon.tintColor = .systemOrange
-        icon.setContentHuggingPriority(.required, for: .horizontal)
-        let header = UIStackView(arrangedSubviews: [icon, title])
-        header.spacing = 8
-        header.alignment = .firstBaseline
-        let stack = UIStackView(arrangedSubviews: [header, detail, buttons])
-        stack.axis = .vertical
-        stack.spacing = 12
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        card.translatesAutoresizingMaskIntoConstraints = false
-        contentView.addSubview(card)
-        card.addSubview(stack)
+        button.configuration?.image = AppIcon.history.systemImage
+        button.configuration?.imagePadding = 6
+        button.configuration?.baseForegroundColor = .secondaryLabel
+        button.configuration?.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(textStyle: .footnote)
+        button.isUserInteractionEnabled = false
+        button.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(button)
         NSLayoutConstraint.activate([
-            card.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 8),
-            card.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -8),
-            card.leadingAnchor.constraint(equalTo: column.leadingAnchor),
-            card.trailingAnchor.constraint(equalTo: column.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 16),
-            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -16),
-            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 16),
-            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -16),
-            buttons.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+            button.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 4),
+            button.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4),
+            button.centerXAnchor.constraint(equalTo: column.centerXAnchor),
+            button.leadingAnchor.constraint(greaterThanOrEqualTo: column.leadingAnchor),
+            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
         ])
+        isAccessibilityElement = true
+        accessibilityTraits = .button
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    func configure(_ item: AgentChatItem, busy: Bool) {
-        let kind = item.workContext?.requestKind
-        title.text = kind == "file-change" ? "Allow this edit?" : "Allow \(item.text.isEmpty ? "this" : item.text)?"
-        detail.text = Self.describe(item.detail)
-        detail.isHidden = detail.text?.isEmpty ?? true
-        deny.isEnabled = !busy
-        allow.isEnabled = !busy
-    }
-
-    private func answer(_ allow: Bool) {
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        onAnswer?(allow)
-    }
-
-    /// The command or path from the request's JSON input, else the JSON.
-    private static func describe(_ input: String?) -> String? {
-        guard let input, let data = input.data(using: .utf8),
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return input }
-        for key in ["command", "cmd", "file_path", "path", "url", "query"] {
-            if let value = object[key] as? String { return value }
-        }
-        return input
+    func configure(hidden: Int, loading: Bool) {
+        let title = loading ? "Loading Earlier Messages…" : "Load Earlier Messages"
+        var text = AttributedString(title)
+        text.font = .preferredFont(forTextStyle: .footnote)
+        button.configuration?.attributedTitle = text
+        button.configuration?.showsActivityIndicator = loading
+        accessibilityLabel = title
+        accessibilityValue = hidden == 1 ? "1 older message" : "\(hidden) older messages"
     }
 }
 

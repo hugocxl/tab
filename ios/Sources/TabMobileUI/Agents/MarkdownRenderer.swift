@@ -1,3 +1,5 @@
+import TabCommon
+import TabMobileKit
 import UIKit
 
 /// Renders Markdown text into attributed text for a `UITextView`: headings,
@@ -52,7 +54,34 @@ enum MarkdownRenderer {
         for gap in gaps where gap.location < output.length {
             space(output, paragraphAt: gap.location, before: gap.height)
         }
+        chipThreadLinks(output, font: base)
         return output
+    }
+
+    /// Links to other conversations read as chips: the conversation icon and its title,
+    /// still linked, so tapping one opens the conversation.
+    private static func chipThreadLinks(_ text: NSMutableAttributedString, font: UIFont) {
+        var links: [(NSRange, AgentThreadLink)] = []
+        text.enumerateAttribute(.link, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+            let url = (value as? URL) ?? (value as? String).flatMap(URL.init(string:))
+            if let url, let link = AgentThreadLink(url) { links.append((range, link)) }
+        }
+        for (range, link) in links.reversed() {
+            let label = (text.string as NSString).substring(with: range)
+            var attributes = text.attributes(at: range.location, effectiveRange: nil)
+            attributes[.foregroundColor] = UIColor.tintColor
+            attributes[.backgroundColor] = UIColor.tintColor.withAlphaComponent(0.12)
+            let chip = NSMutableAttributedString()
+            let configuration = UIImage.SymbolConfiguration(font: font, scale: .small)
+            if let icon = UIImage(systemName: AppIcon.conversation.symbolName, withConfiguration: configuration)?
+                .withTintColor(.tintColor, renderingMode: .alwaysOriginal) {
+                chip.append(NSAttributedString(attachment: NSTextAttachment(image: icon)))
+                chip.append(NSAttributedString(string: "\u{2009}"))
+            }
+            chip.append(NSAttributedString(string: link.chipTitle(label: label)))
+            chip.addAttributes(attributes, range: NSRange(location: 0, length: chip.length))
+            text.replaceCharacters(in: range, with: chip)
+        }
     }
 
     /// The space above a block, in step with the desktop's: more above
@@ -89,9 +118,13 @@ enum MarkdownRenderer {
         }
     }
 
+    /// Code at `scale` of the text style's size, which grows and shrinks with Dynamic Type
+    /// as the text around it does.
     static func monospacedFont(for textStyle: UIFont.TextStyle, scale: CGFloat = 0.9) -> UIFont {
-        let size = UIFont.preferredFont(forTextStyle: textStyle).pointSize * scale
-        return .monospacedSystemFont(ofSize: size.rounded(), weight: .regular)
+        let standard = UIFont.preferredFont(forTextStyle: textStyle,
+                                            compatibleWith: UITraitCollection(preferredContentSizeCategory: .large))
+        let font = UIFont.monospacedSystemFont(ofSize: (standard.pointSize * scale).rounded(), weight: .regular)
+        return UIFontMetrics(forTextStyle: textStyle).scaledFont(for: font)
     }
 
     private static func attributes(_ run: AttributedString.Runs.Run, components: [PresentationIntent.IntentType],

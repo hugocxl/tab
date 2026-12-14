@@ -66,10 +66,15 @@ final class AgentInteractionTests: XCTestCase {
         XCTAssertTrue(chat.draft.answers.isEmpty)
     }
 
-    func testQuestionsAreAnsweredInTheirFormNotTheTranscript() {
+    /// Questions are answered in their form and approvals in their panel, both above the composer.
+    func testQuestionsAndApprovalsAreAnsweredAboveTheComposer() {
         let approval = AgentChatItem(id: "a", kind: .approval, text: "Bash", isComplete: false)
         let rows = AgentTranscript.rows(snapshot(items: [question(), approval], status: .waiting), expanded: [])
-        XCTAssertEqual(rows.map(\.id), ["a"])
+        XCTAssertEqual(rows.map(\.id), [])
+        let chat = controller()
+        chat.accept(snapshot(items: [question(), approval], status: .waiting))
+        XCTAssertEqual(chat.pendingApproval?.id, "a")
+        XCTAssertEqual(chat.pendingQuestion?.id, "q")
     }
 
     /// Only a prompt still waiting moves, and only ahead of another waiting one.

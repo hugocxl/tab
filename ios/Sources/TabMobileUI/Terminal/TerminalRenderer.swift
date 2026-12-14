@@ -3,15 +3,22 @@ import TabCommon
 import TabProtocol
 import UIKit
 
+/// A search match on a row, and whether it is the one shown.
+struct TerminalMark: Equatable {
+    var columns: Range<Int>
+    var current: Bool
+}
+
 /// Draws one terminal row into a context whose origin is the row's top-left.
-/// Backgrounds first, then selection, then glyphs and decorations, so wide
-/// glyphs never get painted over by a neighbour's background.
+/// Backgrounds first, then search matches and selection, then glyphs and
+/// decorations, so wide glyphs never get painted over by a neighbour's background.
 struct TerminalRowPainter {
     let font: TerminalFont
     let palette: TerminalPalette
 
     /// Columns `range` of the row are selected.
-    func draw(_ runs: [Run], selection: Range<Int>?, links: [LinkSpan], width: CGFloat, in context: CGContext) {
+    func draw(_ runs: [Run], selection: Range<Int>?, marks: [TerminalMark] = [], links: [LinkSpan], width: CGFloat,
+              in context: CGContext) {
         let cell = CGSize(width: font.cellWidth, height: font.cellHeight)
 
         var column = 0
@@ -23,6 +30,11 @@ struct TerminalRowPainter {
                                     height: cell.height))
             }
             column += span
+        }
+        for mark in marks {
+            context.setFillColor(palette.cgColor(palette.cursor, alpha: mark.current ? 0.55 : 0.22))
+            context.fill(CGRect(x: CGFloat(mark.columns.lowerBound) * cell.width, y: 0,
+                                width: CGFloat(mark.columns.count) * cell.width, height: cell.height))
         }
         if let selection, !selection.isEmpty {
             context.setFillColor(palette.cgColor(palette.selection, alpha: 0.6))
@@ -133,6 +145,7 @@ struct TerminalRowPainter {
 final class TerminalRowLayer: CALayer {
     var runs: [Run] = []
     var selection: Range<Int>?
+    var marks: [TerminalMark] = []
     var links: [LinkSpan] = []
     var painter: TerminalRowPainter?
 
@@ -151,10 +164,11 @@ final class TerminalRowLayer: CALayer {
     required init?(coder: NSCoder) { fatalError("not used") }
 
     /// Takes new content, and redraws only if it differs from what's drawn.
-    func update(_ runs: [Run], selection: Range<Int>?, links: [LinkSpan]) {
-        guard runs != self.runs || selection != self.selection || links != self.links else { return }
+    func update(_ runs: [Run], selection: Range<Int>?, marks: [TerminalMark], links: [LinkSpan]) {
+        guard runs != self.runs || selection != self.selection || marks != self.marks || links != self.links else { return }
         self.runs = runs
         self.selection = selection
+        self.marks = marks
         self.links = links
         setNeedsDisplay()
     }
@@ -163,7 +177,7 @@ final class TerminalRowLayer: CALayer {
         guard let painter else { return }
         context.setFillColor(painter.palette.cgColor(painter.palette.background))
         context.fill(bounds)
-        painter.draw(runs, selection: selection, links: links, width: bounds.width, in: context)
+        painter.draw(runs, selection: selection, marks: marks, links: links, width: bounds.width, in: context)
     }
 }
 

@@ -27,6 +27,7 @@ public final class TabApplication: NSObject {
     private override init() {
         super.init()
         UNUserNotificationCenter.current().delegate = self
+        UNUserNotificationCenter.current().setNotificationCategories(Self.notificationCategories)
         path.pathUpdateHandler = { [weak self] update in
             Task { @MainActor in self?.networkChanged(update) }
         }
@@ -116,11 +117,48 @@ public final class TabApplication: NSObject {
 }
 
 extension TabApplication: UNUserNotificationCenterDelegate {
-    /// A tapped notification opens its agent's tab.
+    /// What the Mac's pushes offer, by the category it names: Allow and Deny
+    /// for an approval, Reply for an agent that finished.
+    static var notificationCategories: Set<UNNotificationCategory> {
+        let allow = UNNotificationAction(identifier: NotificationAnswer.allowAction, title: "Allow",
+                                         options: [.authenticationRequired], icon: UNNotificationActionIcon(systemImageName: "checkmark"))
+        let deny = UNNotificationAction(identifier: NotificationAnswer.denyAction, title: "Deny",
+                                        options: [.authenticationRequired, .destructive],
+                                        icon: UNNotificationActionIcon(systemImageName: "xmark"))
+        let reply = UNTextInputNotificationAction(identifier: NotificationAnswer.replyAction, title: "Reply",
+                                                  options: [.authenticationRequired],
+                                                  icon: UNNotificationActionIcon(systemImageName: "arrowshape.turn.up.left"),
+                                                  textInputButtonTitle: "Send", textInputPlaceholder: "Message")
+        return [
+            UNNotificationCategory(identifier: NotificationAnswer.approvalCategory, actions: [allow, deny], intentIdentifiers: []),
+            UNNotificationCategory(identifier: NotificationAnswer.finishedCategory, actions: [reply], intentIdentifiers: []),
+        ]
+    }
+
+    /// A tapped notification opens its agent's pane; Allow, Deny and Reply
+    /// answer the agent without opening the app.
     public nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
                                                    didReceive response: UNNotificationResponse) async {
-        let pending = PendingOpen(userInfo: response.notification.request.content.userInfo)
-        await MainActor.run { if let pending { TabApplication.shared.model.pendingOpen = pending } }
+        let userInfo = response.notification.request.content.userInfo
+        guard let target = PendingOpen(userInfo: userInfo) else { return }
+        let event = PendingOpen.event(in: userInfo)
+        let text = (response as? UNTextInputNotificationResponse)?.userText
+        guard let answer = NotificationAnswer(action: response.actionIdentifier, text: text,
+                                              defaultAction: UNNotificationDefaultActionIdentifier,
+                                              dismissAction: UNNotificationDismissActionIdentifier) else { return }
+        let title = response.notification.request.content.title
+        await TabApplication.shared.answer(answer, to: target, event: event, title: title)
+    }
+
+    /// Answers through the agent's Mac, saying so in a notification when it can't.
+    private func answer(_ answer: NotificationAnswer, to target: PendingOpen, event: UInt64?, title: String) async {
+        guard let failure = await model.answer(answer, to: target, event: event) else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "Couldn't Answer \(title)"
+        content.body = failure
+        content.userInfo = ["server": target.server.uuid.uuidString, "session": target.session.uuid.uuidString]
+        try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content,
+                                                                                trigger: nil))
     }
 
     /// The app in front shows its own status; a banner still says which agent needs you.

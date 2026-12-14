@@ -54,9 +54,9 @@ final class TerminalKeyboard: UIInputView, TerminalKeysDisplay {
     private let repeater = KeyRepeater()
     private var pages: [UIView] = []
     private var currentPage = 0
-    private var modifierButtons: [(KeyModifiers, UIButton)] = []
+    private var modifierButtons: [(KeyModifiers, UIButton, UIButton.Configuration)] = []
 
-    private static let keyHeight: CGFloat = 40
+    private static let keyHeight: CGFloat = 44
     private static let spacing: CGFloat = 6
     private static let inset: CGFloat = 6
     private static let height = keyHeight * 3 + spacing * 2 + inset * 2
@@ -86,12 +86,9 @@ final class TerminalKeyboard: UIInputView, TerminalKeysDisplay {
     override var intrinsicContentSize: CGSize { CGSize(width: UIView.noIntrinsicMetric, height: Self.height) }
 
     func show(_ latch: TerminalKeyLatch) {
-        for (modifier, button) in modifierButtons {
-            let locked = latch.locked.contains(modifier)
-            button.isSelected = latch.active.contains(modifier)
-            button.accessibilityValue = locked ? "Locked" : button.isSelected ? "On" : nil
-            button.configuration = modifierConfiguration(button.configuration, selected: button.isSelected,
-                                                         locked: locked)
+        for (modifier, button, base) in modifierButtons {
+            TerminalModifierStyle.apply(to: button, base: base, active: latch.active.contains(modifier),
+                                        locked: latch.locked.contains(modifier))
         }
     }
 
@@ -131,7 +128,7 @@ final class TerminalKeyboard: UIInputView, TerminalKeysDisplay {
             let button = keyButton(title: label, accessibility: accessibility) { [weak self] in
                 self?.terminal?.tap(modifier)
             }
-            modifierButtons.append((modifier, button))
+            if let base = button.configuration { modifierButtons.append((modifier, button, base)) }
             return button
         case .paste:
             return keyButton(symbol: "doc.on.clipboard", accessibility: "Paste") { [weak self] in
@@ -158,13 +155,10 @@ final class TerminalKeyboard: UIInputView, TerminalKeysDisplay {
         configuration.contentInsets = NSDirectionalEdgeInsets(top: 2, leading: 2, bottom: 2, trailing: 2)
         configuration.titleLineBreakMode = .byClipping
         if let symbol {
-            configuration.image = UIImage(systemName: symbol,
-                                          withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold))
+            configuration.image = UIImage(systemName: symbol, withConfiguration: TerminalKeyFont.symbol())
         } else {
             var attributes = AttributeContainer()
-            attributes.font = monospaced
-                ? UIFont.monospacedSystemFont(ofSize: 18, weight: .medium)
-                : UIFont.systemFont(ofSize: 14, weight: .medium)
+            attributes.font = monospaced ? TerminalKeyFont.monospaced(18) : TerminalKeyFont.label(14)
             configuration.attributedTitle = AttributedString(title, attributes: attributes)
         }
         let button = UIButton(configuration: configuration)
@@ -176,22 +170,10 @@ final class TerminalKeyboard: UIInputView, TerminalKeysDisplay {
         }
         button.accessibilityLabel = accessibility
         button.accessibilityTraits.insert(.keyboardKey)
+        button.largeContentTitle = accessibility
+        button.showsLargeContentViewer = true
+        button.addInteraction(UILargeContentViewerInteraction())
         return button
-    }
-
-    private func modifierConfiguration(_ current: UIButton.Configuration?, selected: Bool,
-                                       locked: Bool) -> UIButton.Configuration? {
-        guard let current else { return nil }
-        var configuration = selected ? UIButton.Configuration.prominentGlass() : UIButton.Configuration.glass()
-        configuration.cornerStyle = current.cornerStyle
-        configuration.contentInsets = current.contentInsets
-        configuration.titleLineBreakMode = current.titleLineBreakMode
-        configuration.baseForegroundColor = selected ? .white : .label
-        var title = current.attributedTitle ?? AttributedString()
-        title.font = UIFont.systemFont(ofSize: 14, weight: selected ? .bold : .medium)
-        title.underlineStyle = locked ? .single : nil
-        configuration.attributedTitle = title
-        return configuration
     }
 
     /// Sends the key at once, then again and again while held.

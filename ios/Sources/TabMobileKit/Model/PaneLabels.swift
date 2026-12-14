@@ -9,7 +9,7 @@ extension PaneSummary {
         let names = panes.map { pane -> String in
             let name: String
             switch pane.kind {
-            case .agent(let provider): name = provider == .claude ? "Claude" : "Codex"
+            case .agent(let provider): name = provider.name
             case .terminal: name = pane.title.split(separator: " ").first.map(String.init) ?? "Terminal"
             default: name = pane.title
             }

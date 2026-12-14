@@ -7,8 +7,6 @@ public enum TranscriptRow: Hashable, Sendable, Identifiable {
     case assistant(AgentChatItem)
     case tool(AgentChatItem)
     case thinking(AgentChatItem)
-    /// An approval still waiting for an answer.
-    case approval(AgentChatItem)
     /// A notice from the agent or the server.
     case notice(AgentChatItem, isError: Bool)
     /// A finished turn's tool steps, folded.
@@ -23,6 +21,8 @@ public enum TranscriptRow: Hashable, Sendable, Identifiable {
     case todo(AgentChatItem, AgentTodoList)
     /// A turn nobody typed, such as a report from an agent this conversation started.
     case automaticTurn(AgentChatItem, AgentAutomaticTurnNote)
+    /// Older messages the conversation no longer holds, which load from the server's archive.
+    case earlier(hidden: Int)
 
     /// Which cell shows the row.
     public var kind: Int {
@@ -31,7 +31,7 @@ public enum TranscriptRow: Hashable, Sendable, Identifiable {
         case .assistant: 1
         case .tool: 2
         case .thinking: 3
-        case .approval: 4
+        case .earlier: 4
         case .notice: 5
         case .work: 6
         case .working: 7
@@ -44,25 +44,26 @@ public enum TranscriptRow: Hashable, Sendable, Identifiable {
 
     public var id: String {
         switch self {
-        case .user(let item), .assistant(let item), .tool(let item), .thinking(let item), .approval(let item),
+        case .user(let item), .assistant(let item), .tool(let item), .thinking(let item),
              .plan(let item), .todo(let item, _), .automaticTurn(let item, _):
             item.id
         case .notice(let item, _): item.id
         case .work(let turn, _, _, _): "work-\(turn)"
         case .changes(let turn, _): "changes-\(turn)"
         case .working: "working"
+        case .earlier: "earlier"
         }
     }
 }
 
 public enum AgentTranscript {
     /// The rows for `snapshot`. A finished turn's tool and thinking steps fold
-    /// into one row unless the turn is in `expanded`; the running turn and
-    /// turns with pending approvals stay open.
-    public static func rows(_ snapshot: AgentChatSnapshot?, expanded: Set<String>) -> [TranscriptRow] {
+    /// into one row unless the turn is in `expanded`; the running turn stays open.
+    /// `earlierHidden` older messages, when any, are offered first.
+    public static func rows(_ snapshot: AgentChatSnapshot?, expanded: Set<String>, earlierHidden: Int = 0) -> [TranscriptRow] {
         guard let snapshot else { return [] }
         let turns = Dictionary((snapshot.turns ?? []).map { ($0.userItemID, $0) }, uniquingKeysWith: { _, last in last })
-        var rows: [TranscriptRow] = []
+        var rows: [TranscriptRow] = earlierHidden > 0 ? [.earlier(hidden: earlierHidden)] : []
         var currentTurn: AgentChatTurn?
         var folded: (index: Int, steps: Int)?
         let latestTodos = latestTodoLists(snapshot.items)
@@ -141,8 +142,8 @@ public enum AgentTranscript {
         case .user: return AgentAutomaticTurnNote(item).map { .automaticTurn(item, $0) } ?? .user(item)
         case .assistant: return item.text.isEmpty ? nil : .assistant(item)
         // Answered approvals, automatic ones included, leave the transcript, as on the desktop.
-        // A question is answered in its form above the composer, not here.
-        case .approval: return item.isComplete || item.questionnaire != nil ? nil : .approval(item)
+        // A pending one is answered in its panel above the composer, a question in its form.
+        case .approval: return nil
         case .notice: return .notice(item, isError: item.workContext?.itemType == "error")
         case .tool:
             switch item.workContext?.itemType {

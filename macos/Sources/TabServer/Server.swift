@@ -976,8 +976,15 @@ extension Server {
         let title = event.kind == .notification ? (event.title ?? task ?? provider) : (task ?? provider)
         let body = event.kind == .notification ? (event.body ?? event.kind.displayDescription)
             : "\(provider): \(event.kind.displayDescription)"
+        // An agent pane's events offer answers from the notification; a terminal's don't.
+        let category: String? = switch event.kind {
+        case _ where event.provider == .unknown("terminal"): nil
+        case .attention: "agent.approval"
+        case .completed, .failed: "agent.finished"
+        case .notification, .unknown: nil
+        }
         return PushMessage(title: title, subtitle: repository?.name, body: body, server: info.server,
-                           session: event.session, event: event.id)
+                           session: event.session, event: event.id, category: category)
     }
 }
 

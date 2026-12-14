@@ -3,8 +3,9 @@ import UIKit
 
 /// A sheet for writing longer text, such as a queued prompt or a review
 /// comment: a scrolling multiline editor under a note, with Save and Cancel,
-/// and optionally a switch and Delete. Saving or deleting reports once.
-final class TextEditorViewController: UIViewController, UITextViewDelegate {
+/// and optionally a switch and Delete. Saving or deleting reports once; edits
+/// aren't lost to a swipe or Cancel without asking.
+final class TextEditorViewController: UIViewController, UITextViewDelegate, UIAdaptivePresentationControllerDelegate {
     enum Outcome {
         case saved(text: String, option: Bool)
         case deleted
@@ -44,14 +45,17 @@ final class TextEditorViewController: UIViewController, UITextViewDelegate {
             sheet.prefersGrabberVisible = true
             sheet.prefersScrollingExpandsWhenScrolledToEdge = false
         }
+        navigation.presentationController?.delegate = self
         return navigation
     }
+
+    private var edited: Bool { (text.text ?? "") != initialText || optionSwitch.isOn }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemGroupedBackground
         navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .cancel, primaryAction: UIAction { [weak self] _ in
-            self?.dismiss(animated: true)
+            self?.cancel()
         })
         let save = UIBarButtonItem(systemItem: .save, primaryAction: UIAction { [weak self] _ in self?.save() })
         save.style = .prominent
@@ -84,6 +88,7 @@ final class TextEditorViewController: UIViewController, UITextViewDelegate {
             label.adjustsFontForContentSizeCategory = true
             label.numberOfLines = 0
             optionSwitch.accessibilityLabel = option
+            optionSwitch.addAction(UIAction { [weak self] _ in self?.refreshSave() }, for: .valueChanged)
             let row = UIStackView(arrangedSubviews: [label, optionSwitch])
             row.alignment = .center
             row.spacing = 12
@@ -128,6 +133,24 @@ final class TextEditorViewController: UIViewController, UITextViewDelegate {
     private func refreshSave() {
         navigationItem.rightBarButtonItem?.isEnabled = allowsEmpty
             || !(text.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        navigationController?.isModalInPresentation = edited
+        isModalInPresentation = edited
+    }
+
+    func presentationControllerDidAttemptToDismiss(_ presentationController: UIPresentationController) {
+        cancel()
+    }
+
+    /// Closes the sheet, asking first when there are edits to lose.
+    private func cancel() {
+        guard edited else { return dismiss(animated: true) }
+        let alert = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
+        alert.addAction(UIAlertAction(title: "Discard Changes", style: .destructive) { [weak self] _ in
+            self?.dismiss(animated: true)
+        })
+        alert.addAction(UIAlertAction(title: "Keep Editing", style: .cancel))
+        alert.popoverPresentationController?.sourceItem = navigationItem.leftBarButtonItem
+        present(alert, animated: true)
     }
 
     private func save() {
@@ -175,7 +198,7 @@ final class SearchPickerViewController: UITableViewController, UISearchResultsUp
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in
+        navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in
             self?.dismiss(animated: true)
         })
         search.searchResultsUpdater = self

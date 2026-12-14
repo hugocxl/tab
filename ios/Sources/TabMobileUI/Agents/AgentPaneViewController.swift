@@ -1,5 +1,6 @@
 import ImageIO
 import PhotosUI
+import TabCommon
 import TabConnection
 import TabMobileKit
 import TabProtocol
@@ -7,11 +8,15 @@ import UIKit
 import UniformTypeIdentifiers
 
 /// An agent pane: the conversation, and a glass composer riding the keyboard
-/// with the task list's progress, running agents, the agent's question,
-/// queued prompts and notices floating above it. The conversation scrolls
-/// behind all of them.
-final class AgentPaneViewController: UIViewController, UICollectionViewDelegate {
+/// with the task list's progress and running agents in one strip, queued
+/// prompts, the agent's question or approval, notices and suggestions floating
+/// above it. The conversation scrolls behind all of them.
+final class AgentPaneViewController: UIViewController, UICollectionViewDelegate, AgentThreadOpening {
     let controller: AgentChatController
+    /// Opens another conversation a reply links to, by its repository and session.
+    var onOpenThread: ((RepositoryId, SessionId) -> Void)?
+    /// Opens a conversation beside this pane, such as a fork of this one.
+    var onOpenBeside: ((AgentChatSnapshot) -> Void)?
     private var collectionView: UICollectionView!
     private var dataSource: UICollectionViewDiffableDataSource<Int, String>!
     private var rows: [String: TranscriptRow] = [:]
@@ -19,20 +24,25 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate 
     private var expandedTurns: Set<String> = []
     private var expandedItems: Set<String> = []
     private var stepPositions: [String: StepPosition] = [:]
-    /// Rendered Markdown by item id, redone only when the text changes.
     private let composer = AgentComposerView()
     private let panelsScroll = UIScrollView()
     private let panels = UIStackView()
-    private let taskProgressView = AgentTaskProgressView()
+    private let activity = AgentActivityStrip()
     private var taskProgress = AgentTaskProgress()
-    private let subagents = AgentSubagentsView()
     private let notice = AgentNoticeView()
     private let question = AgentQuestionView()
+    private let questionPrompt = AgentQuestionPromptView()
+    private weak var questionSheet: AgentQuestionSheetController?
+    private let approval = AgentApprovalView()
     private let queue = AgentQueueView()
+    private let suggestions = AgentComposerSuggestionsView()
     private let emptyView = UIContentUnavailableView(configuration: .empty())
     private let latestButton = UIButton(configuration: .glass())
+    private let latestBadge = UIView()
     /// What went wrong on this device, such as dictation; the controller's error shows otherwise.
     private var problem: String?
+    /// The problem is news rather than a failure, such as files reverted.
+    private var problemIsInfo = false
     private var problemRevision: UInt64?
     /// Sent images by attachment id, once loaded.
     private let images = NSCache<NSString, UIImage>()
@@ -40,10 +50,20 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate 
     private var didInitialScroll = false
     private var showsLatest = false
     private var followsEnd = true
+    /// Rows arrived below while the reader was scrolled up.
+    private var unseenBelow = false
     private var contentSizeObservation: NSKeyValueObservation?
     /// The prompt the previous and next prompt commands last moved to, until the reader scrolls.
     private var navigationPromptID: String?
     private var loadingHistory = false
+    /// The row that stays put while earlier messages load above it, and how far below the top it was.
+    private var earlierAnchor: (id: String, offset: CGFloat)?
+    private var shownLoadingEarlier = false
+    /// The `@` or `/` token suggestions are shown for.
+    private var suggestionTrigger: AgentComposerTrigger?
+    private var suggestionTask: Task<Void, Never>?
+    /// The tab's way to open a conversation beside this pane, kept from its menu.
+    private var menuOpenBeside: ((AgentChatSnapshot) -> Void)?
 
     init(controller: AgentChatController) {
         self.controller = controller
@@ -75,23 +95,24 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate 
         composer.translatesAutoresizingMaskIntoConstraints = false
         composer.onAttach = { [weak self] source in self?.pickAttachments(from: source) }
         composer.onPickModel = { [weak self] in
-            guard let self else { return }
+            guard let self, presentedViewController == nil else { return }
             present(ModelPickerViewController(controller: controller).inSheet(), animated: true)
         }
-        composer.onProblem = { [weak self] message in
-            self?.problem = message
-            self?.problemRevision = self?.controller.snapshot?.revision
-            self?.updateNotice()
-        }
+        composer.onProblem = { [weak self] message in self?.showProblem(message) }
+        composer.onEditing = { [weak self] text, selection in self?.composerEditing(text, selection: selection) }
+        composer.onReturnKey = { [weak self] in self?.suggestions.chooseFirst() ?? false }
+        composer.onPasteImages = { [weak self] images in self?.attachPasted(images) }
         view.addSubview(composer)
 
-        // From the top: the task list's progress, running agents, queued prompts,
-        // the agent's question, then what went wrong. They scroll together when
-        // the pane is too short for all of them.
+        // From the top: the task list's progress and running agents, queued prompts,
+        // the agent's question or approval, what went wrong, then suggestions for the
+        // message. They scroll together when the pane is too short for all of them.
         panels.axis = .vertical
         panels.spacing = 8
         panels.translatesAutoresizingMaskIntoConstraints = false
-        for panel in [taskProgressView, subagents, queue, question, notice] as [UIView] { panels.addArrangedSubview(panel) }
+        for panel in [activity, queue, questionPrompt, question, approval, notice, suggestions] as [UIView] {
+            panels.addArrangedSubview(panel)
+        }
         panelsScroll.addSubview(panels)
         panelsScroll.clipsToBounds = false
         panelsScroll.showsVerticalScrollIndicator = false
@@ -110,6 +131,13 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate 
             self?.scrollToBottom(animated: true)
         }, for: .primaryActionTriggered)
         view.addSubview(latestButton)
+        // A dot on the button says something below wants the reader.
+        latestBadge.backgroundColor = .systemOrange
+        latestBadge.layer.cornerRadius = 5
+        latestBadge.isHidden = true
+        latestBadge.isUserInteractionEnabled = false
+        latestBadge.translatesAutoresizingMaskIntoConstraints = false
+        latestButton.addSubview(latestBadge)
 
         // Text keeps a readable measure: full width on a phone, a column on an iPad.
         let readable = ReadableColumn.guide(in: view, margin: 12)
@@ -152,15 +180,25 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate 
             latestButton.bottomAnchor.constraint(equalTo: panelsScroll.topAnchor, constant: -12),
             latestButton.widthAnchor.constraint(equalToConstant: 44),
             latestButton.heightAnchor.constraint(equalToConstant: 44),
+            latestBadge.widthAnchor.constraint(equalToConstant: 10),
+            latestBadge.heightAnchor.constraint(equalToConstant: 10),
+            latestBadge.topAnchor.constraint(equalTo: latestButton.topAnchor, constant: 2),
+            latestBadge.trailingAnchor.constraint(equalTo: latestButton.trailingAnchor, constant: -2),
         ])
         // The transcript scrolls under the composer, which blurs it as glass does.
         collectionView.contentInset.bottom = 8
         addKeyCommand(UIKeyCommand(title: "Send", action: #selector(sendCommand), input: "\r", modifierFlags: .command))
         addKeyCommand(UIKeyCommand(title: "Plan Mode", action: #selector(planCommand), input: "\t", modifierFlags: .shift))
+        addKeyCommand(UIKeyCommand(title: "Find in Conversation", action: #selector(findCommand), input: "f", modifierFlags: .command))
+        // Another text size draws the conversation again, Markdown included.
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: Self, _: UITraitCollection) in
+            self.textSizeChanged()
+        }
     }
 
     @objc private func sendCommand() { composer.sendNow() }
     @objc private func planCommand() { controller.togglePlanMode() }
+    @objc private func findCommand() { showFind() }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
@@ -180,6 +218,8 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate 
     /// Offers a way back to the newest message once the reader has scrolled up.
     private func updateLatestButton() {
         let wanted = !order.isEmpty && !isNearBottom
+        if !wanted { unseenBelow = false }
+        updateLatestBadge()
         guard wanted != showsLatest else { return }
         showsLatest = wanted
         if wanted { latestButton.isHidden = false }
@@ -191,6 +231,13 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate 
         }
     }
 
+    /// The dot shows when new rows came in below, or the agent finished or wants an answer.
+    private func updateLatestBadge() {
+        let wants = unseenBelow || controller.snapshot?.attention != nil
+        latestBadge.isHidden = !wants
+        latestButton.accessibilityValue = wants ? "New activity below" : nil
+    }
+
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         guard scrollView === collectionView else { return }
         if scrollView.isDragging || scrollView.isDecelerating {
@@ -198,6 +245,7 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate 
             navigationPromptID = nil
         }
         updateLatestButton()
+        if isNearBottom { markSeenIfRead() }
     }
 
     /// Rows start at estimated heights and grow as they're drawn, and images
@@ -217,10 +265,29 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate 
         controller.open()
     }
 
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        markSeenIfRead()
+    }
+
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         composer.stopDictating()
         controller.close()
+    }
+
+    /// A finished conversation the reader has scrolled to the end of on screen stops
+    /// asking for them, here and on the Mac.
+    private func markSeenIfRead() {
+        guard viewIfLoaded?.window != nil, didInitialScroll, isNearBottom,
+              view.window?.windowScene?.activationState == .foregroundActive else { return }
+        controller.markSeen()
+    }
+
+    /// The transcript's rows: the earlier messages loaded above the conversation's own.
+    private func currentRows() -> [TranscriptRow] {
+        AgentTranscript.rows(controller.transcript ?? controller.snapshot, expanded: expandedTurns,
+                             earlierHidden: controller.earlierHidden)
     }
 
     /// Runs whenever the observed chat changes.
@@ -228,21 +295,45 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate 
         super.updateProperties()
         let snapshot = controller.snapshot
         composer.update(controller)
-        apply(AgentTranscript.rows(snapshot, expanded: expandedTurns))
+        apply(currentRows())
+        if controller.loadingEarlier != shownLoadingEarlier {
+            shownLoadingEarlier = controller.loadingEarlier
+            reconfigure(["earlier"])
+        }
+        if !controller.loadingEarlier { earlierAnchor = nil }
         emptyView.isHidden = snapshot == nil || !controller.isEmptyConversation
         if !emptyView.isHidden { showEmpty(controller.selectedProvider) }
         let enabled = !controller.busy
         let pending = controller.pendingQuestion
-        var changed = question.update(pending, enabled: enabled, saved: pending.flatMap { controller.draft.answers[$0.id] })
+        let saved = pending.flatMap { controller.draft.answers[$0.id] }
+        // A long form opens in a sheet; the card over the conversation only offers it.
+        let long = pending.map(AgentQuestionPromptView.isLong) ?? false
+        var changed = question.update(long ? nil : pending, enabled: enabled, saved: saved)
+        changed = questionPrompt.show(long ? pending : nil) || changed
+        updateQuestionSheet(long ? pending : nil, enabled: enabled, saved: saved)
+        let waiting = controller.items.filter { $0.kind == .approval && !$0.isComplete && $0.questionnaire == nil }.count
+        let asking = controller.pendingApproval
+        changed = approval.update(asking, waiting: waiting, busy: controller.busy,
+                                  alwaysTitle: asking.flatMap { AgentApprovalAlways.title($0, provider: controller.provider) })
+            || changed
         changed = queue.update(controller.queuedPrompts, paused: controller.queuePaused, enabled: enabled,
                                earlier: controller.earlierQueued(than:)) || changed
-        changed = subagents.update(controller.runningSubagents) || changed
-        taskProgress.update(snapshot)
-        changed = taskProgressView.show(taskProgress.target == nil ? nil : taskProgress.title) || changed
+        taskProgress.update(controller.transcript ?? snapshot)
+        changed = activity.update(tasks: taskProgress.target == nil ? nil : taskProgress.title,
+                                  agents: controller.runningSubagents) || changed
         // A problem here lasts until the conversation moves on.
         if snapshot?.revision != problemRevision { problem = nil }
         changed = applyNotice(enabled: enabled) || changed
         if changed { animatePanels() }
+        updateLatestBadge()
+        markSeenIfRead()
+    }
+
+    private func showProblem(_ message: String, info: Bool = false) {
+        problem = message
+        problemIsInfo = info
+        problemRevision = controller.snapshot?.revision
+        updateNotice()
     }
 
     private func updateNotice() {
@@ -251,7 +342,7 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate 
 
     private func applyNotice(enabled: Bool) -> Bool {
         if let message = problem {
-            return notice.show(message)
+            return notice.show(message, isWarning: problemIsInfo)
         }
         if let message = controller.error {
             // A message waiting for the Mac is on its way, not a failure.
@@ -282,18 +373,102 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate 
         question.onChange = { [weak self] item, answers in
             self?.controller.questionAnswersChanged(answers, for: item)
         }
+        questionPrompt.onOpen = { [weak self] in self?.openQuestionSheet() }
+        approval.onAnswer = { [weak self] item, allow, always in
+            self?.controller.approve(item, allow: allow, always: always)
+        }
         queue.onEdit = { [weak self] prompt in self?.editQueued(prompt) }
         queue.onRemove = { [weak self] prompt in self?.controller.removeQueued(prompt) }
         queue.onDeliver = { [weak self] prompt in self?.deliverQueued(prompt) }
         queue.onMoveEarlier = { [weak self] prompt in self?.controller.moveQueuedEarlier(prompt) }
         queue.onResume = { [weak self] in self?.controller.resumeQueue() }
         notice.onAction = { [weak self] in self?.controller.toggleResumeAtReset() }
-        subagents.onReveal = { [weak self] id in self?.reveal(id) }
-        taskProgressView.onReveal = { [weak self] in
+        activity.onRevealTasks = { [weak self] in
             guard let self, let id = taskProgress.target else { return }
             reveal(id)
         }
+        activity.onShowAgent = { [weak self] agent in self?.showSteps(agent) }
+        activity.onStopAgent = { [weak self] agent in self?.stopTask(agent) }
+        suggestions.onChoose = { [weak self] suggestion in self?.choose(suggestion) }
     }
+
+    // MARK: Questions
+
+    private func openQuestionSheet() {
+        guard presentedViewController == nil, let pending = controller.pendingQuestion else { return }
+        let sheet = AgentQuestionSheetController()
+        sheet.form.onAnswer = { [weak self] item, answers, cancelled in
+            self?.controller.answer(item, answers: answers, cancelled: cancelled)
+        }
+        sheet.form.onChange = { [weak self] item, answers in
+            self?.controller.questionAnswersChanged(answers, for: item)
+        }
+        _ = sheet.form.update(pending, enabled: !controller.busy, saved: controller.draft.answers[pending.id])
+        questionSheet = sheet
+        present(sheet.inSheet(), animated: true)
+    }
+
+    /// Keeps the open form's sheet in step, and closes it once the question is answered.
+    private func updateQuestionSheet(_ item: AgentChatItem?, enabled: Bool, saved: [String: [String]]?) {
+        guard let sheet = questionSheet else { return }
+        guard let item else {
+            questionSheet = nil
+            sheet.dismiss(animated: true)
+            return
+        }
+        _ = sheet.form.update(item, enabled: enabled, saved: saved)
+    }
+
+    // MARK: Suggestions
+
+    /// Offers commands after `/` and files or conversations after `@`, for the token the caret is in.
+    private func composerEditing(_ text: String, selection: NSRange) {
+        let trigger = AgentComposerTrigger.parse(text: text, selection: selection)
+        guard trigger != suggestionTrigger else { return }
+        suggestionTrigger = trigger
+        suggestionTask?.cancel()
+        guard let trigger else {
+            if suggestions.show(nil) { animatePanels() }
+            return
+        }
+        suggestionTask = Task { [weak self] in
+            guard let self else { return }
+            let (found, message) = await suggestions(for: trigger)
+            guard !Task.isCancelled, suggestionTrigger == trigger else { return }
+            if suggestions.show(found, message: message) { animatePanels() }
+        }
+    }
+
+    private func suggestions(for trigger: AgentComposerTrigger) async -> ([AgentComposerSuggestion], String?) {
+        switch trigger.kind {
+        case .command:
+            let snapshot = controller.snapshot
+            let context = try? await controller.composerContext()
+            let found = AgentComposerSuggestions.commands(trigger.query,
+                                                          descriptors: (snapshot?.commandDescriptors ?? []) + (context?.commands ?? []),
+                                                          names: snapshot?.commands ?? [], skills: context?.skills ?? [])
+            return (found, found.isEmpty ? "No commands match “/\(trigger.query)”" : nil)
+        case .mention:
+            // Conversations of the project come first; a repository's own work has files only.
+            let threads = controller.inProject
+                ? AgentComposerSuggestions.threads(trigger.query, threads: controller.mentionThreads) : []
+            do {
+                let files = AgentComposerSuggestions.files(trigger.query, paths: try await controller.repositoryFiles())
+                let found = Array((threads + files).prefix(AgentComposerSuggestions.limit))
+                return (found, found.isEmpty ? "Nothing matches “@\(trigger.query)”" : nil)
+            } catch {
+                return (threads, threads.isEmpty ? "Couldn't list the files: \(error.localizedDescription)" : nil)
+            }
+        }
+    }
+
+    private func choose(_ suggestion: AgentComposerSuggestion) {
+        guard let trigger = suggestionTrigger else { return }
+        UISelectionFeedbackGenerator().selectionChanged()
+        composer.replace(trigger.range, with: suggestion.insertion)
+    }
+
+    // MARK: Queue
 
     /// Edits a queued prompt's text in a sheet that streaming updates leave
     /// alone; its files stay with it, and saving doesn't send it.
@@ -328,34 +503,77 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate 
         present(alert, animated: true)
     }
 
-    /// A new conversation: which agent it starts with, and that the menu changes it.
+    /// A new conversation: which agent it starts with, where, and that the button below changes it.
     private func showEmpty(_ provider: AgentProviderConfig) {
         var empty = UIContentUnavailableConfiguration.empty()
         empty.image = AgentLogo.image(provider, side: 44)
         empty.imageProperties.maximumSize = CGSize(width: 44, height: 44)
         empty.text = "New Agent"
-        empty.secondaryText = "\(provider.title) runs on your Mac, in this repository. Choose another agent or model from the menu beside the message."
+        let place = controller.inProject ? "this project" : "this repository"
+        empty.secondaryText = "\(provider.title) runs on your Mac, in \(place). Tap the model below the message to choose another agent or model."
         emptyView.configuration = empty
     }
 
     // MARK: Navigation
 
-    /// The pane's own commands, for the tab's menu: the conversation's
-    /// prompts, moving between them, and continuing a saved conversation.
+    /// The pane's own commands, for the tab's menu: finding and moving between the
+    /// conversation's prompts, forking, clearing and continuing conversations, and the
+    /// provider's own permission mode.
     func paneMenu(openBeside: @escaping (AgentChatSnapshot) -> Void) -> UIMenu {
+        menuOpenBeside = openBeside
         let hasPrompts = controller.items.contains { $0.kind == .user }
+        let started = !controller.isEmptyConversation
+        let find = UIAction(title: "Find in Conversation…", image: UIImage(systemName: "magnifyingglass"),
+                            attributes: started ? [] : .disabled) { [weak self] _ in self?.showFind() }
         let outline = UIAction(title: "Prompts…", image: UIImage(systemName: "list.bullet.indent"),
                                attributes: hasPrompts ? [] : .disabled) { [weak self] _ in self?.showOutline() }
         let previous = UIAction(title: "Previous Prompt", image: UIImage(systemName: "chevron.up"),
                                 attributes: hasPrompts ? [] : .disabled) { [weak self] _ in self?.navigatePrompt(previous: true) }
         let next = UIAction(title: "Next Prompt", image: UIImage(systemName: "chevron.down"),
                             attributes: hasPrompts ? [] : .disabled) { [weak self] _ in self?.navigatePrompt(previous: false) }
+        let fork = UIAction(title: "Fork Conversation", image: UIImage(systemName: "arrow.triangle.branch"),
+                            attributes: hasPrompts ? [] : .disabled) { [weak self] _ in self?.fork(at: nil) }
+        fork.subtitle = "Opens a copy beside this pane"
+        let clear = UIAction(title: "Clear Conversation…", image: UIImage(systemName: "eraser"),
+                             attributes: started && !controller.isBusy ? [] : .disabled) { [weak self] _ in self?.confirmClear() }
         let history = UIAction(title: "Continue a Conversation…", image: UIImage(systemName: "clock.arrow.circlepath"),
                                attributes: loadingHistory ? .disabled : []) { [weak self] _ in
             self?.showSavedConversations(openBeside: openBeside)
         }
         history.subtitle = "Saved by Claude Code or Codex for this folder"
-        return UIMenu(title: "Conversation", options: .displayInline, children: [outline, previous, next, history])
+        var children: [UIMenuElement] = [
+            UIMenu(options: .displayInline, children: [find, outline, previous, next]),
+            UIMenu(options: .displayInline, children: [fork, clear, history]),
+        ]
+        if let permissions = permissionMenu() { children.append(permissions) }
+        return UIMenu(title: "Conversation", options: .displayInline, children: children)
+    }
+
+    /// The provider's own permission modes, such as Claude Code's Accept edits.
+    private func permissionMenu() -> UIMenu? {
+        let modes = controller.nativePermissionModes
+        guard !modes.isEmpty else { return nil }
+        let current = controller.snapshot?.nativePermissionMode
+        let choices: [AgentNativePermissionMode?] = [nil] + modes
+        let actions = choices.map { mode in
+            UIAction(title: mode?.title ?? "Ask for edits", state: current == mode ? .on : .off) { [weak self] _ in
+                self?.setPermissionMode(mode)
+            }
+        }
+        let menu = UIMenu(title: "Permissions", image: UIImage(systemName: "checkmark.shield"), children: actions)
+        menu.subtitle = current?.title ?? "Ask for edits"
+        return menu
+    }
+
+    private func setPermissionMode(_ mode: AgentNativePermissionMode?) {
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await controller.setNativePermissionMode(mode)
+            } catch {
+                showProblem("Couldn't change permissions: \(error.localizedDescription)")
+            }
+        }
     }
 
     /// A searchable list of the conversation's prompts; choosing one shows it.
@@ -364,14 +582,22 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate 
         let picker = SearchPickerViewController(title: "Prompts", placeholder: "Search prompts") { [weak self] entry in
             self?.revealPrompt(entry.id)
         }
-        picker.update(AgentPromptNavigation.entries(controller.items), note: "The prompts this conversation still holds.")
+        let items = controller.transcript?.items ?? controller.items
+        picker.update(AgentPromptNavigation.entries(items), note: "The prompts this conversation still holds.")
         present(picker.inSheet(), animated: true)
+    }
+
+    /// Find in Conversation, which can search the messages a long conversation no longer holds.
+    func showFind() {
+        guard presentedViewController == nil, !controller.isEmptyConversation else { return }
+        let find = AgentFindController(controller: controller) { [weak self] id in self?.revealAnywhere(id) }
+        present(find.inSheet(), animated: true)
     }
 
     /// Shows the prompt before or after the last one moved to, or else the
     /// one above or below the top of the screen.
     func navigatePrompt(previous: Bool) {
-        let prompts = controller.items.filter { $0.kind == .user }.map(\.id)
+        let prompts = order.filter { if case .user? = rows[$0] { true } else { false } }
         let id: String?
         if let current = navigationPromptID {
             id = AgentPromptNavigation.destination(ids: prompts, current: current, previous: previous)
@@ -398,15 +624,50 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate 
 
     /// Scrolls `id` to the top, unfolding its turn when one of its steps.
     private func reveal(_ id: String) {
-        if rows[id] == nil, let turn = AgentTranscript.turn(holding: id, in: controller.snapshot) {
+        if rows[id] == nil, let turn = AgentTranscript.turn(holding: id, in: controller.transcript ?? controller.snapshot) {
             expandedTurns.insert(turn)
-            apply(AgentTranscript.rows(controller.snapshot, expanded: expandedTurns))
+            apply(currentRows())
         }
         guard let path = dataSource.indexPath(for: id) else { return }
         followsEnd = false
         collectionView.scrollToItem(at: path, at: .top, animated: true)
         UISelectionFeedbackGenerator().selectionChanged()
         if let cell = collectionView.cellForItem(at: path) { UIAccessibility.post(notification: .layoutChanged, argument: cell) }
+    }
+
+    /// Reveals `id`, loading earlier messages first when it's among those not shown yet.
+    private func revealAnywhere(_ id: String) {
+        if rows[id] != nil || (controller.transcript ?? controller.snapshot)?.items.contains(where: { $0.id == id }) == true {
+            reveal(id)
+            return
+        }
+        Task { [weak self] in
+            guard let self else { return }
+            guard await controller.loadEarlier(until: id) else {
+                showProblem("That message is no longer in the conversation.")
+                return
+            }
+            apply(currentRows())
+            reveal(id)
+        }
+    }
+
+    /// Opens a conversation a reply links to.
+    func openThread(_ link: AgentThreadLink) {
+        guard link.session != controller.session else { return }
+        guard let onOpenThread else {
+            showProblem("Open that conversation from its repository's tabs.")
+            return
+        }
+        onOpenThread(link.repository ?? controller.repository, link.session)
+    }
+
+    private func openBeside(_ snapshot: AgentChatSnapshot) {
+        guard let open = onOpenBeside ?? menuOpenBeside else {
+            showProblem("The fork is ready in the Mac's history.", info: true)
+            return
+        }
+        open(snapshot)
     }
 
     /// The files a turn changed, with their diffs to read and comment on.
@@ -424,10 +685,14 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate 
 
     /// Redraws the changed-files rows, whose comment counts may have changed.
     private func reconfigureChanges() {
+        reconfigure(order.filter { if case .changes? = rows[$0] { true } else { false } })
+    }
+
+    private func reconfigure(_ ids: [String]) {
         var snapshot = dataSource.snapshot()
-        let ids = snapshot.itemIdentifiers.filter { if case .changes? = rows[$0] { true } else { false } }
-        guard !ids.isEmpty else { return }
-        snapshot.reconfigureItems(ids)
+        let present = ids.filter { snapshot.indexOfItem($0) != nil }
+        guard !present.isEmpty else { return }
+        snapshot.reconfigureItems(present)
         dataSource.apply(snapshot, animatingDifferences: false)
     }
 
@@ -479,9 +744,185 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate 
     }
 
     private func showHistoryProblem(_ error: Error, doing action: String) {
-        problem = "Couldn't \(action): \(error.localizedDescription)"
-        problemRevision = controller.snapshot?.revision
-        updateNotice()
+        showProblem("Couldn't \(action): \(error.localizedDescription)")
+    }
+
+    // MARK: Branch and undo
+
+    /// A new conversation beside this one: everything said so far, or with `item`, what
+    /// came before that message.
+    private func fork(at item: String?) {
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                openBeside(try await controller.fork(at: item))
+            } catch {
+                showProblem("Couldn't fork the conversation: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// Edit from Here: the conversation goes back to before `item`, which returns to the
+    /// composer, optionally with the files as they were.
+    private func editFromHere(_ item: AgentChatItem) {
+        guard let snapshot = controller.snapshot else { return }
+        if let reason = AgentRewindAvailability.reason(snapshot, item: item) {
+            showAlert("Can't Edit from Here", message: reason)
+            return
+        }
+        let removed = AgentRewindAvailability.removedTurns(snapshot, item: item)
+        let later = removed.count - 1
+        var message = "This message returns to the composer to edit and send again."
+        if later > 0 { message += later == 1 ? " The reply after it leaves the conversation." : " The \(later + 1) turns from it leave the conversation." }
+        let alert = UIAlertController(title: "Edit from Here?", message: message, preferredStyle: .alert)
+        if AgentRewindAvailability.canRestoreFiles(removed) {
+            alert.addAction(UIAlertAction(title: "Edit and Restore Files", style: .destructive) { [weak self] _ in
+                self?.rewind(item, restoreFiles: true, force: false)
+            })
+            alert.addAction(UIAlertAction(title: "Edit and Keep Files", style: .default) { [weak self] _ in
+                self?.rewind(item, restoreFiles: false, force: false)
+            })
+        } else {
+            alert.addAction(UIAlertAction(title: "Edit", style: .default) { [weak self] _ in
+                self?.rewind(item, restoreFiles: false, force: false)
+            })
+        }
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        present(alert, animated: true)
+    }
+
+    private func rewind(_ item: AgentChatItem, restoreFiles: Bool, force: Bool) {
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await controller.rewind(to: item, restoreFiles: restoreFiles, force: force)
+                composer.update(controller)
+                composer.focus()
+            } catch let conflict as AgentFileConflict {
+                confirmOverwrite(conflict, action: "Restore Anyway") { [weak self] in
+                    self?.rewind(item, restoreFiles: restoreFiles, force: true)
+                }
+            } catch {
+                showProblem("Couldn't go back: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// Puts the files a turn changed back as they were before it.
+    private func revert(_ checkpoint: AgentTurnCheckpoint) {
+        if let blocked = AgentRewindAvailability.revertBlocked(controller.snapshot) {
+            showAlert("Can't Revert Now", message: blocked)
+            return
+        }
+        let files = checkpoint.totalFiles == 1 ? "The file this turn changed goes" : "The \(checkpoint.totalFiles) files this turn changed go"
+        let alert = UIAlertController(title: "Revert These Changes?", message: "\(files) back to how they were before it.",
+                                      preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Revert", style: .destructive) { [weak self] _ in self?.performRevert(checkpoint, force: false) })
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        present(alert, animated: true)
+    }
+
+    private func performRevert(_ checkpoint: AgentTurnCheckpoint, force: Bool) {
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let reply = try await controller.revert(checkpoint, force: force)
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                showProblem(AgentRewindAvailability.outcome(reply), info: true)
+            } catch let conflict as AgentFileConflict {
+                confirmOverwrite(conflict, action: "Revert Anyway") { [weak self] in self?.performRevert(checkpoint, force: true) }
+            } catch {
+                showProblem("Couldn't revert: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func retryCheckpoint(turn: String) {
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await controller.retryCheckpoint(turn: turn)
+            } catch {
+                showProblem("Couldn't record the changes: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// Files changed since the turn: going on overwrites those changes.
+    private func confirmOverwrite(_ conflict: AgentFileConflict, action: String, perform: @escaping () -> Void) {
+        let names = conflict.paths.prefix(5).map { ($0 as NSString).lastPathComponent }.joined(separator: ", ")
+        let more = conflict.paths.count > 5 ? " and \(conflict.paths.count - 5) more" : ""
+        let alert = UIAlertController(title: "Files Changed Since",
+                                      message: "\(names)\(more) changed after this turn. Going on overwrites those changes.",
+                                      preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: action, style: .destructive) { _ in perform() })
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        present(alert, animated: true)
+    }
+
+    private func confirmClear() {
+        let alert = UIAlertController(title: "Clear Conversation?",
+                                      message: "This pane starts a new conversation. The one so far stays in the Mac's history.",
+                                      preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Clear", style: .destructive) { [weak self] _ in
+            guard let self else { return }
+            Task {
+                do {
+                    try await self.controller.clear()
+                    self.expandedTurns = []
+                    self.expandedItems = []
+                } catch {
+                    self.showProblem("Couldn't clear the conversation: \(error.localizedDescription)")
+                }
+            }
+        })
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        present(alert, animated: true)
+    }
+
+    private func showAlert(_ title: String, message: String) {
+        guard presentedViewController == nil else { return }
+        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .default))
+        present(alert, animated: true)
+    }
+
+    // MARK: More
+
+    /// The steps of an agent this conversation's agent started.
+    private func showSteps(_ agent: AgentSubagent) {
+        guard presentedViewController == nil else { return }
+        present(AgentSubagentStepsController(controller: controller, subagent: agent).inSheet(), animated: true)
+    }
+
+    private func stopTask(_ agent: AgentSubagent) {
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await controller.stopTask(agent.id)
+            } catch {
+                showProblem("Couldn't stop \(agent.description): \(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// A tool's whole output, which the transcript keeps only part of.
+    private func showOutput(_ item: AgentChatItem) {
+        guard presentedViewController == nil else { return }
+        let viewer = AgentTextViewerController(title: ToolStep(item).verb, monospaced: true) { [controller] in
+            let output = try await controller.toolOutput(item.id)
+            return output.truncated ? output.text + "\n\n[The rest of the output wasn't kept.]" : output.text
+        }
+        present(viewer.inSheet(), animated: true)
+    }
+
+    // MARK: Text size
+
+    /// Markdown is drawn for a text size: forget what was drawn and draw the rows again.
+    private func textSizeChanged() {
+        MarkdownTextBlockView.clearCache()
+        reconfigure(order)
+        collectionView.collectionViewLayout.invalidateLayout()
     }
 
     // MARK: Transcript
@@ -514,10 +955,9 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate 
             cell.onResize = { [weak self] in self?.resizeRows() }
             cell.configure(item, expanded: expandedItems.contains(id))
         }
-        let approval = UICollectionView.CellRegistration<ApprovalCell, String> { [weak self] cell, _, id in
-            guard let self, case .approval(let item)? = rows[id] else { return }
-            cell.configure(item, busy: controller.busy)
-            cell.onAnswer = { [weak self] allow in self?.controller.approve(item, allow: allow) }
+        let earlier = UICollectionView.CellRegistration<EarlierCell, String> { [weak self] cell, _, id in
+            guard let self, case .earlier(let hidden)? = rows[id] else { return }
+            cell.configure(hidden: hidden, loading: controller.loadingEarlier)
         }
         let notice = UICollectionView.CellRegistration<NoticeCell, String> { [weak self] cell, _, id in
             guard case .notice(let item, let isError)? = self?.rows[id] else { return }
@@ -546,7 +986,7 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate 
             case .assistant?: view.dequeueConfiguredReusableCell(using: assistant, for: path, item: id)
             case .tool?: view.dequeueConfiguredReusableCell(using: tool, for: path, item: id)
             case .thinking?: view.dequeueConfiguredReusableCell(using: thinking, for: path, item: id)
-            case .approval?: view.dequeueConfiguredReusableCell(using: approval, for: path, item: id)
+            case .earlier?: view.dequeueConfiguredReusableCell(using: earlier, for: path, item: id)
             case .work?: view.dequeueConfiguredReusableCell(using: work, for: path, item: id)
             case .working?: view.dequeueConfiguredReusableCell(using: working, for: path, item: id)
             case .changes?: view.dequeueConfiguredReusableCell(using: changes, for: path, item: id)
@@ -598,7 +1038,8 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate 
         return positions
     }
 
-    /// Applies new rows, reconfiguring only the ones whose content changed.
+    /// Applies new rows, reconfiguring only the ones whose content changed. Earlier
+    /// messages loading above keep the row the reader was on where it was.
     private func apply(_ next: [TranscriptRow]) {
         let wasAtBottom = isNearBottom || !didInitialScroll
         let previous = rows
@@ -619,15 +1060,23 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate 
             guard let old = previous[id] else { return false }
             return old != nextRows[id] || previousPositions[id] != stepPositions[id]
         }
-        // Reconfiguring keeps the cell, so only rows that keep their kind may;
-        // an answered approval becomes a notice and needs a new cell.
+        // Reconfiguring keeps the cell, so only rows that keep their kind may.
         let sameKind = changed.filter { previous[$0]?.kind == nextRows[$0]?.kind }
         snapshot.reconfigureItems(sameKind)
         snapshot.reloadItems(changed.filter { !sameKind.contains($0) })
         let structural = nextOrder != order
+        // New rows at the end while the reader is up the conversation.
+        if structural, didInitialScroll, !wasAtBottom, nextOrder.last != order.last { unseenBelow = true }
         order = nextOrder
-        dataSource.apply(snapshot, animatingDifferences: didInitialScroll && structural) { [weak self] in
-            guard let self, wasAtBottom, !nextOrder.isEmpty else { return }
+        let anchor = structural ? earlierAnchor : nil
+        if anchor != nil { earlierAnchor = nil }
+        dataSource.apply(snapshot, animatingDifferences: didInitialScroll && structural && anchor == nil) { [weak self] in
+            guard let self else { return }
+            if let anchor {
+                keep(anchor)
+                return
+            }
+            guard wasAtBottom, !nextOrder.isEmpty else { return }
             if didInitialScroll {
                 scrollToBottom(animated: true)
                 return
@@ -635,6 +1084,29 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate 
             scrollToBottom(animated: false)
             didInitialScroll = true
         }
+    }
+
+    /// Scrolls so the anchor row sits where it was before rows went in above it.
+    private func keep(_ anchor: (id: String, offset: CGFloat)) {
+        collectionView.layoutIfNeeded()
+        guard let path = dataSource.indexPath(for: anchor.id),
+              let frame = collectionView.layoutAttributesForItem(at: path)?.frame else { return }
+        collectionView.contentOffset.y = frame.minY - anchor.offset
+    }
+
+    /// Reads the page of earlier messages, keeping the first row on screen in place.
+    private func loadEarlier() {
+        guard !controller.loadingEarlier else { return }
+        followsEnd = false
+        let top = collectionView.contentOffset.y
+        let visible = collectionView.indexPathsForVisibleItems.sorted()
+        for path in visible {
+            guard let id = dataSource.itemIdentifier(for: path), id != "earlier",
+                  let frame = collectionView.layoutAttributesForItem(at: path)?.frame else { continue }
+            earlierAnchor = (id, frame.minY - top)
+            break
+        }
+        controller.loadEarlier()
     }
 
     private var isNearBottom: Bool {
@@ -658,9 +1130,11 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate 
             dataSource.apply(snapshot, animatingDifferences: true)
         case .work(let turn, _, _, _)?:
             if expandedTurns.contains(turn) { expandedTurns.remove(turn) } else { expandedTurns.insert(turn) }
-            apply(AgentTranscript.rows(controller.snapshot, expanded: expandedTurns))
+            apply(currentRows())
         case .changes(_, let checkpoint)?:
             showChanges(checkpoint)
+        case .earlier?:
+            loadEarlier()
         default:
             break
         }
@@ -668,19 +1142,75 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate 
         return false
     }
 
-    /// Long press copies a tool's output or a thought. On a message's text it
-    /// selects instead, so part of the message can be copied.
+    /// Long press offers a row's actions: copying, and for a sent message forking and
+    /// editing from there, for changes reverting them, for a step its whole output. On a
+    /// reply's text it selects instead, so part of the reply can be copied.
     func collectionView(_ collectionView: UICollectionView, contextMenuConfigurationForItemsAt indexPaths: [IndexPath],
                         point: CGPoint) -> UIContextMenuConfiguration? {
-        if isOnMessageText(point, in: collectionView) { return nil }
-        guard let path = indexPaths.first, let id = dataSource.itemIdentifier(for: path), let text = copyText(rows[id]) else {
-            return nil
-        }
-        return UIContextMenuConfiguration(actionProvider: { _ in
-            UIMenu(children: [UIAction(title: "Copy", image: UIImage(systemName: "doc.on.doc")) { _ in
+        guard let path = indexPaths.first, let id = dataSource.itemIdentifier(for: path), let row = rows[id] else { return nil }
+        if case .user = row {} else if isOnMessageText(point, in: collectionView) { return nil }
+        let actions = menuActions(row)
+        guard !actions.isEmpty else { return nil }
+        return UIContextMenuConfiguration(actionProvider: { _ in UIMenu(children: actions) })
+    }
+
+    private func menuActions(_ row: TranscriptRow) -> [UIMenuElement] {
+        var actions: [UIMenuElement] = []
+        if let text = copyText(row) {
+            actions.append(UIAction(title: "Copy", image: UIImage(systemName: "doc.on.doc")) { _ in
                 UIPasteboard.general.string = text
-            }])
-        })
+            })
+        }
+        switch row {
+        case .user(let item):
+            let canFork = controller.provider == .claude
+            var branch: [UIMenuElement] = [
+                UIAction(title: "Edit from Here…", image: UIImage(systemName: "pencil")) { [weak self] _ in self?.editFromHere(item) },
+            ]
+            if canFork {
+                let fork = UIAction(title: "Fork from Here", image: UIImage(systemName: "arrow.triangle.branch")) { [weak self] _ in
+                    self?.fork(at: item.id)
+                }
+                fork.subtitle = "A new conversation with what came before this message"
+                branch.append(fork)
+            }
+            branch.append(UIAction(title: "Fork Conversation", image: UIImage(systemName: "arrow.triangle.branch")) { [weak self] _ in
+                self?.fork(at: nil)
+            })
+            if let turn = (controller.snapshot?.turns ?? []).first(where: { $0.userItemID == item.id }),
+               turn.checkpointStatus?.state == .unavailable, turn.checkpointStatus?.retryable == true {
+                branch.append(UIAction(title: "Record Changes Again", image: UIImage(systemName: "arrow.clockwise")) { [weak self] _ in
+                    self?.retryCheckpoint(turn: turn.userItemID)
+                })
+            }
+            actions.append(UIMenu(options: .displayInline, children: branch))
+        case .assistant(let item):
+            actions.append(UIAction(title: "Select Text", image: UIImage(systemName: "selection.pin.in.out")) { [weak self] _ in
+                guard let self, presentedViewController == nil else { return }
+                present(AgentTextViewerController(title: "Reply", text: item.text).inSheet(), animated: true)
+            })
+            actions.append(UIAction(title: "Fork Conversation", image: UIImage(systemName: "arrow.triangle.branch")) { [weak self] _ in
+                self?.fork(at: nil)
+            })
+        case .tool(let item):
+            actions.append(UIAction(title: "Show Full Output", image: UIImage(systemName: "text.alignleft")) { [weak self] _ in
+                self?.showOutput(item)
+            })
+            if let agent = controller.snapshot?.subagents?.first(where: { $0.toolUseID == item.id }) {
+                actions.append(UIAction(title: "Show Agent Steps", image: UIImage(systemName: "list.bullet.rectangle")) {
+                    [weak self] _ in self?.showSteps(agent)
+                })
+            }
+        case .changes(_, let checkpoint):
+            actions.append(UIAction(title: "Show Changes", image: UIImage(systemName: "plus.forwardslash.minus")) { [weak self] _ in
+                self?.showChanges(checkpoint)
+            })
+            actions.append(UIAction(title: "Revert Changes…", image: UIImage(systemName: "arrow.uturn.backward"),
+                                    attributes: .destructive) { [weak self] _ in self?.revert(checkpoint) })
+        default:
+            break
+        }
+        return actions
     }
 
     private func isOnMessageText(_ point: CGPoint, in collectionView: UICollectionView) -> Bool {
@@ -773,6 +1303,19 @@ extension AgentPaneViewController: PHPickerViewControllerDelegate, UIDocumentPic
         for url in urls {
             guard let attachment = AttachmentFiles.file(at: url) else {
                 showAttachmentProblem("Couldn't read \(url.lastPathComponent).")
+                continue
+            }
+            addAttachment(attachment)
+        }
+    }
+
+    /// Images pasted into the message attach to it, as photos do.
+    func attachPasted(_ images: [UIImage]) {
+        for (index, image) in images.enumerated() {
+            guard let data = image.jpegData(compressionQuality: 1),
+                  let attachment = AttachmentFiles.photo(data, name: images.count == 1 ? "Pasted Image.jpg" : "Pasted Image \(index + 1).jpg")
+            else {
+                showAttachmentProblem("Couldn't read the pasted image.")
                 continue
             }
             addAttachment(attachment)

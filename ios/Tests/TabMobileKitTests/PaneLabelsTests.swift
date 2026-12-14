@@ -16,6 +16,6 @@ final class PaneLabelsTests: XCTestCase {
             pane(.agent(.claude), "in this mobile would it be possible"),
             pane(.other, "A very long browser page title"),
         ])
-        XCTAssertEqual(labels, ["Claude 1", "npm", "Claude 2", "A very long b…"])
+        XCTAssertEqual(labels, ["Claude Code 1", "npm", "Claude Code 2", "A very long b…"])
     }
 }

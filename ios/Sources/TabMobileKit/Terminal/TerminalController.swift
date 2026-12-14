@@ -52,6 +52,9 @@ public final class TerminalController {
     @ObservationIgnored private var sentSize: Size?
     @ObservationIgnored private var unacknowledged: UInt64?
     @ObservationIgnored private var fetchingHistory = false
+    /// A search match being scrolled to once history up to it is fetched;
+    /// `refreshed` once the newest history was read again for it.
+    @ObservationIgnored private var revealing: (row: UInt64, total: UInt64, refreshed: Bool)?
     @ObservationIgnored private var attempt = 0
 
     init(session: SessionId, server: ServerModel) {
@@ -308,6 +311,8 @@ public final class TerminalController {
             self.grid?.replaceHistory(page)
             fetchingHistory = false
             if rows != 0 { scroll(by: rows) } else { redraw(self.grid?.takeChanges() ?? GridChanges(full: true)) }
+            // After this fetch has finished, so the next one can start.
+            if revealing != nil { Task { self.continueRevealing() } }
         }
     }
 
@@ -320,10 +325,65 @@ public final class TerminalController {
                 let page = try await client.historyPage(channel: channel, before: cursor,
                                                         maxRows: UInt16(Limits.maxHistoryPage))
                 grid?.fetchOlder(page)
+                // After this fetch has finished, so the next one can start.
+                if revealing != nil { Task { self.continueRevealing() } }
             } catch let error as ClientError where error.serverCode == .staleHistoryCursor {
                 fetchingHistory = false
                 fetchNewestHistory()
             } catch {}
         }
+    }
+
+    // MARK: Search
+
+    /// One page of a search of the session's whole history on the Mac: the
+    /// attached session's, or its saved output once it ended.
+    public func searchHistory(_ request: TerminalSearch.Request) async throws -> SearchPage {
+        guard let client = client ?? server?.client else { throw ServerModel.NotConnected() }
+        let source: SearchSource = channel.map { .live($0) } ?? .saved(session)
+        return try await client.searchHistory(source, query: request.query, ignoreCase: request.ignoreCase,
+                                              before: request.before, maxResults: TerminalSearch.pageSize)
+    }
+
+    /// Scrolls a search match into view, fetching the history above it first.
+    /// `total` is the history total the match's row counts against.
+    public func reveal(_ match: SearchMatch, total: UInt64) {
+        revealing = (match.row, total, false)
+        continueRevealing()
+    }
+
+    private func continueRevealing() {
+        guard let target = revealing, let grid else { return }
+        if let index = grid.searchContentRow(target.row, totalRows: target.total) {
+            revealing = nil
+            show(contentRow: index)
+            return
+        }
+        if !(grid.historyFresh && grid.historyTotal == target.total) {
+            // Output moved on since the search: read the newest history once, then look again.
+            guard !target.refreshed else {
+                revealing = nil
+                return
+            }
+            revealing?.refreshed = true
+            fetchNewestHistory()
+        } else if grid.historyCursor != nil {
+            fetchOlderHistory()
+        } else {
+            revealing = nil
+        }
+    }
+
+    /// Scrolls so a content row sits mid-screen, unless it is already in view.
+    public func show(contentRow index: Int) {
+        guard var grid else { return }
+        let rows = Int(grid.size.rows)
+        let first = grid.history.count - grid.scrollOffset
+        guard !(first..<first + rows).contains(index) else { return }
+        let offset = max(0, grid.history.count - max(0, index - rows / 2))
+        guard grid.scroll(by: offset - grid.scrollOffset) else { return }
+        self.grid = grid
+        scrolledBack = grid.scrollOffset > 0
+        redraw(self.grid?.takeChanges() ?? GridChanges(full: true))
     }
 }

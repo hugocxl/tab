@@ -1,3 +1,4 @@
+import TabCommon
 import TabMobileKit
 import TabProtocol
 import UIKit
@@ -36,6 +37,7 @@ final class NewTabViewController: UICollectionViewController {
         guard let form = NewTabForm(server: server, kind: kind ?? remembered.kind(on: server), location: location,
                                     checkout: checkout ?? NewTabForm.Checkout(rawValue: remembered.checkout) ?? .current)
         else { return }
+        form.provider = AgentChoiceMemory().choice(from: server.agentChoices, kind: form.kind)
         let controller = NewTabViewController(app: app, form: form)
         controller.onCreated = onCreated
         let navigation = UINavigationController(rootViewController: controller)
@@ -117,10 +119,12 @@ final class NewTabViewController: UICollectionViewController {
         }, for: .valueChanged)
     }
 
-    /// One segment per kind the Mac opens.
+    /// One segment per kind the Mac opens: an agent only while it has a
+    /// provider turned on.
     private func updateKindControl() {
-        let kinds: [MobilePaneKind] = [.terminal, .agent(.claude), .simulator]
-        if kinds != kindsShown {
+        let agent = form.provider ?? AgentChoiceMemory().choice(from: form.server.agentChoices)
+        let kinds: [MobilePaneKind] = [.terminal] + (agent.map { [.agent($0.kind)] } ?? []) + [.simulator]
+        if kinds.map(Self.title) != kindsShown.map(Self.title) {
             kindsShown = kinds
             kindControl.removeAllSegments()
             for (index, kind) in kinds.enumerated() {
@@ -135,8 +139,18 @@ final class NewTabViewController: UICollectionViewController {
 
     private func choose(_ kind: MobilePaneKind) {
         guard !Self.sameSegment(kind, form.kind) else { return }
-        // An agent keeps the provider chosen last.
-        form.kind = kind == .agent(.claude) ? .agent(Remembered.load().provider) : kind
+        // An agent starts on the provider chosen last.
+        guard case .agent = kind, let provider = AgentChoiceMemory().choice(from: form.server.agentChoices) else {
+            form.kind = kind
+            return
+        }
+        choose(provider)
+    }
+
+    private func choose(_ provider: AgentProviderConfig) {
+        form.kind = .agent(provider.kind)
+        form.provider = provider
+        AgentChoiceMemory().remember(provider)
     }
 
     private static func title(_ kind: MobilePaneKind) -> String {
@@ -245,9 +259,9 @@ final class NewTabViewController: UICollectionViewController {
     /// Everything a row shows, read here so the update follows it.
     private func signature(_ item: Item) -> [String] {
         switch item {
-        case .provider: ["\(form.kind)"]
+        case .provider: ["\(form.kind)", form.provider?.id ?? ""] + form.server.agentChoices.map(\.id)
         case .mac: [form.server.id.description, TabListViewController.describe(form.server.status)]
-        case .location: [form.location.description, form.locationRepository?.name ?? ""]
+        case .location: [form.location.description, form.locationRepository?.name ?? "", "\(form.recent.first == nil)"]
         case .gitState: ["\(form.gitState)"]
         case .base: [form.effectiveBase ?? ""] + form.branches.map(\.name)
         case .remote: ["\(form.gitState)"]
@@ -260,12 +274,15 @@ final class NewTabViewController: UICollectionViewController {
         cell.accessories = []
         switch item {
         case .provider:
-            guard case .agent(let provider) = form.kind else { return }
+            guard case .agent(let kind) = form.kind else { return }
+            // The providers turned on in the Mac's Settings › Agents, custom ones included.
+            let current = form.provider ?? form.server.agentChoices.first { $0.kind == kind }
             content.text = "Agent"
-            content.secondaryText = provider.name
-            cell.accessories = [.popUpMenu(UIMenu(children: AgentChatProvider.allCases.map { option in
-                UIAction(title: option.name, state: option == provider ? .on : .off) { [weak self] _ in
-                    self?.form.kind = .agent(option)
+            content.secondaryText = current?.title ?? kind.name
+            content.image = current.map(NewPaneMenu.logo) ?? AgentLogo.image(kind, side: CardStyle.iconSide)
+            cell.accessories = [.popUpMenu(UIMenu(children: form.server.agentChoices.map { option in
+                UIAction(title: option.title, image: NewPaneMenu.logo(option), state: option.id == current?.id ? .on : .off) {
+                    [weak self] _ in self?.choose(option)
                 }
             }))]
         case .mac:
@@ -275,7 +292,12 @@ final class NewTabViewController: UICollectionViewController {
             // Without the other Macs' statuses, so their reconnecting doesn't update the sheet.
             cell.accessories = [.popUpMenu(UIMenu(children: app.servers.map { server in
                 UIAction(title: server.server.name, attributes: server.home == nil ? .disabled : [],
-                         state: server === form.server ? .on : .off) { [weak self] _ in self?.form.choose(server: server) }
+                         state: server === form.server ? .on : .off) { [weak self] _ in
+                    guard let self else { return }
+                    form.choose(server: server)
+                    // That Mac's own providers.
+                    form.provider = AgentChoiceMemory().choice(from: server.agentChoices, kind: form.kind)
+                }
             }))]
         case .location:
             content = .subtitleCell()
@@ -391,7 +413,6 @@ final class NewTabViewController: UICollectionViewController {
     /// The kind, agent and checkout choice the sheet opens with next time.
     private struct Remembered: Codable {
         var kind = "terminal"
-        var provider = AgentChatProvider.claude
         var checkout = NewTabForm.Checkout.current.rawValue
 
         static let key = "newTab.choices"
@@ -403,9 +424,8 @@ final class NewTabViewController: UICollectionViewController {
             self = Self.load()
             switch form.kind {
             case .terminal: kind = "terminal"
-            case .agent(let provider):
+            case .agent:
                 kind = "agent"
-                self.provider = provider
             case .simulator: kind = "simulator"
             }
             if case .loaded = form.gitState { checkout = form.checkout.rawValue }
@@ -425,7 +445,7 @@ final class NewTabViewController: UICollectionViewController {
         @MainActor
         func kind(on server: ServerModel) -> MobilePaneKind {
             switch kind {
-            case "agent": .agent(provider)
+            case "agent": .agent(AgentChoiceMemory().choice(from: server.agentChoices)?.kind ?? AgentChoiceMemory().kind ?? .claude)
             case "simulator": .simulator
             default: .terminal
             }
@@ -455,16 +475,18 @@ private final class ControlCell: UICollectionViewListCell {
 }
 
 /// Every repository and worktree of the form's Mac, then Home, to search and pick
-/// where the new tab opens.
+/// where the new tab opens; the ones tabs opened in last come first.
 private final class LocationPickerViewController: UICollectionViewController, UISearchResultsUpdating {
     private let form: NewTabForm
-    private var dataSource: UICollectionViewDiffableDataSource<Int, RepositoryId>!
+    private var dataSource: UICollectionViewDiffableDataSource<Section, RepositoryId>!
+    private enum Section: Hashable { case recent, all }
     private var query = ""
 
     init(form: NewTabForm) {
         self.form = form
         var configuration = UICollectionLayoutListConfiguration(appearance: .insetGrouped)
         configuration.backgroundColor = .clear
+        configuration.headerMode = .supplementary
         super.init(collectionViewLayout: UICollectionViewCompositionalLayout.list(using: configuration))
     }
 
@@ -493,12 +515,22 @@ private final class LocationPickerViewController: UICollectionViewController, UI
             content.secondaryText = ServerModel.abbreviate(repository.directory)
             content.secondaryTextProperties.color = .secondaryLabel
             cell.contentConfiguration = content
-            // Worktrees sit under their repository, unless a search lists them alone.
-            cell.indentationLevel = repository.parentId != nil && query.isEmpty ? 1 : 0
+            // Worktrees sit under their repository, unless listed alone as recent or found.
+            cell.indentationLevel = repository.parentId != nil && query.isEmpty && !form.isRecent(id) ? 1 : 0
             cell.accessories = id == form.location ? [.checkmark()] : []
+        }
+        let header = UICollectionView.SupplementaryRegistration<UICollectionViewListCell>(
+            elementKind: UICollectionView.elementKindSectionHeader) { [weak self] header, _, path in
+            var content = UIListContentConfiguration.header()
+            let section = self?.dataSource.sectionIdentifier(for: path.section)
+            content.text = section == .recent ? "Recent" : "All Locations"
+            header.contentConfiguration = content
         }
         dataSource = UICollectionViewDiffableDataSource(collectionView: collectionView) { view, path, id in
             view.dequeueConfiguredReusableCell(using: cell, for: path, item: id)
+        }
+        dataSource.supplementaryViewProvider = { view, _, path in
+            view.dequeueConfiguredReusableSupplementary(using: header, for: path)
         }
     }
 
@@ -509,9 +541,14 @@ private final class LocationPickerViewController: UICollectionViewController, UI
             needle.isEmpty || [repository.home ? "Home" : repository.name, repository.directory.rawValue]
                 .contains { $0.lowercased().contains(needle) }
         }
-        var snapshot = NSDiffableDataSourceSnapshot<Int, RepositoryId>()
-        snapshot.appendSections([0])
-        snapshot.appendItems(shown.map(\.id))
+        var snapshot = NSDiffableDataSourceSnapshot<Section, RepositoryId>()
+        let recent = shown.filter { form.isRecent($0.id) }
+        if !recent.isEmpty {
+            snapshot.appendSections([.recent])
+            snapshot.appendItems(recent.map(\.id), toSection: .recent)
+        }
+        snapshot.appendSections([.all])
+        snapshot.appendItems(shown.filter { !form.isRecent($0.id) }.map(\.id), toSection: .all)
         snapshot.reconfigureItems(snapshot.itemIdentifiers)
         dataSource.apply(snapshot, animatingDifferences: view.window != nil)
     }

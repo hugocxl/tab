@@ -93,7 +93,7 @@ final class AgentTranscriptTests: XCTestCase {
         answered.isComplete = true
         answered.text = "Automatically approved"
         let reply = AgentChatItem(id: "a", kind: .assistant, text: "Done")
-        XCTAssertEqual(AgentTranscript.rows(snapshot([pending], turns: []), expanded: []).map(\.id), ["p"])
+        XCTAssertEqual(AgentTranscript.rows(snapshot([pending], turns: []), expanded: []).map(\.id), [])
         XCTAssertEqual(AgentTranscript.rows(snapshot([answered, reply], turns: []), expanded: []).map(\.id), ["a"])
     }
 

@@ -14,6 +14,14 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         self.window = window
         self.root = root
         if let url = options.urlContexts.first?.url { root.open(url) }
+        if let item = options.shortcutItem { root.perform(item) }
+    }
+
+    /// A Home Screen quick action, chosen while the app runs.
+    func windowScene(_ windowScene: UIWindowScene, performActionFor shortcutItem: UIApplicationShortcutItem,
+                     completionHandler: @escaping (Bool) -> Void) {
+        root?.perform(shortcutItem)
+        completionHandler(true)
     }
 
     func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) {

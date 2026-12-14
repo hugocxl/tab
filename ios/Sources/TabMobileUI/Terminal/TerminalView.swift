@@ -41,11 +41,25 @@ final class TerminalView: UIView, UIKeyInput, TerminalDisplay {
     private var scrollRemainder: CGFloat = 0
     private var momentum: CADisplayLink?
     private var momentumVelocity: CGFloat = 0
-    private var selection: (anchor: TerminalPoint, head: TerminalPoint)?
+    private var selection: TerminalSelection?
+    private let startHandle = TerminalSelectionHandle(end: .start)
+    private let endHandle = TerminalSelectionHandle(end: .end)
+    /// Whether the selection shows its handles: not while a long press still extends it.
+    private var handlesWanted = false
+    /// The selection's other end while a handle is dragged, and where the
+    /// finger holds the handle relative to the edge it marks.
+    private var handleDrag: (fixed: TerminalPoint, offset: CGPoint)?
     private var pinchStart: CGFloat = 0
+
+    /// Search matches to highlight, and which one is shown.
+    var search: TerminalSearch? {
+        didSet { if search != oldValue { redrawSelection() } }
+    }
 
     /// Called when the grid's font size changes by pinching.
     var onFontSizeChange: ((CGFloat) -> Void)?
+    /// Called to open the find bar, from the edit menu or Command-F.
+    var onFind: (() -> Void)?
 
     init(controller: TerminalController, fontSize: CGFloat, scheme: ColorScheme, dark: Bool) {
         self.controller = controller
@@ -58,10 +72,17 @@ final class TerminalView: UIView, UIKeyInput, TerminalDisplay {
         layer.addSublayer(cursorLayer)
         cursorLayer.zPosition = 1
         installGestures()
+        for handle in [startHandle, endHandle] {
+            handle.isHidden = true
+            handle.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(handleDragged)))
+            addSubview(handle)
+        }
         controller.display = self
         controller.onClipboardWrite = { text in UIPasteboard.general.string = text }
+        isAccessibilityElement = true
         accessibilityLabel = "Terminal"
-        accessibilityTraits = .allowsDirectInteraction
+        accessibilityHint = "Double-tap to type. Read line by line with the rotor."
+        accessibilityCustomActions = accessibilityActions()
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -157,10 +178,12 @@ final class TerminalView: UIView, UIKeyInput, TerminalDisplay {
         for index in rows where index < rowLayers.count {
             let content = historyAbove + index
             let links = grid.scrollOffset == 0 ? grid.links.row(UInt16(index), size: grid.size) : []
-            rowLayers[index].update(grid.contentRow(content) ?? [], selection: selectedColumns(row: content),
-                                    links: links)
+            let marks = search?.marks(in: grid, contentRow: content).map { TerminalMark(columns: $0.columns, current: $0.current) }
+            rowLayers[index].update(grid.contentRow(content) ?? [], selection: selection?.columns(row: content),
+                                    marks: marks ?? [], links: links)
         }
         if changes.cursor || changes.full { placeCursor(grid) }
+        if changes.full { placeHandles() }
     }
 
     private func placeCursor(_ grid: RunGrid) {
@@ -273,6 +296,14 @@ final class TerminalView: UIView, UIKeyInput, TerminalDisplay {
         controller.send(.key(KeyEvent(key: name, modifiers: all, optionAsAlt: all.contains(.alt))))
     }
 
+    /// Control-C, encoded as the key it is so programs that read keys see it too.
+    func sendInterrupt() {
+        typed()
+        _ = latch.consume()
+        guard let event = TerminalKeys.event(for: "c", modifiers: .control) else { return }
+        controller.send(.key(event))
+    }
+
     func paste() {
         guard let text = UIPasteboard.general.string, !text.isEmpty else { return }
         typed()
@@ -315,6 +346,8 @@ final class TerminalView: UIView, UIKeyInput, TerminalDisplay {
         [
             UIKeyCommand(title: "Paste", action: #selector(pasteCommand), input: "v", modifierFlags: .command),
             UIKeyCommand(title: "Copy", action: #selector(copyCommand), input: "c", modifierFlags: .command),
+            UIKeyCommand(title: "Select All", action: #selector(selectAllCommand), input: "a", modifierFlags: .command),
+            UIKeyCommand(title: "Find", action: #selector(findCommand), input: "f", modifierFlags: .command),
             UIKeyCommand(title: "Clear", action: #selector(clearCommand), input: "k", modifierFlags: .command),
             UIKeyCommand(title: "Bigger Text", action: #selector(biggerText), input: "+", modifierFlags: .command),
             UIKeyCommand(title: "Smaller Text", action: #selector(smallerText), input: "-", modifierFlags: .command),
@@ -323,6 +356,8 @@ final class TerminalView: UIView, UIKeyInput, TerminalDisplay {
 
     @objc private func pasteCommand() { paste() }
     @objc private func copyCommand() { copySelection() }
+    @objc private func selectAllCommand() { selectAllContent() }
+    @objc private func findCommand() { onFind?() }
     @objc private func clearCommand() { controller.clear() }
     @objc private func biggerText() { onFontSizeChange?(min(28, font.size + 1)) }
     @objc private func smallerText() { onFontSizeChange?(max(8, font.size - 1)) }
@@ -357,6 +392,15 @@ final class TerminalView: UIView, UIKeyInput, TerminalDisplay {
         let menu = UIEditMenuInteraction(delegate: self)
         addInteraction(menu)
         editMenu = menu
+    }
+
+    /// A touch on a selection handle drags the handle, never the terminal underneath.
+    override func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+        if gesture.view === self, !(gesture is UIPinchGestureRecognizer) {
+            let location = gesture.location(in: self)
+            if [startHandle, endHandle].contains(where: { !$0.isHidden && $0.frame.contains(location) }) { return false }
+        }
+        return super.gestureRecognizerShouldBegin(gesture)
     }
 
     @objc private func tapped(_ gesture: UITapGestureRecognizer) {
@@ -444,36 +488,57 @@ final class TerminalView: UIView, UIKeyInput, TerminalDisplay {
 
     // MARK: Selection
 
-    struct TerminalPoint: Comparable {
-        var row: Int
-        var column: Int
-
-        static func < (left: TerminalPoint, right: TerminalPoint) -> Bool {
-            (left.row, left.column) < (right.row, right.column)
-        }
-    }
-
     @objc private func longPressed(_ gesture: UILongPressGestureRecognizer) {
         guard let point = contentPoint(at: gesture.location(in: self)) else { return }
         switch gesture.state {
         case .began:
             UISelectionFeedbackGenerator().selectionChanged()
-            let word = wordRange(at: point)
-            selection = (word.lowerBound, word.upperBound)
-            redrawSelection()
+            let word = TerminalSelection.word(in: characters(row: point.row), at: point)
+            select(word, handles: false)
         case .changed:
             selection?.head = point
             redrawSelection()
         case .ended:
-            let location = gesture.location(in: self)
-            editMenu?.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: location))
+            placeHandles(visible: true)
+            presentMenu(at: gesture.location(in: self))
         default:
             break
         }
     }
 
+    /// Drags one end of the selection; the other stays put.
+    @objc private func handleDragged(_ gesture: UIPanGestureRecognizer) {
+        guard let handle = gesture.view as? TerminalSelectionHandle, let selection else { return }
+        let location = gesture.location(in: self)
+        switch gesture.state {
+        case .began:
+            editMenu?.dismissMenu()
+            handleDrag = (handle.end == .start ? selection.end : selection.start,
+                          CGPoint(x: handle.edge.x - location.x, y: handle.edge.y - location.y))
+        case .changed:
+            guard let drag = handleDrag else { return }
+            // The edge sits between cells: nudge half a cell into the one it marks.
+            let nudge = handle.end == .start ? font.cellWidth / 2 : -font.cellWidth / 2
+            let edge = CGPoint(x: location.x + drag.offset.x + nudge, y: location.y + drag.offset.y)
+            guard let point = contentPoint(at: edge) else { return }
+            let moved = TerminalSelection(anchor: drag.fixed, head: point)
+            guard moved != selection else { return }
+            UISelectionFeedbackGenerator().selectionChanged()
+            self.selection = moved
+            redrawSelection()
+        default:
+            handleDrag = nil
+            placeHandles()
+            presentMenu(at: handle.center)
+        }
+    }
+
+    private func presentMenu(at location: CGPoint) {
+        editMenu?.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: location))
+    }
+
     private func contentPoint(at location: CGPoint) -> TerminalPoint? {
-        guard let grid = controller.grid else { return nil }
+        guard let grid = controller.grid, !rowLayers.isEmpty else { return nil }
         let row = Int(floor((location.y - padding.top) / font.cellHeight))
         let column = Int(floor((location.x - padding.left) / font.cellWidth))
         let clampedRow = min(max(row, 0), rowLayers.count - 1)
@@ -481,56 +546,26 @@ final class TerminalView: UIView, UIKeyInput, TerminalDisplay {
                              column: min(max(column, 0), Int(gridSize.cols) - 1))
     }
 
-    private func wordRange(at point: TerminalPoint) -> ClosedRange<TerminalPoint> {
-        let text = Array(cellText(row: point.row))
-        guard point.column < text.count, !text[point.column].isWhitespace else { return point...point }
-        var start = point.column
-        var end = point.column
-        let isWord = { (character: Character) in !character.isWhitespace && !"()[]{}<>\"'`|".contains(character) }
-        while start > 0, isWord(text[start - 1]) { start -= 1 }
-        while end + 1 < text.count, isWord(text[end + 1]) { end += 1 }
-        return TerminalPoint(row: point.row, column: start)...TerminalPoint(row: point.row, column: end)
-    }
-
-    /// A row's characters, one per column.
-    private func cellText(row: Int) -> [Character] {
-        guard let runs = controller.grid?.contentRow(row) else { return [] }
-        var characters: [Character] = []
-        for run in runs {
-            if TerminalRowPainter.isSimple(run) {
-                characters.append(contentsOf: run.text)
-            } else {
-                characters.append(run.text.first ?? " ")
-                for _ in 1..<max(1, Int(run.width)) { characters.append(" ") }
-            }
-        }
-        return characters
-    }
-
-    private func selectedColumns(row: Int) -> Range<Int>? {
-        guard let selection else { return nil }
-        let start = min(selection.anchor, selection.head)
-        let end = max(selection.anchor, selection.head)
-        guard row >= start.row, row <= end.row else { return nil }
-        let from = row == start.row ? start.column : 0
-        let to = row == end.row ? end.column + 1 : Int.max
-        return from..<to
+    /// A content row's characters, one per column.
+    private func characters(row: Int) -> [Character] {
+        TerminalText.characters(controller.grid?.contentRow(row) ?? [])
     }
 
     var selectedText: String? {
-        guard let selection else { return nil }
-        let start = min(selection.anchor, selection.head)
-        let end = max(selection.anchor, selection.head)
-        var lines: [String] = []
-        for row in start.row...end.row {
-            let characters = cellText(row: row)
-            let from = row == start.row ? start.column : 0
-            let to = row == end.row ? min(end.column + 1, characters.count) : characters.count
-            var line = from < to ? String(characters[from..<to]) : ""
-            while line.last == " " { line.removeLast() }
-            lines.append(line)
-        }
-        return lines.joined(separator: "\n")
+        selection?.text(characters: characters(row:))
+    }
+
+    private func select(_ selection: TerminalSelection, handles: Bool) {
+        self.selection = selection
+        redrawSelection()
+        placeHandles(visible: handles)
+    }
+
+    /// Everything fetched: the history read so far and the screen.
+    private func selectAllContent() {
+        guard let grid = controller.grid, grid.contentRowCount > 0 else { return }
+        select(.rows(0...(grid.contentRowCount - 1), columns: Int(gridSize.cols)), handles: true)
+        presentMenu(at: CGPoint(x: bounds.midX, y: bounds.midY))
     }
 
     private func copySelection() {
@@ -539,15 +574,60 @@ final class TerminalView: UIView, UIKeyInput, TerminalDisplay {
         clearSelection()
     }
 
+    /// The rows on screen now, history included when scrolled back.
+    var visibleText: String {
+        guard let grid = controller.grid, !rowLayers.isEmpty else { return "" }
+        let first = grid.history.count - grid.scrollOffset
+        return grid.text(rows: first...(first + rowLayers.count - 1))
+    }
+
+    func copyScreen() {
+        UIPasteboard.general.string = visibleText
+        clearSelection()
+    }
+
+    func copyLastOutput() {
+        guard let text = controller.grid?.lastOutputText else { return }
+        UIPasteboard.general.string = text
+        clearSelection()
+    }
+
     private func clearSelection() {
         guard selection != nil else { return }
         selection = nil
+        handleDrag = nil
         redrawSelection()
+        placeHandles(visible: false)
     }
 
     private func redrawSelection() {
         dirty.full = true
         flushChanges()
+    }
+
+    /// Puts the handles at the selection's ends, hiding any scrolled out of view.
+    private func placeHandles(visible: Bool? = nil) {
+        if let visible { handlesWanted = visible && selection != nil }
+        guard let selection, let grid = controller.grid, handlesWanted else {
+            startHandle.isHidden = true
+            endHandle.isHidden = true
+            return
+        }
+        let first = grid.history.count - grid.scrollOffset
+        let color = UIColor(cgColor: palette.cgColor(palette.cursor))
+        for (handle, point) in [(startHandle, selection.start), (endHandle, selection.end)] {
+            let row = point.row - first
+            guard (0..<rowLayers.count).contains(row) else {
+                handle.isHidden = true
+                continue
+            }
+            let column = handle.end == .start ? point.column : point.column + 1
+            let x = padding.left + CGFloat(column) * font.cellWidth
+            let top = padding.top + CGFloat(row) * font.cellHeight
+            handle.tintColor = color
+            handle.place(edgeX: x, top: top, cellHeight: font.cellHeight)
+            handle.isHidden = false
+        }
     }
 
     // MARK: Hit testing
@@ -563,6 +643,103 @@ final class TerminalView: UIView, UIKeyInput, TerminalDisplay {
         guard let grid = controller.grid, grid.scrollOffset == 0, let cell = cell(at: location) else { return nil }
         let span = grid.links.row(cell.row, size: grid.size).first { cell.col >= $0.start && cell.col < $0.end }
         return span.flatMap { URL(string: $0.uri) }
+    }
+
+    // MARK: VoiceOver
+
+    private func accessibilityActions() -> [UIAccessibilityCustomAction] {
+        [
+            UIAccessibilityCustomAction(name: "Read Last Output") { [weak self] _ in
+                self?.readLastOutput()
+                return true
+            },
+            UIAccessibilityCustomAction(name: "Copy Last Output") { [weak self] _ in
+                guard let self, controller.grid?.lastOutputText != nil else { return false }
+                copyLastOutput()
+                UIAccessibility.post(notification: .announcement, argument: "Copied")
+                return true
+            },
+            UIAccessibilityCustomAction(name: "Copy Screen") { [weak self] _ in
+                self?.copyScreen()
+                UIAccessibility.post(notification: .announcement, argument: "Copied")
+                return true
+            },
+            UIAccessibilityCustomAction(name: "Paste") { [weak self] _ in
+                self?.paste()
+                return true
+            },
+            UIAccessibilityCustomAction(name: "Find") { [weak self] _ in
+                self?.onFind?()
+                return true
+            },
+        ]
+    }
+
+    /// Speaks what the last command printed; without prompt marks from the
+    /// shell, the screen's last lines instead.
+    private func readLastOutput() {
+        guard let grid = controller.grid else { return }
+        let text: String
+        if let output = grid.lastOutputText, !output.isEmpty {
+            text = output
+        } else {
+            let screen = grid.screenText(lines: Int(grid.size.rows)).trimmingCharacters(in: .whitespacesAndNewlines)
+            text = screen.isEmpty ? "No output" : screen
+        }
+        UIAccessibility.post(notification: .announcement, argument: text)
+    }
+
+    override var accessibilityValue: String? {
+        get {
+            if case .ended(let reason) = controller.state { return reason }
+            return controller.displayTitle
+        }
+        set {}
+    }
+
+    override func accessibilityActivate() -> Bool {
+        becomeFirstResponder()
+        return true
+    }
+
+    /// Three-finger swipes scroll history a screen at a time.
+    override func accessibilityScroll(_ direction: UIAccessibilityScrollDirection) -> Bool {
+        let page = max(1, rowLayers.count - 1)
+        switch direction {
+        case .up: controller.scroll(by: -page)
+        case .down: controller.scroll(by: page)
+        default: return false
+        }
+        let scrolledBack = controller.grid?.scrollOffset ?? 0
+        UIAccessibility.post(notification: .pageScrolled,
+                             argument: scrolledBack > 0 ? "\(scrolledBack) lines back" : "Live output")
+        return true
+    }
+}
+
+extension TerminalView: UIAccessibilityReadingContent {
+    private var visibleRowCount: Int { controller.grid == nil ? 0 : rowLayers.count }
+
+    func accessibilityLineNumber(for point: CGPoint) -> Int {
+        let local = window?.windowScene?.screen.coordinateSpace.convert(point, to: self) ?? point
+        let row = Int(floor((local.y - padding.top) / font.cellHeight))
+        return (0..<visibleRowCount).contains(row) ? row : NSNotFound
+    }
+
+    func accessibilityContent(forLineNumber lineNumber: Int) -> String? {
+        guard let grid = controller.grid, (0..<visibleRowCount).contains(lineNumber) else { return nil }
+        return TerminalText.line(grid.visibleRow(lineNumber))
+    }
+
+    func accessibilityFrame(forLineNumber lineNumber: Int) -> CGRect {
+        guard (0..<visibleRowCount).contains(lineNumber) else { return .zero }
+        let row = CGRect(x: 0, y: padding.top + CGFloat(lineNumber) * font.cellHeight, width: bounds.width,
+                         height: font.cellHeight)
+        return UIAccessibility.convertToScreenCoordinates(row, in: self)
+    }
+
+    func accessibilityPageContent() -> String? {
+        visibleText
     }
 }
 
@@ -580,9 +757,72 @@ extension TerminalView: UIEditMenuInteractionDelegate {
                 self?.paste()
             })
         }
+        actions.append(UIAction(title: "Select All", image: UIImage(systemName: "selection.pin.in.out")) { [weak self] _ in
+            self?.selectAllContent()
+        })
+        actions.append(UIAction(title: "Copy Screen", image: UIImage(systemName: "rectangle.on.rectangle")) { [weak self] _ in
+            self?.copyScreen()
+        })
+        if controller.grid?.lastOutputText != nil {
+            actions.append(UIAction(title: "Copy Last Output", image: UIImage(systemName: "text.below.photo")) { [weak self] _ in
+                self?.copyLastOutput()
+            })
+        }
+        if onFind != nil {
+            actions.append(UIAction(title: "Find…", image: UIImage(systemName: "magnifyingglass")) { [weak self] _ in
+                self?.clearSelection()
+                self?.onFind?()
+            })
+        }
         return UIMenu(children: actions)
     }
 
     func editMenuInteraction(_ interaction: UIEditMenuInteraction, willDismissMenuFor configuration: UIEditMenuConfiguration,
                              animator: any UIEditMenuInteractionAnimating) {}
+}
+
+/// A grab handle at one end of the terminal's selection: a bar along the
+/// edge of the end cell with a knob above the start or below the end, in a
+/// touch area at least 44 points square.
+final class TerminalSelectionHandle: UIView {
+    let end: TerminalSelection.End
+    /// The middle of the edge it marks, in the terminal's coordinates.
+    private(set) var edge: CGPoint = .zero
+    private let bar = CALayer()
+    private let knob = CALayer()
+    private static let knobSide: CGFloat = 12
+    private static let touch: CGFloat = 44
+
+    init(end: TerminalSelection.End) {
+        self.end = end
+        super.init(frame: .zero)
+        layer.addSublayer(bar)
+        layer.addSublayer(knob)
+        knob.cornerRadius = Self.knobSide / 2
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func tintColorDidChange() {
+        super.tintColorDidChange()
+        bar.backgroundColor = tintColor.cgColor
+        knob.backgroundColor = tintColor.cgColor
+    }
+
+    /// Stands the bar on the cell edge at `edgeX`, spanning the row at `top`.
+    func place(edgeX: CGFloat, top: CGFloat, cellHeight: CGFloat) {
+        let height = max(Self.touch, cellHeight + Self.knobSide + 8)
+        let y = end == .start ? top + cellHeight - height : top
+        frame = CGRect(x: edgeX - Self.touch / 2, y: y, width: Self.touch, height: height)
+        edge = CGPoint(x: edgeX, y: top + cellHeight / 2)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let barTop = end == .start ? height - cellHeight - Self.knobSide / 2 : 0
+        bar.frame = CGRect(x: Self.touch / 2 - 1, y: barTop, width: 2, height: cellHeight + Self.knobSide / 2)
+        let knobY = end == .start ? barTop - Self.knobSide / 2 : cellHeight
+        knob.frame = CGRect(x: (Self.touch - Self.knobSide) / 2, y: knobY, width: Self.knobSide, height: Self.knobSide)
+        bar.backgroundColor = tintColor.cgColor
+        knob.backgroundColor = tintColor.cgColor
+        CATransaction.commit()
+    }
 }

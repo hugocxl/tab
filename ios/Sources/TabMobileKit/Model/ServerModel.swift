@@ -25,7 +25,15 @@ public final class ServerModel: Identifiable {
 
     public nonisolated let id: ServerId
     public private(set) var server: PairedServer
-    public private(set) var status: Status = .connecting
+    public private(set) var status: Status = .connecting {
+        didSet {
+            switch status {
+            case .connected: settleConnectionWaiters(true)
+            case .needsPairing: settleConnectionWaiters(false)
+            case .connecting, .offline: break
+            }
+        }
+    }
     public private(set) var home: RepositoryId?
     /// Repositories in catalog order.
     public private(set) var repositories: [RepositoryDescriptor] = []
@@ -33,7 +41,13 @@ public final class ServerModel: Identifiable {
     public private(set) var board: TabBoard?
     public private(set) var activity = ActivitySnapshot(revision: 0)
     /// The server's coding agents, each account its own, with what their last checks found.
-    @ObservationIgnored private var agentProviders: AgentProvidersState?
+    /// Observed, so Settings and New Pane menus follow the providers the Mac
+    /// checks, installs, updates, and turns on and off.
+    public internal(set) var agentProviders: AgentProvidersState?
+    /// Providers that agent panes this app opened start on, until their controllers take them.
+    @ObservationIgnored var openingProviders: [SessionId: AgentProviderConfig] = [:]
+    /// Callers waiting for the connection, such as a notification's action in the background.
+    @ObservationIgnored private var connectionWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
     public private(set) var metadata: [SessionId: SessionMetadata] = [:]
     public private(set) var progress: [SessionId: SessionProgress] = [:]
     /// Branch and base of repositories with open tabs; nil for a folder that isn't
@@ -41,6 +55,13 @@ public final class ServerModel: Identifiable {
     public private(set) var gitSummaries: [RepositoryId: GitSummary?] = [:]
     /// Repository icon file bytes, once found; until the server answers, the ones found last time.
     public private(set) var repositoryIcons: [RepositoryId: Data] = [:]
+    /// Each project's settings, such as its name and whether it is archived; a project
+    /// not read yet counts as not archived, so none vanish while the server connects.
+    public internal(set) var projects: [ProjectId: ProjectConfig] = [:]
+    /// Each project's memory and file lists with its settings, as last read.
+    public internal(set) var projectSnapshots: [ProjectId: ProjectSnapshot] = [:]
+    /// Each project's threads, as its thread list last said; archived projects' aren't read.
+    public internal(set) var projectThreads: [ProjectId: [ProjectThread]] = [:]
 
     /// The colors this app draws terminals in, so programs that ask for them
     /// get the same answer. The server keeps them per connection.
@@ -187,6 +208,46 @@ public final class ServerModel: Identifiable {
         connect()
     }
 
+    /// Pull to refresh: connects now when offline, else checks the connection
+    /// and reads the catalog, tabs, activity and projects again.
+    public func refresh() async {
+        guard let client, status == .connected else {
+            retryNow()
+            _ = await connection(within: .seconds(8))
+            return
+        }
+        probeConnection()
+        guard (try? await readCatalog()) != nil, self.client === client else { return }
+        async let tabsRead: Void = readTabs()
+        async let activityRead: Void = readActivity()
+        async let projectsRead: Void = readProjects()
+        _ = try? await (tabsRead, activityRead, projectsRead)
+        refreshAgentProviders()
+    }
+
+    /// The live connection, once ready within `timeout`; starts connecting
+    /// when it isn't. For work outside a window, such as a notification's action.
+    public func connection(within timeout: Duration) async -> ServerClient? {
+        if status == .connected, let client { return client }
+        start()
+        if case .needsPairing = status { return nil }
+        let id = UUID()
+        let connected = await withCheckedContinuation { continuation in
+            connectionWaiters[id] = continuation
+            Task { [weak self] in
+                try? await Task.sleep(for: timeout)
+                self?.connectionWaiters.removeValue(forKey: id)?.resume(returning: false)
+            }
+        }
+        return connected ? client : nil
+    }
+
+    private func settleConnectionWaiters(_ connected: Bool) {
+        let waiters = connectionWaiters.values
+        connectionWaiters = [:]
+        for waiter in waiters { waiter.resume(returning: connected) }
+    }
+
     /// How long the server gets to answer a ping, or to send anything at
     /// all, before its connection counts as dead.
     static let probeTimeout: TimeInterval = 4
@@ -325,7 +386,8 @@ public final class ServerModel: Identifiable {
             // Together, so a reconnect on a slow link is ready a round trip sooner.
             async let tabsRead: Void = readTabs()
             async let activityRead: Void = readActivity()
-            _ = try await (tabsRead, activityRead)
+            async let projectsRead: Void = readProjects()
+            _ = try await (tabsRead, activityRead, projectsRead)
         } catch {
             // Cut off, or the server failed to answer: a stale connection must not stay open either.
             if attempt == generation { setupFailure = (error as? ClientError)?.description ?? error.localizedDescription }
@@ -357,11 +419,13 @@ public final class ServerModel: Identifiable {
             case .simulators: listSimulators()
             case .agentProviders: refreshAgentProviders()
             case .projects:
-                // Projects reach the phone as catalog entries and their agents' activity: a project
-                // made, renamed, archived or changed on the Mac shows here once both are read again.
+                // Projects reach the phone as catalog entries, their agents' activity and their
+                // settings: a project made, renamed, archived or changed on the Mac shows here once
+                // all three are read again.
                 Task {
                     try? await readCatalog()
                     try? await readActivity()
+                    try? await readProjects()
                 }
             case .sessions, .remoteAccess, .unknown: break
             }
@@ -413,6 +477,12 @@ public final class ServerModel: Identifiable {
         repositories = page.repositories
         memory.retain(repositories: Set(page.repositories.map(\.id)))
         materialize()
+    }
+
+    private func readProjects() async throws {
+        guard let client else { return }
+        guard case .list(let snapshots) = try await client.project(.list) else { return }
+        applyProjectList(snapshots)
     }
 
     private func readActivity() async throws {
@@ -521,19 +591,21 @@ public final class ServerModel: Identifiable {
 
     /// A new tab in Home showing one pane of `kind`.
     @discardableResult
-    public func newTab(_ kind: MobilePaneKind, size: Size) throws -> TabId {
+    public func newTab(_ kind: MobilePaneKind, provider: AgentProviderConfig? = nil, size: Size) throws -> TabId {
         guard let home else { throw ConnectError.failed("Not connected to \(server.name) yet.") }
-        return try newTab(kind, in: home, size: size)
+        return try newTab(kind, provider: provider, in: home, size: size)
     }
 
     /// A new tab after `repository`'s last one, showing one pane of `kind`. With
     /// `setup`, a terminal first types it, and an agent opens beside that
-    /// terminal, as the desktop opens a new worktree.
+    /// terminal, as the desktop opens a new worktree. An agent starts on
+    /// `provider`, one of `agentChoices`, else its kind's first.
     @discardableResult
-    public func newTab(_ kind: MobilePaneKind, in repository: RepositoryId, setup: String? = nil, size: Size) throws -> TabId {
+    public func newTab(_ kind: MobilePaneKind, provider: AgentProviderConfig? = nil, in repository: RepositoryId,
+                       setup: String? = nil, size: Size) throws -> TabId {
         let after = board?.repositories.first { $0.repository == repository }?.tabs.last?.id
         guard let setup else {
-            let tab = Tab(pane: makePane(kind, repository: repository, size: size))
+            let tab = Tab(pane: makePane(kind, repository: repository, size: size, provider: provider))
             try perform(.createTab(repository: repository, tab: tab, after: after))
             return tab.id
         }
@@ -541,7 +613,8 @@ public final class ServerModel: Identifiable {
         let tab = Tab(pane: terminal)
         try perform(.createTab(repository: repository, tab: tab, after: after))
         if kind != .terminal {
-            try perform(.insertPane(makePane(kind, repository: repository, size: size), anchor: terminal.id, edge: .right))
+            try perform(.insertPane(makePane(kind, repository: repository, size: size, provider: provider), anchor: terminal.id,
+                                    edge: .right))
         }
         return tab.id
     }
@@ -549,9 +622,9 @@ public final class ServerModel: Identifiable {
     /// A pane of `kind` below `anchor` in `tab`, or the first tab of a
     /// repository that has none.
     @discardableResult
-    public func newPane(_ kind: MobilePaneKind, repository: RepositoryId, beside anchor: PaneId?, edge: Direction = .down,
-                        size: Size) throws -> PaneId {
-        let pane = makePane(kind, repository: repository, size: size)
+    public func newPane(_ kind: MobilePaneKind, provider: AgentProviderConfig? = nil, repository: RepositoryId,
+                        beside anchor: PaneId?, edge: Direction = .down, size: Size) throws -> PaneId {
+        let pane = makePane(kind, repository: repository, size: size, provider: provider)
         if let anchor {
             try perform(.insertPane(pane, anchor: anchor, edge: edge))
         } else {
@@ -583,14 +656,17 @@ public final class ServerModel: Identifiable {
         try perform(.closeTab(tab, keepSessions: false))
     }
 
-    private func makePane(_ kind: MobilePaneKind, repository: RepositoryId, size: Size, launch: TerminalLaunch? = nil) -> Pane {
+    private func makePane(_ kind: MobilePaneKind, repository: RepositoryId, size: Size, launch: TerminalLaunch? = nil,
+                          provider: AgentProviderConfig? = nil) -> Pane {
         switch kind {
         case .terminal:
             let pane = Pane(content: .terminal(session: nil), launch: launch)
             panesToStart[pane.id] = TerminalStart(repository: repository, size: size)
             return pane
-        case .agent(let provider):
-            return Pane(content: .agent(session: SessionId(), provider: provider))
+        case .agent(let kind):
+            let pane = Pane(content: .agent(session: SessionId(), provider: kind))
+            prepare(pane, for: provider.flatMap { $0.kind == kind ? $0 : nil })
+            return pane
         case .simulator:
             return Pane(content: .simulator(SimulatorPane()))
         }
@@ -734,6 +810,7 @@ public final class ServerModel: Identifiable {
         if let existing = agents[session] { return existing }
         let controller = AgentChatController(session: session, repository: repository, provider: provider, server: self,
                                              drafts: drafts, providers: agentProviders)
+        controller.openingProvider = openingProviders.removeValue(forKey: session)
         agents[session] = controller
         return controller
     }

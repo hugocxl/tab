@@ -46,14 +46,19 @@ struct PushMessage: Hashable, Sendable {
     var server: ServerId
     var session: SessionId
     var event: UInt64
+    /// The phone's notification category, which offers its actions: Allow and
+    /// Deny on `agent.approval`, Reply on `agent.finished`.
+    var category: String?
 
     /// The APNs payload: an alert grouped and replaced per session, with the
     /// pane a tap opens.
     func payload() -> [String: Any] {
         var alert: [String: Any] = ["title": title, "body": body]
         if let subtitle { alert["subtitle"] = subtitle }
+        var aps: [String: Any] = ["alert": alert, "sound": "default", "thread-id": session.description]
+        if let category { aps["category"] = category }
         return [
-            "aps": ["alert": alert, "sound": "default", "thread-id": session.description] as [String: Any],
+            "aps": aps,
             "server": server.description,
             "session": session.description,
             "event": String(event),

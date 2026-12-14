@@ -2,14 +2,57 @@ import TabCommon
 import TabMobileKit
 import TabProtocol
 import UIKit
+import UniformTypeIdentifiers
 
 /// The message field: Return sends from a hardware keyboard, Shift-Return
 /// starts a new line, and Shift-Tab turns plan mode on or off, as on the
 /// desktop; the on-screen keyboard's Return stays a line break with the Send
-/// button beside it.
-final class ComposerTextView: UITextView {
+/// button beside it. Images pasted or dropped on it attach to the message.
+final class ComposerTextView: UITextView, UITextPasteDelegate {
     var onReturn: (() -> Void)?
     var onTogglePlan: (() -> Void)?
+    /// Images pasted into the message, which attach to it instead of going into the text.
+    var onPasteImages: (([UIImage]) -> Void)?
+
+    override init(frame: CGRect, textContainer: NSTextContainer?) {
+        super.init(frame: frame, textContainer: textContainer)
+        // Text as before, and images too, which the paste delegate turns into attachments.
+        let configuration = pasteConfiguration ?? UIPasteConfiguration()
+        configuration.addTypeIdentifiers(forAccepting: UIImage.self)
+        pasteConfiguration = configuration
+        pasteDelegate = self
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    func textPasteConfigurationSupporting(_ textPasteConfigurationSupporting: any UITextPasteConfigurationSupporting,
+                                          transform item: any UITextPasteItem) {
+        let provider = item.itemProvider
+        guard onPasteImages != nil, provider.canLoadObject(ofClass: UIImage.self),
+              !provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) else {
+            item.setDefaultResult()
+            return
+        }
+        item.setNoResult()
+        _ = provider.loadObject(ofClass: UIImage.self) { [weak self] image, _ in
+            guard let image = image as? UIImage else { return }
+            Task { @MainActor in self?.onPasteImages?([image]) }
+        }
+    }
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(paste(_:)), onPasteImages != nil, Self.pastesImages { return true }
+        return super.canPerformAction(action, withSender: sender)
+    }
+
+    override func paste(_ sender: Any?) {
+        let board = UIPasteboard.general
+        guard let onPasteImages, Self.pastesImages, let images = board.images, !images.isEmpty else { return super.paste(sender) }
+        onPasteImages(images)
+    }
+
+    /// The pasteboard holds images and no text, which would paste as usual.
+    private static var pastesImages: Bool { UIPasteboard.general.hasImages && !UIPasteboard.general.hasStrings }
 
     override var keyCommands: [UIKeyCommand]? {
         let send = UIKeyCommand(title: "Send", action: #selector(returnPressed), input: "\r")
@@ -37,8 +80,8 @@ enum AttachmentSource {
 /// nothing to send, and Dictate otherwise. While the agent works, Stop stays
 /// beside Send as you type a follow-up.
 final class AgentComposerView: UIView, UITextViewDelegate {
-    private static let minimumTextHeight: CGFloat = 40
-    private static let controlSize: CGFloat = 40
+    private static let minimumTextHeight: CGFloat = 44
+    private static let controlSize: CGFloat = 44
 
     private let glass = UIVisualEffectView(effect: UIGlassEffect())
     private let attachmentStrip = UIScrollView()
@@ -48,6 +91,7 @@ final class AgentComposerView: UIView, UITextViewDelegate {
     private let attach = UIButton(configuration: .gray())
     private let plan = UIButton(configuration: .tinted())
     private let model = UIButton(configuration: .plain())
+    private let context = UIButton(configuration: .plain())
     private let primary = UIButton(configuration: .prominentGlass())
     private let stop = UIButton(configuration: .glass())
     private let dictation = AgentDictation()
@@ -61,8 +105,17 @@ final class AgentComposerView: UIView, UITextViewDelegate {
     private var shownDraft = -1
     private var shownAttachments: [String] = []
     var onAttach: ((AttachmentSource) -> Void)?
-    /// Shows the model picker.
+    /// Shows the model picker sheet, for what the model menu leaves out.
     var onPickModel: (() -> Void)?
+    /// The text or the caret moved, so `/` and `@` suggestions can follow.
+    var onEditing: ((String, NSRange) -> Void)?
+    /// Return from a hardware keyboard; true when the pane took it, as to choose a suggestion.
+    var onReturnKey: (() -> Bool)?
+    /// Images pasted into the message.
+    var onPasteImages: (([UIImage]) -> Void)? {
+        get { text.onPasteImages }
+        set { text.onPasteImages = newValue }
+    }
     /// Something went wrong that the pane should say, such as dictation failing.
     var onProblem: ((String) -> Void)?
 
@@ -88,7 +141,10 @@ final class AgentComposerView: UIView, UITextViewDelegate {
         text.delegate = self
         text.textContainerInset = UIEdgeInsets(top: 10, left: 4, bottom: 6, right: 4)
         text.accessibilityLabel = "Message"
-        text.onReturn = { [weak self] in self?.sendNow() }
+        text.onReturn = { [weak self] in
+            if self?.onReturnKey?() == true { return }
+            self?.sendNow()
+        }
         text.onTogglePlan = { [weak self] in self?.controller?.togglePlanMode() }
         placeholder.font = .preferredFont(forTextStyle: .body)
         placeholder.adjustsFontForContentSizeCategory = true
@@ -101,8 +157,11 @@ final class AgentComposerView: UIView, UITextViewDelegate {
         attach.configuration?.baseForegroundColor = .label
         attach.configuration?.cornerStyle = .capsule
         attach.showsMenuAsPrimaryAction = true
-        attach.menu = attachMenu()
-        attach.accessibilityLabel = "Attach"
+        // Built as it opens, so Plan Mode shows whether it's on.
+        attach.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] completion in
+            completion(self?.attachMenu() ?? [])
+        }])
+        attach.accessibilityLabel = "Attach and options"
 
         // The chip says plan mode is on; tapping it turns it off.
         plan.configuration?.title = "Plan"
@@ -121,8 +180,24 @@ final class AgentComposerView: UIView, UITextViewDelegate {
         model.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8)
         model.configuration?.imagePadding = 6
         model.configuration?.titleLineBreakMode = .byTruncatingTail
-        model.addAction(UIAction { [weak self] _ in self?.onPickModel?() }, for: .primaryActionTriggered)
+        model.showsMenuAsPrimaryAction = true
+        // Built as it opens, so models that loaded since are in it.
+        model.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] completion in
+            completion(self?.modelMenu() ?? [])
+        }])
         model.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        context.configuration?.baseForegroundColor = .secondaryLabel
+        context.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 6, bottom: 0, trailing: 6)
+        context.configuration?.imagePadding = 4
+        context.configuration?.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(textStyle: .caption1)
+        context.showsMenuAsPrimaryAction = true
+        context.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] completion in
+            completion(self?.contextMenu() ?? [])
+        }])
+        context.isHidden = true
+        context.setContentHuggingPriority(.required, for: .horizontal)
+        context.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         primary.configuration?.cornerStyle = .capsule
         primary.tintColor = .label
@@ -139,7 +214,7 @@ final class AgentComposerView: UIView, UITextViewDelegate {
 
         let spacer = UIView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let bar = UIStackView(arrangedSubviews: [attach, plan, spacer, model, stop, primary])
+        let bar = UIStackView(arrangedSubviews: [attach, plan, spacer, context, model, stop, primary])
         bar.axis = .horizontal
         bar.alignment = .center
         bar.spacing = 6
@@ -172,6 +247,8 @@ final class AgentComposerView: UIView, UITextViewDelegate {
             attach.widthAnchor.constraint(equalToConstant: Self.controlSize),
             attach.heightAnchor.constraint(equalToConstant: Self.controlSize),
             model.heightAnchor.constraint(equalToConstant: Self.controlSize),
+            context.heightAnchor.constraint(equalToConstant: Self.controlSize),
+            context.widthAnchor.constraint(greaterThanOrEqualToConstant: Self.controlSize),
             primary.widthAnchor.constraint(equalToConstant: Self.controlSize),
             primary.heightAnchor.constraint(equalToConstant: Self.controlSize),
             stop.widthAnchor.constraint(equalToConstant: Self.controlSize),
@@ -214,7 +291,96 @@ final class AgentComposerView: UIView, UITextViewDelegate {
         model.accessibilityValue = [provider.title, selected?.title, effort].compactMap { $0 }.joined(separator: ", ")
         plan.isHidden = !controller.planMode
         plan.isEnabled = controller.status == .idle || controller.status == .failed
+        showContext(controller.contextMeter)
         refreshPrimary()
+    }
+
+    /// How full the model's context is, as a short label that turns orange when nearly full.
+    private func showContext(_ meter: AgentContextMeter?) {
+        context.isHidden = meter == nil
+        guard let meter else { return }
+        var title = AttributedString(meter.shortLabel)
+        title.font = UIFontMetrics(forTextStyle: .caption1)
+            .scaledFont(for: .monospacedDigitSystemFont(ofSize: 12, weight: .medium))
+        if context.configuration?.attributedTitle != title { context.configuration?.attributedTitle = title }
+        context.configuration?.image = UIImage(systemName: meter.isNearlyFull ? "gauge.with.dots.needle.100percent"
+                                                   : "gauge.with.dots.needle.33percent")
+        context.configuration?.baseForegroundColor = meter.isNearlyFull ? .systemOrange : .secondaryLabel
+        context.accessibilityLabel = "Context"
+        context.accessibilityValue = meter.summary
+    }
+
+    private func contextMenu() -> [UIMenuElement] {
+        guard let controller, let meter = controller.contextMeter else { return [] }
+        let compact = UIAction(title: "Compact Conversation", image: UIImage(systemName: "arrow.down.right.and.arrow.up.left"),
+                               attributes: controller.canCompact ? [] : .disabled) { [weak controller] _ in controller?.compact() }
+        compact.subtitle = "Summarizes the conversation so far to free context"
+        return [UIMenu(title: meter.summary, options: .displayInline, children: [compact])]
+    }
+
+    /// The agents, then the chosen agent's models, its reasoning effort and plan mode, then
+    /// the full picker for accounts and sign-in details.
+    private func modelMenu() -> [UIMenuElement] {
+        guard let controller else { return [] }
+        let selected = controller.selection.providerKey
+        let agents: [UIMenuElement] = controller.providers.map { provider in
+            let unavailable = controller.unavailability(provider)
+            let action = UIAction(title: provider.title, image: AgentLogo.image(provider, side: 20),
+                                  attributes: controller.canSelect(provider) ? [] : .disabled,
+                                  state: provider.id == selected ? .on : .off) { [weak controller] _ in
+                guard provider.id != selected else { return }
+                controller?.select(provider: provider, model: nil)
+            }
+            action.subtitle = unavailable?.badge ?? controller.account(provider)
+            return action
+        }
+        var sections: [UIMenuElement] = []
+        if !agents.isEmpty { sections.append(UIMenu(title: "Agent", options: .displayInline, children: agents)) }
+        let provider = controller.selectedProvider
+        let current = controller.effectiveModel
+        if let models = controller.models[provider.id], !models.isEmpty {
+            let rows: [UIMenuElement] = models.map { model in
+                UIAction(title: model.title, state: model.id == current ? .on : .off) { [weak controller] _ in
+                    guard let controller else { return }
+                    controller.select(provider: controller.selectedProvider, model: model.id)
+                }
+            }
+            sections.append(UIMenu(title: "Model", options: .displayInline, children: rows))
+        } else if !agents.isEmpty {
+            let note = controller.models[provider.id] == nil ? "Loading Models…" : "No Models Reported"
+            sections.append(UIMenu(title: "Model", options: .displayInline,
+                                   children: [UIAction(title: note, attributes: .disabled) { _ in }]))
+        }
+        var options: [UIMenuElement] = []
+        if let model = controller.selectedModel, !model.reasoningEfforts.isEmpty {
+            let chosen = controller.effort
+            let auto = UIAction(title: model.defaultReasoningEffort.map { "Auto · \($0.title)" } ?? "Auto",
+                                state: chosen == nil ? .on : .off) { [weak controller] _ in controller?.select(effort: nil) }
+            let levels = model.reasoningEfforts.map { effort in
+                UIAction(title: effort.title, state: chosen == effort ? .on : .off) { [weak controller] _ in
+                    controller?.select(effort: effort)
+                }
+            }
+            let menu = UIMenu(title: "Reasoning Effort", image: UIImage(systemName: "brain"), children: [auto] + levels)
+            menu.subtitle = chosen?.title ?? "Auto"
+            options.append(menu)
+        }
+        options.append(planAction(controller))
+        sections.append(UIMenu(options: .displayInline, children: options))
+        sections.append(UIAction(title: "More Options…", image: UIImage(systemName: "slider.horizontal.3")) { [weak self] _ in
+            self?.onPickModel?()
+        })
+        return sections
+    }
+
+    private func planAction(_ controller: AgentChatController) -> UIAction {
+        let free = controller.status == .idle || controller.status == .failed
+        let action = UIAction(title: "Plan Mode", image: UIImage(systemName: "list.bullet.clipboard"),
+                              attributes: free ? [] : .disabled, state: controller.planMode ? .on : .off) {
+            [weak controller] _ in controller?.togglePlanMode()
+        }
+        action.subtitle = free ? "Plans before changing anything" : "Changes after the current response"
+        return action
     }
 
     /// Sends the typed message and attached files, if there are any.
@@ -233,6 +399,16 @@ final class AgentComposerView: UIView, UITextViewDelegate {
 
     func stopDictating() {
         dictation.stop()
+    }
+
+    /// Writes `replacement` over `range` of the message, as a suggestion completing the
+    /// token the caret is in, and leaves the caret after it.
+    func replace(_ range: NSRange, with replacement: String) {
+        let current = (text.text ?? "") as NSString
+        guard range.location != NSNotFound, NSMaxRange(range) <= current.length else { return }
+        text.textStorage.replaceCharacters(in: range, with: replacement)
+        text.selectedRange = NSRange(location: range.location + (replacement as NSString).length, length: 0)
+        textViewDidChange(text)
     }
 
     private func showAttachments(_ attachments: [AgentChatAttachment]) {
@@ -262,7 +438,7 @@ final class AgentComposerView: UIView, UITextViewDelegate {
         !text.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !shownAttachments.isEmpty
     }
 
-    private func attachMenu() -> UIMenu {
+    private func attachMenu() -> [UIMenuElement] {
         var actions = [UIAction(title: "Photos", image: UIImage(systemName: "photo.on.rectangle")) { [weak self] _ in
             self?.onAttach?(.photos)
         }]
@@ -274,7 +450,9 @@ final class AgentComposerView: UIView, UITextViewDelegate {
         actions.append(UIAction(title: "Files", image: UIImage(systemName: "folder")) { [weak self] _ in
             self?.onAttach?(.files)
         })
-        return UIMenu(children: actions)
+        var elements: [UIMenuElement] = [UIMenu(options: .displayInline, children: actions)]
+        if let controller { elements.append(UIMenu(options: .displayInline, children: [planAction(controller)])) }
+        return elements
     }
 
     /// Which action the one button offers: Send for a draft, which queues while
@@ -310,8 +488,8 @@ final class AgentComposerView: UIView, UITextViewDelegate {
         guard let controller, controller.canSend, !controller.busy else { return }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         controller.draftChanged(text: text.text ?? "")
+        // The keyboard stays up for the next message, as in Messages.
         controller.send()
-        text.resignFirstResponder()
     }
 
     /// Adds dictated words where the cursor is, spaced from the text around them.
@@ -362,6 +540,15 @@ final class AgentComposerView: UIView, UITextViewDelegate {
         textView.isScrollEnabled = fitting > maximum
         controller?.draftChanged(text: textView.text ?? "")
         refreshPrimary()
+        onEditing?(textView.text ?? "", textView.selectedRange)
+    }
+
+    func textViewDidChangeSelection(_ textView: UITextView) {
+        onEditing?(textView.text ?? "", textView.selectedRange)
+    }
+
+    func textViewDidEndEditing(_ textView: UITextView) {
+        onEditing?(textView.text ?? "", NSRange(location: NSNotFound, length: 0))
     }
 }
 

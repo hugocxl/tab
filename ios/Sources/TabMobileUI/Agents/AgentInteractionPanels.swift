@@ -3,14 +3,17 @@ import TabMobileKit
 import TabProtocol
 import UIKit
 
-/// A glass card the width of the composer, floating over the conversation.
+/// A card the width of the composer, floating over the conversation: content such as
+/// a question or queued prompts on a plain material, a control on glass.
 class AgentPanelCard: UIView {
-    let glass = UIVisualEffectView(effect: UIGlassEffect())
+    let glass: UIVisualEffectView
     var content: UIView { glass.contentView }
 
-    override init(frame: CGRect) {
-        super.init(frame: frame)
+    init(glass isControl: Bool = false) {
+        glass = UIVisualEffectView(effect: isControl ? UIGlassEffect() : UIBlurEffect(style: .systemThickMaterial))
+        super.init(frame: .zero)
         glass.cornerConfiguration = .uniformCorners(radius: .fixed(22))
+        glass.clipsToBounds = true
         glass.translatesAutoresizingMaskIntoConstraints = false
         addSubview(glass)
         NSLayoutConstraint.activate([
@@ -31,8 +34,8 @@ final class AgentNoticeView: AgentPanelCard {
     private let label = UILabel()
     private let actionButton = UIButton(configuration: .glass())
 
-    override init(frame: CGRect) {
-        super.init(frame: frame)
+    init() {
+        super.init()
         label.font = .preferredFont(forTextStyle: .footnote)
         label.adjustsFontForContentSizeCategory = true
         label.textColor = .systemRed
@@ -100,8 +103,8 @@ final class AgentQueueView: AgentPanelCard {
     private var signature = ""
     private var rowViews: [String: QueuedPromptRow] = [:]
 
-    override init(frame: CGRect) {
-        super.init(frame: frame)
+    init() {
+        super.init()
         isHidden = true
         let title = UILabel()
         title.text = "Paused · Queued prompts wait until you resume"
@@ -266,83 +269,172 @@ private final class QueuedPromptRow: UIStackView {
     }
 }
 
-/// Agents the conversation's agent started that are still running, so work
-/// in the background stays visible after the turn ends. Tapping one shows the
-/// step that started it.
-final class AgentSubagentsView: AgentPanelCard {
-    var onReveal: ((String) -> Void)?
-    private static let visibleRows = 3
+/// The task list's progress and the agents still running, in one line over the
+/// conversation that opens to list them: the task line shows the list, an agent its
+/// steps. A control, so it sits on glass.
+final class AgentActivityStrip: AgentPanelCard {
+    var onRevealTasks: (() -> Void)?
+    var onShowAgent: ((AgentSubagent) -> Void)?
+    var onStopAgent: ((AgentSubagent) -> Void)?
+    private let header = UIButton(configuration: .plain())
+    private let chevron = UIImageView()
+    private let taskRow = UIButton(configuration: .plain())
     private let scroll = UIScrollView()
     private let rows = UIStackView()
     private var rowViews: [String: SubagentRow] = [:]
-    private var shown: [AgentSubagent] = []
-    private var scrollHeight: NSLayoutConstraint!
+    private var expanded = false
+    private var tasks: String?
+    private var agents: [AgentSubagent] = []
 
-    override init(frame: CGRect) {
-        super.init(frame: frame)
+    init() {
+        super.init(glass: true)
         isHidden = true
+        Self.style(header, symbol: "checklist")
+        header.configuration?.contentInsets.trailing = 36
+        header.addAction(UIAction { [weak self] _ in self?.headerTapped() }, for: .primaryActionTriggered)
+        chevron.tintColor = .tertiaryLabel
+        chevron.preferredSymbolConfiguration = UIImage.SymbolConfiguration(textStyle: .caption1, scale: .small)
+        chevron.translatesAutoresizingMaskIntoConstraints = false
+        Self.style(taskRow, symbol: AppIcon.listTodo.symbolName)
+        taskRow.accessibilityHint = "Shows the task list"
+        taskRow.addAction(UIAction { [weak self] _ in self?.onRevealTasks?() }, for: .primaryActionTriggered)
         rows.axis = .vertical
         rows.translatesAutoresizingMaskIntoConstraints = false
+        rows.addArrangedSubview(taskRow)
         scroll.addSubview(rows)
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        content.addSubview(scroll)
-        scrollHeight = scroll.heightAnchor.constraint(equalToConstant: 0)
+        scroll.isHidden = true
+        let stack = UIStackView(arrangedSubviews: [header, scroll])
+        stack.axis = .vertical
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(stack)
+        content.addSubview(chevron)
+        // As tall as its rows, until a few of them; then they scroll.
+        let fits = scroll.heightAnchor.constraint(equalTo: rows.heightAnchor)
+        fits.priority = .defaultHigh
         NSLayoutConstraint.activate([
-            scroll.topAnchor.constraint(equalTo: content.topAnchor, constant: 6),
-            scroll.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -6),
-            scroll.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 6),
-            scroll.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -6),
+            stack.topAnchor.constraint(equalTo: content.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -2),
+            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             rows.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
             rows.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
-            rows.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
-            rows.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
-            rows.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
-            scrollHeight,
+            rows.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 6),
+            rows.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -6),
+            rows.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -12),
+            fits,
+            scroll.heightAnchor.constraint(lessThanOrEqualToConstant: 220),
+            header.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+            chevron.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
+            chevron.centerYAnchor.constraint(equalTo: header.centerYAnchor),
         ])
-        accessibilityLabel = "Running agents"
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    /// Shows the running ones of `subagents`, reusing each one's row so its
-    /// spinner keeps turning. Returns whether anything changed.
+    private static func style(_ button: UIButton, symbol: String) {
+        button.configuration?.image = UIImage(systemName: symbol)
+        button.configuration?.imagePadding = 8
+        button.configuration?.baseForegroundColor = .secondaryLabel
+        button.configuration?.titleLineBreakMode = .byTruncatingTail
+        button.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14)
+        button.configuration?.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(textStyle: .footnote)
+        // A transformer reads the text size each time, so the title follows Dynamic Type.
+        button.configuration?.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+            var attributes = attributes
+            attributes.font = .preferredFont(forTextStyle: .footnote)
+            return attributes
+        }
+        button.contentHorizontalAlignment = .leading
+        button.registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (button: UIButton, _: UITraitCollection) in
+            button.setNeedsUpdateConfiguration()
+        }
+    }
+
+    /// Shows the task list's progress and the running agents; returns whether its size changed.
     @discardableResult
-    func update(_ subagents: [AgentSubagent]) -> Bool {
-        guard subagents != shown else { return false }
-        let structureChanged = subagents.map(\.id) != shown.map(\.id)
-        shown = subagents
-        isHidden = subagents.isEmpty
-        let ids = Set(subagents.map(\.id))
+    func update(tasks: String?, agents: [AgentSubagent]) -> Bool {
+        guard tasks != self.tasks || agents != self.agents else { return false }
+        let wasHidden = isHidden
+        let structure = agents.map(\.id) != self.agents.map(\.id) || (tasks == nil) != (self.tasks == nil)
+        self.tasks = tasks
+        self.agents = agents
+        isHidden = tasks == nil && agents.isEmpty
+        if agents.isEmpty { expanded = false }
+        var parts: [String] = []
+        if let tasks { parts.append(tasks) }
+        if agents.count == 1, tasks == nil {
+            parts.append(agents[0].description)
+        } else if !agents.isEmpty {
+            parts.append(agents.count == 1 ? "1 agent running" : "\(agents.count) agents running")
+        }
+        header.configuration?.title = parts.joined(separator: " · ")
+        header.configuration?.image = UIImage(systemName: tasks == nil ? AppIcon.cpu.symbolName : "checklist")
+        header.accessibilityLabel = header.configuration?.title
+        taskRow.configuration?.title = tasks
+        taskRow.isHidden = tasks == nil
+        let ids = Set(agents.map(\.id))
         for (id, row) in rowViews where !ids.contains(id) {
             row.removeFromSuperview()
             rowViews[id] = nil
         }
-        for (index, subagent) in subagents.enumerated() {
-            let row = rowViews[subagent.id] ?? makeRow()
-            rowViews[subagent.id] = row
-            row.show(subagent)
-            if rows.arrangedSubviews.firstIndex(of: row) != index { rows.insertArrangedSubview(row, at: index) }
+        for (index, agent) in agents.enumerated() {
+            let row = rowViews[agent.id] ?? makeRow()
+            rowViews[agent.id] = row
+            row.show(agent)
+            row.menu = agentMenu(agent)
+            if rows.arrangedSubviews.firstIndex(of: row) != index + 1 { rows.insertArrangedSubview(row, at: index + 1) }
         }
-        scrollHeight.constant = CGFloat(min(subagents.count, Self.visibleRows)) * SubagentRow.height
-        return structureChanged
+        applyExpansion()
+        return wasHidden != isHidden || structure
+    }
+
+    private func headerTapped() {
+        UISelectionFeedbackGenerator().selectionChanged()
+        // With nothing to list but the tasks, the line shows them straight away.
+        guard !agents.isEmpty else {
+            onRevealTasks?()
+            return
+        }
+        expanded.toggle()
+        applyExpansion()
+        UIView.animate(withDuration: 0.25) { self.window?.layoutIfNeeded() }
+    }
+
+    private func applyExpansion() {
+        scroll.isHidden = !expanded
+        chevron.isHidden = agents.isEmpty
+        chevron.image = UIImage(systemName: expanded ? "chevron.down" : "chevron.up")
+        header.accessibilityHint = agents.isEmpty ? "Shows the task list" : expanded ? "Hides the agents" : "Shows the agents"
+        header.accessibilityValue = agents.isEmpty ? nil : expanded ? "Expanded" : "Collapsed"
     }
 
     private func makeRow() -> SubagentRow {
         let row = SubagentRow()
         row.addAction(UIAction { [weak self, weak row] _ in
-            guard let id = row?.toolUseID else { return }
-            self?.onReveal?(id)
+            guard let agent = row?.agent else { return }
+            self?.onShowAgent?(agent)
         }, for: .primaryActionTriggered)
         return row
     }
+
+    private func agentMenu(_ agent: AgentSubagent) -> UIMenu {
+        var actions: [UIMenuElement] = [
+            UIAction(title: "Show Steps", image: AppIcon.viewList.systemImage) { [weak self] _ in self?.onShowAgent?(agent) },
+        ]
+        if agent.stopRequested != true {
+            actions.append(UIAction(title: "Stop", image: UIImage(systemName: "stop.circle"), attributes: .destructive) {
+                [weak self] _ in self?.onStopAgent?(agent)
+            })
+        }
+        return UIMenu(title: agent.description, children: actions)
+    }
 }
 
-/// One running agent: a spinner, what it was asked to do, then what it's
-/// doing now and how much it has done. A control, so a keyboard can focus and
-/// activate it.
+/// One running agent: a spinner, what it was asked to do, then what it's doing now and
+/// how much it has done. It grows with Dynamic Type; a long press offers Stop.
 private final class SubagentRow: UIControl {
-    static let height: CGFloat = 48
-    private(set) var toolUseID: String?
+    private(set) var agent: AgentSubagent?
+    var menu: UIMenu?
     private let spinner = UIActivityIndicatorView(style: .medium)
     private let title = UILabel()
     private let activity = UILabel()
@@ -354,12 +446,15 @@ private final class SubagentRow: UIControl {
         spinner.startAnimating()
         spinner.setContentHuggingPriority(.required, for: .horizontal)
         title.font = .preferredFont(forTextStyle: .subheadline)
-        title.lineBreakMode = .byTruncatingTail
+        title.adjustsFontForContentSizeCategory = true
+        title.numberOfLines = 2
         activity.font = .preferredFont(forTextStyle: .caption1)
+        activity.adjustsFontForContentSizeCategory = true
         activity.textColor = .secondaryLabel
-        activity.lineBreakMode = .byTruncatingTail
+        activity.numberOfLines = 2
         let labels = UIStackView(arrangedSubviews: [title, activity])
         labels.axis = .vertical
+        labels.spacing = 2
         let row = UIStackView(arrangedSubviews: [spinner, labels])
         row.spacing = 10
         row.alignment = .center
@@ -367,37 +462,44 @@ private final class SubagentRow: UIControl {
         row.translatesAutoresizingMaskIntoConstraints = false
         addSubview(row)
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: Self.height),
+            heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+            row.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+            row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
             row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
             row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
-            row.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
         isAccessibilityElement = true
         accessibilityTraits = .button
+        accessibilityHint = "Shows its steps"
         focusEffect = UIFocusHaloEffect()
+        isContextMenuInteractionEnabled = true
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    override var canBecomeFocused: Bool { toolUseID != nil }
+    override var canBecomeFocused: Bool { true }
 
     override var isHighlighted: Bool {
         didSet { backgroundColor = isHighlighted ? .tertiarySystemFill : .clear }
     }
 
     func show(_ subagent: AgentSubagent) {
-        toolUseID = subagent.toolUseID
-        isEnabled = subagent.toolUseID != nil
+        agent = subagent
         title.text = subagent.description
         var parts: [String] = []
-        if subagent.background { parts.append("Background") }
         if let uses = subagent.toolUses, uses > 0 { parts.append(uses == 1 ? "1 tool" : "\(uses) tools") }
         if let tokens = subagent.tokens, tokens > 0 { parts.append(Self.tokens(tokens)) }
-        let doing = subagent.activity ?? (subagent.background ? "Working in the background" : "Starting")
-        activity.text = ([doing] + parts.filter { $0 != "Background" || subagent.activity != nil }).joined(separator: " · ")
+        let doing = subagent.stopRequested == true ? "Stopping…"
+            : subagent.activity ?? (subagent.background ? "Working in the background" : "Starting")
+        activity.text = ([doing] + parts).joined(separator: " · ")
         accessibilityLabel = "\(subagent.description), \(doing)"
         accessibilityValue = parts.joined(separator: ", ")
-        accessibilityHint = toolUseID == nil ? nil : "Shows the step that started it"
+    }
+
+    override func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
+                                         configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
+        guard let menu else { return nil }
+        return UIContextMenuConfiguration(actionProvider: { _ in menu })
     }
 
     private static func tokens(_ count: Int) -> String {
@@ -406,48 +508,166 @@ private final class SubagentRow: UIControl {
     }
 }
 
-/// The current task list's progress, such as "2 of 5 done · Run the tests";
-/// tapping it shows the list in the conversation.
-final class AgentTaskProgressView: AgentPanelCard {
-    var onReveal: (() -> Void)?
-    private let button = UIButton(configuration: .plain())
+/// The approval the agent waits on, pinned above the composer so it stays within reach
+/// wherever the conversation is scrolled: what it wants to run, then Deny and Allow,
+/// and Always Allow where the tool can be granted for the rest of the conversation.
+final class AgentApprovalView: AgentPanelCard {
+    var onAnswer: ((AgentChatItem, _ allow: Bool, _ always: Bool) -> Void)?
+    private let title = UILabel()
+    private let detail = UILabel()
+    private let count = UILabel()
+    private let deny = UIButton(configuration: .glass())
+    private let allow = UIButton(configuration: .prominentGlass())
+    private let always = UIButton(configuration: .plain())
+    private var item: AgentChatItem?
 
-    override init(frame: CGRect) {
-        super.init(frame: frame)
+    init() {
+        super.init()
         isHidden = true
-        button.configuration?.image = UIImage(systemName: "checklist")
-        button.configuration?.imagePadding = 8
-        button.configuration?.baseForegroundColor = .secondaryLabel
-        button.configuration?.titleLineBreakMode = .byTruncatingTail
-        button.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 14, bottom: 8, trailing: 14)
-        button.contentHorizontalAlignment = .leading
-        button.accessibilityHint = "Shows the task list"
-        button.addAction(UIAction { [weak self] _ in self?.onReveal?() }, for: .primaryActionTriggered)
-        button.translatesAutoresizingMaskIntoConstraints = false
-        content.addSubview(button)
+        let icon = UIImageView(image: AppIcon.hand.systemImage)
+        icon.tintColor = .systemOrange
+        icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(textStyle: .headline)
+        icon.setContentHuggingPriority(.required, for: .horizontal)
+        title.font = .preferredFont(forTextStyle: .headline)
+        title.adjustsFontForContentSizeCategory = true
+        title.numberOfLines = 0
+        count.font = .preferredFont(forTextStyle: .caption1)
+        count.adjustsFontForContentSizeCategory = true
+        count.textColor = .secondaryLabel
+        count.setContentHuggingPriority(.required, for: .horizontal)
+        detail.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: .monospacedSystemFont(ofSize: 13, weight: .regular))
+        detail.adjustsFontForContentSizeCategory = true
+        detail.numberOfLines = 6
+        detail.lineBreakMode = .byTruncatingMiddle
+        detail.textColor = .secondaryLabel
+        deny.configuration?.title = "Deny"
+        allow.configuration?.title = "Allow"
+        allow.tintColor = .systemOrange
+        always.configuration?.baseForegroundColor = .secondaryLabel
+        always.configuration?.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+            var attributes = attributes
+            attributes.font = .preferredFont(forTextStyle: .footnote)
+            return attributes
+        }
+        deny.addAction(UIAction { [weak self] _ in self?.answer(allow: false, always: false) }, for: .primaryActionTriggered)
+        allow.addAction(UIAction { [weak self] _ in self?.answer(allow: true, always: false) }, for: .primaryActionTriggered)
+        always.addAction(UIAction { [weak self] _ in self?.answer(allow: true, always: true) }, for: .primaryActionTriggered)
+        let header = UIStackView(arrangedSubviews: [icon, title, count])
+        header.spacing = 8
+        header.alignment = .firstBaseline
+        let buttons = UIStackView(arrangedSubviews: [deny, allow])
+        buttons.distribution = .fillEqually
+        buttons.spacing = 10
+        let stack = UIStackView(arrangedSubviews: [header, detail, buttons, always])
+        stack.axis = .vertical
+        stack.spacing = 10
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(stack)
         NSLayoutConstraint.activate([
-            button.topAnchor.constraint(equalTo: content.topAnchor),
-            button.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-            button.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            button.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 14),
+            stack.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -10),
+            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
+            buttons.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+            always.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+        ])
+        accessibilityElements = [title, detail, deny, allow, always]
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    /// Shows `item`, the first of `waiting` approvals; nil hides the card. Returns whether it appeared or went.
+    @discardableResult
+    func update(_ item: AgentChatItem?, waiting: Int, busy: Bool, alwaysTitle: String?) -> Bool {
+        deny.isEnabled = !busy
+        allow.isEnabled = !busy
+        always.isEnabled = !busy
+        always.isHidden = alwaysTitle == nil
+        always.configuration?.title = alwaysTitle
+        count.text = waiting > 1 ? "1 of \(waiting)" : nil
+        count.isHidden = waiting < 2
+        guard item != self.item else { return false }
+        let appeared = (item == nil) != (self.item == nil)
+        self.item = item
+        isHidden = item == nil
+        guard let item else { return appeared }
+        let kind = item.workContext?.requestKind
+        title.text = kind == "file-change" ? "Allow this edit?" : "Allow \(item.text.isEmpty ? "this" : item.text)?"
+        detail.text = Self.describe(item.detail)
+        detail.isHidden = detail.text?.isEmpty ?? true
+        if appeared { UIAccessibility.post(notification: .screenChanged, argument: title) }
+        return true
+    }
+
+    private func answer(allow: Bool, always: Bool) {
+        guard let item else { return }
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        onAnswer?(item, allow, always)
+    }
+
+    /// The command or path from the request's JSON input, else the JSON.
+    private static func describe(_ input: String?) -> String? {
+        guard let input, let data = input.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return input }
+        for key in ["command", "cmd", "file_path", "path", "url", "query"] {
+            if let value = object[key] as? String { return value }
+        }
+        return input
+    }
+}
+
+/// A question too long to answer over the conversation: what the agent asks, with a
+/// button that opens the form in a sheet.
+final class AgentQuestionPromptView: AgentPanelCard {
+    var onOpen: (() -> Void)?
+    private let label = UILabel()
+    private let open = UIButton(configuration: .prominentGlass())
+
+    init() {
+        super.init()
+        isHidden = true
+        let icon = UIImageView(image: AppIcon.circleUser.systemImage)
+        icon.tintColor = .tintColor
+        icon.setContentHuggingPriority(.required, for: .horizontal)
+        label.font = .preferredFont(forTextStyle: .subheadline)
+        label.adjustsFontForContentSizeCategory = true
+        label.numberOfLines = 2
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        open.configuration?.title = "Answer"
+        open.setContentHuggingPriority(.required, for: .horizontal)
+        open.setContentCompressionResistancePriority(.required, for: .horizontal)
+        open.addAction(UIAction { [weak self] _ in self?.onOpen?() }, for: .primaryActionTriggered)
+        let row = UIStackView(arrangedSubviews: [icon, label, open])
+        row.spacing = 10
+        row.alignment = .center
+        row.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(row)
+        NSLayoutConstraint.activate([
+            row.topAnchor.constraint(equalTo: content.topAnchor, constant: 10),
+            row.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -10),
+            row.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
+            row.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -10),
+            open.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
         ])
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    /// Shows `title`; nil hides it. Returns whether anything changed.
+    /// Shows what `item` asks; nil hides the card. Returns whether it appeared or went.
     @discardableResult
-    func show(_ title: String?) -> Bool {
-        guard button.configuration?.title != title || isHidden != (title == nil) else { return false }
-        var text = AttributedString(title ?? "")
-        text.font = .preferredFont(forTextStyle: .footnote)
-        button.configuration?.attributedTitle = text
-        button.configuration?.title = title
-        button.accessibilityLabel = title
-        let hidden = title == nil
-        let appeared = isHidden != hidden
+    func show(_ item: AgentChatItem?) -> Bool {
+        let questions = item?.questionnaire?.questions ?? []
+        label.text = questions.count > 1 ? "The agent has \(questions.count) questions for you" : questions.first?.title
+        let hidden = item == nil
+        let changed = isHidden != hidden
         isHidden = hidden
-        return appeared
+        return changed
+    }
+
+    /// Whether `item`'s form is too long to answer over the conversation.
+    static func isLong(_ item: AgentChatItem) -> Bool {
+        let questions = item.questionnaire?.questions ?? []
+        return questions.count > 1 || questions.contains { $0.options.count > 4 }
     }
 }
 
@@ -466,8 +686,8 @@ final class AgentQuestionView: AgentPanelCard, UITextFieldDelegate {
     private var item: AgentChatItem?
     private var fitting: NSLayoutConstraint!
 
-    override init(frame: CGRect) {
-        super.init(frame: frame)
+    init() {
+        super.init()
         isHidden = true
         blocksStack.axis = .vertical
         blocksStack.spacing = 20
