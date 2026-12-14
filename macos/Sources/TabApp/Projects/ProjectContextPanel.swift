@@ -391,11 +391,25 @@ final class ProjectSettingsPanelContent: RightPanelContent {
         memoryCard.add(projectHint("Notes agents read in every thread.", theme: theme))
         if let field = memoryNameField { memoryCard.add(field) }
         let mainSize = UInt64(snapshot.memory.utf8.count)
-        let main = ProjectFileRow(title: ProjectFile.mainMemory,
-                                  detail: "\(ProjectContextRules.preview(snapshot.memory)) · \(ProjectFormat.bytes(mainSize))",
+        let inlineLimit = UInt64(AgentContext.maxInlineMemoryBytes)
+        let warningLimit = UInt64(AgentContext.memoryWarningBytes)
+        let mainDetail: String
+        if mainSize > inlineLimit {
+            mainDetail = "\(ProjectFormat.bytes(mainSize)) · truncated in prompts at \(ProjectFormat.bytes(inlineLimit))"
+        } else if mainSize >= warningLimit {
+            mainDetail = "\(ProjectFormat.bytes(mainSize)) / \(ProjectFormat.bytes(inlineLimit)) inlined"
+        } else {
+            mainDetail = "\(ProjectContextRules.preview(snapshot.memory)) · \(ProjectFormat.bytes(mainSize))"
+        }
+        let main = ProjectFileRow(title: ProjectFile.mainMemory, detail: mainDetail,
                                   icon: AppIcon.markdown.image(size: 14, theme: theme), theme: theme)
         main.onClick = { [weak self] in self?.open(.mainMemory) }
         memoryCard.add(main)
+        if mainSize > inlineLimit {
+            let warning = projectHint("MEMORY.md exceeds the \(ProjectFormat.bytes(inlineLimit)) inline limit. Move older notes into memory/ so prompts stay complete.", theme: theme)
+            warning.textColor = theme.danger
+            memoryCard.add(warning)
+        }
         for file in snapshot.memoryFiles {
             let row = ProjectFileRow(title: file.name, detail: ProjectFormat.bytes(file.size),
                                      icon: FileIcon.image(for: file.name, theme: theme), theme: theme)

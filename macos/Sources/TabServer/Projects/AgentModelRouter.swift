@@ -289,12 +289,15 @@ struct AgentModelRouter: Sendable {
         var isDifferentKind: Bool
         var underThreshold: Bool
         var usedPercent: Double
+        /// Profile-weighted quota pressure (0–100): penalizes short `.session` windows for long
+        /// `.deep`/`.review` tasks so heavy runs prefer accounts with weekly headroom.
+        var loadPercent: Double
         var activeCount: Int
         var orderIndex: Int
 
-        /// Usage band (each 20% of quota used) plus the threads already running on the account:
+        /// Usage band (each 20% of weighted pressure) plus the threads already running on the account:
         /// lower wins, so parallel threads spread across healthy accounts instead of piling onto the first.
-        var effectiveLoad: Int { Int(max(0, usedPercent) / 20) + activeCount }
+        var effectiveLoad: Int { Int(max(0, loadPercent) / 20) + activeCount }
     }
 
     /// Strict weak ordering of candidates: compares one fixed key lexicographically, so the order
@@ -347,11 +350,12 @@ struct AgentModelRouter: Sendable {
                 let usage = Self.usage(for: config, in: limits, providers: configs)
                 if refusal(config, health: state.health(config.id), usage: usage, model: chosenModel, now: now) != nil { continue }
                 let used = Self.maxUsedPercent(usage, model: chosenModel, now: now) ?? 0
+                let load = Self.routingLoadPercent(usage, model: chosenModel, profile: profile, now: now) ?? used
                 scored.append(ScoredCandidate(
                     config: config, model: chosenModel, effort: request.effort ?? target.effort, usage: usage,
                     isExplicitTarget: true, matchesDesiredTier: true,
                     isDifferentKind: request.preferDifferentKindFrom.map { $0 != config.kind } ?? false,
-                    underThreshold: used < threshold, usedPercent: used,
+                    underThreshold: used < threshold, usedPercent: used, loadPercent: load,
                     activeCount: Self.activeCount(config, counts: counts, configs: configs), orderIndex: index))
             }
         }
@@ -389,11 +393,12 @@ struct AgentModelRouter: Sendable {
             // Verify the chosen model isn't blocked by a model-scoped window.
             if refusal(config, health: health, usage: usage, model: pick.model, now: now) != nil { continue }
             let used = Self.maxUsedPercent(usage, model: pick.model, now: now) ?? 0
+            let load = Self.routingLoadPercent(usage, model: pick.model, profile: profile, now: now) ?? used
             scored.append(ScoredCandidate(
                 config: config, model: pick.model, effort: pick.effort, usage: usage,
                 isExplicitTarget: false, matchesDesiredTier: pick.matchedTier,
                 isDifferentKind: request.preferDifferentKindFrom.map { $0 != config.kind } ?? false,
-                underThreshold: used < threshold, usedPercent: used,
+                underThreshold: used < threshold, usedPercent: used, loadPercent: load,
                 activeCount: Self.activeCount(config, counts: counts, configs: configs), orderIndex: index))
         }
 
@@ -515,6 +520,23 @@ struct AgentModelRouter: Sendable {
             return applies(window, provider: usage.provider, model: model)
         }
         return active.map(\.usedPercent).max()
+    }
+
+    /// Profile-weighted usage pressure for candidate ranking: long-running `.deep` and `.review`
+    /// threads weight short `.session` windows (e.g. 5-hour caps) higher than weekly windows so
+    /// heavy runs prefer accounts with weekly headroom instead of tripping a short burst limit.
+    static func routingLoadPercent(_ usage: AgentUsageLimits?, model: String?,
+                                   profile: ProjectModelProfile, now: Date = Date()) -> Double? {
+        guard let usage, usage.failure == nil else { return nil }
+        let sessionMultiplier = (profile == .deep || profile == .review) ? 1.25 : 1.0
+        let active = usage.windows.filter { window in
+            guard window.kind != .monthly || !window.id.contains("spend"),
+                  window.resetsAt.map({ $0 > now }) ?? true else { return false }
+            return applies(window, provider: usage.provider, model: model)
+        }
+        return active.map { window in
+            window.kind == .session ? min(100, window.usedPercent * sessionMultiplier) : window.usedPercent
+        }.max()
     }
 
     /// The exhausted window blocking `model`, if any.

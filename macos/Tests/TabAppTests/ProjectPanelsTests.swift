@@ -252,6 +252,21 @@ final class ProjectPanelsTests: XCTestCase {
         XCTAssertNil(ProjectContextRules.text(Data([0xFF, 0xFE, 0xFD])))
     }
 
+    func testCoordinatorAutoResetChoicesAndUpdates() {
+        let project = ProjectId()
+        XCTAssertEqual(ProjectModelRules.autoResetChoices(current: nil), [nil, 150_000, 200_000, 300_000, 500_000])
+        XCTAssertEqual(ProjectModelRules.autoResetChoices(current: 250_000), [nil, 150_000, 200_000, 250_000, 300_000, 500_000])
+        XCTAssertEqual(ProjectModelRules.autoResetTitle(nil), "Off")
+        XCTAssertEqual(ProjectModelRules.autoResetTitle(200_000), "200k tokens")
+        XCTAssertEqual(ProjectModelRules.autoResetTitle(1_000_000), "1M tokens")
+        let enable = ProjectModelRules.autoResetUpdate(project, tokens: 200_000)
+        XCTAssertEqual(enable.coordinatorAutoResetTokens, 200_000)
+        XCTAssertFalse(enable.clearCoordinatorAutoResetTokens)
+        let disable = ProjectModelRules.autoResetUpdate(project, tokens: nil)
+        XCTAssertNil(disable.coordinatorAutoResetTokens)
+        XCTAssertTrue(disable.clearCoordinatorAutoResetTokens)
+    }
+
     func testContextFooterTitleShowsTotalSize() {
         let config = ProjectConfig(project: ProjectId(), name: "Launch")
         XCTAssertEqual(ProjectContextRules.footerTitle(nil), "Project")

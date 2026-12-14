@@ -10,8 +10,9 @@ public struct ProtocolVersion: RawRepresentable, Hashable, Comparable, Codable, 
     public static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
 
     public static let v5 = ProtocolVersion(5)
+    public static let v6 = ProtocolVersion(6)
     /// The version this build speaks.
-    public static let current = v5
+    public static let current = v6
     /// Every version this build speaks.
     public static let supported: [ProtocolVersion] = [current]
 

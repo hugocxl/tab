@@ -247,6 +247,113 @@ extension AgentSessions {
         _ = try await delete(session)
     }
 
+    // MARK: Automatic coordinator rollover
+
+    /// Checks whether an idle project coordinator crossed its auto-reset context threshold.
+    /// First runs a single flush turn so it writes active state to `MEMORY.md`, then notifies
+    /// `onCoordinatorRollover` once that turn settles cleanly with no queued prompts.
+    /// Call on `queue`.
+    func maybeRolloverCoordinator(_ entry: Entry) {
+        guard !stopping, !entry.archived, !entry.resetting,
+              entry.snapshot.status == .idle, !entry.submitting, entry.deliveryID == nil,
+              entry.inbox.visible.isEmpty,
+              let project = entry.projectId else { return }
+        let session = entry.snapshot.session
+        guard let threshold = coordinatorAutoResetThreshold?(project, session) else {
+            if entry.coordinatorRolloverPhase != .none { entry.coordinatorRolloverPhase = .none }
+            return
+        }
+        switch entry.coordinatorRolloverPhase {
+        case .rotating:
+            return
+        case .flushing(let triggeredTokens):
+            if entry.snapshot.turns?.last?.outcome == .interrupted {
+                entry.coordinatorRolloverPhase = .none
+                return
+            }
+            let used = max(triggeredTokens, entry.snapshot.contextUsage?.usedTokens ?? triggeredTokens)
+            entry.coordinatorRolloverPhase = .rotating
+            let callback = onCoordinatorRollover
+            Task.detached { callback?(project, session, used) }
+        case .none:
+            guard let used = entry.snapshot.contextUsage?.usedTokens else { return }
+            if used < threshold {
+                // Compaction brought the session back under the limit, so it may roll over later.
+                entry.coordinatorRolloverAttempted = false
+                return
+            }
+            guard !entry.coordinatorRolloverAttempted,
+                  entry.snapshot.turns?.last?.outcome == .completed else { return }
+            entry.coordinatorRolloverAttempted = true
+            entry.coordinatorRolloverPhase = .flushing(usedTokens: used)
+            let usedText = Self.formatTokenCount(used)
+            let limitText = Self.formatTokenCount(threshold)
+            entry.snapshot.items.append(AgentChatItem(
+                kind: .notice,
+                text: "Coordinator context reached \(usedText) tokens (auto-reset limit: \(limitText)). Saving active state to MEMORY.md before starting a fresh session."))
+            let snapshot = entry.snapshot
+            let prompt = AgentPrompt(
+                text: "Your context reached \(usedText) tokens (the project's \(limitText) auto-reset limit). "
+                    + "Before Tab starts a fresh coordinator session, update MEMORY.md using `tab project memory write` "
+                    + "(or `append`, keeping MEMORY.md concise and under 12 KB) with any active work, open decisions, "
+                    + "running threads or next steps not yet recorded there, then reply with a short handoff summary.",
+                model: snapshot.model, effort: snapshot.reasoningEffort,
+                provider: snapshot.provider, providerID: snapshot.providerID,
+                planMode: snapshot.planMode == true)
+            do {
+                _ = try handleInbox(.submit(session: session, prompt: prompt), entry: entry, byParent: false)
+            } catch {
+                entry.coordinatorRolloverPhase = .none
+                entry.snapshot.items.append(AgentChatItem(
+                    kind: .notice,
+                    text: "Automatic coordinator reset couldn't start: \(error.localizedDescription)"))
+                touch(entry)
+            }
+        }
+    }
+
+    /// Whether `session` is still idle with an empty inbox and waiting to complete its automatic rollover.
+    func canCompleteCoordinatorRollover(_ session: SessionId) -> Bool {
+        queue.sync {
+            guard !stopping, let entry = entries[session],
+                  entry.coordinatorRolloverPhase == .rotating,
+                  entry.snapshot.status == .idle, !entry.submitting, entry.deliveryID == nil,
+                  entry.inbox.visible.isEmpty else { return false }
+            return true
+        }
+    }
+
+    /// Cancels an in-flight rollover phase if rotation failed or was superseded.
+    func clearCoordinatorRollover(_ session: SessionId, notice: String? = nil) {
+        queue.sync {
+            guard let entry = entries[session] else { return }
+            entry.coordinatorRolloverPhase = .none
+            if let notice {
+                entry.snapshot.items.append(AgentChatItem(kind: .notice, text: notice))
+                touch(entry)
+                persist(entry)
+            }
+        }
+    }
+
+    /// Appends a visible notice item to `session`.
+    func appendNotice(_ session: SessionId, text: String) {
+        queue.sync {
+            guard let entry = entries[session], entry.snapshot.status != .closed else { return }
+            entry.snapshot.items.append(AgentChatItem(kind: .notice, text: text))
+            touch(entry)
+            persist(entry)
+        }
+    }
+
+    static func formatTokenCount(_ tokens: Int) -> String {
+        if tokens >= 1_000_000 {
+            let millions = Double(tokens) / 1_000_000
+            return millions.rounded() == millions ? "\(Int(millions))M" : String(format: "%.1fM", millions)
+        }
+        return "\(max(1, (tokens + 500) / 1_000))k"
+    }
+
     private static func lower(_ a: AgentAccessMode, _ b: AgentAccessMode) -> AgentAccessMode {
         a.exceeds(b) ? b : a
     }

@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.217.0 - 2026-12-14
+
+### Added
+
+- Projects automatically roll over full coordinators after saving memory and improve routing, memory and typing.
+
 ## 0.216.0 - 2026-12-14
 
 ### Added

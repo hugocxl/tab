@@ -219,7 +219,7 @@ final class ProjectTests: XCTestCase {
         let huge = String(repeating: "a", count: AgentContext.maxInlineMemoryBytes + 4_000)
         let bounded = AgentContext(place: .agentPane(agent: "m"), repository: AgentContext.Repository(
             name: "Beta", directory: "/p/beta", kind: .project(.init(isCoordinator: false, memory: huge)))).text
-        XCTAssertTrue(bounded.contains("[…truncated]"))
+        XCTAssertTrue(bounded.contains("bytes omitted in middle"))
         XCTAssertLessThan(bounded.utf8.count, huge.utf8.count)
         for text in [coordinator, thread] {
             XCTAssertTrue(text.contains("## Project goal\n\nLaunch the beta"))
@@ -293,11 +293,12 @@ final class ProjectTests: XCTestCase {
         let client = try server.connect()
         let created = try request(client, .create(ProjectCreate(
             name: " Launch ", description: "Ship the beta", instructions: "Be brief.", coordinatorProvider: .claude,
-            coordinatorModel: "opus")))
+            coordinatorModel: "opus", coordinatorAutoResetTokens: 200_000)))
         guard case .created(let descriptor, let snapshot) = created else { return XCTFail("\(created)") }
         XCTAssertEqual(descriptor.kind, .project)
         XCTAssertEqual(descriptor.name, "Launch")
         XCTAssertEqual(snapshot.config.name, "Launch")
+        XCTAssertEqual(snapshot.config.coordinatorAutoResetTokens, 200_000)
         let coordinator = try XCTUnwrap(snapshot.config.coordinatorSession)
         XCTAssertEqual(server.server.agents.snapshot(coordinator)?.model, "opus")
         XCTAssertEqual(server.server.agents.snapshot(coordinator)?.accessMode, .fullAccess)
@@ -312,11 +313,17 @@ final class ProjectTests: XCTestCase {
         XCTAssertEqual(projects.map(\.config.project), [descriptor.id])
 
         let renamed = try request(client, .update(ProjectUpdate(project: descriptor.id, name: "Beta",
-                                                                instructions: "Be kind.", clearCoordinatorModel: true)))
+                                                                instructions: "Be kind.", clearCoordinatorModel: true,
+                                                                coordinatorAutoResetTokens: 300_000)))
         guard case .snapshot(let updated) = renamed else { return XCTFail("\(renamed)") }
         XCTAssertEqual(updated.config.name, "Beta")
         XCTAssertEqual(updated.config.instructions, "Be kind.")
         XCTAssertNil(updated.config.coordinatorModel)
+        XCTAssertEqual(updated.config.coordinatorAutoResetTokens, 300_000)
+        guard case .snapshot(let cleared) = try request(client, .update(ProjectUpdate(project: descriptor.id,
+                                                                                      clearCoordinatorAutoResetTokens: true)))
+        else { return XCTFail() }
+        XCTAssertNil(cleared.config.coordinatorAutoResetTokens)
         XCTAssertEqual(try server.server.catalog.repository(descriptor.id).name, "Beta", "the catalog is renamed too")
 
         guard case .snapshot = try request(client, .writeMemory(project: descriptor.id, name: "MEMORY.md", content: "Remember")),

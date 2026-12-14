@@ -272,20 +272,38 @@ private final class DriveRun {
         send([geometry.touch(end, down: false)])
     }
 
+    /// Brief pause between HID keystrokes so SimulatorKit doesn't drop characters (such as `.`
+    /// after `@` in emails) when typing a string in a single burst.
+    private static let keystrokeDelay: Double = 0.015
+
     private func type(_ text: String) async throws {
         if SimulatorKeyboard.canType(text) {
-            send(SimulatorKeyboard.input(typing: text))
+            try await typeStrokes(SimulatorKeyboard.strokes(for: text))
             return
         }
         // Text a US keyboard can't type goes through the pasteboard.
         do {
             try await automation.setPasteboard(text)
         } catch {
-            send(SimulatorKeyboard.input(typing: text))
+            try await typeStrokes(SimulatorKeyboard.strokes(for: text))
             notes.append("Some characters were skipped: only what a US keyboard types reaches this simulator")
             return
         }
         send(SimulatorKeyboard.chord(source.simulator.platform == .android ? "ctrl+v" : "cmd+v") ?? [])
+    }
+
+    private func typeStrokes(_ strokes: [(usage: UInt32, shift: Bool)]) async throws {
+        for (index, stroke) in strokes.enumerated() {
+            var events: [SimulatorInput] = []
+            if stroke.shift { events.append(.key(usage: SimulatorKeyboard.leftShift, down: true)) }
+            events.append(.key(usage: stroke.usage, down: true))
+            events.append(.key(usage: stroke.usage, down: false))
+            if stroke.shift { events.append(.key(usage: SimulatorKeyboard.leftShift, down: false)) }
+            send(events)
+            if index + 1 < strokes.count {
+                try await pause(Self.keystrokeDelay)
+            }
+        }
     }
 
     // MARK: Targets

@@ -17,8 +17,8 @@ final class ProjectTests: XCTestCase {
     private var config: ProjectConfig {
         ProjectConfig(project: project, name: "Beta", icon: "flag", description: "Ship it", instructions: "Be brief.",
                       coordinatorSession: SessionId(), coordinatorProvider: .claude, coordinatorModel: "opus",
-                      coordinatorEffort: .high, threadProvider: .codex, threadProviderID: "work",
-                      threadModel: "gpt-5", routing: .dynamicDefault,
+                      coordinatorEffort: .high, coordinatorAutoResetTokens: 200_000, threadProvider: .codex,
+                      threadProviderID: "work", threadModel: "gpt-5", routing: .dynamicDefault,
                       repositories: [ProjectRepositoryLink(repository: RepositoryId(), note: "Backend", baseBranch: "main")],
                       onlyLinkedRepositories: true, createdAt: Date(timeIntervalSince1970: 1), updatedAt: Date(timeIntervalSince1970: 2))
     }
@@ -48,7 +48,8 @@ final class ProjectTests: XCTestCase {
             .list,
             .read(project: project),
             .update(ProjectUpdate(project: project, name: "Gamma", clearIcon: true, clearCoordinatorProvider: true,
-                                  clearThreadProvider: true, routing: routing, archived: true)),
+                                  coordinatorAutoResetTokens: 250_000, clearThreadProvider: true, routing: routing, archived: true)),
+            .update(ProjectUpdate(project: project, clearCoordinatorAutoResetTokens: true)),
             .update(ProjectUpdate(project: project, routing: ProjectModelRouting(mode: .fixed))),
             .update(ProjectUpdate(project: project, repositories: [ProjectRepositoryLink(repository: RepositoryId())],
                                   onlyLinkedRepositories: false)),
@@ -222,6 +223,11 @@ final class ProjectTests: XCTestCase {
         })))
         refused(.update(ProjectUpdate(project: project, repositories: [ProjectRepositoryLink(repository: repo, baseBranch: "a b")])))
         refused(.update(ProjectUpdate(project: project, routing: ProjectModelRouting(softUsageThreshold: 0))))
+        refused(.create(ProjectCreate(name: "Ok", coordinatorAutoResetTokens: 49_999)))
+        refused(.create(ProjectCreate(name: "Ok", coordinatorAutoResetTokens: 1_000_001)))
+        refused(.update(ProjectUpdate(project: project, coordinatorAutoResetTokens: 10_000)))
+        XCTAssertNoThrow(try ProjectRequest.update(ProjectUpdate(project: project, coordinatorAutoResetTokens: 50_000)).validate())
+        XCTAssertNoThrow(try ProjectRequest.update(ProjectUpdate(project: project, coordinatorAutoResetTokens: 1_000_000)).validate())
         refused(.writeMemory(project: project, name: "big.md", content: String(repeating: "a", count: 512_001)))
         refused(.appendMemory(project: project, name: "../escape.md", content: "hi"), .badPath)
         refused(.uploadContextFile(project: project, name: "big.bin", data: Data(count: Limits.maxFileBytes + 1)))

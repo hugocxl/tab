@@ -8,9 +8,9 @@ final class BuildInfoTests: XCTestCase {
         let object = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
         XCTAssertEqual(Set(object.keys), ["version", "compatibility", "protocol"])
         XCTAssertEqual(object["compatibility"] as? Int, 21)
-        XCTAssertEqual(object["protocol"] as? [Int], [5])
+        XCTAssertEqual(object["protocol"] as? [Int], [6])
         XCTAssertEqual(try WireJSON.decode(BuildInfo.self, from: data), build)
-        let previous = try WireJSON.decode(BuildInfo.self, from: Data(#"{"version":"1.2.3","compatibility":21,"protocol":[4]}"#.utf8))
-        XCTAssertFalse(previous.sharesProtocol(with: build), "A build on protocol 4 can't talk to this one")
+        let previous = try WireJSON.decode(BuildInfo.self, from: Data(#"{"version":"1.2.3","compatibility":21,"protocol":[5]}"#.utf8))
+        XCTAssertFalse(previous.sharesProtocol(with: build), "A build on protocol 5 can't talk to this one")
     }
 }

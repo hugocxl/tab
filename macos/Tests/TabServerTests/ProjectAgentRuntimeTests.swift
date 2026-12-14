@@ -410,4 +410,61 @@ final class ProjectAgentRuntimeTests: XCTestCase {
         XCTAssertEqual(sessions.lanes(of: thread.session), [])
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent(thread.session.description + ".json").path))
     }
+
+    // MARK: Automatic coordinator rollover
+
+    func testCoordinatorAutoRolloverFlushesMemoryThenRotatesAndRespectsInterrupt() async throws {
+        let runtimes = ProjectRuntimes()
+        let sessions = try sessions(try storage(), runtimes)
+        let project = RepositoryId()
+        let coordinator = try await sessions.start(AgentProjectStart(project: project, provider: .claude))
+        let rotated = LockedBox<[(ProjectId, SessionId, Int)]>([])
+        sessions.coordinatorAutoResetThreshold = { p, s in
+            p == project && s == coordinator.session ? 200_000 : nil
+        }
+        sessions.onCoordinatorRollover = { p, s, used in
+            var list = rotated.get()
+            list.append((p, s, used))
+            rotated.set(list)
+        }
+
+        // First turn finishes under the threshold: no flush prompt.
+        _ = try await sessions.handle(.send(session: coordinator.session, text: "Plan", model: nil))
+        runtimes.emit(coordinator.session, .contextUsage(AgentContextUsage(usedTokens: 120_000, contextWindow: 1_000_000)))
+        finish(runtimes, coordinator.session, reply: "Planned")
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(runtimes.sent(to: coordinator.session).count, 1)
+        XCTAssertTrue(rotated.get().isEmpty)
+
+        // Second turn crosses 200k tokens: Tab automatically submits a MEMORY.md flush turn.
+        _ = try await sessions.handle(.send(session: coordinator.session, text: "Continue", model: nil))
+        runtimes.emit(coordinator.session, .contextUsage(AgentContextUsage(usedTokens: 215_000, contextWindow: 1_000_000)))
+        finish(runtimes, coordinator.session, reply: "Done")
+        try await waitUntil { runtimes.sent(to: coordinator.session).count >= 3 }
+        let flush = try XCTUnwrap(runtimes.sent(to: coordinator.session).last)
+        XCTAssertTrue(flush.contains("MEMORY.md"), flush)
+        XCTAssertTrue(flush.contains("215k"), flush)
+        XCTAssertTrue(rotated.get().isEmpty, "rotation waits until the flush turn finishes")
+
+        // When the flush turn finishes cleanly, Tab invokes onCoordinatorRollover once.
+        finish(runtimes, coordinator.session, reply: "Saved active state to MEMORY.md.")
+        try await waitUntil { !rotated.get().isEmpty }
+        XCTAssertEqual(rotated.get().count, 1)
+        XCTAssertEqual(rotated.get()[0].0, project)
+        XCTAssertEqual(rotated.get()[0].1, coordinator.session)
+        XCTAssertEqual(rotated.get()[0].2, 215_000)
+        XCTAssertTrue(sessions.canCompleteCoordinatorRollover(coordinator.session))
+
+        // If the coordinator is interrupted during flush instead, rollover cancels.
+        let second = try await sessions.start(AgentProjectStart(project: project, provider: .claude))
+        sessions.coordinatorAutoResetThreshold = { p, s in p == project && s == second.session ? 100_000 : nil }
+        _ = try await sessions.handle(.send(session: second.session, text: "Work", model: nil))
+        runtimes.emit(second.session, .contextUsage(AgentContextUsage(usedTokens: 150_000, contextWindow: 1_000_000)))
+        finish(runtimes, second.session, reply: "Working")
+        try await waitUntil { runtimes.sent(to: second.session).count >= 2 }
+        _ = try await sessions.handle(.interrupt(session: second.session))
+        runtimes.emit(second.session, .status(.idle))
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertEqual(rotated.get().count, 1, "interrupted flush must not rotate the coordinator")
+    }
 }

@@ -187,11 +187,15 @@ extension Server {
         let memoryText: String
         if memory.isEmpty {
             memoryText = "## Project memory (MEMORY.md)\n\n`MEMORY.md` is now empty."
-        } else if memory.utf8.count > AgentContext.maxInlineMemoryBytes {
-            let prefix = AgentSessions.utf8Prefix(memory, bytes: AgentContext.maxInlineMemoryBytes)
-            memoryText = "## Project memory (MEMORY.md, truncated)\n\n\(prefix)\n\n[…truncated]"
         } else {
-            memoryText = "## Project memory (MEMORY.md)\n\n\(memory)"
+            let bounded = AgentContext.boundedMemory(memory, maxBytes: AgentContext.maxInlineMemoryBytes)
+            if bounded.truncated {
+                memoryText = "## Project memory (MEMORY.md, \(memory.utf8.count) bytes, middle omitted — prune into `memory/`)\n\n\(bounded.text)"
+            } else if memory.utf8.count >= AgentContext.memoryWarningBytes {
+                memoryText = "## Project memory (MEMORY.md, \(memory.utf8.count) / \(AgentContext.maxInlineMemoryBytes) bytes inline limit)\n\n\(bounded.text)"
+            } else {
+                memoryText = "## Project memory (MEMORY.md)\n\n\(bounded.text)"
+            }
         }
         return [
             section("goal", goal, goal.isEmpty ? "## Project goal\n\nThe project's goal is now empty."
@@ -250,6 +254,7 @@ extension Server {
             project: id, name: name, icon: create.icon, description: create.description, instructions: create.instructions,
             coordinatorProvider: create.coordinatorProvider, coordinatorProviderID: create.coordinatorProviderID,
             coordinatorModel: create.coordinatorModel, coordinatorEffort: create.coordinatorEffort,
+            coordinatorAutoResetTokens: create.coordinatorAutoResetTokens,
             threadProvider: create.threadProvider, threadProviderID: create.threadProviderID, threadModel: create.threadModel,
             threadEffort: create.threadEffort, routing: create.routing,
             repositories: try checkedLinks(create.repositories), onlyLinkedRepositories: create.onlyLinkedRepositories,
@@ -329,6 +334,11 @@ extension Server {
                     if let effort = update.coordinatorEffort { config.coordinatorEffort = effort }
                 }
             }
+            if update.clearCoordinatorAutoResetTokens {
+                config.coordinatorAutoResetTokens = nil
+            } else if let tokens = update.coordinatorAutoResetTokens {
+                config.coordinatorAutoResetTokens = tokens
+            }
             if update.clearThreadProvider {
                 config.threadProvider = nil
                 config.threadProviderID = nil
@@ -381,7 +391,27 @@ extension Server {
         return try projectStore.snapshot(project)
     }
 
-    private func resetProjectCoordinator(_ project: ProjectId, carrySummary: Bool) throws -> ProjectSnapshot {
+    /// Completes an automatic coordinator rollover once the old coordinator's memory flush settles.
+    func autoResetProjectCoordinator(project: ProjectId, expectedSession: SessionId, usedTokens: Int) {
+        guard let config = try? projectStore.config(project),
+              config.coordinatorSession == expectedSession,
+              config.coordinatorAutoResetTokens != nil,
+              agents.canCompleteCoordinatorRollover(expectedSession) else {
+            agents.clearCoordinatorRollover(expectedSession)
+            return
+        }
+        do {
+            _ = try resetProjectCoordinator(project, carrySummary: true, autoResetTokens: usedTokens)
+        } catch {
+            ServerLog.error("project \(project) automatic coordinator reset failed: \(error)")
+            agents.clearCoordinatorRollover(
+                expectedSession,
+                notice: "Automatic coordinator reset couldn't finish: \(error.localizedDescription)")
+        }
+    }
+
+    private func resetProjectCoordinator(_ project: ProjectId, carrySummary: Bool,
+                                         autoResetTokens: Int? = nil) throws -> ProjectSnapshot {
         try projectDescriptor(project)
         let config = try projectStore.config(project)
         let oldSession = config.coordinatorSession
@@ -397,6 +427,12 @@ extension Server {
             autoResume: config.autoContinueOnReset)
         let agents = self.agents
         try Self.wait { _ = try await agents.start(start) }
+        if let autoResetTokens {
+            agents.appendNotice(
+                start.session,
+                text: "Started a fresh coordinator automatically after the previous session reached "
+                    + "\(AgentSessions.formatTokenCount(autoResetTokens)) tokens. Memory, files and active threads carried over.")
+        }
         _ = try projectStore.update(project) {
             $0.coordinatorSession = start.session
             $0.coordinatorProvider = provider

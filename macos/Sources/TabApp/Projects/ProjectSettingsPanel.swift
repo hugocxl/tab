@@ -47,6 +47,32 @@ enum ProjectModelRules {
         return presets.contains(current) ? presets : (presets + [current]).sorted()
     }
 
+    /// The coordinator auto-reset token limits offered, with the project's own when it isn't one of them.
+    static func autoResetChoices(current: Int?) -> [Int?] {
+        let presets = [150_000, 200_000, 300_000, 500_000]
+        var values = presets
+        if let current, !values.contains(current) { values.append(current); values.sort() }
+        return [nil] + values.map(Optional.some)
+    }
+
+    static func autoResetTitle(_ tokens: Int?) -> String {
+        guard let tokens else { return "Off" }
+        if tokens >= 1_000_000 {
+            let millions = Double(tokens) / 1_000_000
+            let number = millions.rounded() == millions ? "\(Int(millions))M" : String(format: "%.1fM", millions)
+            return "\(number) tokens"
+        }
+        return "\((tokens + 500) / 1_000)k tokens"
+    }
+
+    static func autoResetUpdate(_ project: ProjectId, tokens: Int?) -> ProjectUpdate {
+        if let tokens {
+            ProjectUpdate(project: project, coordinatorAutoResetTokens: tokens)
+        } else {
+            ProjectUpdate(project: project, clearCoordinatorAutoResetTokens: true)
+        }
+    }
+
     /// `routing` with providers skipped once their usage window is `threshold` percent full.
     static func routing(_ routing: ProjectModelRouting, threshold: Int) -> ProjectModelRouting {
         var routing = routing
@@ -145,6 +171,8 @@ final class ProjectSettingsSections: NSObject {
     // Models & routing
     let modelsCard = ProjectCardView()
     let coordinatorPopups = ProjectModelPopups()
+    let autoResetPopup = NSPopUpButton()
+    private var autoResetChoices: [Int?] = []
     let threadPopups = ProjectModelPopups()
     private let defaultProfilePopup = NSPopUpButton()
     private let rateLimitPopup = NSPopUpButton()
@@ -270,6 +298,22 @@ final class ProjectSettingsSections: NSObject {
         coordinatorPopups.onEffort = { [weak self] effort in self?.chooseEffort(effort, role: .coordinator) }
         modelsCard.add(makeLabel("Coordinator", font: AppFont.bodyMedium, color: theme.fg))
         modelsCard.add(coordinatorPopups)
+
+        autoResetPopup.controlSize = .small
+        autoResetPopup.font = AppFont.small
+        autoResetPopup.target = self
+        autoResetPopup.action = #selector(autoResetChanged)
+        autoResetPopup.setAccessibilityLabel("Auto-reset context")
+        autoResetPopup.toolTip = "Flush active state to MEMORY.md and start a fresh coordinator session once context reaches this many tokens."
+        autoResetPopup.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let coordinatorGrid = NSGridView(views: [
+            [makeLabel("Auto-reset", font: AppFont.small, color: theme.fgMuted), autoResetPopup],
+        ])
+        coordinatorGrid.columnSpacing = Metrics.gutter
+        coordinatorGrid.column(at: 0).xPlacement = .leading
+        coordinatorGrid.rowAlignment = .firstBaseline
+        coordinatorGrid.translatesAutoresizingMaskIntoConstraints = false
+        modelsCard.add(coordinatorGrid)
 
         for (popup, label, action) in [
             (defaultProfilePopup, "Default profile", #selector(defaultProfileChanged)),
@@ -480,6 +524,7 @@ final class ProjectSettingsSections: NSObject {
         renderPopups(coordinatorPopups, choices: choices, kind: config.coordinatorProvider,
                      id: config.coordinatorProviderID, model: config.coordinatorModel, effort: config.coordinatorEffort,
                      auto: nil)
+        renderAutoReset(config.coordinatorAutoResetTokens)
         let isDynamic = config.threadAuto
         renderPopups(threadPopups, choices: choices, kind: config.threadProvider,
                      id: config.threadProviderID, model: config.threadModel, effort: config.threadEffort,
@@ -653,6 +698,18 @@ final class ProjectSettingsSections: NSObject {
         }
     }
 
+    private func renderAutoReset(_ tokens: Int?) {
+        let choices = ProjectModelRules.autoResetChoices(current: tokens)
+        if choices != autoResetChoices {
+            autoResetChoices = choices
+            autoResetPopup.removeAllItems()
+            for value in choices { autoResetPopup.addItem(withTitle: ProjectModelRules.autoResetTitle(value)) }
+        }
+        if let index = choices.firstIndex(of: tokens), autoResetPopup.indexOfSelectedItem != index {
+            autoResetPopup.selectItem(at: index)
+        }
+    }
+
     private func renderThreshold(_ threshold: Int, visible: Bool) {
         thresholdGridRow?.isHidden = !visible
         let choices = ProjectModelRules.thresholds(current: threshold)
@@ -791,6 +848,14 @@ final class ProjectSettingsSections: NSObject {
         guard ProjectModelRouting.RateLimitPolicy.allCases.indices.contains(index) else { return }
         routing.rateLimitPolicy = ProjectModelRouting.RateLimitPolicy.allCases[index]
         update([ProjectUpdate(project: target.id, routing: routing)], failing: "Couldn't change usage-limit policy")
+    }
+
+    @objc private func autoResetChanged() {
+        guard let target, let current = snapshot?.config else { return }
+        let index = autoResetPopup.indexOfSelectedItem
+        guard autoResetChoices.indices.contains(index), autoResetChoices[index] != current.coordinatorAutoResetTokens else { return }
+        update([ProjectModelRules.autoResetUpdate(target.id, tokens: autoResetChoices[index])],
+               failing: "Couldn't change coordinator auto-reset")
     }
 
     @objc private func thresholdChanged() {

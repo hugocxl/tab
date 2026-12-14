@@ -222,6 +222,26 @@ final class ProjectLaneTests: XCTestCase {
                        "the unmerged branch keeps its commits")
     }
 
+    func testCleanMergeOnUnownedWorktreeExplainsWhyItWasKept() async throws {
+        let fixture = try Fixture()
+        let api = try fixture.repository("api")
+        let (project, config) = try fixture.project(links: [ProjectRepositoryLink(repository: api.id)])
+        let made = try fixture.server.server.makeLanes(project: project.id, config: config, repositories: [api.id],
+                                                       worktree: "external")
+        // Reusing an existing worktree via `--repo` creates an unowned lane.
+        let unowned = try fixture.server.server.makeLanes(project: project.id, config: config,
+                                                          repositories: [made[0].worktree], worktree: nil)
+        XCTAssertEqual(unowned.first?.owned, false)
+        let thread = try await fixture.start(project: project.id, config: config, lanes: unowned)
+        try fixture.commit(in: unowned[0].directory, file: "kept.txt", "from external\n")
+
+        guard case .merged(let outcomes, _) = try fixture.request(.mergeThread(project: project.id, thread: thread, clean: true))
+        else { return XCTFail() }
+        XCTAssertEqual(outcomes.map(\.result), [.merged])
+        XCTAssertTrue(outcomes[0].message?.contains("tab worktree remove") == true, outcomes[0].message ?? "")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: unowned[0].directory), "unowned worktree stays on disk")
+    }
+
     func testAThreadAtWorkIsNotMerged() async throws {
         let fixture = try Fixture()
         let api = try fixture.repository("api")

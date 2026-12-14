@@ -49,4 +49,28 @@ final class ProjectAgentContextTests: XCTestCase {
         XCTAssertFalse(inPlace.contains("tab thread merge"))
         XCTAssertFalse(inPlace.contains("Commit your work on the lane's branch"))
     }
+
+    func testBoundedMemoryKeepsOpeningAndNewestEntriesAndWarnsCoordinator() {
+        let opening = "Standing rule: never touch prod.\n"
+        let middle = String(repeating: "old log line\n", count: 1_200)
+        let newest = "2026-12-14: latest decision kept at tail.\n"
+        let full = opening + middle + newest
+        XCTAssertGreaterThan(full.utf8.count, AgentContext.maxInlineMemoryBytes)
+
+        let bounded = AgentContext.boundedMemory(full, maxBytes: AgentContext.maxInlineMemoryBytes)
+        XCTAssertTrue(bounded.truncated)
+        XCTAssertTrue(bounded.text.contains("Standing rule: never touch prod."))
+        XCTAssertTrue(bounded.text.contains("2026-12-14: latest decision kept at tail."))
+        XCTAssertTrue(bounded.text.contains("bytes omitted in middle"))
+
+        let coordOver = text(.init(isCoordinator: true, memory: full))
+        XCTAssertTrue(coordOver.contains("Rewrite it with `tab project memory write`"))
+        XCTAssertTrue(coordOver.contains("2026-12-14: latest decision kept at tail."))
+
+        let near = String(repeating: "a", count: AgentContext.memoryWarningBytes + 100)
+        let coordNear = text(.init(isCoordinator: true, memory: near))
+        XCTAssertTrue(coordNear.contains("inline limit"))
+        let threadNear = text(.init(isCoordinator: false, memory: near))
+        XCTAssertFalse(threadNear.contains("inline limit"), "only the coordinator is nudged to prune MEMORY.md")
+    }
 }

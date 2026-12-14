@@ -387,6 +387,8 @@ public struct ProjectConfig: Codable, Hashable, Sendable {
     public var coordinatorProviderID: String?
     public var coordinatorModel: String?
     public var coordinatorEffort: AgentReasoningEffort?
+    /// Automatically flush memory and start a fresh coordinator once its context reaches this many tokens; nil turns it off.
+    public var coordinatorAutoResetTokens: Int?
     /// What new threads run when a request names none in fixed mode.
     public var threadProvider: AgentChatProvider?
     public var threadProviderID: String?
@@ -411,9 +413,9 @@ public struct ProjectConfig: Codable, Hashable, Sendable {
     public init(project: ProjectId, name: String, icon: String? = nil, description: String = "", instructions: String = "",
                 coordinatorSession: SessionId? = nil, coordinatorProvider: AgentChatProvider? = nil,
                 coordinatorProviderID: String? = nil, coordinatorModel: String? = nil,
-                coordinatorEffort: AgentReasoningEffort? = nil, threadProvider: AgentChatProvider? = nil,
-                threadProviderID: String? = nil, threadModel: String? = nil, threadEffort: AgentReasoningEffort? = nil,
-                routing: ProjectModelRouting = ProjectModelRouting(),
+                coordinatorEffort: AgentReasoningEffort? = nil, coordinatorAutoResetTokens: Int? = nil,
+                threadProvider: AgentChatProvider? = nil, threadProviderID: String? = nil, threadModel: String? = nil,
+                threadEffort: AgentReasoningEffort? = nil, routing: ProjectModelRouting = ProjectModelRouting(),
                 repositories: [ProjectRepositoryLink] = [], onlyLinkedRepositories: Bool = false,
                 archived: Bool = false, createdAt: Date? = nil, updatedAt: Date? = nil) {
         self.project = project
@@ -426,6 +428,7 @@ public struct ProjectConfig: Codable, Hashable, Sendable {
         self.coordinatorProviderID = coordinatorProviderID
         self.coordinatorModel = coordinatorModel
         self.coordinatorEffort = coordinatorEffort
+        self.coordinatorAutoResetTokens = coordinatorAutoResetTokens
         self.threadProvider = threadProvider
         self.threadProviderID = threadProviderID
         self.threadModel = threadModel
@@ -452,6 +455,7 @@ public struct ProjectConfig: Codable, Hashable, Sendable {
         coordinatorProviderID = try c("coordinatorProviderID")
         coordinatorModel = try c("coordinatorModel")
         coordinatorEffort = try c("coordinatorEffort")
+        coordinatorAutoResetTokens = try c("coordinatorAutoResetTokens")
         threadProvider = (try? c("threadProvider")) ?? nil
         threadProviderID = try c("threadProviderID")
         threadModel = try c("threadModel")
@@ -476,6 +480,10 @@ public struct ProjectConfig: Codable, Hashable, Sendable {
     public static let maxToken = 256
     /// Most repositories one project links.
     public static let maxRepositories = 32
+    /// Valid range for `coordinatorAutoResetTokens`, in tokens.
+    public static let coordinatorAutoResetRange = 50_000 ... 1_000_000
+    /// Default auto-reset threshold for newly created projects, in tokens.
+    public static let defaultCoordinatorAutoResetTokens = 200_000
 
     /// Throws `.badRequest` unless the name, description, instructions and routing are in bounds.
     public func validate() throws(ErrorCode) {
@@ -485,10 +493,16 @@ public struct ProjectConfig: Codable, Hashable, Sendable {
         try Self.validateToken(icon)
         try Self.validateToken(coordinatorProviderID)
         try Self.validateToken(coordinatorModel)
+        try Self.validateCoordinatorAutoResetTokens(coordinatorAutoResetTokens)
         try Self.validateToken(threadProviderID)
         try Self.validateToken(threadModel)
         try routing.validate()
         try ProjectRepositoryLink.validate(repositories)
+    }
+
+    static func validateCoordinatorAutoResetTokens(_ tokens: Int?) throws(ErrorCode) {
+        guard let tokens else { return }
+        guard coordinatorAutoResetRange.contains(tokens) else { throw .badRequest }
     }
 
     /// The link for `repository`, if the project links it.
@@ -521,6 +535,7 @@ public struct ProjectCreate: Codable, Hashable, Sendable {
     public var coordinatorProviderID: String?
     public var coordinatorModel: String?
     public var coordinatorEffort: AgentReasoningEffort?
+    public var coordinatorAutoResetTokens: Int?
     public var threadProvider: AgentChatProvider?
     public var threadProviderID: String?
     public var threadModel: String?
@@ -532,8 +547,8 @@ public struct ProjectCreate: Codable, Hashable, Sendable {
     public init(name: String, icon: String? = nil, description: String = "", instructions: String = "",
                 coordinatorProvider: AgentChatProvider? = nil, coordinatorProviderID: String? = nil,
                 coordinatorModel: String? = nil, coordinatorEffort: AgentReasoningEffort? = nil,
-                threadProvider: AgentChatProvider? = nil, threadProviderID: String? = nil, threadModel: String? = nil,
-                threadEffort: AgentReasoningEffort? = nil,
+                coordinatorAutoResetTokens: Int? = nil, threadProvider: AgentChatProvider? = nil,
+                threadProviderID: String? = nil, threadModel: String? = nil, threadEffort: AgentReasoningEffort? = nil,
                 routing: ProjectModelRouting = ProjectModelRouting(), repositories: [ProjectRepositoryLink] = [],
                 onlyLinkedRepositories: Bool = false) {
         self.name = name
@@ -544,6 +559,7 @@ public struct ProjectCreate: Codable, Hashable, Sendable {
         self.coordinatorProviderID = coordinatorProviderID
         self.coordinatorModel = coordinatorModel
         self.coordinatorEffort = coordinatorEffort
+        self.coordinatorAutoResetTokens = coordinatorAutoResetTokens
         self.threadProvider = threadProvider
         self.threadProviderID = threadProviderID
         self.threadModel = threadModel
@@ -563,6 +579,7 @@ public struct ProjectCreate: Codable, Hashable, Sendable {
         coordinatorProviderID = try c("coordinatorProviderID")
         coordinatorModel = try c("coordinatorModel")
         coordinatorEffort = try c("coordinatorEffort")
+        coordinatorAutoResetTokens = try c("coordinatorAutoResetTokens")
         threadProvider = try c("threadProvider")
         threadProviderID = try c("threadProviderID")
         threadModel = try c("threadModel")
@@ -579,6 +596,7 @@ public struct ProjectCreate: Codable, Hashable, Sendable {
         for token in [icon, coordinatorProviderID, coordinatorModel, threadProviderID, threadModel] {
             try ProjectConfig.validateToken(token)
         }
+        try ProjectConfig.validateCoordinatorAutoResetTokens(coordinatorAutoResetTokens)
         try routing.validate()
         try ProjectRepositoryLink.validate(repositories)
     }
@@ -601,6 +619,9 @@ public struct ProjectUpdate: Codable, Hashable, Sendable {
     public var coordinatorEffort: AgentReasoningEffort?
     /// Returns the coordinator to its provider's default model and effort; wins over `coordinatorModel`.
     public var clearCoordinatorModel: Bool
+    public var coordinatorAutoResetTokens: Int?
+    /// Turns off automatic coordinator context rollover; wins over `coordinatorAutoResetTokens`.
+    public var clearCoordinatorAutoResetTokens: Bool
     public var threadProvider: AgentChatProvider?
     public var threadProviderID: String?
     /// Returns new threads to the default provider, model and effort; wins over thread provider/model fields.
@@ -620,7 +641,8 @@ public struct ProjectUpdate: Codable, Hashable, Sendable {
                 description: String? = nil, instructions: String? = nil, coordinatorProvider: AgentChatProvider? = nil,
                 coordinatorProviderID: String? = nil, clearCoordinatorProvider: Bool = false,
                 coordinatorModel: String? = nil, coordinatorEffort: AgentReasoningEffort? = nil,
-                clearCoordinatorModel: Bool = false, threadProvider: AgentChatProvider? = nil,
+                clearCoordinatorModel: Bool = false, coordinatorAutoResetTokens: Int? = nil,
+                clearCoordinatorAutoResetTokens: Bool = false, threadProvider: AgentChatProvider? = nil,
                 threadProviderID: String? = nil, clearThreadProvider: Bool = false,
                 threadModel: String? = nil, threadEffort: AgentReasoningEffort? = nil,
                 clearThreadModel: Bool = false,
@@ -638,6 +660,8 @@ public struct ProjectUpdate: Codable, Hashable, Sendable {
         self.coordinatorModel = coordinatorModel
         self.coordinatorEffort = coordinatorEffort
         self.clearCoordinatorModel = clearCoordinatorModel
+        self.coordinatorAutoResetTokens = coordinatorAutoResetTokens
+        self.clearCoordinatorAutoResetTokens = clearCoordinatorAutoResetTokens
         self.threadProvider = threadProvider
         self.threadProviderID = threadProviderID
         self.clearThreadProvider = clearThreadProvider
@@ -664,6 +688,8 @@ public struct ProjectUpdate: Codable, Hashable, Sendable {
         coordinatorModel = try c("coordinatorModel")
         coordinatorEffort = try c("coordinatorEffort")
         clearCoordinatorModel = try c("clearCoordinatorModel")
+        coordinatorAutoResetTokens = try c("coordinatorAutoResetTokens")
+        clearCoordinatorAutoResetTokens = try c("clearCoordinatorAutoResetTokens")
         threadProvider = try c("threadProvider")
         threadProviderID = try c("threadProviderID")
         clearThreadProvider = try c("clearThreadProvider")
@@ -687,6 +713,7 @@ public struct ProjectUpdate: Codable, Hashable, Sendable {
         for token in [icon, coordinatorProviderID, coordinatorModel, threadProviderID, threadModel] {
             try ProjectConfig.validateToken(token)
         }
+        try ProjectConfig.validateCoordinatorAutoResetTokens(coordinatorAutoResetTokens)
         if let routing { try routing.validate() }
         if let repositories { try ProjectRepositoryLink.validate(repositories) }
     }

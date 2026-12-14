@@ -268,6 +268,14 @@ public final class Server: @unchecked Sendable {
             return await self.resolveRateLimitFailover(snapshot: snapshot, project: project,
                                                        profile: profile, failedProviders: failed)
         }
+        agents.coordinatorAutoResetThreshold = { project, session in
+            guard let config = try? projectStore.config(project),
+                  config.coordinatorSession == session else { return nil }
+            return config.coordinatorAutoResetTokens
+        }
+        agents.onCoordinatorRollover = { [weak self] project, session, usedTokens in
+            self?.autoResetProjectCoordinator(project: project, expectedSession: session, usedTokens: usedTokens)
+        }
         agents.publishActivity()
         agents.changed = { [weak self] session, revision in
             self?.broadcast(.agentChatChanged(session: session, revision: revision))

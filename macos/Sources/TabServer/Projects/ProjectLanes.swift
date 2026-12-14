@@ -130,7 +130,7 @@ extension Server {
         guard lanes.contains(where: { $0.branch != nil && $0.base != nil }) else {
             throw ServiceError(.badRequest, "The thread has no lane with a branch and a base to merge.")
         }
-        let outcomes = laneGit.merge(lanes)
+        var outcomes = laneGit.merge(lanes)
         // Whatever cleanup does next, clients hear of every base that moved.
         defer {
             for repository in Set(lanes.map(\.repository)) { broadcast(.gitChanged(repository: repository)) }
@@ -143,6 +143,12 @@ extension Server {
                 guard outcomes.contains(where: { $0.result == .merged }) else { throw error }
                 let reason = (error as? ServiceError)?.message ?? "\(error)"
                 throw ServiceError(.badRequest, "Merged the lane, but its worktrees couldn't be removed: \(reason)")
+            }
+            let unowned = Set(lanes.filter { !$0.owned && $0.branch != nil && $0.base != nil }.map(\.repository))
+            if !unowned.isEmpty {
+                for index in outcomes.indices where unowned.contains(outcomes[index].repository) && outcomes[index].message == nil {
+                    outcomes[index].message = "Kept worktree (not created by this project); remove with tab worktree remove if done."
+                }
             }
             try agents.setThreadArchived(thread, in: project, archived: true)
         }

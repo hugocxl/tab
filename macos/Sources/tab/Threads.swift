@@ -18,7 +18,7 @@ enum Threads {
                 let project = try await project(selector, client: client, target: target)
                 var repositories: [RepositoryId] = []
                 for selector in repositorySelectors {
-                    repositories.append(try await Sessions.repository(selector, client: client, target: target).id)
+                    repositories.append(try await Threads.repository(selector, client: client, target: target).id)
                 }
                 if !compare.isEmpty {
                     let reply = try await client.project(.compareThreads(
@@ -111,17 +111,53 @@ enum Threads {
     /// A thread working in a lane's worktree finds its project from `TAB_PROJECT_ID`.
     static func project(_ selector: String?, client: ServerClient, target: Target,
                         environment: [String: String] = ProcessInfo.processInfo.environment) async throws -> RepositoryDescriptor {
+        let all = try await client.catalog().repositories
         if selector == nil, let id = hostingProject(server: client.server.server, environment: environment),
-           let project = try await client.catalog().repositories.first(where: { $0.id == id }), project.isProject {
+           let project = all.first(where: { $0.id == id }), project.isProject {
             return project
         }
-        let project = try await Sessions.repository(selector, client: client, target: target)
-        guard project.isProject else {
-            throw CLIError(selector == nil
-                ? "this command doesn't run in a project; give one with --project"
-                : "\(project.name) isn't a project; start an agent there with tab pane new agent")
+        if let selector {
+            return try selectProject(selector, in: all, local: !target.isRemote)
         }
-        return project
+        let own = try await Sessions.ownRepository(client: client)
+        guard own.isProject else {
+            throw CLIError("this command doesn't run in a project; give one with --project")
+        }
+        return own
+    }
+
+    /// Resolves a project by ID, name or directory, ignoring non-project repositories of the same name.
+    static func selectProject(_ selector: String, in repositories: [RepositoryDescriptor],
+                              local: Bool) throws -> RepositoryDescriptor {
+        let projects = repositories.filter(\.isProject)
+        do {
+            return try Repositories.select(projects, selector, local: local)
+        } catch let error as CLIError where error.message.hasPrefix("ambiguous repository:") {
+            throw CLIError("ambiguous project: \(selector); use its ID")
+        } catch {
+            if let other = try? Repositories.select(repositories.filter { !$0.isProject }, selector, local: local) {
+                throw CLIError("\(other.name) isn't a project; start an agent there with tab pane new agent")
+            }
+            throw CLIError("project not found: \(selector)")
+        }
+    }
+
+    /// Resolves a non-project repository for a thread's `--repo`, ignoring projects of the same name.
+    static func repository(_ selector: String, client: ServerClient, target: Target) async throws -> RepositoryDescriptor {
+        try selectRepository(selector, in: try await client.catalog().repositories, local: !target.isRemote)
+    }
+
+    static func selectRepository(_ selector: String, in repositories: [RepositoryDescriptor],
+                                 local: Bool) throws -> RepositoryDescriptor {
+        let nonProjects = repositories.filter { !$0.isProject }
+        do {
+            return try Repositories.select(nonProjects, selector, local: local)
+        } catch let error as CLIError where error.message.hasPrefix("repository not found:") {
+            if let project = try? Repositories.select(repositories.filter(\.isProject), selector, local: local) {
+                throw CLIError("\(project.name) is a project; a thread works in repositories")
+            }
+            throw error
+        }
     }
 
     /// The project of the Tab agent this command runs in, when its server set one and is this server.

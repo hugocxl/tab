@@ -304,6 +304,14 @@ final class AgentSessions: @unchecked Sendable {
         /// The queued prompt automatic failover submitted, which carries on the failed turn
         /// rather than starting a new one, even when it repeats the user's words.
         var failoverPromptID: String?
+        /// Automatic coordinator rollover state (memory only; never persisted across server restarts).
+        enum CoordinatorRolloverPhase: Equatable {
+            case none
+            case flushing(usedTokens: Int)
+            case rotating
+        }
+        var coordinatorRolloverPhase: CoordinatorRolloverPhase = .none
+        var coordinatorRolloverAttempted = false
 
         init(_ snapshot: AgentChatSnapshot, directory: String) {
             self.snapshot = snapshot
@@ -430,6 +438,11 @@ final class AgentSessions: @unchecked Sendable {
     var projectContextUpdate: (@Sendable (ProjectId, SessionId) -> (fingerprint: String, delta: String)?)?
     /// Resolves a fallback provider/model when a conversation hits a usage limit and failover is enabled.
     var rateLimitFailover: (@Sendable (AgentChatSnapshot, _ project: ProjectId?, _ profile: ProjectModelProfile?, _ failedProviders: [String]) async -> ModelRouteDecision?)?
+    /// Returns the token threshold at which a project's coordinator automatically flushes memory and
+    /// rotates to a fresh session; nil when `session` isn't a coordinator or auto-reset is off.
+    var coordinatorAutoResetThreshold: (@Sendable (ProjectId, SessionId) -> Int?)?
+    /// Called off `queue` once a coordinator finishes its pre-reset memory flush and is ready to rotate.
+    var onCoordinatorRollover: (@Sendable (ProjectId, SessionId, Int) -> Void)?
     /// The user's computers and this one, so an agent knows where it runs.
     var infrastructure: @Sendable () -> Infrastructure? = { nil }
     var machine: MachineInfo?
@@ -2091,8 +2104,12 @@ final class AgentSessions: @unchecked Sendable {
         }
         drainInbox(entry)
         if case .providerSession = event { persist(entry) }
-        if entry.snapshot.status == .idle { scheduleIdleRetire(entry) }
-        else { cancelIdleRetire(entry) }
+        if entry.snapshot.status == .idle {
+            maybeRolloverCoordinator(entry)
+            if entry.snapshot.status == .idle { scheduleIdleRetire(entry) }
+        } else {
+            cancelIdleRetire(entry)
+        }
     }
 
     /// A new conversation `id` holding `from`'s transcript and choices. Its

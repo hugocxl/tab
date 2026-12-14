@@ -18,6 +18,7 @@ final class ProjectInfoViewController: UITableViewController, UIDocumentPickerDe
         case repository(RepositoryId)
         case name, icon
         case provider(Role), model(Role), effort(Role)
+        case coordinatorAutoReset
         case resetCoordinator, archive, delete
     }
 
@@ -108,7 +109,9 @@ final class ProjectInfoViewController: UITableViewController, UIDocumentPickerDe
                                 rows: config.repositories.map { Row.repository($0.repository) }))
         }
         next.append(Section(title: "General", rows: [.name, .icon]))
-        next.append(Section(title: "Coordinator", rows: modelRows(.coordinator)))
+        next.append(Section(title: "Coordinator",
+                            footer: "Auto-reset saves active state to MEMORY.md and starts a fresh coordinator when context reaches the limit.",
+                            rows: modelRows(.coordinator) + [.coordinatorAutoReset]))
         next.append(Section(title: "Threads",
                             footer: config.threadAuto && config.threadProvider == nil
                                 ? "Threads pick a provider by the project's routing; set one to always use it." : nil,
@@ -243,6 +246,9 @@ final class ProjectInfoViewController: UITableViewController, UIDocumentPickerDe
         case .effort(let role):
             content.text = "Reasoning"
             content.secondaryText = current(role).effort?.title ?? "Default"
+        case .coordinatorAutoReset:
+            content.text = "Auto-reset"
+            content.secondaryText = Self.autoResetTitle(config?.coordinatorAutoResetTokens)
         case .resetCoordinator:
             content = .cell()
             content.text = "Reset Coordinator"
@@ -287,6 +293,7 @@ final class ProjectInfoViewController: UITableViewController, UIDocumentPickerDe
         case .provider(let role): chooseProvider(role, from: source)
         case .model(let role): chooseModel(role, from: source)
         case .effort(let role): chooseEffort(role, from: source)
+        case .coordinatorAutoReset: chooseAutoReset(from: source)
         case .resetCoordinator: resetCoordinator()
         case .archive: toggleArchived()
         case .delete: deleteProject()
@@ -491,6 +498,33 @@ final class ProjectInfoViewController: UITableViewController, UIDocumentPickerDe
             })
         }
         choose("Reasoning", options: options, from: source)
+    }
+
+    private func chooseAutoReset(from source: UIView?) {
+        let current = config?.coordinatorAutoResetTokens
+        let project = project
+        let presets = [150_000, 200_000, 300_000, 500_000]
+        var values = presets
+        if let current, !values.contains(current) { values.append(current); values.sort() }
+        let choices: [Int?] = [nil] + values.map(Optional.some)
+        let options: [Option] = choices.map { value in
+            (Self.autoResetTitle(value), value == current, { [weak self] in
+                let change = value.map { ProjectUpdate(project: project, coordinatorAutoResetTokens: $0) }
+                    ?? ProjectUpdate(project: project, clearCoordinatorAutoResetTokens: true)
+                self?.update([change], failing: "Couldn't Change Auto-Reset")
+            })
+        }
+        choose("Auto-reset Coordinator", options: options, from: source)
+    }
+
+    private static func autoResetTitle(_ tokens: Int?) -> String {
+        guard let tokens else { return "Off" }
+        if tokens >= 1_000_000 {
+            let millions = Double(tokens) / 1_000_000
+            let number = millions.rounded() == millions ? "\(Int(millions))M" : String(format: "%.1fM", millions)
+            return "\(number) tokens"
+        }
+        return "\((tokens + 500) / 1_000)k tokens"
     }
 
     /// An action sheet of `options`, the current one checked.

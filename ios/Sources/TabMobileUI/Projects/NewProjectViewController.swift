@@ -108,7 +108,9 @@ final class NewProjectViewController: UITableViewController, UITextViewDelegate,
         guard !name.isEmpty else { return }
         guard name.count <= ProjectConfig.maxName else { return fail("Use a shorter name.") }
         guard goal.utf8.count <= ProjectConfig.maxDescription else { return fail("Shorten what you want to work on.") }
-        let request = ProjectCreate(name: name, icon: icon.rawValue, description: goal, routing: .dynamicDefault)
+        let request = ProjectCreate(name: name, icon: icon.rawValue, description: goal,
+                                    coordinatorAutoResetTokens: ProjectConfig.defaultCoordinatorAutoResetTokens,
+                                    routing: .dynamicDefault)
         creating = true
         updateButtons()
         Task { [weak self] in

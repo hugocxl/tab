@@ -212,9 +212,12 @@ public struct AgentContext: Hashable, Sendable {
 
     // MARK: Projects
 
-    /// Maximum bytes of `MEMORY.md` inlined directly into the system prompt; longer memory is truncated
-    /// with a pointer to read the file on disk, keeping launch arguments well under `ARG_MAX`.
+    /// Maximum bytes of `MEMORY.md` inlined directly into the system prompt; longer memory keeps
+    /// both its opening rules and newest entries with a pointer to read the file on disk, keeping
+    /// launch arguments well under `ARG_MAX`.
     public static let maxInlineMemoryBytes = 12_000
+    /// Byte threshold at which the coordinator is nudged to prune `MEMORY.md` before truncation.
+    public static let memoryWarningBytes = 9_600
 
     /// What a coordinator or a thread does in its project.
     private func projectRole(_ info: Repository.ProjectInfo, repository: Repository) -> String {
@@ -278,16 +281,19 @@ public struct AgentContext: Hashable, Sendable {
         threads, `tab agent list --children` your direct ones, `tab agent read <id>` reads one, `tab agent stop <id>` stops one, and `tab thread archive <id>` \
         archives finished threads.
         - When a thread or group finishes, fails or waits, Tab sends you its report as your next message, so end \
-        your turn instead of waiting on it.\(routingLine)
+        your turn instead of waiting on it.
+        - Keep your own context thin: avoid reading screenshots, large diffs or long logs directly in the coordinator. \
+        Have threads verify visuals, run checks and report concise results, and delegate repetitive setup or maintenance \
+        to `--profile fast` threads.\(routingLine)
 
         \(Self.linkedRepositoriesText(info.repositories, only: info.onlyLinkedRepositories)
             ?? "The project links no repositories yet; `tab repo list` lists the ones this computer has.")
 
-        Keep the project's memory current: record decisions, findings and open questions with \
-        `tab project memory append -- "<note>"` (or `write` to replace it; `--file <name>` for longer notes in \
-        `memory/`), which threads writing at once can't race on, rather than editing `MEMORY.md` in \
-        \(repository.directory) directly. `tab project memory read`, `tab project info` and `tab project files` \
-        read it back. Every thread reads the memory when it starts.
+        Keep the project's memory current and concise (under 12 KB in `MEMORY.md`): record standing rules, active \
+        decisions and open questions with `tab project memory append -- "<note>"`, and periodically rewrite it with \
+        `tab project memory write` to prune completed history into `memory/` (`--file <name>`) rather than appending \
+        endlessly. Using `tab project memory` avoids races when threads write at once; `tab project memory read`, \
+        `tab project info` and `tab project files` read it back. Every thread reads the memory when it starts.
         """
     }
 
@@ -332,11 +338,17 @@ public struct AgentContext: Hashable, Sendable {
         if memoryText != nil || !info.memoryFiles.isEmpty {
             var parts = ["## Project memory"]
             if let memoryText {
-                let inline = Self.boundedUTF8(memoryText, maxBytes: Self.maxInlineMemoryBytes)
-                if inline.utf8.count < memoryText.utf8.count {
-                    parts.append("From `MEMORY.md` (truncated; read full file at `\(repository.directory)/MEMORY.md`):\n\n\(inline)\n\n[…truncated]")
+                let bounded = Self.boundedMemory(memoryText, maxBytes: Self.maxInlineMemoryBytes)
+                let size = memoryText.utf8.count
+                if bounded.truncated {
+                    let note = info.isCoordinator
+                        ? " Rewrite it with `tab project memory write` and move older logs to `memory/` so nothing is clipped."
+                        : ""
+                    parts.append("From `MEMORY.md` (\(size) bytes, middle omitted; read full file at `\(repository.directory)/MEMORY.md`).\(note)\n\n\(bounded.text)")
+                } else if info.isCoordinator, size >= Self.memoryWarningBytes {
+                    parts.append("From `MEMORY.md` (\(size) / \(Self.maxInlineMemoryBytes) bytes inline limit — prune completed items or move details into `memory/` soon):\n\n\(bounded.text)")
                 } else {
-                    parts.append("From `MEMORY.md`:\n\n\(inline)")
+                    parts.append("From `MEMORY.md`:\n\n\(bounded.text)")
                 }
             }
             if !info.memoryFiles.isEmpty {
@@ -348,6 +360,29 @@ public struct AgentContext: Hashable, Sendable {
         let files = info.contextFiles.isEmpty ? nil : "## Shared context files\n\nIn `files/` (\(repository.directory)/files), " +
             "read when relevant:\n\n" + info.contextFiles.map { "- `\($0)`" }.joined(separator: "\n")
         return [goal, instructions, memory, files]
+    }
+
+    /// Bounds `MEMORY.md` to `maxBytes` UTF-8 bytes, keeping both the opening rules (~35%) and
+    /// the newest appended entries (~65%) so recent updates are never silently dropped.
+    public static func boundedMemory(_ text: String, maxBytes: Int) -> (text: String, truncated: Bool) {
+        let total = text.utf8.count
+        guard total > maxBytes else { return (text, false) }
+        let headBudget = max(0, maxBytes * 35 / 100)
+        let tailBudget = max(0, maxBytes - headBudget)
+        var head = boundedUTF8(text, maxBytes: headBudget)
+        if let newline = head.lastIndex(of: "\n"),
+           head[..<newline].utf8.count >= headBudget * 4 / 5 {
+            head = String(head[..<newline])
+        }
+        var tail = boundedUTF8Suffix(text, maxBytes: tailBudget)
+        if let newline = tail.firstIndex(of: "\n") {
+            let after = tail.index(after: newline)
+            if tail[after...].utf8.count >= tailBudget * 4 / 5 {
+                tail = String(tail[after...])
+            }
+        }
+        let omitted = max(0, total - head.utf8.count - tail.utf8.count)
+        return ("\(head)\n\n[…\(omitted) bytes omitted in middle…]\n\n\(tail)", true)
     }
 
     private static func boundedUTF8(_ text: String, maxBytes: Int) -> String {
@@ -362,6 +397,22 @@ public struct AgentContext: Hashable, Sendable {
             end = next
         }
         return String(text[..<end])
+    }
+
+    private static func boundedUTF8Suffix(_ text: String, maxBytes: Int) -> String {
+        guard text.utf8.count > maxBytes else { return text }
+        var bytes = 0
+        var start = text.endIndex
+        var index = text.endIndex
+        while index > text.startIndex {
+            let previous = text.index(before: index)
+            let count = text[previous..<index].utf8.count
+            if bytes + count > maxBytes { break }
+            bytes += count
+            start = previous
+            index = previous
+        }
+        return String(text[start...])
     }
 
     private var projectRules: String {

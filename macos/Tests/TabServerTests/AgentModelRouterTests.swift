@@ -299,4 +299,35 @@ final class AgentModelRouterTests: XCTestCase {
         let kept = try await open.route(ModelRouteRequest(project: project, config: config, profile: .deep))
         XCTAssertEqual(kept.provider, .antigravity)
     }
+
+    func testDeepProfilePrefersWeeklyHeadroomOverTightSessionWindow() async throws {
+        let work = makeConfig(id: "claude-work", kind: .claude, name: "Claude Work", home: "~/.claude-work")
+        let personal = makeConfig(id: "claude-personal", kind: .claude, name: "Claude Personal", home: "~/.claude")
+        let state = AgentProvidersState(
+            settings: AgentProviderSettings(providers: [work, personal]),
+            health: [readyHealth("claude-work"), readyHealth("claude-personal")])
+        // Work sits first in pool order with a 50% 5-hour session window; Personal has 50% weekly only.
+        let usage = [
+            AgentUsageLimits(provider: .claude, providerId: "claude-work", windows: [
+                AgentUsageWindow(id: "five_hour", kind: .session, label: "Session", usedPercent: 50,
+                                 resetsAt: Date().addingTimeInterval(3600)),
+                AgentUsageWindow(id: "seven_day", kind: .weekly, label: "Weekly", usedPercent: 4,
+                                 resetsAt: Date().addingTimeInterval(86_400 * 5)),
+            ]),
+            AgentUsageLimits(provider: .claude, providerId: "claude-personal", windows: [
+                AgentUsageWindow(id: "seven_day", kind: .weekly, label: "Weekly", usedPercent: 50,
+                                 resetsAt: Date().addingTimeInterval(86_400 * 5)),
+            ]),
+        ]
+        let router = AgentModelRouter(providersState: { state }, usageLimits: { usage }, models: { _, _ in [] })
+        let config = ProjectConfig(project: project, name: "Windows", routing: .dynamicDefault)
+
+        let deep = try await router.route(ModelRouteRequest(project: project, config: config, profile: .deep))
+        XCTAssertEqual(deep.providerID, "claude-personal",
+                       "deep runs weight short session caps higher so they prefer weekly headroom")
+
+        let fast = try await router.route(ModelRouteRequest(project: project, config: config, profile: .fast))
+        XCTAssertEqual(fast.providerID, "claude-work",
+                       "fast runs don't penalize session windows and follow pool order in the same band")
+    }
 }

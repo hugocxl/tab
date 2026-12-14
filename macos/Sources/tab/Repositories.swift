@@ -239,7 +239,7 @@ enum Repositories {
     /// The repository at `selector`, or its parent when it is a worktree.
     static func root(_ selector: String, client: ServerClient, target: Target) async throws -> RepositoryDescriptor {
         let repositories = try await client.catalog().repositories
-        let repository = try select(repositories, selector, local: !target.isRemote)
+        let repository = try select(repositories.filter { !$0.isProject }, selector, local: !target.isRemote)
         guard let parent = repository.parentId else { return repository }
         guard let root = repositories.first(where: { $0.id == parent }) else {
             throw CLIError("the parent of \(selector) no longer exists")
