@@ -397,6 +397,83 @@ final class ProjectLaneTests: XCTestCase {
         XCTAssertNoThrow(try fixture.server.server.catalog.repository(busy[0].worktree))
         XCTAssertNoThrow(try fixture.server.server.catalog.repository(api.id), "the linked repository stays")
     }
+
+    func testOpeningALaneTabIsOptInAndPromotesExistingThreads() async throws {
+        let fixture = try Fixture()
+        let api = try fixture.repository("api")
+        let (project, config) = try fixture.project(links: [ProjectRepositoryLink(repository: api.id)])
+        let lanes = try fixture.server.server.makeLanes(project: project.id, config: config, repositories: [],
+                                                         worktree: "readiness-review")
+        let thread = try await fixture.start(project: project.id, config: config, lanes: lanes)
+
+        // Default worktree threads stay inside the project with no sidebar tab of their own.
+        XCTAssertTrue(fixture.server.server.tabs.snapshot().tabs(lanes[0].worktree).isEmpty)
+
+        // Opening a thread without a lane is refused.
+        let folderThread = try await fixture.start(project: project.id, config: config, lanes: [])
+        XCTAssertEqual(try fixture.errorCode(.openThread(project: project.id, thread: folderThread)), .badRequest)
+
+        // Requesting openLane on createThread without a worktree or repository is refused before starting.
+        XCTAssertEqual(try fixture.errorCode(.createThread(ProjectThreadCreate(
+            project: project.id, prompt: "Inspect", openLane: true))), .badRequest)
+
+        // If the thread was open beside the coordinator in the project's tab, openThread moves it out.
+        let projectTab = try XCTUnwrap(fixture.server.server.tabs.snapshot().tabs(project.id).first)
+        let coordinatorPane = try XCTUnwrap(projectTab.panes.first)
+        _ = try fixture.server.server.mutateTabs(TabIntent(mutation: .insertPane(
+            Pane(content: .agent(session: thread, provider: .claude)), anchor: coordinatorPane.id, edge: .right)))
+
+        guard case .thread(let opened) = try fixture.request(.openThread(project: project.id, thread: thread))
+        else { return XCTFail() }
+        XCTAssertEqual(opened.session, thread)
+        let worktreeTabs = fixture.server.server.tabs.snapshot().tabs(lanes[0].worktree)
+        XCTAssertEqual(worktreeTabs.count, 1)
+        XCTAssertEqual(worktreeTabs[0].panes.map(\.content.agentSession), [thread])
+        let projectPanesAfter = fixture.server.server.tabs.snapshot().tabs(project.id).flatMap(\.panes)
+        XCTAssertFalse(projectPanesAfter.contains { $0.content.agentSession == thread },
+                       "the conversation shows in one place, leaving the coordinator's side")
+
+        // Calling openThread again is idempotent and does not duplicate the pane.
+        guard case .thread = try fixture.request(.openThread(project: project.id, thread: thread)) else { return XCTFail() }
+        XCTAssertEqual(fixture.server.server.tabs.snapshot().tabs(lanes[0].worktree).flatMap(\.panes).count, 1)
+
+        // Coordinator and lane thread instructions explain opt-in worktree tabs without Home workarounds.
+        let coordinatorContext = try XCTUnwrap(fixture.server.server.agents.repositoryContext(
+            project.id, try XCTUnwrap(config.coordinatorSession)))
+        let coordinatorText = AgentContext(place: .agentPane(agent: "c"), repository: coordinatorContext).text
+        XCTAssertTrue(coordinatorText.contains("--open"))
+        XCTAssertTrue(coordinatorText.contains("tab thread open"))
+        let threadContext = try XCTUnwrap(fixture.server.server.agents.repositoryContext(lanes[0].worktree, thread))
+        let threadText = AgentContext(place: .agentPane(agent: "t"), repository: threadContext).text
+        XCTAssertTrue(threadText.contains("tab pane new simulator"))
+    }
+
+    func testDeletingAThreadPreservesAWorktreeSharedWithAnotherOpenThread() async throws {
+        let fixture = try Fixture()
+        let api = try fixture.repository("api")
+        let (project, config) = try fixture.project(links: [ProjectRepositoryLink(repository: api.id)])
+        let ownedLane = try fixture.server.server.makeLanes(project: project.id, config: config, repositories: [],
+                                                            worktree: "readiness-review")
+        let ownerThread = try await fixture.start(project: project.id, config: config, lanes: ownedLane)
+        let sharedLane = try fixture.server.server.makeLanes(project: project.id, config: config,
+                                                             repositories: [ownedLane[0].worktree], worktree: nil)
+        XCTAssertFalse(sharedLane[0].owned)
+        let survivingThread = try await fixture.start(project: project.id, config: config, lanes: sharedLane)
+
+        // Force-deleting the duplicate owner thread must keep the worktree and surviving thread alive,
+        // transferring worktree ownership to the surviving thread.
+        guard case .threads = try fixture.request(.deleteThread(project: project.id, thread: ownerThread, force: true))
+        else { return XCTFail() }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: ownedLane[0].directory))
+        XCTAssertNoThrow(try fixture.server.server.catalog.repository(ownedLane[0].worktree))
+        XCTAssertEqual(fixture.server.server.agents.snapshot(survivingThread)?.status, .idle)
+        XCTAssertEqual(fixture.server.server.agents.lanes(of: survivingThread).first?.owned, true)
+
+        // Once the surviving thread is deleted, the worktree is removed cleanly.
+        guard case .threads = try fixture.request(.deleteThread(project: project.id, thread: survivingThread, force: true))
+        else { return XCTFail() }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: ownedLane[0].directory))
+    }
 }
 
 /// A server with Git, a desktop client and Git repositories in its temporary profile.

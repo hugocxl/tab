@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.218.0 - 2026-12-14
+
+### Added
+
+- Project threads can open in their own sidebar worktree tabs on request, with remote panes and safer cleanup.
+
 ## 0.217.0 - 2026-12-14
 
 ### Added

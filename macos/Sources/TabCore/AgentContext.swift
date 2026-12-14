@@ -135,7 +135,7 @@ public struct AgentContext: Hashable, Sendable {
     public var text: String {
         if case .project(let info)? = repository?.kind, let repository {
             return ([location, projectRole(info, repository: repository)] + projectShared(info, repository: repository)
-                + [computers, projectRules]).compactMap { $0 }.joined(separator: "\n\n")
+                + [computers, projectRules(info)]).compactMap { $0 }.joined(separator: "\n\n")
         }
         return [location, vocabulary, computers, rules].compactMap { $0 }.joined(separator: "\n\n")
     }
@@ -240,7 +240,8 @@ public struct AgentContext: Hashable, Sendable {
                 workNote = "\n\nYou work in \(info.lanes.count == 1 ? "this checkout" : "these checkouts"), starting in "
                     + "`\(first.directory)`:\n\n" + lines.joined(separator: "\n") + "\n\n"
                     + "Stay inside them.\(committing) The project's shared memory and context files live in "
-                    + "`\(repository.directory)`."
+                    + "`\(repository.directory)`. When the user asks to inspect something visually in this worktree's tab, "
+                    + "open panes beside you with `tab pane new simulator [name]` or `tab pane new diff <file>` (never in Home)."
             }
             return """
             ## Your role
@@ -259,7 +260,7 @@ public struct AgentContext: Hashable, Sendable {
         You are the coordinator of the project \(repository.name). The user talks to you about the whole project. \
         Do small things yourself; split larger, specialist or parallel work into threads, each an agent with one clear task:
 
-        - `tab thread new [--title "<title>"] [--profile fast|balanced|deep|review] [--provider <id>] [--model <model>] [--effort <effort>] [--exclude-provider <id>] [--group <name> --group-size <N>] [--notify each|all|failure] [--repo <repo>]... [--worktree <name>] -- "<task>"` \
+        - `tab thread new [--title "<title>"] [--profile fast|balanced|deep|review] [--provider <id>] [--model <model>] [--effort <effort>] [--exclude-provider <id>] [--group <name> --group-size <N>] [--notify each|all|failure] [--repo <repo>]... [--worktree <name>] [--open] -- "<task>"` \
         starts a thread in this project. A thread sees only its task and the project's shared context below, so \
         make the task self-contained. \(threadChoice(info)) `--compare <p1,p2>` runs parallel cross-provider \
         opinions in one batch.
@@ -270,6 +271,14 @@ public struct AgentContext: Hashable, Sendable {
         in each repository named with `--repo <repo>` (repeat it for a change across repositories; leave it out when \
         the project links one repository). Threads in parallel each get their own lane. `--repo` without \
         `--worktree` works in a repository or existing worktree as it is.
+        - Threads stay inside the project's Threads panel by default so normal work doesn't crowd the sidebar. Only \
+        when the user explicitly asks to inspect, review or isolate a change in a visible sidebar tab they can \
+        interact with directly, pass `--open` with `--worktree <name>` (`tab thread new --worktree <name> --open -- "<task>"`), \
+        or open an existing worktree thread with `tab thread open <id>`. That opens the worktree as its own sidebar \
+        card showing the thread's agent pane — behave the same as a worktree tab the user opened themselves, and \
+        never fake a worktree or review workspace with a Home tab. When the user also asks to see a simulator or diff \
+        in that review tab, open it in that worktree's tab with `tab pane new simulator [id] --repo <worktree>` \
+        (or have the thread open it beside itself), not in Home.
         - When a lane's thread reports, review its work: `tab thread status <id>` shows commits ahead and behind \
         and uncommitted files, and `tab thread diff <id>` prints each checkout's changes against its base. Then \
         `tab thread merge <id>` merges the lane into each repository's base branch, all or none, and `--clean` also \
@@ -415,8 +424,15 @@ public struct AgentContext: Hashable, Sendable {
         return String(text[start...])
     }
 
-    private var projectRules: String {
-        """
+    private func projectRules(_ info: Repository.ProjectInfo) -> String {
+        if !info.isCoordinator && !info.lanes.isEmpty {
+            return """
+            Run commands in your own shell, or open panes inside your worktree's tab when the user asks to inspect \
+            something; the project's own tab has no panes. Close or stop only threads and processes you started, \
+            unless the user asks. `tab --help` lists every command.
+            """
+        }
+        return """
         Run commands in your own shell; this project has no panes to open. Close or stop only threads and \
         processes you started, unless the user asks. `tab --help` lists every command.
         """

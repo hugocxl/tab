@@ -468,9 +468,26 @@ extension ServerClient {
 
     /// Creates, reads or changes a project.
     public func project(_ change: ProjectRequest) async throws -> ProjectReply {
-        let reply = try await request(.project(change))
+        let reply = try await request(.project(change), timeout: max(defaultTimeout, Self.projectTimeout(change)))
         guard case .project(let result) = reply else { throw unexpected(reply) }
         return result
+    }
+
+    /// The reply budget of a project action: worktree hooks have five minutes on top of Git
+    /// work (matching `gitTimeout`), and agent starts/sends match `agentChat`.
+    static func projectTimeout(_ request: ProjectRequest) -> TimeInterval {
+        switch request {
+        case .createThread(let thread) where thread.worktree != nil:
+            return 610
+        case .compareThreads(_, _, _, _, _, _, _, _, _, let worktree) where worktree != nil:
+            return 610
+        case .mergeThread(_, _, clean: true), .cleanThread, .deleteThread, .delete:
+            return 610
+        case .create, .createThread, .compareThreads, .sendThread, .resetCoordinator, .mergeThread:
+            return 180
+        default:
+            return 60
+        }
     }
 
     /// Tells the server where to push this phone's notifications, or with `nil` to stop.

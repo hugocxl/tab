@@ -14,7 +14,7 @@ enum Threads {
             _ = try await client.identify(.cli)
             switch command {
             case let .new(selector, title, provider, model, effort, profile, excludeProviders, group,
-                          groupSize, notify, repositorySelectors, worktree, compare, prompt):
+                          groupSize, notify, repositorySelectors, worktree, openLane, compare, prompt):
                 let project = try await project(selector, client: client, target: target)
                 var repositories: [RepositoryId] = []
                 for selector in repositorySelectors {
@@ -32,7 +32,7 @@ enum Threads {
                         in: project, title: title, prompt: prompt, provider: provider,
                         model: model, effort: effort, profile: profile, excludeProviders: excludeProviders,
                         group: group, groupSize: groupSize, notify: notify, repositories: repositories,
-                        worktree: worktree, client: client)
+                        worktree: worktree, openLane: openLane, client: client)
                     Output.record(Panes.agentRecord(snapshot), columns: ["id"], json: json)
                 }
             case .list(let selector, let includeArchived):
@@ -41,6 +41,12 @@ enum Threads {
                 guard case .threads(let all) = reply else { throw CLIError("invalid reply from the server") }
                 let threads = includeArchived ? all : all.filter { !$0.archived }
                 Output.list(threads.map(record), columns: listColumns, json: json)
+            case .open(let selector, let threadSelector):
+                let project = try await project(selector, client: client, target: target)
+                let thread = try await Agents.resolve(threadSelector, client: client)
+                guard case .thread(let snapshot) = try await client.project(.openThread(project: project.id, thread: thread))
+                else { throw CLIError("invalid reply from the server") }
+                Output.record(Panes.agentRecord(snapshot), columns: ["id"], json: json)
             case .archive(let selector, let threadSelector, let archived):
                 let project = try await project(selector, client: client, target: target)
                 let thread = try await Agents.resolve(threadSelector, client: client)
@@ -185,13 +191,14 @@ enum Threads {
                        model: String?, effort: AgentReasoningEffort?, profile: ProjectModelProfile? = nil,
                        excludeProviders: [String] = [], group: String? = nil, groupSize: Int? = nil,
                        notify: ProjectThreadNotify? = nil, repositories: [RepositoryId] = [], worktree: String? = nil,
-                       client: ServerClient) async throws -> AgentChatSnapshot {
+                       openLane: Bool = false, client: ServerClient) async throws -> AgentChatSnapshot {
         let (provider, providerID) = try await self.provider(name, client: client)
         let thread = ProjectThreadCreate(
             project: project.id, title: title, prompt: prompt, provider: provider,
             providerID: providerID, model: model, effort: effort, profile: profile,
             excludeProviders: excludeProviders.isEmpty ? nil : excludeProviders,
-            group: group, groupSize: groupSize, notify: notify, repositories: repositories, worktree: worktree)
+            group: group, groupSize: groupSize, notify: notify, repositories: repositories, worktree: worktree,
+            openLane: openLane)
         do {
             try thread.validate()
         } catch {

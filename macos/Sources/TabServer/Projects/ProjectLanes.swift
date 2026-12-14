@@ -137,8 +137,9 @@ extension Server {
             projectStore.touched()
         }
         if clean, outcomes.allSatisfy({ $0.result == .merged || $0.result == .upToDate }) {
+            let shared: Set<RepositoryId>
             do {
-                try cleanLanes(lanes, force: false)
+                shared = try cleanLanes(lanes, excluding: thread, in: project, force: false)
             } catch {
                 guard outcomes.contains(where: { $0.result == .merged }) else { throw error }
                 let reason = (error as? ServiceError)?.message ?? "\(error)"
@@ -148,6 +149,11 @@ extension Server {
             if !unowned.isEmpty {
                 for index in outcomes.indices where unowned.contains(outcomes[index].repository) && outcomes[index].message == nil {
                     outcomes[index].message = "Kept worktree (not created by this project); remove with tab worktree remove if done."
+                }
+            }
+            if !shared.isEmpty {
+                for index in outcomes.indices where shared.contains(outcomes[index].repository) && outcomes[index].message == nil {
+                    outcomes[index].message = "Kept worktree (still used by another thread)."
                 }
             }
             try agents.setThreadArchived(thread, in: project, archived: true)
@@ -161,17 +167,62 @@ extension Server {
         if let snapshot = agents.snapshot(thread), snapshot.status == .working || snapshot.status == .waiting, !force {
             throw ServiceError(.badRequest, "The thread is still at work; stop it first, or pass force.")
         }
-        try cleanLanes(lanes, force: force)
+        _ = try cleanLanes(lanes, excluding: thread, in: project, force: force)
         try agents.setThreadArchived(thread, in: project, archived: true)
         projectStore.touched()
     }
 
+    /// Shows `thread` in the sidebar tab of its first lane's worktree, so every connected app
+    /// displays the worktree card with that conversation. Moves it out of the project's own tab
+    /// if it was open beside the coordinator.
+    func openLaneTab(project: ProjectId, thread: SessionId, provider: AgentChatProvider,
+                     lanes: [ProjectLane]) throws {
+        guard let lane = lanes.first else {
+            throw ServiceError(.badRequest, "The thread works in the project's folder; it has no worktree or repository tab to open.")
+        }
+        let target = try catalog.repository(lane.worktree)
+        guard !target.isProject else {
+            throw ServiceError(.badRequest, "\(target.name) is a project, not a repository or worktree.")
+        }
+        let snapshot = tabs.snapshot()
+        // A conversation shows in one place: detach it from the coordinator's side if open there.
+        for tab in snapshot.tabs(project) {
+            for pane in tab.panes where pane.content.agentSession == thread {
+                _ = try mutateTabs(TabIntent(mutation: .removePane(pane.id, keepSession: true)))
+            }
+        }
+        let current = tabs.snapshot().tabs(lane.worktree)
+        if current.contains(where: { $0.panes.contains { $0.content.agentSession == thread } }) {
+            return
+        }
+        let pane = Pane(content: .agent(session: thread, provider: provider))
+        if let existing = current.first, let anchor = existing.layout.leaves.last {
+            _ = try mutateTabs(TabIntent(mutation: .insertPane(pane, anchor: anchor, edge: .right)))
+        } else {
+            _ = try mutateTabs(TabIntent(mutation: .createTab(repository: lane.worktree, tab: Tab(pane: pane), after: nil)))
+        }
+    }
+
     /// Removes the worktrees the project made; refuses before removing any while one holds
-    /// work that isn't on its base, unless `force`.
-    func cleanLanes(_ lanes: [ProjectLane], force: Bool) throws {
+    /// work that isn't on its base, unless `force`. A worktree still used by another open
+    /// thread in `project` is kept and its ownership transfers to that thread; returns the
+    /// parent repository IDs of any kept shared worktrees.
+    @discardableResult
+    func cleanLanes(_ lanes: [ProjectLane], excluding thread: SessionId? = nil, in project: ProjectId? = nil,
+                    force: Bool) throws -> Set<RepositoryId> {
         let owned = lanes.filter(\.owned)
+        var removable: [ProjectLane] = []
+        var kept: [(lane: ProjectLane, successor: SessionId)] = []
+        for lane in owned {
+            if let thread, let project,
+               let successor = agents.otherOpenThreads(using: lane.worktree, excluding: thread, in: project).first {
+                kept.append((lane, successor))
+            } else {
+                removable.append(lane)
+            }
+        }
         if !force {
-            for lane in owned {
+            for lane in removable {
                 let status = laneGit.status(lane)
                 guard status.exists else { continue }
                 if status.uncommitted > 0 {
@@ -182,7 +233,13 @@ extension Server {
                 }
             }
         }
-        for lane in owned { try removeLaneWorktree(lane, force: force) }
+        for lane in removable { try removeLaneWorktree(lane, force: force) }
+        if let thread, let project {
+            for item in kept {
+                agents.transferLaneOwnership(worktree: item.lane.worktree, from: thread, to: item.successor, in: project)
+            }
+        }
+        return Set(kept.map(\.lane.repository))
     }
 
     /// Removes a worktree the project made, then its branch when nothing on it would be lost;

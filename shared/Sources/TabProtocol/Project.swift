@@ -900,6 +900,8 @@ public struct ProjectThreadCreate: Codable, Hashable, Sendable {
     public var repositories: [RepositoryId]
     /// The lane's name: the branch and worktree the server makes in each repository.
     public var worktree: String?
+    /// Open the thread's first lane in its own sidebar tab on the server so the user can interact with it directly.
+    public var openLane: Bool
     /// Whether this thread reports its outcome back to its parent/coordinator; defaults to true.
     public var reportToCoordinator: Bool?
 
@@ -907,7 +909,8 @@ public struct ProjectThreadCreate: Codable, Hashable, Sendable {
                 providerID: String? = nil, model: String? = nil, effort: AgentReasoningEffort? = nil,
                 profile: ProjectModelProfile? = nil, excludeProviders: [String]? = nil,
                 group: String? = nil, groupSize: Int? = nil, notify: ProjectThreadNotify? = nil,
-                repositories: [RepositoryId] = [], worktree: String? = nil, reportToCoordinator: Bool? = nil) {
+                repositories: [RepositoryId] = [], worktree: String? = nil, openLane: Bool = false,
+                reportToCoordinator: Bool? = nil) {
         self.project = project
         self.title = title
         self.prompt = prompt
@@ -922,6 +925,7 @@ public struct ProjectThreadCreate: Codable, Hashable, Sendable {
         self.notify = notify
         self.repositories = repositories
         self.worktree = worktree
+        self.openLane = openLane
         self.reportToCoordinator = reportToCoordinator
     }
 
@@ -941,6 +945,7 @@ public struct ProjectThreadCreate: Codable, Hashable, Sendable {
         notify = try? c("notify")
         repositories = try c("repositories")
         worktree = try c("worktree")
+        openLane = try c("openLane", default: false)
         reportToCoordinator = try c("reportToCoordinator")
     }
 
@@ -1013,6 +1018,8 @@ public enum ProjectRequest: Codable, Hashable, Sendable {
     /// Archives a thread and removes the worktrees the project made for it. Without `force`,
     /// refuses while one holds uncommitted or unmerged work. Replies `threads`.
     case cleanThread(project: ProjectId, thread: SessionId, force: Bool)
+    /// Opens an existing lane thread in its worktree's sidebar tab on the server; replies `thread`.
+    case openThread(project: ProjectId, thread: SessionId)
     /// Starts a fresh coordinator session for the project, optionally carrying a summary; replies `snapshot`.
     case resetCoordinator(project: ProjectId, carrySummary: Bool)
     /// Replies `fileContent`.
@@ -1055,6 +1062,7 @@ public enum ProjectRequest: Codable, Hashable, Sendable {
         case "laneStatus": self = .laneStatus(project: try c("project"), thread: try c("thread"))
         case "mergeThread": self = .mergeThread(project: try c("project"), thread: try c("thread"), clean: try c("clean"))
         case "cleanThread": self = .cleanThread(project: try c("project"), thread: try c("thread"), force: try c("force"))
+        case "openThread": self = .openThread(project: try c("project"), thread: try c("thread"))
         case "resetCoordinator":
             self = .resetCoordinator(project: try c("project"), carrySummary: try c("carrySummary"))
         case "readFile": self = .readFile(project: try c("project"), kind: try c("kind"), name: try c("name"))
@@ -1143,6 +1151,10 @@ public enum ProjectRequest: Codable, Hashable, Sendable {
             try c(project, "project")
             try c(thread, "thread")
             try c(force, "force")
+        case .openThread(let project, let thread):
+            var c = try TaggedEncoding(encoder, "openThread")
+            try c(project, "project")
+            try c(thread, "thread")
         case .resetCoordinator(let project, let carrySummary):
             var c = try TaggedEncoding(encoder, "resetCoordinator")
             try c(project, "project")
@@ -1184,7 +1196,7 @@ public enum ProjectRequest: Codable, Hashable, Sendable {
     public func validate() throws(ErrorCode) {
         switch self {
         case .list, .read, .delete, .listThreads, .archiveThread, .resetCoordinator, .laneStatus, .mergeThread,
-             .cleanThread, .deleteThread, .threadDiff: break
+             .cleanThread, .openThread, .deleteThread, .threadDiff: break
         case .create(let create): try create.validate()
         case .update(let update): try update.validate()
         case .createThread(let thread): try thread.validate()

@@ -151,6 +151,50 @@ extension AgentSessions {
         }
     }
 
+    /// Other non-archived, non-closed threads in `project` whose lane still uses `worktree`.
+    func otherOpenThreads(using worktree: RepositoryId, excluding thread: SessionId,
+                          in project: ProjectId) -> [SessionId] {
+        queue.sync {
+            entries.values.compactMap { entry in
+                guard !entry.archived, !entry.threadArchived, entry.projectId == project,
+                      entry.snapshot.session != thread, entry.snapshot.status != .closed,
+                      entry.threadLanes.contains(where: { $0.worktree == worktree }) else { return nil }
+                return entry.snapshot.session
+            }
+        }
+    }
+
+    /// Moves ownership of `worktree` from one thread to another so removing or cleaning the
+    /// first leaves the worktree intact for the surviving thread to clean up later.
+    func transferLaneOwnership(worktree: RepositoryId, from: SessionId, to: SessionId, in project: ProjectId) {
+        queue.sync {
+            guard let donor = entries[from], donor.projectId == project,
+                  let recipient = entries[to], recipient.projectId == project else { return }
+            var donorChanged = false
+            for index in donor.threadLanes.indices where donor.threadLanes[index].worktree == worktree && donor.threadLanes[index].owned {
+                donor.threadLanes[index].owned = false
+                donorChanged = true
+            }
+            var recipientChanged = false
+            for index in recipient.threadLanes.indices where recipient.threadLanes[index].worktree == worktree && !recipient.threadLanes[index].owned {
+                recipient.threadLanes[index].owned = true
+                recipientChanged = true
+            }
+            projectIndexLock.withLock {
+                if donorChanged { sessionLanes[from] = donor.threadLanes }
+                if recipientChanged { sessionLanes[to] = recipient.threadLanes }
+            }
+            if donorChanged {
+                touch(donor)
+                persist(donor)
+            }
+            if recipientChanged {
+                touch(recipient)
+                persist(recipient)
+            }
+        }
+    }
+
     /// Marks a project thread archived or unarchived.
     func setThreadArchived(_ session: SessionId, in project: ProjectId, archived: Bool) throws {
         try queue.sync {

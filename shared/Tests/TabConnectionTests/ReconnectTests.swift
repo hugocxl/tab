@@ -68,6 +68,29 @@ final class ReconnectTests: XCTestCase {
         reconnector.cancel()
         guard case .cancelled = await task.value else { return XCTFail("cancelled") }
     }
+
+    func testProjectTimeoutsCoverWorktreeHooksAndAgentStarts() {
+        let project = ProjectId()
+        let thread = SessionId()
+        XCTAssertGreaterThanOrEqual(
+            ServerClient.projectTimeout(.createThread(ProjectThreadCreate(project: project, prompt: "x", worktree: "feat"))),
+            600)
+        XCTAssertGreaterThanOrEqual(
+            ServerClient.projectTimeout(.mergeThread(project: project, thread: thread, clean: true)),
+            600)
+        XCTAssertGreaterThanOrEqual(
+            ServerClient.projectTimeout(.cleanThread(project: project, thread: thread, force: false)),
+            600)
+        XCTAssertGreaterThanOrEqual(
+            ServerClient.projectTimeout(.deleteThread(project: project, thread: thread, force: true)),
+            600)
+        XCTAssertGreaterThanOrEqual(
+            ServerClient.projectTimeout(.createThread(ProjectThreadCreate(project: project, prompt: "x"))),
+            180)
+        XCTAssertGreaterThanOrEqual(
+            ServerClient.projectTimeout(.openThread(project: project, thread: thread)),
+            60)
+    }
 }
 
 final class Counter: @unchecked Sendable {

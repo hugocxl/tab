@@ -212,9 +212,9 @@ extension ProjectRequest {
         case .compareThreads(let project, _, _, _, _, _, _, _, _, _): project
         case .deleteThread(let project, _, _), .threadDiff(let project, _), .archiveThread(let project, _, _),
              .laneStatus(let project, _), .mergeThread(let project, _, _), .cleanThread(let project, _, _),
-             .resetCoordinator(let project, _), .readFile(let project, _, _), .writeMemory(let project, _, _),
-             .appendMemory(let project, _, _), .deleteFile(let project, _, _), .uploadContextFile(let project, _, _),
-             .importContextUpload(let project, _, _): project
+             .openThread(let project, _), .resetCoordinator(let project, _), .readFile(let project, _, _),
+             .writeMemory(let project, _, _), .appendMemory(let project, _, _), .deleteFile(let project, _, _),
+             .uploadContextFile(let project, _, _), .importContextUpload(let project, _, _): project
         case .sendThread(let project, _, _, _, _, _, _, _, _): project
         }
     }

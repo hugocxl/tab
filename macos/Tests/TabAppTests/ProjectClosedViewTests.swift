@@ -184,4 +184,18 @@ final class ProjectClosedViewTests: XCTestCase {
         model.toggleRightSidebar()
         XCTAssertEqual(model.rightPanel, ProjectRightPanelId.settings)
     }
+
+    /// Opening a pane targeting a repository or worktree from a project coordinator must open
+    /// inside that target's tab instead of anchoring onto the project's coordinator pane.
+    func testPaneOpenedForAnotherRepositoryFromAProjectNeverSplitsTheProject() throws {
+        let coordinator = try openCoordinator()
+        let coordinatorSession = try XCTUnwrap(model.state.pane(coordinator)?.content.agentSession)
+
+        let simulatorPane = try XCTUnwrap(model.add(AppNewPane(
+            content: .simulator(SimulatorPane(udid: "SIM-1", name: "iPhone 18 Pro")),
+            repository: repository.id, beside: coordinatorSession, placement: .pane, edge: .right)))
+        XCTAssertEqual(projectPanes, [coordinator], "the project tab stays untouched")
+        XCTAssertEqual(model.state.paneRepository(simulatorPane), repository.id,
+                       "the simulator opens inside the target repository's tab")
+    }
 }

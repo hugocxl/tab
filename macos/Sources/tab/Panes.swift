@@ -7,7 +7,6 @@ import TabProtocol
 /// and diffs shown in the app on this computer.
 enum Panes {
     static func run(_ pane: CLIPane, json: Bool) async throws {
-        guard !App.overSSH else { throw CLIError("panes open in the app on this Mac, not over SSH") }
         if !pane.compare.isEmpty, case .agent(_, let message) = pane.content, let base = pane.start.worktree {
             // The same agent once per provider, each in a worktree of its own.
             for provider in pane.compare {
@@ -24,6 +23,7 @@ enum Panes {
             return
         }
         if case .browser(let url, let profile) = pane.content {
+            guard !App.overSSH else { throw CLIError("browser panes open in the app on this Mac, not over SSH") }
             try await refuseProjectBrowser(pane)
             let environment = ProcessInfo.processInfo.environment
             let caller = (environment["TAB_AGENT_ID"] ?? environment["TAB_SESSION_ID"]).flatMap(SessionId.init(string:))
@@ -40,12 +40,22 @@ enum Panes {
         if let content = try await content(pane, client: client) {
             let repository = try await repository(pane, client: client, target: target)
             try refuseProject(repository)
-            let request = AppNewPane(content: try file(content, in: repository), repository: repository.id, beside: caller,
-                                     placement: pane.placement, edge: pane.edge, anchor: pane.beside)
-            do {
-                _ = try App.call(.add(request), timeout: try App.replyTime(), startApp: true)
-            } catch {
-                throw CLIError("could not open the pane: \(CLI.message(error))")
+            let resolved = try file(content, in: repository)
+            let beside = pane.repository != nil && pane.beside == nil ? nil : caller
+            if App.overSSH {
+                try await showOnServer(paneContent(resolved, in: repository), in: repository, pane: pane,
+                                       caller: beside, client: client)
+            } else {
+                let request = AppNewPane(content: resolved, repository: repository.id, beside: beside,
+                                         placement: pane.placement, edge: pane.edge, anchor: pane.beside)
+                do {
+                    _ = try App.call(.add(request), timeout: try App.replyTime(), startApp: true)
+                } catch AppSocketError.notRunning {
+                    try await showOnServer(paneContent(resolved, in: repository), in: repository, pane: pane,
+                                           caller: beside, client: client)
+                } catch {
+                    throw CLIError("could not open the pane: \(CLI.message(error))")
+                }
             }
             return Output.ok(json: json)
         }
@@ -54,6 +64,7 @@ enum Panes {
         var started: AgentChatSnapshot?
         var message: String?
         var providerID: String?
+        let beside = pane.repository != nil && pane.beside == nil ? nil : caller
         switch pane.content {
         case .terminal(let selector?, _, _):
             if pane.placement == .pane { try refuseProject(try await repository(pane, client: client, target: target)) }
@@ -61,7 +72,7 @@ enum Panes {
             guard let info = try await client.sessions().first(where: { $0.id == session }) else {
                 throw CLIError("session \(session) isn't running")
             }
-            shown = AppPane(kind: .terminal, session: session, repository: info.repository, beside: caller,
+            shown = AppPane(kind: .terminal, session: session, repository: info.repository, beside: beside,
                             placement: pane.placement, edge: pane.edge, anchor: pane.beside)
             record = Sessions.record(info)
         case .terminal(nil, let directory, let command):
@@ -69,7 +80,7 @@ enum Panes {
             try refuseProject(repository)
             let session = try await Sessions.start(in: repository, directory: directory, command: command, client: client,
                                                    target: target)
-            shown = AppPane(kind: .terminal, session: session.id, repository: session.repository, beside: caller,
+            shown = AppPane(kind: .terminal, session: session.id, repository: session.repository, beside: beside,
                             placement: pane.placement, edge: pane.edge, anchor: pane.beside)
             record = Sessions.record(session)
         case .agent(let name, let text):
@@ -84,7 +95,7 @@ enum Panes {
             let snapshot = try await client.agentChat(.create(session: SessionId(), repository: repository, provider: provider,
                                                               options: pane.start.options))
             shown = AppPane(kind: .agent, session: snapshot.session, repository: snapshot.repository,
-                            provider: snapshot.provider, beside: caller, placement: pane.placement,
+                            provider: snapshot.provider, beside: beside, placement: pane.placement,
                             edge: pane.edge, anchor: pane.beside)
             record = agentRecord(snapshot)
             started = snapshot
@@ -111,7 +122,7 @@ enum Panes {
                 }
             }
             shown = AppPane(kind: .agent, session: snapshot.session, repository: snapshot.repository,
-                            provider: snapshot.provider, beside: caller, placement: pane.placement,
+                            provider: snapshot.provider, beside: beside, placement: pane.placement,
                             edge: pane.edge, anchor: pane.beside)
             record = agentRecord(snapshot)
             started = snapshot
@@ -119,10 +130,24 @@ enum Panes {
         case .browser, .simulator, .editor, .diff:
             return
         }
-        do {
-            _ = try App.call(.show(shown), timeout: try App.replyTime(), startApp: true)
-        } catch {
-            throw CLIError("started \(shown.session), but could not show it: \(CLI.message(error))")
+        if App.overSSH {
+            let repo = try await Repositories.resolve(shown.repository.description, client: client, target: target)
+            let paneContent: PaneContent = shown.kind == .agent
+                ? .agent(session: shown.session, provider: shown.provider ?? .claude)
+                : .terminal(session: shown.session)
+            try await showOnServer(paneContent, in: repo, pane: pane, caller: beside, client: client)
+        } else {
+            do {
+                _ = try App.call(.show(shown), timeout: try App.replyTime(), startApp: true)
+            } catch AppSocketError.notRunning {
+                let repo = try await Repositories.resolve(shown.repository.description, client: client, target: target)
+                let paneContent: PaneContent = shown.kind == .agent
+                    ? .agent(session: shown.session, provider: shown.provider ?? .claude)
+                    : .terminal(session: shown.session)
+                try await showOnServer(paneContent, in: repo, pane: pane, caller: beside, client: client)
+            } catch {
+                throw CLIError("started \(shown.session), but could not show it: \(CLI.message(error))")
+            }
         }
         if let started, let message {
             do {
@@ -248,6 +273,150 @@ enum Panes {
     static func caller(server: ServerId) -> SessionId? {
         Agents.hostingAgent(server: server) ?? Sessions.hostingSession(server: server)
     }
+
+    /// Converts a resolved `AppNewPane.Content` into the server-side `PaneContent` for `TabStore`.
+    static func paneContent(_ content: AppNewPane.Content, in repository: RepositoryDescriptor) throws -> PaneContent {
+        func relative(_ path: String) -> String {
+            let root = repository.directory.rawValue
+            let prefix = root.hasSuffix("/") ? root : root + "/"
+            return path.hasPrefix(prefix) ? String(path.dropFirst(prefix.count)) : path
+        }
+        switch content {
+        case .simulator(let simulator): return .simulator(simulator)
+        case .editor(let path, _):
+            return .editor(path: try PaneContent.relativePath(relative(path)))
+        case .diff(let path, let staged):
+            return .diff(path: try PaneContent.relativePath(relative(path)), staged: staged)
+        }
+    }
+
+    /// Adds a pane directly into `tabd`'s `TabStore` so connected desktop and mobile clients
+    /// receive it immediately, even on a headless Tab server or over SSH.
+    static func showOnServer(_ content: PaneContent, in repository: RepositoryDescriptor, pane: CLIPane,
+                             caller: SessionId?, client: ServerClient) async throws {
+        try refuseProject(repository)
+        let snapshot = try await client.tabs()
+        let catalog = try await client.catalog().repositories
+        let projects = Set(catalog.filter(\.isProject).map(\.id))
+
+        if let session = content.activitySession,
+           snapshot.repositories.contains(where: { $0.tabs.contains { $0.panes.contains { $0.content.activitySession == session } } }) {
+            return
+        }
+        if case .editor = content,
+           snapshot.tabs(repository.id).contains(where: { $0.panes.contains { $0.content == content } }) {
+            return
+        }
+        if case .diff = content,
+           snapshot.tabs(repository.id).contains(where: { $0.panes.contains { $0.content == content } }) {
+            return
+        }
+
+        let newPane = Pane(content: content)
+        if pane.placement == .tab, repository.home {
+            _ = try await client.mutateTabs(TabIntent(mutation: .createTab(repository: repository.id, tab: Tab(pane: newPane), after: nil)))
+            return
+        }
+
+        let anchor: PaneId?
+        if let named = pane.beside {
+            let resolved = try resolveServerPane(named, in: snapshot, caller: caller)
+            guard !projects.contains(resolved.repository) else {
+                throw CLIError("that pane is in a project, which can't split; open panes in a repository or worktree tab instead")
+            }
+            anchor = resolved.pane
+        } else if let caller,
+                  let callerPane = findServerPane(showing: caller, in: snapshot),
+                  !projects.contains(callerPane.repository),
+                  pane.repository == nil || callerPane.repository == repository.id {
+            anchor = callerPane.pane
+        } else if !repository.home, let existing = snapshot.tabs(repository.id).first,
+                  let leaf = existing.layout.leaves.last {
+            anchor = leaf
+        } else {
+            anchor = nil
+        }
+
+        let mutation: TabMutation = if let anchor {
+            .insertPane(newPane, anchor: anchor, edge: pane.edge ?? .right)
+        } else {
+            .createTab(repository: repository.id, tab: Tab(pane: newPane), after: nil)
+        }
+        _ = try await client.mutateTabs(TabIntent(mutation: mutation))
+    }
+
+    static func findServerPane(showing session: SessionId,
+                               in snapshot: TabsSnapshot) -> (repository: RepositoryId, pane: PaneId)? {
+        for repo in snapshot.repositories {
+            for tab in repo.tabs {
+                if let pane = tab.panes.first(where: { $0.content.activitySession == session }) {
+                    return (repo.repository, pane.id)
+                }
+            }
+        }
+        return nil
+    }
+
+    static func resolveServerPane(_ selector: String, in snapshot: TabsSnapshot,
+                                  caller: SessionId?) throws -> (repository: RepositoryId, pane: PaneId) {
+        let name = selector.trimmingCharacters(in: .whitespaces)
+        let word = name.lowercased()
+        let callerPane = caller.flatMap { findServerPane(showing: $0, in: snapshot) }
+        if word.isEmpty || word == "self" {
+            guard let callerPane else {
+                throw CLIError("this command doesn't run in a Tab pane; name a pane from tab pane list")
+            }
+            return callerPane
+        }
+        var entries: [(repository: RepositoryId, pane: Pane)] = []
+        for repo in snapshot.repositories {
+            for tab in repo.tabs {
+                for pane in tab.panes { entries.append((repo.repository, pane)) }
+            }
+        }
+        func unique(_ matches: [(repository: RepositoryId, pane: Pane)]) throws -> (RepositoryId, PaneId) {
+            let uniqueIds = Set(matches.map(\.pane.id))
+            guard uniqueIds.count == 1, let first = matches.first else {
+                throw CLIError("\(name) names more than one pane; use its ID from tab pane list")
+            }
+            return (first.repository, first.pane.id)
+        }
+        if let uuid = UUID(uuidString: name) {
+            let matched = entries.filter { $0.pane.id.uuid == uuid || $0.pane.content.activitySession?.uuid == uuid }
+            guard let first = matched.first else { throw CLIError("no pane is named \(name); run tab pane list") }
+            return (first.repository, first.pane.id)
+        }
+        if SessionName.isName(word) {
+            let named = entries.filter { $0.pane.content.activitySession.map(SessionName.of) == word }
+            if !named.isEmpty { return try unique(named) }
+        }
+        let hexPrefix = word.count >= 4 && word.count < 36
+            && word.unicodeScalars.allSatisfy { CharacterSet(charactersIn: "0123456789abcdef-").contains($0) }
+        if hexPrefix {
+            let started = entries.filter {
+                $0.pane.id.description.hasPrefix(word) || $0.pane.content.activitySession?.description.hasPrefix(word) == true
+            }
+            if !started.isEmpty { return try unique(started) }
+        }
+        let titled = entries.filter { $0.pane.title.compare(name, options: [.caseInsensitive]) == .orderedSame }
+        guard !titled.isEmpty else { throw CLIError("no pane is named \(name); run tab pane list") }
+        return try unique(titled)
+    }
+
+    static func position(_ rect: UnitRect) -> String {
+        let tolerance = 0.001
+        let across = rect.width > 1 - tolerance ? nil
+            : rect.x < tolerance ? "left" : rect.x + rect.width > 1 - tolerance ? "right" : "middle"
+        let down = rect.height > 1 - tolerance ? nil
+            : rect.y < tolerance ? "top" : rect.y + rect.height > 1 - tolerance ? "bottom" : "middle"
+        switch (down, across) {
+        case (nil, nil): return "whole"
+        case (let down?, nil): return down
+        case (nil, let across?): return across
+        case ("middle", "middle"): return "center"
+        case (let down?, let across?): return "\(down) \(across)"
+        }
+    }
 }
 
 /// `pane list`, `focus`, `close`, `zoom`, `move`, `swap`, `resize` and
@@ -257,15 +426,22 @@ enum PaneControl {
     /// How long the user has to answer the app's question before a pane closes.
     static let closeTime: TimeInterval = 120
 
-    static func run(_ control: AppPaneControl, json: Bool) throws {
-        guard !App.overSSH else { throw CLIError("panes are in the app on this Mac, not over SSH") }
+    static func run(_ control: AppPaneControl, json: Bool) async throws {
         var control = control
         let environment = ProcessInfo.processInfo.environment
         control.caller = (environment["TAB_AGENT_ID"] ?? environment["TAB_SESSION_ID"]).flatMap(SessionId.init(string:))
+        if App.overSSH {
+            guard control.action == .list else {
+                throw CLIError("panes are in the app on this Mac, not over SSH")
+            }
+            return try await listFromServer(all: control.all ?? false, caller: control.caller, json: json)
+        }
         let reply: JSONValue
         do {
             let extra = [.close, .closeTab].contains(control.action) ? closeTime : 0
             reply = try App.call(.pane(control), timeout: try App.replyTime() + extra, startApp: control.action == .list)
+        } catch AppSocketError.notRunning where control.action == .list {
+            return try await listFromServer(all: control.all ?? false, caller: control.caller, json: json)
         } catch AppSocketError.failed(let message) where message.hasPrefix("unknown command") {
             let command = control.action == .closeTab ? "tab close" : "pane \(control.action.rawValue)"
             throw CLIError("this Tab app doesn't know tab \(command); update Tab")
@@ -276,6 +452,80 @@ enum PaneControl {
         for tab in tabs {
             guard case .array(let panes)? = tab["panes"] else { continue }
             Output.list(panes, columns: columns, json: false)
+        }
+    }
+
+    /// Reads tabs directly from `tabd` when running over SSH or without a local desktop app.
+    private static func listFromServer(all: Bool, caller: SessionId?, json: Bool) async throws {
+        let client = try await Target(host: nil).connect(start: true)
+        defer { client.close() }
+        let snapshot = try await client.tabs()
+        let catalog = Dictionary(uniqueKeysWithValues: try await client.catalog().repositories.map { ($0.id, $0) })
+        let callerPane = caller.flatMap { Panes.findServerPane(showing: $0, in: snapshot)?.pane }
+        var pairs: [(RepositoryDescriptor, Tab)] = []
+        for entry in snapshot.repositories {
+            guard let repo = catalog[entry.repository] else { continue }
+            for tab in entry.tabs { pairs.append((repo, tab)) }
+        }
+        if !all, let callerPane, let own = pairs.first(where: { $0.1.layout.contains(callerPane) }) {
+            pairs = [own]
+        }
+        let tabValues: [JSONValue] = pairs.map { repo, tab in
+            let panes: [JSONValue] = tab.layout.rects.compactMap { id, rect -> JSONValue? in
+                guard let pane = tab.pane(id) else { return nil }
+                var flags: [String] = []
+                if id == callerPane { flags.append("self") }
+                if tab.zoomed == id { flags.append("zoomed") }
+                var fields: [String: JSONValue] = [
+                    "id": .string(id.description),
+                    "kind": .string(kindName(pane.content)),
+                    "position": .string(Panes.position(rect)),
+                    "flags": .string(flags.joined(separator: ",")),
+                    "title": .string(pane.title),
+                    "repository": .string(repo.name),
+                    "tab": .string(tab.id.description),
+                    "x": .int(Int64((rect.x * 100).rounded())),
+                    "y": .int(Int64((rect.y * 100).rounded())),
+                    "width": .int(Int64((rect.width * 100).rounded())),
+                    "height": .int(Int64((rect.height * 100).rounded())),
+                ]
+                if let session = pane.content.activitySession {
+                    fields["session"] = .string(session.description)
+                    fields["sessionName"] = .string(SessionName.of(session))
+                }
+                if case .simulator(let simulator) = pane.content, let name = simulator.name {
+                    fields["simulator"] = .string(name)
+                }
+                return .object(fields)
+            }
+            let titled = tab.customTitle ?? (repo.home ? tab.panes.first.map(\.title) ?? repo.name : repo.name)
+            return .object([
+                "id": .string(tab.id.description),
+                "title": .string(titled),
+                "repository": .string(repo.name),
+                "repositoryId": .string(repo.id.description),
+                "directory": .string(repo.directory.rawValue),
+                "kind": .string(repo.home ? "home" : repo.kind == .worktree ? "worktree"
+                    : repo.isProject ? "project" : "repository"),
+                "panes": .array(panes),
+            ])
+        }
+        let reply = JSONValue.object(["tabs": .array(tabValues)])
+        if json { return Output.json(reply) }
+        for tab in tabValues {
+            guard case .array(let panes)? = tab["panes"] else { continue }
+            Output.list(panes, columns: columns, json: false)
+        }
+    }
+
+    private static func kindName(_ content: PaneContent) -> String {
+        switch content {
+        case .terminal: "terminal"
+        case .agent: "agent"
+        case .browser: "browser"
+        case .simulator: "simulator"
+        case .editor: "editor"
+        case .diff: "diff"
         }
     }
 

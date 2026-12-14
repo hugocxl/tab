@@ -562,12 +562,12 @@ enum CLICommands {
     static let thread = CLIGroup(
         name: "thread", summary: "Threads of a project, each an agent with one task", section: .server,
         commands: [
-            CLICommandSpec("thread new", ["[--project PROJECT] [--title TITLE] [--profile PROFILE] [--provider PROVIDER] [--model MODEL] [--effort EFFORT] [--exclude-provider LIST] [--group GROUP] [--group-size N] [--notify each|all|failure] [--repo REPO]... [--worktree NAME] [--compare P1,P2] -- PROMPT..."],
+            CLICommandSpec("thread new", ["[--project PROJECT] [--title TITLE] [--profile PROFILE] [--provider PROVIDER] [--model MODEL] [--effort EFFORT] [--exclude-provider LIST] [--group GROUP] [--group-size N] [--notify each|all|failure] [--repo REPO]... [--worktree NAME] [--open] [--compare P1,P2] -- PROMPT..."],
                            "Start a thread in the project and send it PROMPT; prints its ID",
                            values: ["--project", "--title", "--profile", "--provider", "--model", "--effort",
                                     "--exclude-provider", "--group", "--group-size", "--notify", "--worktree",
                                     "--compare"],
-                           lists: ["--repo"], json: true, literal: true) { a in
+                           lists: ["--repo"], flags: ["--open"], json: true, literal: true) { a in
                 var title: String?
                 if let given = a.value("--title") {
                     let trimmed = given.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -611,16 +611,28 @@ enum CLICommands {
                 if let worktree = start.worktree, (try? ProjectLane.validateBranch(worktree)) == nil {
                     throw CLIError("--worktree is the lane's branch name, such as invoice-export, without spaces")
                 }
+                let openLane = a.flag("--open")
+                if openLane {
+                    guard compare.isEmpty else { throw CLIError("--open can't be combined with --compare") }
+                    guard start.worktree != nil || !repositories.isEmpty else {
+                        throw CLIError("--open needs --worktree or --repo so the thread has a tab to open")
+                    }
+                }
                 guard let prompt = try message(a) else { throw CLIError("give the thread its task after --") }
                 return .thread(.new(project: a.value("--project"), title: title, provider: provider, model: start.model,
                                     effort: start.effort, profile: profile, excludeProviders: excludeProviders,
                                     group: a.value("--group"), groupSize: groupSize, notify: notify,
                                     repositories: repositories,
-                                    worktree: start.worktree, compare: compare, prompt: prompt), json: a.json)
+                                    worktree: start.worktree, openLane: openLane, compare: compare, prompt: prompt), json: a.json)
             },
             CLICommandSpec("thread list", ["[--project PROJECT] [--archived]"], "The project's threads, newest first",
                            values: ["--project"], flags: ["--archived"], json: true) { a in
                 .thread(.list(project: a.value("--project"), includeArchived: a.flag("--archived")), json: a.json)
+            },
+            CLICommandSpec("thread open", ["THREAD [--project PROJECT]"],
+                           "Open a lane thread in its worktree's sidebar tab",
+                           words: 1 ... 1, values: ["--project"], json: true) { a in
+                .thread(.open(project: a.value("--project"), thread: a.word(0)), json: a.json)
             },
             CLICommandSpec("thread archive", ["THREAD [--project PROJECT] [--undo]"],
                            "Archive or unarchive a project thread",
@@ -682,7 +694,10 @@ enum CLICommands {
         in each repository --repo names (repeat --repo for a change across
         repositories), or in the project's one linked repository when no --repo
         is given. --repo without --worktree works in a repository or existing
-        worktree as it is. status shows each checkout's commits ahead and behind
+        worktree as it is. --open also opens the thread in its worktree's
+        sidebar tab so the user can interact with it directly; leave it out for
+        normal background threads. open promotes an existing lane thread into
+        its worktree's sidebar tab. status shows each checkout's commits ahead and behind
         its base and its uncommitted files. merge brings each base into the
         lane, then fast-forwards every base, all or none; on a conflict nothing
         merges. --clean, and clean, remove the worktrees the project made once

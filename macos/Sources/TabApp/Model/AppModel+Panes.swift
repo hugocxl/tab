@@ -254,13 +254,20 @@ extension AppModel {
 
     /// The pane a pane from the command line opens beside: the one `anchor`
     /// names, else the pane showing `beside`, the terminal or agent that asked.
-    /// Either must be in a tab of `repository`'s server, which runs the new pane.
+    /// Either must be in a non-project tab of `repository`'s server, which runs the new pane.
     func newPaneAnchor(_ anchor: String?, beside: SessionId?, in repository: Repository) throws -> PaneId? {
         let caller = beside.flatMap(state.paneShowing)
-        guard let anchor else { return caller.flatMap { state.paneServer($0) == repository.serverId ? $0 : nil } }
+        guard let anchor else {
+            return caller.flatMap { pane in
+                state.paneServer(pane) == repository.serverId && project(of: pane) == nil ? pane : nil
+            }
+        }
         let named = try paneSelector(caller: caller).resolve(anchor)
         guard state.paneServer(named) == repository.serverId else {
             throw ModelError("that pane is in a tab of another computer, so the new pane can't open beside it")
+        }
+        guard project(of: named) == nil else {
+            throw ModelError("that pane is in a project, which can't split; open panes in a repository or worktree tab instead")
         }
         return named
     }

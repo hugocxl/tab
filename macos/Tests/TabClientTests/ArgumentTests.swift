@@ -811,4 +811,20 @@ final class MCPCommandTests: XCTestCase {
         XCTAssertEqual(try CLIParser.parse(["mcp"]).command, .manage(ManageInvocation(json: false, action: .mcp)))
         XCTAssertThrowsError(try CLIParser.parse(["mcp", "extra"]))
     }
+
+    func testThreadOpenFlagAndOpenSubcommand() throws {
+        let opened = try CLIParser.parse(["thread", "new", "--worktree", "readiness-review", "--open", "--", "Review it"]).command
+        XCTAssertEqual(opened, .thread(.new(project: nil, title: nil, provider: nil, model: nil, effort: nil,
+                                            worktree: "readiness-review", openLane: true, prompt: "Review it"), json: false))
+
+        let plain = try CLIParser.parse(["thread", "new", "--worktree", "readiness-review", "--", "Work in background"]).command
+        XCTAssertEqual(plain, .thread(.new(project: nil, title: nil, provider: nil, model: nil, effort: nil,
+                                           worktree: "readiness-review", openLane: false, prompt: "Work in background"), json: false))
+
+        let promote = try CLIParser.parse(["thread", "open", "spry-bison", "--project", "Vitruve", "--json"]).command
+        XCTAssertEqual(promote, .thread(.open(project: "Vitruve", thread: "spry-bison"), json: true))
+
+        XCTAssertThrowsError(try CLIParser.parse(["thread", "new", "--open", "--", "No lane"]))
+        XCTAssertThrowsError(try CLIParser.parse(["thread", "new", "--worktree", "feat", "--open", "--compare", "claude,codex", "--", "Both"]))
+    }
 }

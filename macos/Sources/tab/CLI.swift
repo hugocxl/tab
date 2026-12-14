@@ -20,7 +20,7 @@ enum CLI {
         case .pane(let pane, let json):
             try await Panes.run(pane, json: json)
         case .paneControl(let control, let json):
-            try PaneControl.run(control, json: json)
+            try await PaneControl.run(control, json: json)
         case .browser(let browser):
             try BrowserCommandRunner.run(browser)
         case .browserBatch(let batch):

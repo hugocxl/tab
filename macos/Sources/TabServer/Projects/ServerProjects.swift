@@ -79,6 +79,10 @@ extension Server {
             try projectDescriptor(project)
             try cleanThread(project: project, thread: thread, force: force, caller: caller)
             return .threads(projectThreads(project))
+        case .openThread(let project, let thread):
+            try projectDescriptor(project)
+            try checkProjectAgent(caller, project: project, "open its threads")
+            return .thread(try openProjectThreadLane(project: project, thread: thread))
         case .resetCoordinator(let project, let carrySummary):
             try userOnly(caller, "reset a project's coordinator")
             return .snapshot(try resetProjectCoordinator(project, carrySummary: carrySummary))
@@ -524,6 +528,10 @@ extension Server {
         let config = try projectStore.config(thread.project)
         let plan = try planThread(thread, config: config, caller: caller)
         let start = try startThread(plan, caller: caller)
+        if thread.openLane {
+            try openLaneTab(project: thread.project, thread: start.session, provider: plan.decision.provider,
+                            lanes: start.lanes)
+        }
         let snapshot = try sendFirstPrompt(plan, start: start)
         projectStore.touched()
         return snapshot
@@ -532,6 +540,9 @@ extension Server {
     /// Picks the thread's parent and route; makes nothing yet.
     func planThread(_ thread: ProjectThreadCreate, config: ProjectConfig,
                             caller: SessionId?) throws -> ThreadPlan {
+        if thread.openLane, thread.worktree == nil, thread.repositories.isEmpty {
+            throw ServiceError(.badRequest, "To open a thread in a sidebar tab, give it a worktree with --worktree or a repository with --repo.")
+        }
         for repository in thread.repositories { _ = try catalog.repository(repository) }
         let parent: SessionId?
         let reports: Bool
@@ -662,12 +673,26 @@ extension Server {
             throw ServiceError(.badRequest, "The thread is still at work; stop it first, or pass force.")
         }
         // Lanes first, so unmerged or uncommitted work refuses before the conversation is gone.
-        if lanes.contains(where: \.owned) { try cleanLanes(lanes, force: force) }
+        if lanes.contains(where: \.owned) {
+            _ = try cleanLanes(lanes, excluding: thread, in: project, force: force)
+        }
         let agents = self.agents
         try Self.wait { try await agents.closeAndDelete(thread) }
         projectContextTracker.forget(thread)
         for repository in Set(lanes.filter(\.owned).map(\.repository)) { broadcast(.gitChanged(repository: repository)) }
         projectStore.touched()
+    }
+
+    /// Opens an existing lane thread in its worktree's sidebar tab on the server.
+    private func openProjectThreadLane(project: ProjectId, thread: SessionId) throws -> AgentChatSnapshot {
+        let lanes = try agents.threadLanes(thread, in: project)
+        if thread == (try projectStore.config(project)).coordinatorSession {
+            throw ServiceError(.badRequest, "That is the project's coordinator, not one of its threads.")
+        }
+        guard let snapshot = agents.snapshot(thread) else { throw ServiceError.unknownSession(thread) }
+        guard snapshot.status != .closed else { throw ServiceError(.badRequest, "That thread is closed.") }
+        try openLaneTab(project: project, thread: thread, provider: snapshot.provider, lanes: lanes)
+        return snapshot
     }
 
     /// Sends a thread of `project` a follow-up; a profile, provider or exclusion reroutes it first.
