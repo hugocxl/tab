@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.219.0 - 2026-12-15
+
+### Changed
+
+- Agent conversations go back to their earlier, airier line spacing.
+
 ## 0.218.0 - 2026-12-14
 
 ### Added
