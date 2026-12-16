@@ -61,7 +61,8 @@ public protocol SidebarFooterCardContent: AnyObject {
 }
 
 /// A button in the left sidebar's footer contributed by a plugin, opening a
-/// floating card at the bottom of the left sidebar when clicked.
+/// floating card at the bottom of the left sidebar when clicked. The card
+/// stays open until the button is clicked again.
 @MainActor
 public struct PluginSidebarFooterItem {
     public let id: String
@@ -69,7 +70,7 @@ public struct PluginSidebarFooterItem {
     public let title: String
     public let icon: AppIcon
     public let order: Int
-    public let makeCard: @MainActor (AppModel, _ dismiss: @escaping @MainActor () -> Void) -> SidebarFooterCardContent
+    public let makeCard: @MainActor (AppModel) -> SidebarFooterCardContent
 
     public init(
         id: String,
@@ -77,7 +78,7 @@ public struct PluginSidebarFooterItem {
         title: String,
         icon: AppIcon,
         order: Int = 100,
-        makeCard: @escaping @MainActor (AppModel, _ dismiss: @escaping @MainActor () -> Void) -> SidebarFooterCardContent
+        makeCard: @escaping @MainActor (AppModel) -> SidebarFooterCardContent
     ) {
         self.id = id
         self.pluginId = pluginId

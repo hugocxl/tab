@@ -83,6 +83,14 @@ final class UsagePluginTests: XCTestCase {
 
         model.plugins.deactivate(.usage)
         try await settle { sidebar.pluginFooterButtonIds.isEmpty && !sidebar.isFooterCardOpen }
+        // Still wanted: it comes back with the plugin, and with a new sidebar as after a relaunch.
+        XCTAssertEqual(model.appearance.sidebarCard, "usage-summary")
+        model.plugins.activate(plugin: UsagePlugin())
+        try await settle { sidebar.isFooterCardOpen }
+        let relaunched = SidebarViewController(model: model)
+        relaunched.view.frame = NSRect(x: 0, y: 0, width: 270, height: 600)
+        relaunched.view.layoutSubtreeIfNeeded()
+        XCTAssertTrue(relaunched.isFooterCardOpen)
     }
 
     func testCompactCardShowsCompressedUsageAndSharesStoreWithPanel() async throws {

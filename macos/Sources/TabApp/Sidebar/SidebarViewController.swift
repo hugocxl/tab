@@ -141,7 +141,9 @@ final class SidebarViewController: NSViewController {
         if filter.text != model.nameFilter { filter.text = model.nameFilter }
         syncPluginFooterItems()
         if !isExpanded {
-            closeFooterCard(animated: false)
+            hideFooterCard(animated: false)
+        } else if footerCard == nil, let wanted = model.appearance.sidebarCard {
+            showFooterCard(wanted, animated: false)
         } else if let footerCard {
             let repository = model.currentRepository
             if footerCardRepository != repository.id {
@@ -171,28 +173,39 @@ final class SidebarViewController: NSViewController {
                 return (item.id, button)
             }
             if let openId = openFooterCardId, !items.contains(where: { $0.id == openId }) {
-                closeFooterCard(animated: false)
+                hideFooterCard(animated: false)
             }
         }
         updateFooterButtonStates()
     }
 
     private func updateFooterButtonStates() {
+        let wanted = model.appearance.sidebarCard
         for (id, button) in pluginFooterButtons {
-            button.isOn = id == openFooterCardId
+            button.isOn = id == wanted
         }
     }
 
+    /// Opens or closes `id`'s card. Its button is the only way to close one:
+    /// an open card stays open, and comes back, across sidebar collapses,
+    /// plugin reloads and relaunches.
     func toggleFooterCard(_ id: String) {
-        if openFooterCardId == id {
-            closeFooterCard(animated: true)
+        if model.appearance.sidebarCard == id {
+            hideFooterCard(animated: true)
+            model.updateAppearance { $0.sidebarCard = nil }
             return
         }
-        closeFooterCard(animated: false)
-        guard let item = model.plugins.sidebarFooterItem(id) else { return }
-        let content = item.makeCard(model) { [weak self] in
-            self?.closeFooterCard(animated: true)
+        hideFooterCard(animated: false)
+        showFooterCard(id, animated: true)
+        model.updateAppearance { $0.sidebarCard = id }
+    }
+
+    private func showFooterCard(_ id: String, animated: Bool) {
+        guard isExpanded, let item = model.plugins.sidebarFooterItem(id) else {
+            updateFooterButtonStates()
+            return
         }
+        let content = item.makeCard(model)
         content.onPreferredSizeChange = { [weak self] in
             self?.root.needsLayout = true
         }
@@ -207,10 +220,12 @@ final class SidebarViewController: NSViewController {
         content.currentRepositoryDidChange(repository)
         content.didShow()
         layoutRoot()
-        InterfaceMotion.animate(host, from: nil, style: model.appearance.animationStyle)
+        if animated { InterfaceMotion.animate(host, from: nil, style: model.appearance.animationStyle) }
     }
 
-    func closeFooterCard(animated: Bool) {
+    /// Takes the card off screen while keeping it wanted, such as while the
+    /// sidebar is collapsed.
+    private func hideFooterCard(animated: Bool) {
         guard let host = footerCardHost, let card = footerCard else { return }
         card.didHide()
         if animated {

@@ -52,9 +52,9 @@ public final class UsagePlugin: TabPlugin {
             title: "AI Usage",
             icon: .chartLine,
             order: 30
-        ) { [weak self] model, dismiss in
+        ) { [weak self] model in
             let store = self?.store ?? UsageStore()
-            let content = UsageCompactCardContent(model: model, store: store, dismiss: dismiss)
+            let content = UsageCompactCardContent(model: model, store: store)
             content.controller.apply(self?.config ?? UsageConfig())
             self?.compactCard = content
             return content
@@ -135,13 +135,12 @@ final class UsageCompactCardContent: SidebarFooterCardContent {
         set { controller.onPreferredSizeChange = newValue }
     }
 
-    init(model: AppModel, store: UsageStore, dismiss: @escaping @MainActor () -> Void) {
+    init(model: AppModel, store: UsageStore) {
         controller = UsageCompactCardController(
             theme: model.theme,
             store: store,
             onOpenPanel: { [weak model] in
                 model?.selectRightPanel(UsagePanelContent.id)
-                dismiss()
             }
         ) { [weak model] repository in
             guard let model else { return nil }

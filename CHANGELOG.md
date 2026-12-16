@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.219.1 - 2026-12-16
+
+### Changed
+
+- The AI usage card in the sidebar stays open until you close it, across sidebar collapses and relaunches.
+
 ## 0.219.0 - 2026-12-15
 
 ### Changed

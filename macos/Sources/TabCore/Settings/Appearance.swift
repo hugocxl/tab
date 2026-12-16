@@ -138,6 +138,9 @@ public struct Appearance: Codable, Equatable, Sendable {
     public var sidePanelWidth: Double?
     /// Shows changed files as a folder tree in Source Control.
     public var sourceControlTree: Bool
+    /// The left sidebar's footer card left open, such as AI usage. It stays
+    /// open until closed with its button, across collapses and relaunches.
+    public var sidebarCard: String?
 
     enum CodingKeys: String, CodingKey {
         case colorScheme
@@ -149,6 +152,7 @@ public struct Appearance: Codable, Equatable, Sendable {
         case darkTheme, lightTheme, sidebarExpanded, sidebarLayout, sidebarHost, sidebarExpandedWidth
         case worktreeRecent, paletteRecent, repositoryRecent
         case sidebarFocus, sidePanel, lastSidePanel, sidePanelWidth, sourceControlTree, sidebarRepositoryOrder
+        case sidebarCard
     }
 
     public init() {
@@ -173,6 +177,7 @@ public struct Appearance: Codable, Equatable, Sendable {
         lastSidePanel = .files
         sidePanelWidth = nil
         sourceControlTree = false
+        sidebarCard = nil
     }
 
     public init(from decoder: Decoder) throws {
@@ -199,6 +204,7 @@ public struct Appearance: Codable, Equatable, Sendable {
         lastSidePanel = try container.value(.lastSidePanel, d.lastSidePanel)
         sourceControlTree = try container.value(.sourceControlTree, d.sourceControlTree)
         sidePanelWidth = try container.decodeIfPresent(Double.self, forKey: .sidePanelWidth)
+        sidebarCard = try container.decodeIfPresent(String.self, forKey: .sidebarCard)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -224,6 +230,8 @@ public struct Appearance: Codable, Equatable, Sendable {
         try container.encode(lastSidePanel, forKey: .lastSidePanel)
         try container.encode(sourceControlTree, forKey: .sourceControlTree)
         try container.encodeIfPresent(sidePanelWidth, forKey: .sidePanelWidth)
+        // Written as null when closed, so saving only changes clears it in the file.
+        try container.encode(sidebarCard, forKey: .sidebarCard)
     }
 
     /// The `appearance` section of `url`, or the defaults without one.
