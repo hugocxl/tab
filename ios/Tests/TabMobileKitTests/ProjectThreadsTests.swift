@@ -207,7 +207,7 @@ final class ProjectThreadsTests: XCTestCase {
         model.projectThreads[project] = [working, done, waiting, archived]
         let rows = model.threadRows(project)
         XCTAssertEqual(rows.map(\.title), ["Ask", "Build"])
-        XCTAssertEqual(rows.map(\.id.uuid), [waiting.id.uuid, working.id.uuid], "each row opens its thread")
+        XCTAssertEqual(rows.map(\.id.uuid), [waiting.id.uuid, working.id.uuid], "each row is its thread")
     }
 
     func testProjectIconsFallBackToLayers() {

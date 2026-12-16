@@ -170,7 +170,7 @@ public struct TabCard: Identifiable, Hashable, Sendable {
     /// The card's Mac isn't connected: the card shows dimmed until it is.
     public var offline: Bool = false
     /// A project's threads at work, waiting or failed, as the desktop's project card lists
-    /// them under its name: those waiting on you first. Each row's ID is its thread's.
+    /// them under its name: those waiting on you first. Tapping one opens the project.
     public var threads: [CardPane] = []
 
     /// The pane the card's title row stands for: a lone pane, else the most

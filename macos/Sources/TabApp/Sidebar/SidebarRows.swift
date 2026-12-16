@@ -38,8 +38,6 @@ final class SidebarCardView: HoverView {
     private var hoverWork: DispatchWorkItem?
     /// Focuses a pane clicked in the card's list.
     var onPaneClick: ((PaneId) -> Void)?
-    /// Opens a project thread clicked in a project's card.
-    var onThreadClick: ((ActivityCardData.PaneRow.ThreadLink) -> Void)?
     var menuProvider: (() -> NSMenu?)?
     /// Shows a check button at the end of the title row while hovered.
     var onClose: (() -> Void)? {
@@ -441,9 +439,6 @@ final class SidebarCardView: HoverView {
         guard !data.unavailable, bounds.contains(point) else { return }
         if let row = paneRows.first(where: { $0.frame.contains(point) }), let onPaneClick {
             onPaneClick(row.row.id)
-        } else if let row = subtaskRows.first(where: { $0.frame.contains(point) }),
-                  let thread = row.thread, let onThreadClick {
-            onThreadClick(thread)
         } else if let row = subtaskRows.first(where: { $0.frame.contains(point) }), row.opensPane, let onPaneClick {
             onPaneClick(row.pane)
         } else {

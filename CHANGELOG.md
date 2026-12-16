@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.228.0 - 2026-12-16
+
+### Changed
+
+- Clicking anywhere on a project's card opens the project, never one of its threads.
+
 ## 0.227.0 - 2026-12-16
 
 ### Changed

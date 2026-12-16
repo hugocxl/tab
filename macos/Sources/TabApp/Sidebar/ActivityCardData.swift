@@ -121,7 +121,7 @@ struct ActivityCardData: Equatable {
             /// A thread's status, drawn with the panes' glyphs; nil for a
             /// background agent or shell, which shows a dim spinner.
             var status: Status? = nil
-            /// The project thread the row opens when clicked.
+            /// The project thread the row stands for; clicking it opens the project, as the card does.
             var thread: ThreadLink? = nil
             /// The repositories a lane's thread works in, which the card groups its rows by.
             var lane: String? = nil

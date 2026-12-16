@@ -396,20 +396,10 @@ final class SidebarViewController: NSViewController {
         view.onHover = { [weak self] in self?.model.prepare(target) }
         // Projects stay; only tabs and checkouts close.
         if !isProject(target) { view.onClose = { [weak self] in self?.model.close(target) } }
-        view.onPaneClick = { [weak self] pane in self?.model.selectCardPane(pane, of: target) }
-        if case .repository(let project) = target, isProject(target) {
-            // As the Threads panel opens it: beside the coordinator, else the project shows.
-            view.onThreadClick = { [weak self] thread in
-                guard let self else { return }
-                if let lane = thread.lane,
-                   self.model.openProjectLane(session: thread.session, provider: thread.provider, lane: lane,
-                                              project: project) != nil {
-                    return
-                }
-                if self.model.openProjectThread(session: thread.session, provider: thread.provider, in: project) == nil {
-                    self.model.select(target)
-                }
-            }
+        // A click anywhere on a project's card opens the project, its thread rows included;
+        // its threads open from the project's Threads tab.
+        if !isProject(target) {
+            view.onPaneClick = { [weak self] pane in self?.model.selectCardPane(pane, of: target) }
         }
         view.menuProvider = { [weak self, weak view] in self?.cardMenu(card, anchor: view) }
         return view
