@@ -340,11 +340,12 @@ final class PaletteSource: PaletteDataSource {
                                     target: .run { [weak self] in self?.model.showRemoteServersSettings() }))
         command(.openSettings, "Open Settings", .settings)
         if current.isProject {
-            // A project's closed view: no other panes, files, Git or worktrees.
-            let git: Set<String> = ["switch_branch", "git_changes", "new_branch"]
-            commands.removeAll { command in
-                ShortcutId(rawValue: command.id).map(Actions.closedViewBlocked.contains) == true
-                    || git.contains(command.id) || command.id.hasPrefix("pane_")
+            // Pages listing a repository's files or terminals go through the
+            // action, which shows them for Home rather than the project.
+            for index in commands.indices {
+                guard let id = ShortcutId(rawValue: commands[index].id), Actions.homeCommands.contains(id) else { continue }
+                commands[index].target = .run { [weak self] in self?.perform?(id) }
+                commands[index].disabled = false
             }
         }
         return commands

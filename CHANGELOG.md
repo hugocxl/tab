@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.219.2 - 2026-12-16
+
+### Changed
+
+- Every shortcut and palette command works in a project, opening tabs, panes, files and Git in Home.
+
 ## 0.219.1 - 2026-12-16
 
 ### Changed

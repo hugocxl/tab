@@ -16,25 +16,30 @@ final class Actions {
         model.activePane.flatMap { model.panes.controller(for: $0) } as? TerminalPane
     }
 
-    /// Commands a project's closed view leaves out: it shows one
-    /// coordinator pane and the thread it inspects, with no files, Git,
-    /// worktrees or other panes.
-    static let closedViewBlocked: Set<ShortcutId> = [
+    /// Commands that need a regular repository. A project shows only its
+    /// coordinator and the thread it inspects, so from a project they run
+    /// in its server's Home, as New Home Terminal does.
+    static let homeCommands: Set<ShortcutId> = [
         .toggleFiles, .toggleSourceControl, .goToFile, .findInFiles, .newWorktree, .switchWorktree,
-        .splitRight, .splitDown, .newTab, .newAgent,
-        .newTabInRepository, .newAgentInRepository, .existingTerminals, .closeTab,
+        .splitRight, .splitDown, .newTab, .newAgent, .existingTerminals,
         .newAgentPane, .newBrowserPane, .newSimulatorPane, .newAgentPaneBelow, .newBrowserPaneBelow, .newSimulatorPaneBelow,
     ]
-
-    /// Whether `id` does something in the repository shown now.
-    func isAvailable(_ id: ShortcutId) -> Bool {
-        !(model.currentRepository.isProject && Self.closedViewBlocked.contains(id))
-    }
 
     /// Runs `id`; false when it does nothing here, so the key goes on.
     @discardableResult
     func perform(_ id: ShortcutId) -> Bool {
-        guard isAvailable(id) else { return false }
+        let current = model.currentRepository
+        if current.isProject {
+            // Close Tab closes the thread a project shows, never the project.
+            if id == .closeTab {
+                model.closePane()
+                return true
+            }
+            if Self.homeCommands.contains(id) {
+                let home = model.state.repositories.first { $0.home && $0.serverId == current.serverId } ?? model.state.home
+                model.selectRepository(home.id)
+            }
+        }
         if let pane = model.activePane,
            let browser = model.controller(for: pane) as? BrowserPaneContent,
            browser.controller.perform(id) { return true }

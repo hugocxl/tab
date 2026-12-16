@@ -118,10 +118,9 @@ enum MenuBarBuilder {
     }
 }
 
-/// Runs a shortcut from the menu bar, and disables it where it does nothing,
-/// such as splitting panes in a project.
+/// Runs a shortcut from the menu bar.
 @MainActor
-private final class ShortcutMenuTarget: NSObject, NSMenuItemValidation {
+private final class ShortcutMenuTarget: NSObject {
     let id: ShortcutId
     weak var actions: Actions?
 
@@ -131,8 +130,4 @@ private final class ShortcutMenuTarget: NSObject, NSMenuItemValidation {
     }
 
     @objc func run(_ sender: Any?) { actions?.perform(id) }
-
-    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        actions?.isAvailable(id) ?? false
-    }
 }

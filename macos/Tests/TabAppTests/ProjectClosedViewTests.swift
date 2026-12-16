@@ -78,6 +78,23 @@ final class ProjectClosedViewTests: XCTestCase {
         XCTAssertEqual(projectPanes, [coordinator])
     }
 
+    func testRepositoryShortcutsFromAProjectRunInHome() throws {
+        let coordinator = try openCoordinator()
+        let actions = Actions(model: model)
+        let home = model.state.home.id
+        XCTAssertTrue(actions.perform(.newTab))
+        XCTAssertEqual(model.currentRepository.id, home)
+        XCTAssertEqual(model.state.repository(home)?.tabs.count, 1)
+        model.selectRepository(project.id)
+        XCTAssertTrue(actions.perform(.splitRight))
+        XCTAssertEqual(model.currentRepository.id, home)
+        XCTAssertEqual(projectPanes, [coordinator])
+        model.selectRepository(project.id)
+        XCTAssertTrue(actions.perform(.closeTab), "Close Tab closes a thread, never the project")
+        XCTAssertEqual(model.currentRepository.id, project.id)
+        XCTAssertEqual(projectPanes, [coordinator])
+    }
+
     func testCoordinatorPaneAndTabDoNotClose() async throws {
         let coordinator = try openCoordinator()
         model.closePane(coordinator)
