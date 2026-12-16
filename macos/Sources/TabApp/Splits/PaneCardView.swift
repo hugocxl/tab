@@ -273,8 +273,10 @@ final class PaneCardView: HoverView {
         layer?.backgroundColor = theme.paneBackground.cgColor
         header.wantsLayer = true
         header.layer?.backgroundColor = theme.paneBackground.cgColor
-        // Glass panes draw no border, so the glass's own edge catches the light.
-        layer?.borderWidth = theme.glassPanes ? 0 : Metrics.border
+        // Glass panes draw no border, so the glass's own edge catches the light; compact
+        // panes meet edge to edge, the hairline between them drawn by the split view.
+        layer?.borderWidth = theme.glassPanes || theme.compactPanes ? 0 : Metrics.border
+        layer?.cornerRadius = theme.compactPanes ? 0 : Metrics.cardRadius
         layer?.borderColor = theme.cardBorder.cgColor
     }
 

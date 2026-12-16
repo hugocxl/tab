@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.223.0 - 2026-12-16
+
+### Added
+
+- A Pane style setting shows panes as floating cards or joined edge to edge.
+
 ## 0.222.0 - 2026-12-16
 
 ### Added

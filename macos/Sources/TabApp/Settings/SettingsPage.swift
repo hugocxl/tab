@@ -232,6 +232,8 @@ struct SettingControlView: View {
                 .disabled(!spec.enabled)
         case .choice(let spec):
             ChoiceView(spec: spec)
+        case .segmented(let spec) where !spec.icons.isEmpty:
+            IconSegmentedControl(spec: spec)
         case .segmented(let spec):
             Picker(spec.label, selection: Binding(get: { spec.selected }, set: { spec.change($0) })) {
                 ForEach(spec.titles.indices, id: \.self) { index in
@@ -694,5 +696,37 @@ private struct PositionPicker: View {
         .buttonStyle(.plain)
         .accessibilityLabel(position.title.prefix(1).uppercased() + position.title.dropFirst())
         .accessibilityAddTraits(selected ? [.isSelected] : [])
+    }
+}
+
+/// A segmented control whose segments show an icon before their title, which the system
+/// segmented picker leaves out.
+private struct IconSegmentedControl: View {
+    let spec: SegmentedSpec
+    @Environment(\.settingsTheme) private var theme
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(spec.titles.indices, id: \.self) { index in
+                let selected = index == spec.selected
+                Button { spec.change(index) } label: {
+                    HStack(spacing: 6) {
+                        if spec.icons.indices.contains(index) { Image(spec.icons[index], size: 14) }
+                        Text(spec.titles[index])
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(height: 24)
+                    .foregroundStyle(selected ? (theme?.text ?? .primary) : (theme?.secondaryText ?? .secondary))
+                    .background(selected ? (theme?.text ?? .primary).opacity(0.14) : .clear, in: Capsule())
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(spec.label): \(spec.titles[index])")
+                .accessibilityAddTraits(selected ? [.isSelected] : [])
+            }
+        }
+        .padding(2)
+        .background((theme?.text ?? .primary).opacity(0.06), in: Capsule())
+        .fixedSize()
     }
 }

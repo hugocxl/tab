@@ -1,7 +1,7 @@
 import CoreGraphics
 import TabCore
 
-/// The split layout's geometry: an 8pt gutter
+/// The split layout's geometry: an 8pt gutter (a 1pt hairline for compact panes)
 /// between the two sides of each split, only the shared edge snapped to
 /// simulator pixels, and a ratio that follows the pointer.
 public enum SplitGeometry {
@@ -11,9 +11,10 @@ public enum SplitGeometry {
 
     /// For extent `E`, ratio `r` and scale `s`: the first side's extent, the
     /// gutter's, and where the second side starts.
-    public static func gutter(extent: CGFloat, ratio: CGFloat, scale: CGFloat) -> (first: CGFloat, gutter: CGFloat, secondOrigin: CGFloat) {
+    public static func gutter(extent: CGFloat, ratio: CGFloat, scale: CGFloat,
+                              gutter: CGFloat = SplitGeometry.gutter) -> (first: CGFloat, gutter: CGFloat, secondOrigin: CGFloat) {
         let extent = max(extent, 0)
-        let gutter = min(extent, Self.gutter)
+        let gutter = min(extent, gutter)
         let available = extent - gutter
         let scale = max(scale, 1)
         let first = min(max((available * ratio * scale).rounded() / scale, 0), available)
@@ -21,17 +22,18 @@ public enum SplitGeometry {
     }
 
     /// The two sides and the gutter between them of a split of `bounds`.
-    public static func split(_ bounds: CGRect, axis: Axis, ratio: Double, scale: CGFloat) -> (first: CGRect, divider: CGRect, second: CGRect) {
+    public static func split(_ bounds: CGRect, axis: Axis, ratio: Double, scale: CGFloat,
+                             gutter: CGFloat = SplitGeometry.gutter) -> (first: CGRect, divider: CGRect, second: CGRect) {
         switch axis {
         case .horizontal:
-            let (first, gutter, second) = Self.gutter(extent: bounds.width, ratio: CGFloat(ratio), scale: scale)
+            let (first, gutter, second) = Self.gutter(extent: bounds.width, ratio: CGFloat(ratio), scale: scale, gutter: gutter)
             return (
                 CGRect(x: bounds.minX, y: bounds.minY, width: first, height: bounds.height),
                 CGRect(x: bounds.minX + first, y: bounds.minY, width: gutter, height: bounds.height),
                 CGRect(x: bounds.minX + second, y: bounds.minY, width: max(bounds.width - second, 0), height: bounds.height)
             )
         case .vertical:
-            let (first, gutter, second) = Self.gutter(extent: bounds.height, ratio: CGFloat(ratio), scale: scale)
+            let (first, gutter, second) = Self.gutter(extent: bounds.height, ratio: CGFloat(ratio), scale: scale, gutter: gutter)
             return (
                 CGRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: first),
                 CGRect(x: bounds.minX, y: bounds.minY + first, width: bounds.width, height: gutter),
@@ -41,22 +43,24 @@ public enum SplitGeometry {
     }
 
     /// The ratio after the pointer moved `delta` along a split of `extent`.
-    public static func ratio(from start: Double, delta: CGFloat, extent: CGFloat) -> Double {
+    public static func ratio(from start: Double, delta: CGFloat, extent: CGFloat, gutter: CGFloat = SplitGeometry.gutter) -> Double {
         let ratio = start + Double(delta / max(extent - gutter, 1))
         return min(max(ratio, Layout<PaneId>.minimumRatio), Layout<PaneId>.maximumRatio)
     }
 
     /// Where each leaf goes in `bounds` (top-left origin).
-    public static func frames<Leaf>(_ layout: Layout<Leaf>, in bounds: CGRect, scale: CGFloat) -> [(Leaf, CGRect)] {
+    public static func frames<Leaf>(_ layout: Layout<Leaf>, in bounds: CGRect, scale: CGFloat,
+                                    gutter: CGFloat = SplitGeometry.gutter) -> [(Leaf, CGRect)] {
         var frames: [(Leaf, CGRect)] = []
-        visit(layout, bounds, scale) { leaf, rect in frames.append((leaf, rect)) }
+        visit(layout, bounds, scale, gutter) { leaf, rect in frames.append((leaf, rect)) }
         return frames
     }
 
     /// Each split's gutter with its path, for resizing.
-    public static func dividers<Leaf>(_ layout: Layout<Leaf>, in bounds: CGRect, scale: CGFloat) -> [Divider] {
+    public static func dividers<Leaf>(_ layout: Layout<Leaf>, in bounds: CGRect, scale: CGFloat,
+                                      gutter: CGFloat = SplitGeometry.gutter) -> [Divider] {
         var dividers: [Divider] = []
-        collect(layout, bounds, scale, path: [], into: &dividers)
+        collect(layout, bounds, scale, gutter, path: [], into: &dividers)
         return dividers
     }
 
@@ -86,23 +90,25 @@ public enum SplitGeometry {
         }
     }
 
-    private static func visit<Leaf>(_ layout: Layout<Leaf>, _ bounds: CGRect, _ scale: CGFloat, _ body: (Leaf, CGRect) -> Void) {
+    private static func visit<Leaf>(_ layout: Layout<Leaf>, _ bounds: CGRect, _ scale: CGFloat, _ gutter: CGFloat,
+                                    _ body: (Leaf, CGRect) -> Void) {
         switch layout {
         case .leaf(let leaf):
             body(leaf, bounds)
         case let .split(axis, ratio, first, second):
-            let parts = split(bounds, axis: axis, ratio: ratio, scale: scale)
-            visit(first, parts.first, scale, body)
-            visit(second, parts.second, scale, body)
+            let parts = split(bounds, axis: axis, ratio: ratio, scale: scale, gutter: gutter)
+            visit(first, parts.first, scale, gutter, body)
+            visit(second, parts.second, scale, gutter, body)
         }
     }
 
-    private static func collect<Leaf>(_ layout: Layout<Leaf>, _ bounds: CGRect, _ scale: CGFloat, path: [Branch], into dividers: inout [Divider]) {
+    private static func collect<Leaf>(_ layout: Layout<Leaf>, _ bounds: CGRect, _ scale: CGFloat, _ gutter: CGFloat, path: [Branch],
+                                      into dividers: inout [Divider]) {
         guard case let .split(axis, ratio, first, second) = layout else { return }
-        let parts = split(bounds, axis: axis, ratio: ratio, scale: scale)
+        let parts = split(bounds, axis: axis, ratio: ratio, scale: scale, gutter: gutter)
         dividers.append(Divider(path: path, axis: axis, ratio: ratio, frame: parts.divider, bounds: bounds))
-        collect(first, parts.first, scale, path: path + [.first], into: &dividers)
-        collect(second, parts.second, scale, path: path + [.second], into: &dividers)
+        collect(first, parts.first, scale, gutter, path: path + [.first], into: &dividers)
+        collect(second, parts.second, scale, gutter, path: path + [.second], into: &dividers)
     }
 }
 

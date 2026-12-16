@@ -90,6 +90,8 @@ struct PositionSpec {
 
 struct SegmentedSpec {
     var titles: [String]
+    /// An icon before each title, or none.
+    var icons: [AppIcon] = []
     var selected: Int
     var label: String
     var change: (Int) -> Void

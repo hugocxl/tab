@@ -191,8 +191,9 @@ final class SettingsPageBuilder {
         .position(PositionSpec(selected: selected, label: items[id]?.label ?? id, change: change))
     }
 
-    func segmented(_ id: String, _ titles: [String], selected: Int, _ change: @escaping (Int) -> Void) -> SettingControl {
-        .segmented(SegmentedSpec(titles: titles, selected: selected, label: items[id]?.label ?? id, change: change))
+    func segmented(_ id: String, _ titles: [String], icons: [AppIcon] = [], selected: Int,
+                   _ change: @escaping (Int) -> Void) -> SettingControl {
+        .segmented(SegmentedSpec(titles: titles, icons: icons, selected: selected, label: items[id]?.label ?? id, change: change))
     }
 
     func button(_ title: String, style: ButtonSpec.Style = .normal, enabled: Bool = true, icon: AppIcon? = nil, help: String? = nil,

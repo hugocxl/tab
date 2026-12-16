@@ -146,6 +146,8 @@ public enum AppIcon: String, CaseIterable, Sendable {
     case ohMyPi = "oh-my-pi"
     case opencode
     case oxc
+    case paneComfortable = "pane-comfortable"
+    case paneCompact = "pane-compact"
     case panelLeft = "panel-left"
     case panelRight = "panel-right"
     case paperclip
@@ -503,6 +505,8 @@ public enum AppIcon: String, CaseIterable, Sendable {
         case .ohMyPi: return "function"
         case .opencode: return "chevron.left.forwardslash.chevron.right"
         case .oxc: return "o.circle"
+        case .paneComfortable: return "square.grid.2x2"
+        case .paneCompact: return "rectangle.split.2x2"
         case .panelLeft: return "sidebar.left"
         case .panelRight: return "sidebar.right"
         case .paperclip: return "paperclip"

@@ -78,8 +78,25 @@ final class SplitContainerView: ThemedView {
 
     override var mouseDownCanMoveWindow: Bool { false }
 
+    /// Compact panes leave hairline gaps; the container shows through them as the lines.
+    override func themeDidChange() {
+        super.themeDidChange()
+        wantsLayer = true
+        layer?.backgroundColor = theme.compactPanes ? theme.cardBorder.cgColor : nil
+        needsLayout = true
+    }
+
     private var tab: Tab? { model.activeTab }
-    private var content: CGRect { bounds.insetBy(dx: Metrics.gutter, dy: Metrics.gutter) }
+    /// Where panes go: inset by the gutter for floating cards; for compact panes the whole
+    /// view, less a hairline beside each open sidebar.
+    private var content: CGRect {
+        guard theme.compactPanes else { return bounds.insetBy(dx: Metrics.gutter, dy: Metrics.gutter) }
+        let leading: CGFloat = model.sidebarExpanded ? 1 : 0
+        let trailing: CGFloat = model.rightSidebarVisible ? 1 : 0
+        return CGRect(x: leading, y: 0, width: max(bounds.width - leading - trailing, 0), height: bounds.height)
+    }
+    /// The gap between panes: the gutter, or a hairline between compact panes.
+    private var gap: CGFloat { theme.compactPanes ? 1 : SplitGeometry.gutter }
     private var scale: CGFloat { window?.backingScaleFactor ?? 2 }
 
     /// What of `tab` shows here: a project's thread shows in its Threads tab
@@ -198,7 +215,7 @@ final class SplitContainerView: ThemedView {
         canvasOrder.insert(tabId, at: 0)
         addSubview(canvas, positioned: .below, relativeTo: preview)
         let (laidOut, zoomed) = shown(tab)
-        let frames = zoomed.map { [($0, content)] } ?? SplitGeometry.frames(laidOut, in: content, scale: scale)
+        let frames = zoomed.map { [($0, content)] } ?? SplitGeometry.frames(laidOut, in: content, scale: scale, gutter: gap)
         for (id, frame) in frames {
             guard cards[id] == nil, let controller = model.controller(for: id) else { continue }
             let card = PaneCardView(pane: id, model: model)
@@ -393,10 +410,10 @@ final class SplitContainerView: ThemedView {
             cards[zoomed]?.frame = content
             dividers = []
         } else {
-            for (pane, frame) in SplitGeometry.frames(layout, in: content, scale: scale) {
+            for (pane, frame) in SplitGeometry.frames(layout, in: content, scale: scale, gutter: gap) {
                 cards[pane]?.frame = frame
             }
-            dividers = SplitGeometry.dividers(layout, in: content, scale: scale)
+            dividers = SplitGeometry.dividers(layout, in: content, scale: scale, gutter: gap)
         }
         updateDividerTracking()
         showDividerLine()
@@ -490,7 +507,7 @@ final class SplitContainerView: ThemedView {
         while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
             let location = convert(next.locationInWindow, from: nil)
             let delta = divider.axis == .horizontal ? location.x - start.x : location.y - start.y
-            let ratio = SplitGeometry.ratio(from: divider.ratio, delta: delta, extent: extent)
+            let ratio = SplitGeometry.ratio(from: divider.ratio, delta: delta, extent: extent, gutter: gap)
             if next.type == .leftMouseUp {
                 resizing = nil
                 model.setRatio(tab: tab.id, path: divider.path, ratio: ratio)
@@ -513,7 +530,7 @@ final class SplitContainerView: ThemedView {
         guard creatingView.isHidden, let tab, let window, event.window === window else { return }
         let point = convert(event.locationInWindow, from: nil)
         let (layout, zoomed) = shown(tab)
-        let pane = zoomed ?? SplitGeometry.frames(layout, in: content, scale: scale)
+        let pane = zoomed ?? SplitGeometry.frames(layout, in: content, scale: scale, gutter: gap)
             .first(where: { $0.1.contains(point) })?.0
         guard let pane, cards[pane]?.frame.contains(point) == true else { return }
         model.activatePane(pane)
@@ -525,7 +542,7 @@ final class SplitContainerView: ThemedView {
         guard creatingView.isHidden, event.modifierFlags.contains(.command), let tab, tab.zoomed == nil, tab.panes.count > 1,
               !model.currentRepository.isProject, let window, event.window === window else { return false }
         let point = convert(event.locationInWindow, from: nil)
-        guard let source = SplitGeometry.frames(tab.layout, in: content, scale: scale)
+        guard let source = SplitGeometry.frames(tab.layout, in: content, scale: scale, gutter: gap)
             .first(where: { $0.1.contains(point) })?.0 else { return false }
         model.focusPane(source)
         var dragging = false
@@ -558,7 +575,7 @@ final class SplitContainerView: ThemedView {
 
     private func showPreview(_ target: DropTarget?, layout: Layout<PaneId>, source: PaneId) {
         guard let target, let result = DropTargets.apply(target, to: layout, moving: source),
-              let frame = SplitGeometry.frames(result, in: content, scale: scale).first(where: { $0.0 == source })?.1
+              let frame = SplitGeometry.frames(result, in: content, scale: scale, gutter: gap).first(where: { $0.0 == source })?.1
         else {
             preview.isHidden = true
             return
@@ -714,7 +731,8 @@ final class EmptyRepositoryView: ThemedView {
         glass.appearance = theme.nsAppearance
         glass.apply(theme.paneGlass(isKey: window?.isKeyWindow ?? true, isActive: true))
         layer?.backgroundColor = theme.paneBackground.cgColor
-        layer?.borderWidth = theme.glassPanes ? 0 : Metrics.border
+        layer?.borderWidth = theme.glassPanes || theme.compactPanes ? 0 : Metrics.border
+        layer?.cornerRadius = theme.compactPanes ? 0 : Metrics.cardRadius
         layer?.borderColor = theme.cardBorder.cgColor
     }
 

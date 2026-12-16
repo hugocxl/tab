@@ -72,11 +72,14 @@ public final class AppTheme: ObservableObject {
     public var glassEnabled: Bool { interface.interfaceStyle == .glass && !accessibility.reduceTransparency }
     public var glassPanes: Bool { glassEnabled && interface.glassPanes }
     public var paneBackground: NSColor { glassPanes ? .clear : card }
+    /// Panes joined edge to edge rather than floating as cards.
+    public var compactPanes: Bool { interface.paneStyle == .compact }
     public var interfaceIsDark: Bool { interface.colorScheme == .auto ? systemIsDark : interface.colorScheme == .dark }
 
     public func setInterface(_ appearance: Appearance) {
         guard interface.colorScheme != appearance.colorScheme || interface.interfaceStyle != appearance.interfaceStyle ||
-              interface.glassPanes != appearance.glassPanes || interface.animationStyle != appearance.animationStyle else { return }
+              interface.glassPanes != appearance.glassPanes || interface.animationStyle != appearance.animationStyle ||
+              interface.paneStyle != appearance.paneStyle else { return }
         interface = appearance
         apply()
     }

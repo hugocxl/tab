@@ -113,6 +113,10 @@ extension SettingsModel {
                 store.updateAppearance("glass-panes") { $0.glassPanes = value }
             })
         }
+        b.row("pane-style", b.segmented("pane-style", ["Comfortable", "Compact"], icons: [.paneComfortable, .paneCompact],
+                                        selected: PaneStyle.allCases.firstIndex(of: appearance.paneStyle) ?? 0) { [store] index in
+            store.updateAppearance("pane-style") { $0.paneStyle = PaneStyle.allCases[index] }
+        })
         b.row("sidebar", b.toggle("sidebar", appearance.sidebarExpanded) { [store] value in
             store.updateAppearance("sidebar") { $0.sidebarExpanded = value }
         })

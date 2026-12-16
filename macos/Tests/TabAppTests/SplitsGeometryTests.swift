@@ -68,4 +68,14 @@ final class SplitsGeometryTests: XCTestCase {
         XCTAssertEqual(PaneCardView.splitTitle("zsh ~/repos/tab").1, "~/repos/tab")
         XCTAssertEqual(PaneCardView.splitTitle("Tab macOS Swift port").1, "")
     }
+
+    func testCompactPanesMeetAcrossAHairline() {
+        let left = PaneId(), right = PaneId()
+        let layout = Layout<PaneId>.split(axis: .horizontal, ratio: 0.5, first: .leaf(left), second: .leaf(right))
+        let frames = SplitGeometry.frames(layout, in: CGRect(x: 0, y: 0, width: 201, height: 100), scale: 2, gutter: 1)
+        XCTAssertEqual(frames.map(\.1), [CGRect(x: 0, y: 0, width: 100, height: 100), CGRect(x: 101, y: 0, width: 100, height: 100)])
+        let divider = SplitGeometry.dividers(layout, in: CGRect(x: 0, y: 0, width: 201, height: 100), scale: 2, gutter: 1)
+        XCTAssertEqual(divider.first?.frame.width, 1)
+        XCTAssertEqual(SplitGeometry.ratio(from: 0.5, delta: 20, extent: 201, gutter: 1), 0.6, accuracy: 0.0001)
+    }
 }

@@ -87,6 +87,12 @@ public enum InterfaceStyle: String, Codable, Sendable, CaseIterable {
     case classic, glass
 }
 
+/// How panes sit in the window: floating cards with gaps around them, or joined edge to
+/// edge with a hairline between them.
+public enum PaneStyle: String, Codable, Sendable, CaseIterable {
+    case comfortable, compact
+}
+
 /// The timing of pane and sidebar transitions.
 public enum InterfaceAnimation: String, Codable, Sendable, CaseIterable {
     case snappy, natural, off
@@ -112,6 +118,8 @@ public struct Appearance: Codable, Equatable, Sendable {
     public var interfaceStyle: InterfaceStyle
     /// Extends Glass to pane backgrounds; content colors remain intact.
     public var glassPanes: Bool
+    /// Floating pane cards, or panes joined edge to edge.
+    public var paneStyle: PaneStyle
     /// Pane and sidebar transitions, subject to Reduce Motion.
     public var animationStyle: InterfaceAnimation
     /// Resizes the window with the sidebar to preserve the content width.
@@ -148,6 +156,7 @@ public struct Appearance: Codable, Equatable, Sendable {
         case colorScheme
         case interfaceStyle
         case glassPanes
+        case paneStyle
         case animationStyle
         case preservePaneWidth
         case sidebarGesture
@@ -161,6 +170,7 @@ public struct Appearance: Codable, Equatable, Sendable {
         colorScheme = .auto
         interfaceStyle = .classic
         glassPanes = true
+        paneStyle = .comfortable
         animationStyle = .natural
         preservePaneWidth = false
         sidebarGesture = .off
@@ -189,6 +199,7 @@ public struct Appearance: Codable, Equatable, Sendable {
         colorScheme = try container.value(.colorScheme, d.colorScheme)
         interfaceStyle = try container.value(.interfaceStyle, d.interfaceStyle)
         glassPanes = try container.value(.glassPanes, d.glassPanes)
+        paneStyle = try container.value(.paneStyle, d.paneStyle)
         animationStyle = try container.value(.animationStyle, d.animationStyle)
         preservePaneWidth = try container.value(.preservePaneWidth, d.preservePaneWidth)
         sidebarGesture = try container.value(.sidebarGesture, d.sidebarGesture)
@@ -216,6 +227,7 @@ public struct Appearance: Codable, Equatable, Sendable {
         try container.encode(colorScheme, forKey: .colorScheme)
         try container.encode(interfaceStyle, forKey: .interfaceStyle)
         try container.encode(glassPanes, forKey: .glassPanes)
+        try container.encode(paneStyle, forKey: .paneStyle)
         try container.encode(animationStyle, forKey: .animationStyle)
         try container.encode(preservePaneWidth, forKey: .preservePaneWidth)
         try container.encode(sidebarGesture, forKey: .sidebarGesture)

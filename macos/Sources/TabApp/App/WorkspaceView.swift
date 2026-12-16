@@ -306,7 +306,7 @@ final class WorkspaceView: ThemedView {
     private func cutVeil(animated: Bool) {
         guard theme.glassEnabled else { return }
         let holes = splits.surfaceFrames.map { splits.convert($0, to: veil) }
-        veil.cutOut(holes, radius: Metrics.cardRadius, duration: animated ? InterfaceMotion.duration(model.appearance.animationStyle) : 0)
+        veil.cutOut(holes, radius: theme.compactPanes ? 0 : Metrics.cardRadius, duration: animated ? InterfaceMotion.duration(model.appearance.animationStyle) : 0)
     }
 
     /// Shows the updater's chip among the notices.
