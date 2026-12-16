@@ -124,6 +124,9 @@ final class PaneRowView: UIView {
     private var titleBottom: NSLayoutConstraint?
     private var iconCenter: NSLayoutConstraint?
     private var sizeConstraints: [NSLayoutConstraint] = []
+    /// The corner joining a project's thread row to the project above it, as the desktop draws it.
+    private let connector = CAShapeLayer()
+    private var branches = false
 
     /// The running time of the pane's turn, which the card keeps current.
     var elapsed = "" {
@@ -161,6 +164,13 @@ final class PaneRowView: UIView {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
+        connector.fillColor = nil
+        connector.lineWidth = 1
+        connector.isHidden = true
+        layer.addSublayer(connector)
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: PaneRowView, _: UITraitCollection) in
+            view.setNeedsLayout()
+        }
         let detailShare = detailLabel.widthAnchor.constraint(greaterThanOrEqualTo: widthAnchor, multiplier: 0.4)
         detailShare.priority = .defaultLow + 2
         NSLayoutConstraint.activate([
@@ -181,8 +191,12 @@ final class PaneRowView: UIView {
     /// Shows `row`; `title` replaces its text when the row is its card's
     /// title. `showsIcon` is false for a title whose panes already list their
     /// icons, and `idleCircle` shows an empty status circle while idle.
-    func configure(_ row: CardPane, title: String? = nil, showsIcon: Bool = true, idleCircle: Bool = false) {
+    /// `branches` indents a project's thread row under the project, joined to it by a corner.
+    func configure(_ row: CardPane, title: String? = nil, showsIcon: Bool = true, idleCircle: Bool = false, branches: Bool = false) {
         self.row = row
+        self.branches = branches
+        connector.isHidden = !branches
+        setNeedsLayout()
         let isTitle = title != nil
         let font = isTitle ? CardStyle.title : CardStyle.row
         titleLabel.text = title ?? row.title
@@ -209,19 +223,35 @@ final class PaneRowView: UIView {
 
         let padding = isTitle ? CardStyle.titlePadding : CardStyle.rowPadding
         NSLayoutConstraint.deactivate(sizeConstraints + [titleLeading, lineCenter, titleTop, titleBottom, iconCenter].compactMap { $0 })
-        iconCenter = icon.centerXAnchor.constraint(equalTo: leadingAnchor, constant: CardStyle.iconSide / 2)
+        let indent: CGFloat = branches ? CardStyle.iconSide + 4 : 0
+        iconCenter = icon.centerXAnchor.constraint(equalTo: leadingAnchor, constant: indent + CardStyle.iconSide / 2)
         sizeConstraints = [
             icon.widthAnchor.constraint(equalToConstant: side),
             icon.heightAnchor.constraint(equalToConstant: side),
             status.widthAnchor.constraint(equalToConstant: side),
             status.heightAnchor.constraint(equalToConstant: side),
         ]
-        titleLeading = titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: showsIcon ? CardStyle.textInset : 0)
+        titleLeading = titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: indent + (showsIcon ? CardStyle.textInset : 0))
         titleTop = titleLabel.topAnchor.constraint(equalTo: topAnchor, constant: padding)
         titleBottom = titleLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -padding)
         // Everything lines up with the first line when a title wraps.
         lineCenter = trail.centerYAnchor.constraint(equalTo: titleLabel.topAnchor, constant: (font.lineHeight / 2).rounded())
         NSLayoutConstraint.activate(sizeConstraints + [titleLeading, lineCenter, titleTop, titleBottom, iconCenter].compactMap { $0 })
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard branches else { return }
+        // From under the project's icon down to this row's middle, then across to its icon.
+        let x = (CardStyle.iconSide / 2).rounded() + 0.5
+        let y = icon.frame.midY.rounded() + 0.5
+        let path = UIBezierPath()
+        path.move(to: CGPoint(x: x, y: 0))
+        path.addLine(to: CGPoint(x: x, y: y - 4))
+        path.addQuadCurve(to: CGPoint(x: x + 4, y: y), controlPoint: CGPoint(x: x, y: y))
+        path.addLine(to: CGPoint(x: icon.frame.minX - 3, y: y))
+        connector.path = path.cgPath
+        connector.strokeColor = UIColor.tertiaryLabel.resolvedColor(with: traitCollection).cgColor
     }
 }
 
@@ -368,8 +398,8 @@ final class TabCardCell: UICollectionViewListCell {
             titleRow.configure(lead, title: card.title, showsIcon: card.rows.count == 1, idleCircle: card.rows.count > 1)
         }
 
-        // A lone pane is what the title row already describes.
-        let rows = card.rows.count > 1 ? card.rows : []
+        // A lone pane is what the title row already describes; a project lists its threads at work.
+        let rows = card.repository.isProject ? card.threads : card.rows.count > 1 ? card.rows : []
         while paneStack.arrangedSubviews.count > rows.count {
             paneStack.arrangedSubviews.last?.removeFromSuperview()
         }
@@ -379,7 +409,7 @@ final class TabCardCell: UICollectionViewListCell {
             paneStack.addArrangedSubview(row)
         }
         for (view, row) in zip(paneStack.arrangedSubviews.compactMap { $0 as? PaneRowView }, rows) {
-            view.configure(row)
+            view.configure(row, branches: card.repository.isProject)
         }
         paneStack.setShown(!rows.isEmpty)
 
@@ -404,7 +434,7 @@ final class TabCardCell: UICollectionViewListCell {
         contentView.alpha = card.offline ? 0.5 : 1
 
         updateElapsed()
-        let statuses = card.rows.map { "\($0.title) \(Self.describe($0.status))" }
+        let statuses = (card.rows + card.threads).map { "\($0.title) \(Self.describe($0.status))" }
         accessibilityLabel = ([showsRepository ? card.repositoryName : nil, card.title, name, card.branch, card.primary ? "primary" : nil] + statuses
             + [card.offline ? "not connected" : nil])
             .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")

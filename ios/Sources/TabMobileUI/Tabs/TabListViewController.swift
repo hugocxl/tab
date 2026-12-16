@@ -649,6 +649,11 @@ final class TabListViewController: UICollectionViewController {
             cell.configure(entry.card, icon: icon(entry.card.iconRepository, on: entry.server), showsRepository: !grouped)
             cell.onOpenPane = { [weak self] pane in
                 guard let self, let entry = cards[id] else { return }
+                // A project's row stands for one of its threads.
+                if let thread = entry.server.projectThreads[entry.card.repository.id]?.first(where: { $0.id.uuid == pane.uuid }) {
+                    openThread(thread.id, provider: thread.provider, card: entry.card, on: entry.server)
+                    return
+                }
                 open(entry.card, on: entry.server, focus: pane)
             }
             cell.accessibilityCustomActions = accessibilityActions(entry.card, on: entry.server)

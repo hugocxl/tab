@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.225.0 - 2026-12-16
+
+### Changed
+
+- Project cards on iPhone and iPad list their threads at work under the project, as on the Mac.
+
 ## 0.224.2 - 2026-12-16
 
 ### Changed

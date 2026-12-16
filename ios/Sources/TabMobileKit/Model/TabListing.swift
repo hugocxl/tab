@@ -169,6 +169,9 @@ public struct TabCard: Identifiable, Hashable, Sendable {
     public var panes: [PaneSummary]
     /// The card's Mac isn't connected: the card shows dimmed until it is.
     public var offline: Bool = false
+    /// A project's threads at work, waiting or failed, as the desktop's project card lists
+    /// them under its name: those waiting on you first. Each row's ID is its thread's.
+    public var threads: [CardPane] = []
 
     /// The pane the card's title row stands for: a lone pane, else the most
     /// pressing one, else the one the title names, else the first. Several
@@ -303,7 +306,8 @@ extension ServerModel {
                 server: id, repository: repository, tab: tab, title: row.title,
                 rows: [row], location: nil, branch: nil, base: nil, baseAhead: nil, primary: false,
                 status: status(of: [row]), repositoryName: nil, iconRepository: nil,
-                panes: tab.panes.map { summary(of: $0) }, offline: !isConnected
+                panes: tab.panes.map { summary(of: $0) }, offline: !isConnected,
+                threads: threadRows(repository.id)
             )
         }
         return TabCard(
@@ -469,9 +473,25 @@ extension ServerModel {
         case .working, .blocked, .paused: agent?.workingSince.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) }
         default: nil
         }
-        let note = agent?.note.flatMap { $0.isEmpty ? nil : $0 } ?? Self.threadsNote(threads)
+        // The threads at work list under the name, so only the coordinator's note shows here.
+        let note = agent?.note.flatMap { $0.isEmpty ? nil : $0 }
         return CardPane(id: PaneId(uuid: repository.id.uuid), icon: .symbol(ProjectIconCatalog.icon(for: config?.icon)),
                         title: config?.name ?? repository.name, detail: note, status: lead, workingSince: since, topic: nil)
+    }
+
+    /// A project's threads that work, wait or failed, as rows: waiting ones first, each
+    /// group in the thread list's order.
+    func threadRows(_ project: ProjectId) -> [CardPane] {
+        let rows = (projectThreads[project] ?? []).filter { !$0.archived }.compactMap { thread -> CardPane? in
+            let status = threadStatus(thread)
+            guard !Self.liftingThreads([status]).isEmpty else { return nil }
+            let since = agentActivity(thread.id)?.workingSince.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) }
+            return CardPane(id: PaneId(uuid: thread.id.uuid), icon: .agent(thread.provider.activityProvider),
+                            title: thread.title.isEmpty ? "Untitled thread" : thread.title, detail: nil, status: status,
+                            workingSince: status == .working ? since : nil, topic: nil)
+        }
+        let waiting = rows.filter { $0.status == .blocked || $0.status == .error }
+        return waiting + rows.filter { $0.status != .blocked && $0.status != .error }
     }
 
     /// What a project's thread is doing: its live activity once the server reports
@@ -505,21 +525,6 @@ extension ServerModel {
             default: false
             }
         }
-    }
-
-    /// `2 threads working · 1 needs you`; nil while none works or waits.
-    static func threadsNote(_ statuses: [CardPane.Status]) -> String? {
-        let waiting = statuses.filter { $0 == .blocked || $0 == .error }.count
-        let working = statuses.filter {
-            switch $0 {
-            case .working, .progress, .paused: true
-            default: false
-            }
-        }.count
-        var parts: [String] = []
-        if working > 0 { parts.append(working == 1 ? "1 thread working" : "\(working) threads working") }
-        if waiting > 0 { parts.append(waiting == 1 ? "1 needs you" : "\(waiting) need you") }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     public func summary(of pane: Pane) -> PaneSummary {

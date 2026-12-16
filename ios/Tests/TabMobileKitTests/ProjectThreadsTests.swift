@@ -188,8 +188,26 @@ final class ProjectThreadsTests: XCTestCase {
         XCTAssertEqual(ServerModel.listedStatus(thread("a", attention: .finished)), .done)
         // A thread's finished reply shows in its list; the coordinator owns the card's unread reply.
         XCTAssertEqual(ServerModel.liftingThreads([.done, .idle, .background, .working, .blocked]), [.working, .blocked])
-        XCTAssertEqual(ServerModel.threadsNote([.working, .progress(40), .blocked]), "2 threads working · 1 needs you")
-        XCTAssertNil(ServerModel.threadsNote([.idle, .done]))
+    }
+
+    @MainActor
+    func testProjectCardsListThreadsAtWorkWaitingOnesFirst() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let server = PairedServer(id: ServerId(), name: "Mac", hosts: ["mac.local"], port: 7419,
+                                  fingerprint: Data(count: 32), device: DeviceId())
+        let model = ServerModel(server: server, store: PairedServerStore(directory: directory, tokens: MemoryVault()),
+                                clientId: ClientId(), cacheDirectory: directory)
+        let project = ProjectId()
+        let working = thread("Build", status: .working)
+        let waiting = thread("Ask", attention: .needsInput)
+        let done = thread("Done", attention: .finished, turns: 2)
+        let archived = thread("Old", status: .working, archived: true)
+        model.projectThreads[project] = [working, done, waiting, archived]
+        let rows = model.threadRows(project)
+        XCTAssertEqual(rows.map(\.title), ["Ask", "Build"])
+        XCTAssertEqual(rows.map(\.id.uuid), [waiting.id.uuid, working.id.uuid], "each row opens its thread")
     }
 
     func testProjectIconsFallBackToLayers() {

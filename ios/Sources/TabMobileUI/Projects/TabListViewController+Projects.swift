@@ -75,7 +75,7 @@ extension TabListViewController {
     }
 
     /// Opens the project's tab, then the thread beside its coordinator.
-    private func openThread(_ session: SessionId, provider: AgentChatProvider, card: TabCard, on server: ServerModel) {
+    func openThread(_ session: SessionId, provider: AgentChatProvider, card: TabCard, on server: ServerModel) {
         open(card, on: server)
         let shown = (splitViewController?.viewController(for: .secondary) as? UINavigationController)?
             .viewControllers.first as? TabViewController
