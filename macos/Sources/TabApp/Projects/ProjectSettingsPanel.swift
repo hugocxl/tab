@@ -179,7 +179,7 @@ final class ProjectSettingsSections: NSObject {
     let thresholdPopup = NSPopUpButton()
     private var thresholdChoices: [Int] = []
     private var thresholdGridRow: NSGridRow?
-    private let profilesHeader = makeLabel("Profile overrides", font: AppFont.small, color: .secondaryLabelColor)
+    private let profilesHeader = projectLabel("Profile overrides", font: AppFont.small, role: .muted, theme: AppTheme.shared)
     private let profilesGrid = NSGridView(numberOfColumns: 2, rows: 0)
     /// Each profile's popup and the providers it lists after Automatic.
     private(set) var profilePopups: [(profile: ProjectModelProfile, popup: NSPopUpButton)] = []
@@ -191,7 +191,7 @@ final class ProjectSettingsSections: NSObject {
         let visible: Bool
     }
     private var shownProfiles: ShownProfiles?
-    private let providerPoolHeader = makeLabel("Provider pool", font: AppFont.small, color: .secondaryLabelColor)
+    private let providerPoolHeader = projectLabel("Provider pool", font: AppFont.small, role: .muted, theme: AppTheme.shared)
     private let providerPoolStack = NSStackView()
     private var poolButtons: [(id: String, button: NSButton)] = []
     /// The pool as last shown, to leave the checkboxes alone while it stays the same.
@@ -252,8 +252,9 @@ final class ProjectSettingsSections: NSObject {
         generalCard.add(labeled("Icon", iconGrid))
 
         hostValue.textColor = theme.fg
+        hostValue.identifier = NSUserInterfaceItemIdentifier(ProjectLabelRole.text.rawValue)
         hostValue.lineBreakMode = .byTruncatingTail
-        let hostLabel = makeLabel("Host", font: AppFont.small, color: theme.fgMuted)
+        let hostLabel = projectLabel("Host", font: AppFont.small, role: .muted, theme: model.theme)
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let hostRow = NSStackView(views: [hostLabel, spacer, hostValue])
@@ -272,7 +273,7 @@ final class ProjectSettingsSections: NSObject {
         descriptionSave.controlSize = .small
         descriptionSave.isHidden = true
         descriptionSave.onPress = { [weak self] in self?.saveDescription() }
-        let title = makeLabel("What do you want to work on?", font: AppFont.small, color: theme.fgMuted)
+        let title = projectLabel("What do you want to work on?", font: AppFont.small, role: .muted, theme: model.theme)
         let gap = NSView()
         gap.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let descriptionHeader = NSStackView(views: [title, gap, descriptionStatus, descriptionSave])
@@ -296,7 +297,7 @@ final class ProjectSettingsSections: NSObject {
         coordinatorPopups.onProvider = { [weak self] choice in self?.chooseProvider(choice, role: .coordinator) }
         coordinatorPopups.onModel = { [weak self] model in self?.chooseModel(model, role: .coordinator) }
         coordinatorPopups.onEffort = { [weak self] effort in self?.chooseEffort(effort, role: .coordinator) }
-        modelsCard.add(makeLabel("Coordinator", font: AppFont.bodyMedium, color: theme.fg))
+        modelsCard.add(projectLabel("Coordinator", font: AppFont.bodyMedium, role: .text, theme: model.theme))
         modelsCard.add(coordinatorPopups)
 
         autoResetPopup.controlSize = .small
@@ -307,7 +308,7 @@ final class ProjectSettingsSections: NSObject {
         autoResetPopup.toolTip = "Flush active state to MEMORY.md and start a fresh coordinator session once context reaches this many tokens."
         autoResetPopup.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let coordinatorGrid = NSGridView(views: [
-            [makeLabel("Auto-reset", font: AppFont.small, color: theme.fgMuted), autoResetPopup],
+            [projectLabel("Auto-reset", font: AppFont.small, role: .muted, theme: model.theme), autoResetPopup],
         ])
         coordinatorGrid.columnSpacing = Metrics.gutter
         coordinatorGrid.column(at: 0).xPlacement = .leading
@@ -335,13 +336,13 @@ final class ProjectSettingsSections: NSObject {
         threadPopups.onModel = { [weak self] model in self?.chooseModel(model, role: .threads) }
         threadPopups.onEffort = { [weak self] effort in self?.chooseEffort(effort, role: .threads) }
         threadPopups.onAuto = { [weak self] on in self?.chooseAuto(on) }
-        modelsCard.add(makeLabel("Threads", font: AppFont.bodyMedium, color: theme.fg))
+        modelsCard.add(projectLabel("Threads", font: AppFont.bodyMedium, role: .text, theme: model.theme))
         modelsCard.add(threadPopups)
 
         let routingGrid = NSGridView(views: [
-            [makeLabel("Default profile", font: AppFont.small, color: theme.fgMuted), defaultProfilePopup],
-            [makeLabel("Usage limits", font: AppFont.small, color: theme.fgMuted), rateLimitPopup],
-            [makeLabel("Usage threshold", font: AppFont.small, color: theme.fgMuted), thresholdPopup],
+            [projectLabel("Default profile", font: AppFont.small, role: .muted, theme: model.theme), defaultProfilePopup],
+            [projectLabel("Usage limits", font: AppFont.small, role: .muted, theme: model.theme), rateLimitPopup],
+            [projectLabel("Usage threshold", font: AppFont.small, role: .muted, theme: model.theme), thresholdPopup],
         ])
         thresholdPopup.toolTip = "Skip a provider once this much of its usage window is used, while another has room."
         routingGrid.rowSpacing = 6
@@ -366,7 +367,7 @@ final class ProjectSettingsSections: NSObject {
             popup.action = #selector(profileOverrideChanged(_:))
             popup.setAccessibilityLabel("\(profile.title) profile")
             popup.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            profilesGrid.addRow(with: [makeLabel(profile.title, font: AppFont.small, color: theme.fgMuted), popup])
+            profilesGrid.addRow(with: [projectLabel(profile.title, font: AppFont.small, role: .muted, theme: model.theme), popup])
             profilePopups.append((profile, popup))
         }
         modelsCard.add(profilesHeader)
@@ -399,7 +400,7 @@ final class ProjectSettingsSections: NSObject {
     }
 
     private func labeled(_ title: String, _ control: NSView) -> NSView {
-        let label = makeLabel(title, font: AppFont.small, color: model.theme.fgMuted)
+        let label = projectLabel(title, font: AppFont.small, role: .muted, theme: model.theme)
         let column = NSStackView(views: [label, control])
         column.orientation = .vertical
         column.alignment = .leading
@@ -576,7 +577,7 @@ final class ProjectSettingsSections: NSObject {
         let repository = model.state.repository(link.repository)
         let name = makeLabel(repository?.name ?? "Missing repository", font: AppFont.bodyMedium,
                              color: repository == nil ? theme.danger : theme.fg)
-        let folder = makeLabel(repository?.directory.rawValue ?? "", font: AppFont.footnote, color: theme.fgMuted)
+        let folder = projectLabel(repository?.directory.rawValue ?? "", font: AppFont.footnote, role: .muted, theme: model.theme)
         folder.lineBreakMode = .byTruncatingMiddle
         folder.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let remove = ChromeButton(AppIcon.close, label: "Unlink \(repository?.name ?? "Repository")", side: 20, glyph: 12) { [weak self] _ in
@@ -1004,9 +1005,9 @@ final class ProjectModelPopups: ThemedView {
         super.init(frame: frameRect)
         translatesAutoresizingMaskIntoConstraints = false
         let grid = NSGridView(views: [
-            [makeLabel("Provider", font: AppFont.small, color: theme.fgMuted), providerPopup],
-            [makeLabel("Model", font: AppFont.small, color: theme.fgMuted), modelPopup],
-            [makeLabel("Effort", font: AppFont.small, color: theme.fgMuted), effortPopup],
+            [projectLabel("Provider", font: AppFont.small, role: .muted, theme: theme), providerPopup],
+            [projectLabel("Model", font: AppFont.small, role: .muted, theme: theme), modelPopup],
+            [projectLabel("Effort", font: AppFont.small, role: .muted, theme: theme), effortPopup],
         ])
         grid.rowSpacing = 6
         grid.columnSpacing = Metrics.gutter

@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.228.3 - 2026-12-16
+
+### Fixed
+
+- The project sidebar's labels stay readable after switching between light and dark.
+
 ## 0.228.2 - 2026-12-16
 
 ### Fixed

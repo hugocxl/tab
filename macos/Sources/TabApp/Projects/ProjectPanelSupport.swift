@@ -152,13 +152,43 @@ final class ProjectCardView: ThemedView {
 
     override func themeDidChange() {
         separator.backgroundColor = theme.separator.cgColor
+        recolorProjectLabels(in: self, theme: theme)
+    }
+}
+
+/// How a project panel's label is colored, so it follows the theme as it changes: its
+/// section recolors every label with a role on each theme change.
+enum ProjectLabelRole: String {
+    case text = "project-label-text"
+    case muted = "project-label-muted"
+
+    @MainActor
+    func color(_ theme: AppTheme) -> NSColor { self == .text ? theme.fg : theme.fgMuted }
+}
+
+/// A label colored by `role`, now and after every theme change.
+@MainActor
+func projectLabel(_ text: String, font: NSFont, role: ProjectLabelRole, theme: AppTheme) -> NSTextField {
+    let label = makeLabel(text, font: font, color: role.color(theme))
+    label.identifier = NSUserInterfaceItemIdentifier(role.rawValue)
+    return label
+}
+
+/// Recolors the labels under `view` that have a role.
+@MainActor
+func recolorProjectLabels(in view: NSView, theme: AppTheme) {
+    for subview in view.subviews {
+        if let label = subview as? NSTextField, let raw = label.identifier?.rawValue, let role = ProjectLabelRole(rawValue: raw) {
+            label.textColor = role.color(theme)
+        }
+        recolorProjectLabels(in: subview, theme: theme)
     }
 }
 
 /// A card's top line: a title on the left, then optional trailing views.
 @MainActor
 func projectCardHeader(_ title: String, theme: AppTheme, trailing: [NSView] = []) -> NSStackView {
-    let label = makeLabel(title, font: AppFont.header, color: theme.fg)
+    let label = projectLabel(title, font: AppFont.header, role: .text, theme: theme)
     let spacer = NSView()
     spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
     let row = NSStackView(views: [label, spacer] + trailing)
@@ -171,7 +201,7 @@ func projectCardHeader(_ title: String, theme: AppTheme, trailing: [NSView] = []
 /// A muted wrapping line, for subtitles and hints.
 @MainActor
 func projectHint(_ text: String, theme: AppTheme) -> NSTextField {
-    let label = makeLabel(text, font: AppFont.small, color: theme.fgMuted)
+    let label = projectLabel(text, font: AppFont.small, role: .muted, theme: theme)
     label.lineBreakMode = .byWordWrapping
     label.maximumNumberOfLines = 0
     label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
