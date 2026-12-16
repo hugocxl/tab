@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.228.2 - 2026-12-16
+
+### Fixed
+
+- Compact panes keep the usual gutter beside the sidebars, with the hairline at the panes' edge.
+
 ## 0.228.1 - 2026-12-16
 
 ### Fixed

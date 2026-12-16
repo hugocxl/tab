@@ -78,21 +78,44 @@ final class SplitContainerView: ThemedView {
 
     override var mouseDownCanMoveWindow: Bool { false }
 
-    /// Compact panes leave hairline gaps; the container shows through them as the lines.
+    /// The hairlines between compact panes, and between them and an open sidebar.
+    private let hairlines = CAShapeLayer()
+
     override func themeDidChange() {
         super.themeDidChange()
         wantsLayer = true
-        layer?.backgroundColor = theme.compactPanes ? theme.cardBorder.cgColor : nil
+        if hairlines.superlayer == nil { layer?.insertSublayer(hairlines, at: 0) }
+        hairlines.fillColor = theme.cardBorder.cgColor
         needsLayout = true
     }
 
+    /// Draws compact panes' hairlines: in each gap between them, and along the edge an open
+    /// sidebar keeps its gutter from.
+    private func drawHairlines() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        hairlines.frame = bounds
+        guard theme.compactPanes else {
+            hairlines.path = nil
+            return
+        }
+        let path = CGMutablePath()
+        for divider in dividers { path.addRect(divider.frame) }
+        let area = content
+        if model.sidebarExpanded { path.addRect(CGRect(x: area.minX - 1, y: 0, width: 1, height: bounds.height)) }
+        if model.rightSidebarVisible { path.addRect(CGRect(x: area.maxX, y: 0, width: 1, height: bounds.height)) }
+        hairlines.path = path
+    }
+
     private var tab: Tab? { model.activeTab }
-    /// Where panes go: inset by the gutter for floating cards; for compact panes the whole
-    /// view, less a hairline beside each open sidebar.
+    /// Where panes go: inset by the gutter for floating cards. Compact panes reach the
+    /// window's edges, but keep the gutter, then a hairline, beside each open sidebar, as
+    /// its cards keep the gutter from floating panes.
     private var content: CGRect {
         guard theme.compactPanes else { return bounds.insetBy(dx: Metrics.gutter, dy: Metrics.gutter) }
-        let leading: CGFloat = model.sidebarExpanded ? 1 : 0
-        let trailing: CGFloat = model.rightSidebarVisible ? 1 : 0
+        let leading: CGFloat = model.sidebarExpanded ? Metrics.gutter + 1 : 0
+        let trailing: CGFloat = model.rightSidebarVisible ? Metrics.gutter + 1 : 0
         return CGRect(x: leading, y: 0, width: max(bounds.width - leading - trailing, 0), height: bounds.height)
     }
     /// The gap between panes: the gutter, or a hairline between compact panes.
@@ -396,7 +419,10 @@ final class SplitContainerView: ThemedView {
         emptyView.frame = content
         creatingView.frame = content
         if let canvas = shownCanvas, canvas.frame != bounds { canvas.frame = bounds }
-        defer { placeSidebarToggles() }
+        defer {
+            placeSidebarToggles()
+            drawHairlines()
+        }
         guard creatingView.isHidden, let tab else {
             dividers = []
             updateDividerTracking()
