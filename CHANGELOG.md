@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.226.0 - 2026-12-16
+
+### Changed
+
+- The iPhone and iPad lists leave out a Mac with nothing to show, as the Mac sidebar does.
+
 ## 0.225.0 - 2026-12-16
 
 ### Changed

@@ -70,6 +70,8 @@ final class TabListViewController: UICollectionViewController {
     private var collapsedCounts: [RepositoryId: Int] = [:]
     private var grouped = false
     private var cards: [TabId: (server: ServerModel, card: TabCard)] = [:]
+    /// The Macs with cards in the list, as the desktop's sidebar leaves out a computer with none.
+    private var listedServers: [ServerId] = []
     /// Repository icons decoded once, with the bytes they came from.
     private var icons: [RepositoryId: (data: Data, image: UIImage)] = [:]
     private var filter = ""
@@ -259,7 +261,6 @@ final class TabListViewController: UICollectionViewController {
         let servers = visibleServers
         // Every list keeps its own title; one Mac's name and status follow it.
         title = scope.title
-        navigationItem.subtitle = servers.count == 1 ? servers.first.map { "\($0.server.name) · \(Self.describe($0.status))" } : nil
         let filtering = shown != .all || shownServer != nil
         filterButton.image = UIImage(systemName: filtering ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease")
         filterButton.menu = filterMenu()
@@ -275,14 +276,17 @@ final class TabListViewController: UICollectionViewController {
             server.isImage = { UIImage(data: $0) != nil }
         }
         apply(servers)
+        // One Mac's name and status follow the title: the only one listed, or the only one paired.
+        let named = listedServers.count == 1 ? servers.first { $0.id == listedServers[0] } : servers.count == 1 ? servers.first : nil
+        navigationItem.subtitle = named.map { "\($0.server.name) · \(Self.describe($0.status))" }
         updateHeaders()
     }
 
     /// A repository's section always has its header; Home's names its Mac when
-    /// more than one shows.
+    /// more than one has cards to list.
     private func showsHeader(section index: Int) -> Bool {
         guard let dataSource, let section = dataSource.sectionIdentifier(for: index) else { return false }
-        return section.repository != nil || visibleServers.count > 1
+        return section.repository != nil || listedServers.count > 1
     }
 
     /// Headers aren't items, so a snapshot never reconfigures them; their Mac's
@@ -312,7 +316,7 @@ final class TabListViewController: UICollectionViewController {
         let hidden = collapsedCounts[id]
         content.text = repository.name
         // With several Macs, which one the repository is on; collapsed, how many tabs it hides.
-        let mac = visibleServers.count > 1 ? server.server.name : nil
+        let mac = listedServers.count > 1 ? server.server.name : nil
         let count = hidden.map { $0 == 1 ? "1 tab" : "\($0) tabs" }
         content.secondaryText = [mac, count].compactMap { $0 }.joined(separator: " · ")
         let icon = self.icon(id, on: server)
@@ -693,20 +697,22 @@ final class TabListViewController: UICollectionViewController {
         let query = filter.lowercased()
         // A search shows what it found in every repository.
         let collapsedRepositories = query.isEmpty ? preferences.collapsedRepositories : []
-        for server in servers {
-            let cards = scope.cards(on: server).filter { card in
+        let listing = servers.map { server in
+            (server, scope.cards(on: server).filter { card in
                 guard shown.admits(card) else { return false }
                 guard !query.isEmpty else { return true }
                 let fields = [card.title, card.location, card.branch, card.repositoryName, server.server.name] + card.rows.map(\.title)
                 return fields.compactMap { $0 }.contains { $0.lowercased().contains(query) }
-            }
+            })
+        }.filter { !$0.1.isEmpty }
+        let several = listing.count > 1
+        for (server, cards) in listing {
             // Icons that arrived since: touching them registers the dependency.
             _ = server.repositoryIcons.count
-            guard !cards.isEmpty || servers.count > 1 else { continue }
             for card in cards { next[card.id] = (server, card) }
             let groups = grouping ? server.groups(cards) : [TabGroup(repository: nil, cards: cards)]
-            // With several Macs, each keeps its Home section for its heading.
-            if servers.count > 1, groups.first.map({ $0.repository != nil }) ?? true {
+            // With several Macs listed, each keeps its Home section for its heading.
+            if several, groups.first.map({ $0.repository != nil }) ?? true {
                 snapshot.appendSections([Section(server: server.id)])
             }
             for group in groups {
@@ -727,13 +733,15 @@ final class TabListViewController: UICollectionViewController {
         let iconsArrived = servers.contains { server in server.repositoryIcons.contains { icons[$0.key]?.data != $0.value } }
         let regrouped = grouping != grouped
         cards = next.mapValues { (server: $0.0, card: $0.1) }
+        let listedChanged = listedServers != listing.map(\.0.id)
+        listedServers = listing.map(\.0.id)
         groupedRepositories = repositories
         collapsedCounts = collapsed
         grouped = grouping
         snapshot.reconfigureItems(Array(iconsArrived || regrouped ? listed : changed))
         dataSource.apply(snapshot, animatingDifferences: view.window != nil)
         // Cards lose or regain their repository row, and the headers change.
-        if regrouped { collectionView.collectionViewLayout.invalidateLayout() }
+        if regrouped || listedChanged { collectionView.collectionViewLayout.invalidateLayout() }
         if let selected, let path = dataSource.indexPath(for: selected), splitViewController?.isCollapsed == false {
             collectionView.selectItem(at: path, animated: false, scrollPosition: [])
         }
