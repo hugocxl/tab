@@ -548,7 +548,39 @@ final class SidebarViewController: NSViewController {
         }
     }
 
+    /// A card's menu, ending with a way to copy the ID that names it to `tab` and to agents.
     private func cardMenu(_ card: SidebarSnapshot.CardEntry, anchor: NSView?) -> NSMenu? {
+        guard let copy = copyIDItem(card.target) else { return baseCardMenu(card, anchor: anchor) }
+        let menu = baseCardMenu(card, anchor: anchor) ?? NSMenu()
+        if !menu.items.isEmpty { menu.addItem(.separator()) }
+        menu.addItem(copy)
+        return menu
+    }
+
+    /// Copy Project ID for a project, else Copy Tab ID for the tab the card shows.
+    private func copyIDItem(_ target: SidebarListing.Target) -> NSMenuItem? {
+        guard let (title, id) = copyID(target) else { return nil }
+        return ClosureMenuItem(title) {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(id, forType: .string)
+        }
+    }
+
+    /// The copy item's title and the ID it copies; nil for a repository with no tab yet.
+    func copyID(_ target: SidebarListing.Target) -> (title: String, id: String)? {
+        switch target {
+        case .tab(let tab):
+            return ("Copy Tab ID", tab.description)
+        case .repository(let repository):
+            if isProject(target) { return ("Copy Project ID", repository.description) }
+            guard let shown = model.state.repository(repository),
+                  let tab = shown.tabs.first(where: { $0.id == model.state.window.selectedTab[repository] }) ?? shown.tabs.first
+            else { return nil }
+            return ("Copy Tab ID", tab.id.description)
+        }
+    }
+
+    private func baseCardMenu(_ card: SidebarSnapshot.CardEntry, anchor: NSView?) -> NSMenu? {
         if case .repository(let id) = card.target, isProject(card.target) { return projectMenu(id, anchor: anchor) }
         switch card.target {
         case .tab(let tab):

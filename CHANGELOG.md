@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.222.0 - 2026-12-16
+
+### Added
+
+- Sidebar cards can copy their tab or project ID from their menu.
+
 ## 0.221.0 - 2026-12-16
 
 ### Changed

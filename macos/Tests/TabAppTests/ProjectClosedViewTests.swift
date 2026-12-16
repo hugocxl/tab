@@ -95,6 +95,20 @@ final class ProjectClosedViewTests: XCTestCase {
         XCTAssertEqual(projectPanes, [coordinator])
     }
 
+    func testCardsCopyTheIDThatNamesThem() throws {
+        _ = try openCoordinator()
+        let sidebar = SidebarViewController(model: model)
+        let project = try XCTUnwrap(sidebar.copyID(.repository(self.project.id)))
+        XCTAssertEqual(project.title, "Copy Project ID")
+        XCTAssertEqual(project.id, self.project.id.description)
+        model.newTerminal(in: model.state.home.id)
+        let tab = try XCTUnwrap(model.activeTab)
+        let copy = try XCTUnwrap(sidebar.copyID(.tab(tab.id)))
+        XCTAssertEqual(copy.title, "Copy Tab ID")
+        XCTAssertEqual(copy.id, tab.id.description)
+        XCTAssertNil(sidebar.copyID(.repository(repository.id)), "a repository with no tab has no tab to name")
+    }
+
     func testCoordinatorPaneAndTabDoNotClose() async throws {
         let coordinator = try openCoordinator()
         model.closePane(coordinator)
