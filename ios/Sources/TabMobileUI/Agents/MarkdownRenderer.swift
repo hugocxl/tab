@@ -55,6 +55,7 @@ enum MarkdownRenderer {
             space(output, paragraphAt: gap.location, before: gap.height)
         }
         chipThreadLinks(output, font: base)
+        InlineCodePill.addRoom(to: output)
         return output
     }
 
@@ -158,8 +159,9 @@ enum MarkdownRenderer {
         }
         if let inline = run.inlinePresentationIntent {
             if inline.contains(.code) {
-                font = monospacedFont(for: textStyle, scale: 0.92)
-                attributes[.backgroundColor] = UIColor.tertiarySystemFill
+                // A rounded pill the text view draws, as the Mac's transcript shows inline code.
+                font = monospacedFont(for: textStyle, scale: 0.85)
+                attributes[.tabInlineCode] = true
             }
             if inline.contains(.stronglyEmphasized) { font = font.withTraits(.traitBold) }
             if inline.contains(.emphasized) { font = font.withTraits(.traitItalic) }
@@ -240,5 +242,30 @@ extension UIFont {
             return self
         }
         return UIFont(descriptor: descriptor, size: 0)
+    }
+}
+
+extension NSAttributedString.Key {
+    /// Inline code, drawn on a rounded pill by `TranscriptTextView`.
+    static let tabInlineCode = NSAttributedString.Key("TabInlineCode")
+}
+
+/// Inline code's pill: its padding beside the text and its fill.
+enum InlineCodePill {
+    static let padding: CGFloat = 4
+    /// The space between a pill and the text beside it.
+    static let gap: CGFloat = 2
+    static let radius: CGFloat = 5
+    static var fill: UIColor { UIColor.label.withAlphaComponent(0.1) }
+
+    /// Leaves room for each pill's padding and a small gap: kerning after the character
+    /// before it and after its own last character.
+    static func addRoom(to text: NSMutableAttributedString) {
+        let whole = NSRange(location: 0, length: text.length)
+        text.enumerateAttribute(.tabInlineCode, in: whole) { value, range, _ in
+            guard value != nil, range.length > 0 else { return }
+            if range.location > 0 { text.addAttribute(.kern, value: padding + gap, range: NSRange(location: range.location - 1, length: 1)) }
+            text.addAttribute(.kern, value: padding + gap, range: NSRange(location: NSMaxRange(range) - 1, length: 1))
+        }
     }
 }

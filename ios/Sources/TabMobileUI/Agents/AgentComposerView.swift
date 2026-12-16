@@ -274,11 +274,10 @@ final class AgentComposerView: UIView, UITextViewDelegate {
         let effort = selected?.reasoningEfforts.isEmpty == false
             ? (controller.effort ?? selected?.defaultReasoningEffort)?.title : nil
         var title = AttributedString(name)
-        if let effort {
-            var detail = AttributedString(" · \(effort)")
-            detail.foregroundColor = .secondaryLabel
-            title += detail
-        }
+        // As the Mac's model button: the effort after the name, muted, or auto when the agent picks.
+        var detail = AttributedString(" \((effort ?? "auto").lowercased())")
+        detail.foregroundColor = .secondaryLabel
+        title += detail
         title.font = .preferredFont(forTextStyle: .subheadline)
         if model.configuration?.attributedTitle != title { model.configuration?.attributedTitle = title }
         // The account's accent color rides on the logo, so the one in use is clear.
@@ -529,8 +528,29 @@ final class AgentComposerView: UIView, UITextViewDelegate {
         } else {
             primary.imageView?.removeAllSymbolEffects()
         }
-        placeholder.text = listening ? "Listening…" : "Message \(controller?.selection.provider.name ?? "the agent")"
+        self.listening = listening
+        updatePlaceholder()
         placeholder.isHidden = !text.text.isEmpty
+    }
+
+    private var listening = false
+
+    /// The Mac's prompt, shortened until it fits: what to type, then where @ and / lead.
+    private func updatePlaceholder() {
+        guard !listening else {
+            placeholder.text = "Listening…"
+            return
+        }
+        let room = text.bounds.width - 18
+        let font = placeholder.font ?? .preferredFont(forTextStyle: .body)
+        let choices = ["Ask anything · @ for context, / for commands", "Ask anything · @ or /", "Ask anything"]
+        let fitting = choices.first { ($0 as NSString).size(withAttributes: [.font: font]).width <= room } ?? choices[choices.count - 1]
+        if placeholder.text != fitting { placeholder.text = fitting }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        updatePlaceholder()
     }
 
     func textViewDidChange(_ textView: UITextView) {

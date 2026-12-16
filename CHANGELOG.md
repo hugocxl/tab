@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.227.0 - 2026-12-16
+
+### Changed
+
+- Agent conversations on iPhone and iPad match the Mac's event rows, inline code and composer.
+
 ## 0.226.0 - 2026-12-16
 
 ### Changed

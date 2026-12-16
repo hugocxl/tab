@@ -13,8 +13,15 @@ protocol AgentThreadOpening: AnyObject {
 /// A text view that sizes to its text and keeps selection and links. A link to another
 /// conversation opens it in Tab; other links open as usual.
 final class TranscriptTextView: UITextView, UITextViewDelegate {
+    /// Inline code's pills, behind the text.
+    private let pills = CAShapeLayer()
+
     init() {
         super.init(frame: .zero, textContainer: nil)
+        layer.insertSublayer(pills, at: 0)
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: TranscriptTextView, _: UITraitCollection) in
+            view.setNeedsLayout()
+        }
         isEditable = false
         isScrollEnabled = false
         backgroundColor = .clear
@@ -27,6 +34,44 @@ final class TranscriptTextView: UITextView, UITextViewDelegate {
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
+
+    override var attributedText: NSAttributedString! {
+        didSet { setNeedsLayout() }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        drawPills()
+    }
+
+    /// One rounded rect per line each code span covers, reaching into the room kerning left.
+    private func drawPills() {
+        let path = CGMutablePath()
+        if let manager = textLayoutManager, let content = manager.textContentManager, let text = attributedText, text.length > 0 {
+            manager.ensureLayout(for: manager.documentRange)
+            text.enumerateAttribute(.tabInlineCode, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+                guard value != nil,
+                      let start = content.location(content.documentRange.location, offsetBy: range.location),
+                      let end = content.location(start, offsetBy: range.length),
+                      let segment = NSTextRange(location: start, end: end) else { return }
+                let font = text.attribute(.font, at: range.location, effectiveRange: nil) as? UIFont
+                manager.enumerateTextSegments(in: segment, type: .standard, options: []) { _, frame, _, _ in
+                    guard frame.width > 0 else { return true }
+                    let height = font.map { ceil($0.lineHeight) + 2 } ?? frame.height
+                    // The span's last glyph carries the pill's room after the text and the gap
+                    // before what follows as kerning; a line the span wraps onto starts at its edge.
+                    let leading = frame.minX >= InlineCodePill.padding ? InlineCodePill.padding : 0
+                    let rect = CGRect(x: frame.minX - leading + textContainerInset.left,
+                                      y: frame.midY - height / 2 + textContainerInset.top,
+                                      width: frame.width + leading - InlineCodePill.gap, height: height)
+                    path.addRoundedRect(in: rect, cornerWidth: InlineCodePill.radius, cornerHeight: InlineCodePill.radius)
+                    return true
+                }
+            }
+        }
+        pills.path = path
+        pills.fillColor = InlineCodePill.fill.resolvedColor(with: traitCollection).cgColor
+    }
 
     func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction) -> UIAction? {
         guard case .link(let url) = textItem.content, let link = AgentThreadLink(url) else { return defaultAction }
@@ -933,16 +978,18 @@ final class AutomaticTurnCell: UICollectionViewCell {
         super.init(frame: frame)
         let column = ReadableColumn.guide(in: contentView)
         card.backgroundColor = .secondarySystemBackground
-        card.layer.cornerRadius = 14
+        card.layer.cornerRadius = 10
         card.layer.cornerCurve = .continuous
         card.layer.borderWidth = 1
         card.translatesAutoresizingMaskIntoConstraints = false
-        icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(textStyle: .subheadline)
+        // One line with a small mark, as the Mac's transcript shows a turn nobody typed.
+        icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(textStyle: .footnote)
         icon.setContentHuggingPriority(.required, for: .horizontal)
         icon.setContentCompressionResistancePriority(.required, for: .horizontal)
-        title.font = .preferredFont(forTextStyle: .subheadline).withTraits(.traitBold)
+        title.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .systemFont(ofSize: 15, weight: .medium))
         title.adjustsFontForContentSizeCategory = true
-        title.numberOfLines = 3
+        title.numberOfLines = 1
+        title.lineBreakMode = .byTruncatingTail
         details.font = .preferredFont(forTextStyle: .caption1)
         details.adjustsFontForContentSizeCategory = true
         details.textColor = .secondaryLabel
@@ -951,8 +998,8 @@ final class AutomaticTurnCell: UICollectionViewCell {
         more.textColor = .secondaryLabel
         body.clipsToBounds = true
         let header = UIStackView(arrangedSubviews: [icon, title])
-        header.spacing = 8
-        header.alignment = .firstBaseline
+        header.spacing = 10
+        header.alignment = .center
         let stack = UIStackView(arrangedSubviews: [header, details, body, more])
         stack.axis = .vertical
         stack.spacing = 8
@@ -965,8 +1012,8 @@ final class AutomaticTurnCell: UICollectionViewCell {
             card.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -6),
             card.leadingAnchor.constraint(equalTo: column.leadingAnchor),
             card.trailingAnchor.constraint(equalTo: column.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 12),
-            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -12),
+            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 10),
+            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -10),
             stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 14),
             stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -14),
         ])
