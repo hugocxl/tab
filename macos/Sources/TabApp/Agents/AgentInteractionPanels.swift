@@ -203,7 +203,7 @@ extension AgentChatSnapshot {
     }
 }
 
-/// Prompts sent while the agent works, waiting above the composer until their turn.
+/// Prompts sent while the agent works, waiting at the end of the conversation until their turn.
 @MainActor
 final class AgentQueueView: ThemedView {
     var onEdit: ((AgentQueuedPrompt) -> Void)?

@@ -16,8 +16,9 @@ final class AgentPaneView: ThemedView {
     /// The goal an Antigravity `/goal` set, while the prompt that set it runs.
     let goalLine = AgentPanelLine(accessibilityLabel: "Goal")
     private var taskProgress = AgentTaskProgress()
-    let panelScroll = NSScrollView()
-    private let panelDocument = AgentPanelDocument()
+    /// The agents it started, its task list, goal, queued prompts and questions, stacked at
+    /// the end of the conversation.
+    let panelDocument = AgentPanelDocument()
     var outlinePicker: AgentSearchPicker?
     var outlineSource: [AgentChatItem]?
     var navigationPromptID: String?
@@ -369,16 +370,12 @@ final class AgentPaneView: ThemedView {
         emptyDetail.cell?.wraps = true
         configureProviders.translatesAutoresizingMaskIntoConstraints = true
         configureProviders.isHidden = true
-        // The transcript scrolls under everything that floats over its lower edge; the
-        // suggestions popover, transient, floats over the panels too.
-        for child in [transcriptScroll, emptyTitle, emptyDetail, configureProviders, providerProgress, endButton, composerCard, notice, panelScroll, activity, suggestions] {
+        // The transcript scrolls under the composer and the notices over its lower edge; the
+        // suggestions popover, transient, floats over them too.
+        for child in [transcriptScroll, emptyTitle, emptyDetail, configureProviders, providerProgress, endButton, composerCard, notice, activity, suggestions] {
             addSubview(child)
         }
-        panelScroll.documentView = panelDocument
-        panelScroll.drawsBackground = false
-        panelScroll.hasVerticalScroller = true
-        panelScroll.autohidesScrollers = true
-        panelScroll.scrollerStyle = .overlay
+        transcript.accessory = panelDocument
         for panel in [subagents, promptQueue, questions, taskProgressLine, goalLine] as [NSView] {
             panel.translatesAutoresizingMaskIntoConstraints = true
             panelDocument.addSubview(panel)
@@ -502,9 +499,8 @@ final class AgentPaneView: ThemedView {
             }
         }
 
-        // Glass cards stack above the composer, each the composer's width: a notice,
-        // then questions, then the queue, then running agents, then task progress, then
-        // what the agent waits for.
+        // A notice and what the agent waits for stack above the composer, each its width.
+        // Everything else the agent runs or asks shows at the end of the conversation.
         let gap = AgentPanelMetrics.gap
         var top = composerCard.frame.minY
         let noticeText = noticeMessage
@@ -516,30 +512,22 @@ final class AgentPaneView: ThemedView {
             feedback.isHidden = true
         }
         let activityHeight: CGFloat = activity.isHidden ? 0 : AgentPanelMetrics.compactHeight
-        let panelBudget = max(0, top - activityHeight - 64)
-        let otherPanels: [(NSView, CGFloat)] = [
+        let laneWidth = transcript.laneWidth(viewportWidth: bounds.width)
+        let panels: [(NSView, CGFloat)] = [
             (goalLine, goalLine.isHidden ? 0 : AgentPanelMetrics.compactHeight),
             (taskProgressLine, taskProgressLine.isHidden ? 0 : AgentPanelMetrics.compactHeight),
             (subagents, subagents.isHidden ? 0 : subagents.preferredHeight),
-            (promptQueue, promptQueue.isHidden ? 0 : promptQueue.preferredHeight)
+            (promptQueue, promptQueue.isHidden ? 0 : promptQueue.preferredHeight),
+            (questions, questions.isHidden ? 0 : questions.preferredHeight(for: laneWidth)),
         ]
-        // The questions take the room the cards above them leave, so their footer with
-        // Submit and Cancel stays on screen and the questions scroll inside their card.
-        let otherHeight = otherPanels.reduce(CGFloat(0)) { $1.1 > 0 ? $0 + $1.1 + gap : $0 }
-        let questionHeight = questions.isHidden ? 0 : min(questions.preferredHeight(for: width), max(160, panelBudget - otherHeight))
-        let panels = otherPanels + [(questions as NSView, questionHeight)]
         var panelY: CGFloat = 0
         for (panel, height) in panels {
             guard height > 0 else { panel.frame = .zero; continue }
             if panelY > 0 { panelY += gap }
-            panel.frame = NSRect(x: 0, y: panelY, width: width, height: height)
+            panel.frame = NSRect(x: 0, y: panelY, width: laneWidth, height: height)
             panelY += height
         }
-        let panelHeight = min(panelY, panelBudget)
-        panelScroll.isHidden = panelHeight == 0
-        if panelHeight > 0 { top -= gap + panelHeight }
-        panelScroll.frame = NSRect(x: left, y: top, width: width, height: panelHeight)
-        panelDocument.frame = NSRect(x: 0, y: 0, width: width, height: panelY)
+        transcript.accessoryHeight = empty ? 0 : panelY
         if activityHeight > 0 {
             top -= gap + activityHeight
             activity.frame = NSRect(x: left, y: top, width: width, height: activityHeight)
@@ -612,7 +600,7 @@ final class AgentPaneView: ThemedView {
     /// the floating cards move from their old frames to their new ones, so the transcript
     /// never animates.
     private func resizePanels(duration: TimeInterval) {
-        let cards: [NSView] = [panelScroll, panelDocument, subagents, promptQueue, questions, taskProgressLine, goalLine, activity, endButton]
+        let cards: [NSView] = [panelDocument, subagents, promptQueue, questions, taskProgressLine, goalLine, activity, endButton]
         let before = cards.map(\.frame)
         needsLayout = true
         layoutSubtreeIfNeeded()
@@ -1568,7 +1556,7 @@ extension AgentPaneView: PaneDropTarget {
 }
 
 @MainActor
-private final class AgentPanelDocument: NSView {
+final class AgentPanelDocument: NSView {
     override var isFlipped: Bool { true }
 }
 

@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.224.0 - 2026-12-16
+
+### Changed
+
+- Running agents, tasks, queued prompts and questions show at the end of the conversation instead of over the composer.
+
 ## 0.223.0 - 2026-12-16
 
 ### Added

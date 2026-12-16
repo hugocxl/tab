@@ -121,8 +121,25 @@ final class AgentTranscriptDocument: ThemedView {
     /// How far the content reaches, without the end space.
     var contentHeight: CGFloat { geometry.height - endSpace }
 
+    /// A view right after the last row, as wide as the rows: what the conversation's agent
+    /// still runs or waits on, such as agents it started, its task list and its questions,
+    /// so they read as the conversation's latest part and scroll with it.
+    var accessory: NSView? {
+        didSet {
+            guard accessory !== oldValue else { return }
+            oldValue?.removeFromSuperview()
+            if let accessory { addSubview(accessory) }
+            placeAccessory()
+        }
+    }
+    /// The accessory's height; zero leaves no room for it.
+    var accessoryHeight: CGFloat = 0 { didSet { if accessoryHeight != oldValue { applyTrailingInset() } } }
+    /// The space between the last row and the accessory.
+    static let accessoryGap: CGFloat = 18
+    private var accessoryRoom: CGFloat { accessoryHeight > 0 ? accessoryHeight + Self.accessoryGap : 0 }
+
     private func applyTrailingInset() {
-        let inset = bottomInset + endSpace
+        let inset = accessoryRoom + bottomInset + endSpace
         guard geometry.trailingInset != inset else { return }
         geometry.trailingInset = inset
         updateFrame()
@@ -765,7 +782,12 @@ final class AgentTranscriptDocument: ThemedView {
         reflow(viewportWidth: viewportWidth)
     }
 
-    private var rowWidth: CGFloat { max(1, min(AgentPaneView.readableWidth, viewportWidth - (isNested ? 0 : 2 * Self.gutter(for: viewportWidth)))) }
+    private var rowWidth: CGFloat { laneWidth(viewportWidth: viewportWidth) }
+
+    /// How wide rows and the accessory are in a viewport `viewportWidth` wide.
+    func laneWidth(viewportWidth: CGFloat) -> CGFloat {
+        max(1, min(AgentPaneView.readableWidth, viewportWidth - (isNested ? 0 : 2 * Self.gutter(for: viewportWidth))))
+    }
 
     /// Below this width the transcript's side margins narrow, so a narrow inspector gives
     /// the conversation its width.
@@ -786,6 +808,16 @@ final class AgentTranscriptDocument: ThemedView {
     private func updateFrame() {
         let size = NSSize(width: max(0, viewportWidth), height: geometry.height)
         if frame.size != size { frame.size = size }
+        placeAccessory()
+    }
+
+    /// Puts the accessory after the last row, where the room the trailing inset keeps begins.
+    private func placeAccessory() {
+        guard let accessory else { return }
+        accessory.isHidden = accessoryHeight == 0
+        let top = geometry.height - geometry.trailingInset + Self.accessoryGap
+        let target = NSRect(x: floor((viewportWidth - rowWidth) / 2), y: top, width: rowWidth, height: accessoryHeight)
+        if accessory.frame != target { accessory.frame = target }
     }
 
     /// User bubbles align to the right of the lane; every other row shares the

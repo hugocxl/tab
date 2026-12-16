@@ -1,7 +1,7 @@
 import AppKit
 import TabProtocol
 
-/// Agents the conversation's agent started, above the composer, so work in the
+/// Agents the conversation's agent started, at the end of the conversation, so work in the
 /// background stays visible after the turn ends. Running agents show what they do and
 /// for how long; finished ones stay with their outcome until the next prompt or until
 /// dismissed. A row opens the agent's own steps.

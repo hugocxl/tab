@@ -46,8 +46,7 @@ final class AgentNarrowLayoutTests: XCTestCase {
             }
             let index = try XCTUnwrap(surface.subviews.firstIndex(of: surface.suggestions))
             let card = try XCTUnwrap(surface.subviews.firstIndex { $0 === surface.composerScroll.superview })
-            let panels = try XCTUnwrap(surface.subviews.firstIndex(of: surface.panelScroll))
-            XCTAssertGreaterThan(index, max(card, panels), "The popover floats over the composer and its panels")
+            XCTAssertGreaterThan(index, card, "The popover floats over the composer")
         }
     }
 

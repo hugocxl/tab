@@ -79,7 +79,7 @@ final class AgentRefinementTests: XCTestCase {
         XCTAssertNil(AgentGoal.active(in: snapshot), "Other providers keep their own /goal")
     }
 
-    func testCrowdedPanelsRemainScrollableAfterResizeAndHiddenFramesReset() throws {
+    func testPanelsFollowTheConversationAndHiddenFramesReset() throws {
         let surface = AgentPaneView(frame: NSRect(x: 0, y: 0, width: 360, height: 820))
         let form = AgentQuestionnaire(questions: (0..<5).map { .init(id: "q\($0)", title: "Required question \($0)", options: [.init(label: "Yes"), .init(label: "No")]) })
         let question = AgentChatItem(id: "question", kind: .approval, text: "Questions", isComplete: false, questionnaire: form)
@@ -92,11 +92,14 @@ final class AgentRefinementTests: XCTestCase {
         surface.frame.size.height = 400
         surface.needsLayout = true
         surface.layoutSubtreeIfNeeded()
-        XCTAssertGreaterThan(surface.panelScroll.frame.height, 0)
-        XCTAssertGreaterThan(try XCTUnwrap(surface.panelScroll.documentView).frame.height, surface.panelScroll.frame.height)
+        // The panels sit after the conversation's last row and scroll with it, whatever the pane's height.
+        let document = surface.panelDocument
+        XCTAssertTrue(document.superview === surface.transcript)
+        XCTAssertFalse(document.isHidden)
+        XCTAssertGreaterThanOrEqual(document.frame.minY, surface.transcript.contentHeight - surface.transcript.bottomInset - document.frame.height - 30)
         for panel in [surface.questions, surface.promptQueue, surface.subagents] as [NSView] {
             XCTAssertGreaterThan(panel.frame.height, 0)
-            XCTAssertTrue(try XCTUnwrap(surface.panelScroll.documentView).bounds.contains(panel.frame))
+            XCTAssertTrue(document.bounds.contains(panel.frame))
         }
         surface.questions.update(nil, enabled: true)
         surface.promptQueue.update([], paused: false, enabled: true)
@@ -106,7 +109,7 @@ final class AgentRefinementTests: XCTestCase {
         XCTAssertEqual(surface.questions.frame, .zero)
         XCTAssertEqual(surface.promptQueue.frame, .zero)
         XCTAssertEqual(surface.subagents.frame, .zero)
-        XCTAssertTrue(surface.panelScroll.isHidden)
+        XCTAssertTrue(document.isHidden)
     }
 
     func testQueueUpdatesKeepFocusedActionAndDispatchLatestRevision() throws {

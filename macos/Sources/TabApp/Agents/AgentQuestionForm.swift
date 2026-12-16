@@ -3,7 +3,7 @@ import QuartzCore
 import TabCore
 import TabProtocol
 
-/// The agent's questions above the composer, one step per question: its options as cards,
+/// The agent's questions at the end of the conversation, one step per question: its options as cards,
 /// a written answer, and the form's own decisions. Next and Back slide between steps, the
 /// dots in the footer jump to one, and the last step submits. A form retains local edits
 /// while unrelated streaming snapshots arrive.
