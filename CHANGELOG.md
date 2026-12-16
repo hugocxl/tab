@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.228.1 - 2026-12-16
+
+### Fixed
+
+- Releases no longer stall on two timing-sensitive agent status checks.
+
 ## 0.228.0 - 2026-12-16
 
 ### Changed

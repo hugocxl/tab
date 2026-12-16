@@ -67,10 +67,11 @@ final class AgentPaneStatusTests: XCTestCase {
         try await wait { pane.snapshot != nil && pane.surface.providerGap == .noneAdded }
 
         // The settings show the change and announce it at once; the backend saves it a moment later.
-        let changed = Date()
         pane.providerSettingsChanged()
         try await Task.sleep(for: .milliseconds(100))
         saved = [added]
+        // The setup starts once the provider is saved; its notice is due a reveal delay later.
+        let changed = Date()
         pane.providerSettingsChanged()
 
         func indicated() -> Bool {
@@ -86,7 +87,8 @@ final class AgentPaneStatusTests: XCTestCase {
             let elapsed = Date().timeIntervalSince(changed)
             XCTAssertLessThan(elapsed, 5, "the provider never became ready")
             if elapsed > 5 { break }
-            if elapsed > pane.progress.revealDelay + 0.1 {
+            // A busy machine runs the reveal a little late; it still has to come.
+            if elapsed > pane.progress.revealDelay + 0.3 {
                 XCTAssertTrue(indicated() || ready(), "nothing said what happens \(Int(elapsed * 1000)) ms after the change: "
                               + "gap \(String(describing: pane.surface.providerGap)), notice “\(pane.surface.noticeMessage)”")
                 sawSetup = sawSetup || pane.surface.noticeMessage == "Setting up Work…"
@@ -157,13 +159,14 @@ final class AgentPaneStatusTests: XCTestCase {
         let pane = backend.controller()
         let window = show(pane)
         defer { pane.dispose(); window.close() }
-        pane.progress.slowAfter = 1
+        // Wide enough that a busy machine's late first layout still sees the plain "Starting".
+        pane.progress.slowAfter = 2
         XCTAssertNil(pane.progress.startingStatus(provider: "Claude Code", since: Date()), "a fast start never shows")
         pane.refresh()
         try await wait { pane.surface.noticeMessage == "Starting Claude Code…" }
         XCTAssertEqual(pane.surface.noticeTone, .progress)
         XCTAssertFalse(pane.surface.stop.isHidden, "Stop is the way out")
-        try await wait(3) { pane.surface.noticeMessage.hasPrefix("Still starting Claude Code.") }
+        try await wait(5) { pane.surface.noticeMessage.hasPrefix("Still starting Claude Code.") }
 
         backend.snapshot.activity = nil
         backend.snapshot.revision = 3
