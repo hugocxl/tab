@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.224.2 - 2026-12-16
+
+### Changed
+
+- The iPhone and iPad app fades between its tabs and screens instead of cutting.
+
 ## 0.224.1 - 2026-12-16
 
 ### Fixed
