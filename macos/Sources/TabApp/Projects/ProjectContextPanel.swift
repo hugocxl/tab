@@ -84,6 +84,7 @@ final class ProjectSettingsPanelContent: RightPanelContent {
     private var uploadButton: ChromeButton?
     private let message = NativeMessageView()
     private let overview = ScrollView()
+    private var scrollFade: ScrollEdgeFade?
     private let overviewStack = NSStackView()
     private let editor = ProjectContextEditor()
     /// General, Models and the Danger zone.
@@ -140,7 +141,7 @@ final class ProjectSettingsPanelContent: RightPanelContent {
 
         overviewStack.orientation = .vertical
         overviewStack.alignment = .leading
-        overviewStack.spacing = Metrics.gutter
+        overviewStack.spacing = 0
         overviewStack.edgeInsets = NSEdgeInsets(top: 0, left: RightSidebarFooter.innerInset, bottom: Metrics.gutter,
                                                 right: RightSidebarFooter.outerInset)
         overviewStack.translatesAutoresizingMaskIntoConstraints = false
@@ -181,6 +182,7 @@ final class ProjectSettingsPanelContent: RightPanelContent {
             footer.trailingAnchor.constraint(equalTo: card.trailingAnchor),
             footer.bottomAnchor.constraint(equalTo: card.bottomAnchor),
         ])
+        scrollFade = ScrollEdgeFade(overview)
         card.onColorsChange = { [weak self] in self?.render() }
         render()
     }

@@ -121,6 +121,11 @@ final class ProjectClosedViewTests: XCTestCase {
 
         XCTAssertEqual(model.openProjectThread(session: first, provider: .claude, in: project.id), firstPane,
                        "an open thread is focused, not opened again")
+        // It shows in the Threads tab on the right; the workspace lays out the coordinator alone.
+        let tab = try XCTUnwrap(model.state.repository(project.id)?.tabs.first)
+        XCTAssertEqual(model.laidOutLayout(of: tab), .leaf(coordinator))
+        XCTAssertEqual(model.activeProjectThreadPane(in: project.id), firstPane)
+        XCTAssertEqual(model.rightPanel, ProjectRightPanelId.threads)
 
         let secondPane = try XCTUnwrap(model.openProjectThread(session: second, provider: .codex, in: project.id))
         XCTAssertEqual(projectPanes, [coordinator, secondPane], "never more than one thread beside the coordinator")

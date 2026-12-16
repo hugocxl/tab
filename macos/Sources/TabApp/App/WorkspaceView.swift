@@ -231,6 +231,19 @@ final class WorkspaceView: ThemedView {
         notices.show(notice, id: Self.connectionNotice, action: { [weak self] in self?.model.connection(server)?.retryNow() })
     }
 
+    /// A click in a pane makes it the active one: the project thread open in
+    /// the right sidebar, or a pane of the split layout.
+    func activatePane(for event: NSEvent) {
+        let project = model.currentRepository
+        if project.isProject, let pane = model.activeProjectThreadPane(in: project.id),
+           let view = model.controller(for: pane)?.view, view.window === event.window,
+           view.bounds.contains(view.convert(event.locationInWindow, from: nil)) {
+            model.activatePane(pane)
+            return
+        }
+        splits.activatePane(for: event)
+    }
+
     var sidebarWidth: CGFloat {
         model.sidebarExpanded ? (liveSidebarWidth ?? model.sidebarWidth) : 0
     }

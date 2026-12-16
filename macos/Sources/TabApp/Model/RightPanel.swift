@@ -4,8 +4,10 @@ import TabCore
 /// Width constraints shared by the right sidebar shell and its plugins.
 public enum RightPanelMetrics {
     public static let defaultWidth: CGFloat = 300
+    /// A project's sidebar holds the thread it opens, so it starts wider.
+    public static let projectDefaultWidth: CGFloat = 460
     public static let minimumWidth: CGFloat = 220
-    public static let maximumWidth: CGFloat = 640
+    public static let maximumWidth: CGFloat = 900
 }
 
 /// Metadata for a right-sidebar tab provided by an active plugin.
@@ -224,14 +226,21 @@ extension AppModel {
     }
 
     /// The right panel's width, remembered across launches.
+    /// The right sidebar's width: a project's and every other repository's
+    /// are kept apart, since a project's holds a conversation.
     public func rightPanelWidth(_ panelId: String? = nil) -> CGFloat {
-        let width = appearance.sidePanelWidth.map { CGFloat($0) } ?? RightPanelMetrics.defaultWidth
+        let width = currentRepository.isProject
+            ? appearance.projectPanelWidth.map { CGFloat($0) } ?? RightPanelMetrics.projectDefaultWidth
+            : appearance.sidePanelWidth.map { CGFloat($0) } ?? RightPanelMetrics.defaultWidth
         return min(max(width, RightPanelMetrics.minimumWidth), RightPanelMetrics.maximumWidth)
     }
 
     public func setRightPanelWidth(_ panelId: String?, _ width: CGFloat) {
         let width = Double(min(max(width, RightPanelMetrics.minimumWidth), RightPanelMetrics.maximumWidth).rounded())
-        updateAppearance { $0.sidePanelWidth = width }
+        let isProject = currentRepository.isProject
+        updateAppearance { appearance in
+            if isProject { appearance.projectPanelWidth = width } else { appearance.sidePanelWidth = width }
+        }
         notify(.panel)
     }
 }

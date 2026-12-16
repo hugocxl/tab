@@ -64,7 +64,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, A
         }
         keys.paneMouseDown = { [weak self] event in
             guard let self, !self.palette.isOpen, self.window?.attachedSheet == nil else { return }
-            self.workspace.splits.activatePane(for: event)
+            self.workspace.activatePane(for: event)
         }
         keys.paletteKeyDown = { [weak self] event in
             guard let self, self.palette.isOpen else { return nil }

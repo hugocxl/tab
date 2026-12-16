@@ -1,5 +1,6 @@
 import AppKit
 import TabCore
+import TabProtocol
 
 /// The right-sidebar tabs a project shows instead of Files and
 /// Source Control.
@@ -31,8 +32,8 @@ final class ProjectViewModel {
     }
 }
 
-/// A project's closed view: its one tab shows the coordinator
-/// agent pane, and beside it at most one thread the user inspects.
+/// A project's closed view: its one tab shows the coordinator agent pane,
+/// and the Threads tab on the right at most one thread the user inspects.
 extension AppModel {
     /// Makes the content of the Threads and Project tabs; set by
     /// the module that draws them.
@@ -89,19 +90,46 @@ extension AppModel {
         }?.content.activitySession
     }
 
+    /// The pane of the thread open in the project's Threads tab, if any.
+    public func activeProjectThreadPane(in project: ProjectId) -> PaneId? {
+        let threads = Set(projectThreadPanes(in: project))
+        return state.repository(project)?.tabs.flatMap(\.panes).first {
+            threads.contains($0.id) && PaneKind($0.content) == .agent
+        }?.id
+    }
+
+    /// What the workspace lays out of `tab`: a project's thread shows in its
+    /// Threads tab on the right, so a project's tab lays out its coordinator alone.
+    func laidOutLayout(of tab: Tab) -> Layout<PaneId> {
+        guard let project = state.repositories.first(where: { $0.isProject && $0.tabs.contains { $0.id == tab.id } }),
+              let coordinator = coordinatorPane(in: project.id), tab.layout.leaves.contains(coordinator) else { return tab.layout }
+        return .leaf(coordinator)
+    }
+
+    /// The panes of `tab` the workspace shows: its zoomed pane, or those it lays out.
+    func laidOutPanes(of tab: Tab) -> [PaneId] {
+        let leaves = laidOutLayout(of: tab).leaves
+        if let zoomed = tab.zoomed, leaves.contains(zoomed) { return [zoomed] }
+        return leaves
+    }
+
     /// Whether a project may get an agent pane now: only its
     /// coordinator, while its tab shows nothing yet.
     func projectAcceptsCoordinator(_ project: Repository) -> Bool {
         project.isProject && project.tabs.allSatisfy { $0.panes.isEmpty }
     }
 
-    /// Shows the thread `session` beside the coordinator pane, in place of
-    /// the thread shown there, so the tab stays `[ Coordinator | Thread ]`.
+    /// Opens the thread `session` in the project's Threads tab, in place of
+    /// the thread shown there. Its pane sits beside the coordinator in the
+    /// tab's layout, which lays out the coordinator alone.
     @discardableResult
     public func openProjectThread(session: SessionId, provider: TabCore.AgentChatProvider, in project: ProjectId) -> PaneId? {
         guard let target = state.repository(project), target.isProject, target.status == .available else { return nil }
         clearSelectedWorktreeCreation()
         if let shown = state.paneShowing(session) {
+            if self.project(of: shown)?.id == project, rightPanel != ProjectRightPanelId.threads {
+                selectRightPanel(ProjectRightPanelId.threads)
+            }
             focusPane(shown)
             return shown
         }
@@ -117,6 +145,7 @@ extension AppModel {
         }) else { return nil }
         for old in replaced { panes.remove(old) }
         connectOnDemand(target.serverId)
+        if rightPanel != ProjectRightPanelId.threads { selectRightPanel(ProjectRightPanelId.threads) }
         focusActiveContent()
         return pane.id
     }

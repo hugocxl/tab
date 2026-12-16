@@ -82,6 +82,13 @@ final class SplitContainerView: ThemedView {
     private var content: CGRect { bounds.insetBy(dx: Metrics.gutter, dy: Metrics.gutter) }
     private var scale: CGFloat { window?.backingScaleFactor ?? 2 }
 
+    /// What of `tab` shows here: a project's thread shows in its Threads tab
+    /// on the right, so its layout keeps the coordinator alone.
+    private func shown(_ tab: Tab) -> (layout: Layout<PaneId>, zoomed: PaneId?) {
+        let layout = model.laidOutLayout(of: tab)
+        return (layout, tab.zoomed.flatMap { layout.leaves.contains($0) ? $0 : nil })
+    }
+
     /// The shown tab's canvas.
     private var shownCanvas: TabCanvasView? {
         guard creatingView.isHidden, let shownTab else { return nil }
@@ -133,8 +140,9 @@ final class SplitContainerView: ThemedView {
         }
         animateNextLayout = hasLaidOut && !switchedTab
         hideCanvases(except: tab?.id)
-        let visible = tab?.visiblePanes ?? []
+        let visible = tab.map { model.laidOutPanes(of: $0) } ?? []
         if let tab {
+            let zoomed = self.shown(tab).zoomed
             let canvas = self.canvas(for: tab.id)
             if switchingTab { InterfaceMotion.cancel(in: canvas, depth: 1) }
             let panes = Set(tab.panes.map(\.id))
@@ -158,7 +166,7 @@ final class SplitContainerView: ThemedView {
                 if card.isHidden { card.isHidden = false }
                 if let controller = model.controller(for: id) { card.show(controller) }
                 card.isActive = model.activePane == id
-                card.isZoomed = tab.zoomed == id
+                card.isZoomed = zoomed == id
             }
             canvas.isHidden = false
         }
@@ -189,14 +197,15 @@ final class SplitContainerView: ThemedView {
         // Shown longest ago, so tabs readied ahead give way to tabs visited.
         canvasOrder.insert(tabId, at: 0)
         addSubview(canvas, positioned: .below, relativeTo: preview)
-        let frames = tab.zoomed.map { [($0, content)] } ?? SplitGeometry.frames(tab.layout, in: content, scale: scale)
+        let (laidOut, zoomed) = shown(tab)
+        let frames = zoomed.map { [($0, content)] } ?? SplitGeometry.frames(laidOut, in: content, scale: scale)
         for (id, frame) in frames {
             guard cards[id] == nil, let controller = model.controller(for: id) else { continue }
             let card = PaneCardView(pane: id, model: model)
             cards[id] = card
             canvas.addSubview(card)
             card.show(controller)
-            card.isZoomed = tab.zoomed == id
+            card.isZoomed = zoomed == id
             card.frame = frame
         }
         // A hidden view isn't laid out, and nothing draws before this turn
@@ -376,9 +385,11 @@ final class SplitContainerView: ThemedView {
             updateDividerTracking()
             return
         }
-        var layout = tab.layout
+        let display = shown(tab)
+        var layout = display.layout
+        let zoomed = display.zoomed
         if let resizing { try? layout.setRatio(at: resizing.path, to: resizing.ratio) }
-        if let zoomed = tab.zoomed {
+        if let zoomed {
             cards[zoomed]?.frame = content
             dividers = []
         } else {
@@ -415,7 +426,7 @@ final class SplitContainerView: ThemedView {
 
     /// The zoomed card, or the card on the top edge whose frame matches.
     private func topCard(in visible: [PaneId: PaneCardView], _ matches: (CGRect) -> Bool) -> PaneId? {
-        if let zoomed = tab?.zoomed { return zoomed }
+        if let tab, let zoomed = shown(tab).zoomed { return zoomed }
         return visible.first { _, card in abs(card.frame.minY - content.minY) < 0.5 && matches(card.frame) }?.key
     }
 
@@ -501,7 +512,8 @@ final class SplitContainerView: ThemedView {
     func activatePane(for event: NSEvent) {
         guard creatingView.isHidden, let tab, let window, event.window === window else { return }
         let point = convert(event.locationInWindow, from: nil)
-        let pane = tab.zoomed ?? SplitGeometry.frames(tab.layout, in: content, scale: scale)
+        let (layout, zoomed) = shown(tab)
+        let pane = zoomed ?? SplitGeometry.frames(layout, in: content, scale: scale)
             .first(where: { $0.1.contains(point) })?.0
         guard let pane, cards[pane]?.frame.contains(point) == true else { return }
         model.activatePane(pane)

@@ -113,6 +113,7 @@ public enum AppIcon: String, CaseIterable, Sendable {
     case homebrew
     case html
     case image
+    case inbox
     case info
     case java
     case javascript
@@ -469,6 +470,7 @@ public enum AppIcon: String, CaseIterable, Sendable {
         case .homebrew: return "mug"
         case .html: return "chevron.left.slash.chevron.right"
         case .image: return "photo"
+        case .inbox: return "tray"
         case .info: return "info.circle"
         case .java: return "cup.and.saucer"
         case .javascript: return "j.square"

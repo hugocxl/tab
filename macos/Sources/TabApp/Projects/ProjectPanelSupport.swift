@@ -98,27 +98,29 @@ enum ProjectFormat {
     }
 }
 
-/// A rounded card in the panel fill with a hairline border.
+/// A section of a project panel: its content on the sidebar's own fill, set off from the
+/// section above by a hairline rather than drawn in a box.
 final class ProjectCardView: ThemedView {
     let stack = NSStackView()
+    private let separator = CALayer()
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         translatesAutoresizingMaskIntoConstraints = false
-        layer?.cornerRadius = Metrics.cardRadius
-        layer?.cornerCurve = .continuous
-        layer?.borderWidth = Metrics.border
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = Metrics.gutter
-        stack.edgeInsets = NSEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
+        stack.edgeInsets = NSEdgeInsets(top: 14, left: 4, bottom: 14, right: 4)
         addSubview(stack)
         stack.pinEdges(to: self)
+        layer?.addSublayer(separator)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    /// Adds `view` stretched to the card's inner width.
+    override var isFlipped: Bool { true }
+
+    /// Adds `view` stretched to the section's inner width.
     func add(_ view: NSView) {
         stack.addArrangedSubview(view)
         view.widthAnchor.constraint(equalTo: stack.widthAnchor,
@@ -132,9 +134,24 @@ final class ProjectCardView: ThemedView {
         }
     }
 
+    /// The first section shown has nothing above it to set it apart from.
+    private var isFirstShown: Bool {
+        guard let siblings = (superview as? NSStackView)?.arrangedSubviews else { return false }
+        return siblings.first { !$0.isHidden } === self
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let scale = window?.backingScaleFactor ?? 2
+        separator.frame = CGRect(x: 4, y: 0, width: max(bounds.width - 8, 0), height: 1 / scale)
+        separator.isHidden = isFirstShown
+        CATransaction.commit()
+    }
+
     override func themeDidChange() {
-        layer?.backgroundColor = theme.rowFill.cgColor
-        layer?.borderColor = theme.border.cgColor
+        separator.backgroundColor = theme.separator.cgColor
     }
 }
 

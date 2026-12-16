@@ -136,6 +136,8 @@ public struct Appearance: Codable, Equatable, Sendable {
     /// The tab the right sidebar opens on when it is shown again.
     public var lastSidePanel: SidePanel
     public var sidePanelWidth: Double?
+    /// A project's right sidebar width, as last dragged.
+    public var projectPanelWidth: Double?
     /// Shows changed files as a folder tree in Source Control.
     public var sourceControlTree: Bool
     /// The left sidebar's footer card left open, such as AI usage. It stays
@@ -152,7 +154,7 @@ public struct Appearance: Codable, Equatable, Sendable {
         case darkTheme, lightTheme, sidebarExpanded, sidebarLayout, sidebarHost, sidebarExpandedWidth
         case worktreeRecent, paletteRecent, repositoryRecent
         case sidebarFocus, sidePanel, lastSidePanel, sidePanelWidth, sourceControlTree, sidebarRepositoryOrder
-        case sidebarCard
+        case sidebarCard, projectPanelWidth
     }
 
     public init() {
@@ -176,6 +178,7 @@ public struct Appearance: Codable, Equatable, Sendable {
         sidePanel = .none
         lastSidePanel = .files
         sidePanelWidth = nil
+        projectPanelWidth = nil
         sourceControlTree = false
         sidebarCard = nil
     }
@@ -204,6 +207,7 @@ public struct Appearance: Codable, Equatable, Sendable {
         lastSidePanel = try container.value(.lastSidePanel, d.lastSidePanel)
         sourceControlTree = try container.value(.sourceControlTree, d.sourceControlTree)
         sidePanelWidth = try container.decodeIfPresent(Double.self, forKey: .sidePanelWidth)
+        projectPanelWidth = try container.decodeIfPresent(Double.self, forKey: .projectPanelWidth)
         sidebarCard = try container.decodeIfPresent(String.self, forKey: .sidebarCard)
     }
 
@@ -230,6 +234,7 @@ public struct Appearance: Codable, Equatable, Sendable {
         try container.encode(lastSidePanel, forKey: .lastSidePanel)
         try container.encode(sourceControlTree, forKey: .sourceControlTree)
         try container.encodeIfPresent(sidePanelWidth, forKey: .sidePanelWidth)
+        try container.encodeIfPresent(projectPanelWidth, forKey: .projectPanelWidth)
         // Written as null when closed, so saving only changes clears it in the file.
         try container.encode(sidebarCard, forKey: .sidebarCard)
     }

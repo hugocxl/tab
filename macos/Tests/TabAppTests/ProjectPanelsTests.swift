@@ -95,7 +95,7 @@ final class ProjectPanelsTests: XCTestCase {
 
     // MARK: Threads
 
-    func testThreadFiltersAndSearch() {
+    func testThreadGroupsArchiveAndSearch() {
         let working = thread("Fix login bug", status: .working, model: "opus")
         let waiting = thread("Write release notes", status: .waiting, attention: .needsApproval)
         let failed = thread("Migrate database", status: .failed, attention: .failed)
@@ -104,15 +104,18 @@ final class ProjectPanelsTests: XCTestCase {
         let old = thread("Old spike", status: .idle, turns: 1, archived: true)
         let all = [working, waiting, failed, finished, done, old]
 
-        XCTAssertEqual(ProjectThreadPresentation.filter(all, filter: .all, query: ""), [working, waiting, failed, finished, done])
-        XCTAssertEqual(ProjectThreadPresentation.filter(all, filter: .active, query: ""), [working, waiting])
-        XCTAssertEqual(ProjectThreadPresentation.filter(all, filter: .needsYou, query: ""), [waiting, failed],
+        let listed = ProjectThreadPresentation.filter(all, archived: false, query: "")
+        XCTAssertEqual(listed, [working, waiting, failed, finished, done])
+        XCTAssertEqual(ProjectThreadPresentation.filter(all, archived: true, query: ""), [old])
+        let groups = ProjectThreadPresentation.groups(listed)
+        XCTAssertEqual(groups.map(\.group), [.needsYou, .working, .idle])
+        XCTAssertEqual(groups.map(\.threads), [[waiting, failed], [working], [finished, done]],
                        "a finished reply isn't something the person has to act on")
-        XCTAssertEqual(ProjectThreadPresentation.filter(all, filter: .archived, query: ""), [old])
-        XCTAssertEqual(ProjectThreadPresentation.filter(all, filter: .all, query: "  LOGIN "), [working])
-        XCTAssertEqual(ProjectThreadPresentation.filter(all, filter: .all, query: "new set"), [done])
-        XCTAssertEqual(ProjectThreadPresentation.filter(all, filter: .all, query: "opus"), [working])
-        XCTAssertEqual(ProjectThreadPresentation.filter(all, filter: .active, query: "icons"), [])
+        XCTAssertEqual(ProjectThreadPresentation.groups([done]).map(\.group), [.idle], "empty sections are left out")
+        XCTAssertEqual(ProjectThreadPresentation.filter(all, archived: false, query: "  LOGIN "), [working])
+        XCTAssertEqual(ProjectThreadPresentation.filter(all, archived: false, query: "new set"), [done])
+        XCTAssertEqual(ProjectThreadPresentation.filter(all, archived: false, query: "opus"), [working])
+        XCTAssertEqual(ProjectThreadPresentation.filter(all, archived: true, query: "icons"), [])
     }
 
     func testThreadStatusAndDetail() {
@@ -135,7 +138,11 @@ final class ProjectPanelsTests: XCTestCase {
                        "Waiting for answer")
         XCTAssertEqual(ProjectThreadPresentation.detail(thread("a", status: .failed)), "Failed")
         XCTAssertEqual(ProjectThreadPresentation.detail(thread("a", status: .working, note: "Running tests")), "Running tests")
-        XCTAssertEqual(ProjectThreadPresentation.detail(thread("a", status: .idle, model: "gpt-5")), "gpt-5")
+        XCTAssertEqual(ProjectThreadPresentation.detail(thread("a", status: .waiting, attention: .needsInput, note: "Which icon?")),
+                       "Waiting for answer · Which icon?")
+        XCTAssertEqual(ProjectThreadPresentation.detail(thread("a", status: .idle, model: "gpt-5")), "Not started")
+        XCTAssertEqual(ProjectThreadPresentation.detail(thread("a", status: .idle, turns: 2)), "Done")
+        XCTAssertEqual(ProjectThreadPresentation.meta(thread("a", status: .idle, model: "gpt-5"), lane: "fix in api"), "gpt-5 · fix in api")
         XCTAssertEqual(ProjectThreadPresentation.count(1), "1 thread")
         XCTAssertEqual(ProjectThreadPresentation.count(3), "3 threads")
         XCTAssertEqual(ProjectThreadsPanelContent.title(from: "Fix the build\nthen run tests"), "Fix the build")
@@ -164,7 +171,7 @@ final class ProjectPanelsTests: XCTestCase {
         let names = [api: "api", web: "web"]
         XCTAssertEqual(ProjectThreadPresentation.lane(laned, repositoryName: { names[$0] }), "invoice in api, web")
         XCTAssertNil(ProjectThreadPresentation.lane(thread("a", status: .idle), repositoryName: { names[$0] }))
-        XCTAssertEqual(ProjectThreadPresentation.filter([laned], filter: .all, query: "invoice"), [laned])
+        XCTAssertEqual(ProjectThreadPresentation.filter([laned], archived: false, query: "invoice"), [laned])
 
         let panel = ProjectThreadsPanelContent(model: try model(), callbacks: ProjectPanelCallbacks())
         let idle = panel.menu(for: laned).items.filter { !$0.isSeparatorItem }.map(\.title)
@@ -227,11 +234,14 @@ final class ProjectPanelsTests: XCTestCase {
         XCTAssertNil(composer.draft.repository)
     }
 
-    func testThreadFilterSelectionUpdatesShownThreads() throws {
+    func testInboxShowsArchivedThreadsInPlaceOfTheOthers() throws {
         let panel = ProjectThreadsPanelContent(model: try model(), callbacks: ProjectPanelCallbacks())
-        panel.setFilter(.needsYou)
-        XCTAssertEqual(panel.filter, .needsYou)
+        XCTAssertFalse(panel.showsArchived)
+        panel.toggleArchived()
+        XCTAssertTrue(panel.showsArchived)
         XCTAssertTrue(panel.shownThreads.isEmpty)
+        panel.toggle(.working)
+        XCTAssertEqual(panel.collapsed, [.working])
     }
 
     // MARK: Context

@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.220.0 - 2026-12-16
+
+### Changed
+
+- The project sidebar is wider, groups threads with fuller rows and opens them in place.
+
 ## 0.219.2 - 2026-12-16
 
 ### Changed
