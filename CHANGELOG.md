@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.229.0 - 2026-12-16
+
+### Added
+
+- Replies on iPhone and iPad end with how long they took, when they finished and a copy button, as on the Mac.
+
 ## 0.228.3 - 2026-12-16
 
 ### Fixed

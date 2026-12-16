@@ -20,8 +20,19 @@ final class AgentTranscriptTests: XCTestCase {
                      AgentChatItem(id: "done", kind: .assistant, text: "Fixed")]
         let turn = AgentChatTurn(userItemID: "u", startedAt: start, completedAt: start.addingTimeInterval(72), status: .idle)
         let rows = AgentTranscript.rows(snapshot(items, turns: [turn]), expanded: [])
-        XCTAssertEqual(rows.map(\.id), ["u", "work-u", "a", "done"])
+        XCTAssertEqual(rows.map(\.id), ["u", "work-u", "a", "done", "end-u"])
         XCTAssertEqual(rows[1], .work(turn: "u", steps: 2, duration: 72, expanded: false))
+    }
+
+    func testFinishedReplyEndsWithItsTimeAndTextToCopy() {
+        let items = [AgentChatItem(id: "u", kind: .user, text: "go"), AgentChatItem(id: "a", kind: .assistant, text: "One"),
+                     AgentChatItem(id: "b", kind: .assistant, text: "Two"), AgentChatItem(id: "u2", kind: .user, text: "more")]
+        let done = start.addingTimeInterval(9)
+        let finished = AgentChatTurn(userItemID: "u", startedAt: start, completedAt: done, status: .idle)
+        let running = AgentChatTurn(userItemID: "u2", startedAt: done)
+        let rows = AgentTranscript.rows(snapshot(items, turns: [finished, running], status: .working), expanded: [])
+        XCTAssertEqual(rows.map(\.id), ["u", "a", "b", "end-u", "u2", "working"], "only a finished turn that replied ends")
+        XCTAssertEqual(rows[3], .turnEnd(turn: "u", duration: 9, completedAt: done, reply: "One\n\nTwo"))
     }
 
     func testExpandedTurnShowsItsStepsUnderTheFold() {
@@ -73,7 +84,7 @@ final class AgentTranscriptTests: XCTestCase {
         let items = [AgentChatItem(id: "u1", kind: .user, text: "edit"), AgentChatItem(id: "a1", kind: .assistant, text: "Done"),
                      AgentChatItem(id: "u2", kind: .user, text: "more")]
         let rows = AgentTranscript.rows(snapshot(items, turns: [first, second], status: .working), expanded: [])
-        XCTAssertEqual(rows.map(\.id), ["u1", "a1", "changes-u1", "u2", "working"])
+        XCTAssertEqual(rows.map(\.id), ["u1", "a1", "changes-u1", "end-u1", "u2", "working"])
     }
 
     func testTurnHoldingAStepIsItsPrompt() {

@@ -23,6 +23,9 @@ public enum TranscriptRow: Hashable, Sendable, Identifiable {
     case automaticTurn(AgentChatItem, AgentAutomaticTurnNote)
     /// Older messages the conversation no longer holds, which load from the server's archive.
     case earlier(hidden: Int)
+    /// A finished turn's last line, as the Mac ends a reply: how long it worked, when it
+    /// finished, and its reply to copy.
+    case turnEnd(turn: String, duration: TimeInterval?, completedAt: Date, reply: String)
 
     /// Which cell shows the row.
     public var kind: Int {
@@ -39,6 +42,7 @@ public enum TranscriptRow: Hashable, Sendable, Identifiable {
         case .plan: 9
         case .todo: 10
         case .automaticTurn: 11
+        case .turnEnd: 12
         }
     }
 
@@ -50,6 +54,7 @@ public enum TranscriptRow: Hashable, Sendable, Identifiable {
         case .notice(let item, _): item.id
         case .work(let turn, _, _, _): "work-\(turn)"
         case .changes(let turn, _): "changes-\(turn)"
+        case .turnEnd(let turn, _, _, _): "end-\(turn)"
         case .working: "working"
         case .earlier: "earlier"
         }
@@ -66,11 +71,14 @@ public enum AgentTranscript {
         var rows: [TranscriptRow] = earlierHidden > 0 ? [.earlier(hidden: earlierHidden)] : []
         var currentTurn: AgentChatTurn?
         var folded: (index: Int, steps: Int)?
+        var replies: [String] = []
         let latestTodos = latestTodoLists(snapshot.items)
 
         for item in snapshot.items {
             if item.kind == .user {
                 appendChanges(currentTurn, to: &rows)
+                appendEnd(currentTurn, replies: replies, to: &rows)
+                replies = []
                 currentTurn = turns[item.id]
                 folded = nil
                 rows.append(AgentAutomaticTurnNote(item).map { .automaticTurn(item, $0) } ?? .user(item))
@@ -103,9 +111,11 @@ public enum AgentTranscript {
                     continue
                 }
             }
+            if item.kind == .assistant, !item.text.isEmpty { replies.append(item.text) }
             if let row = row(for: item) { rows.append(row) }
         }
         appendChanges(currentTurn, to: &rows)
+        appendEnd(currentTurn, replies: replies, to: &rows)
         // Expanded folds count their steps too.
         for index in rows.indices {
             guard case .work(let turn, 0, let duration, true) = rows[index] else { continue }
@@ -125,6 +135,13 @@ public enum AgentTranscript {
     private static func appendChanges(_ turn: AgentChatTurn?, to rows: inout [TranscriptRow]) {
         guard let turn, turn.completedAt != nil, let checkpoint = turn.checkpoint, checkpoint.totalFiles > 0 else { return }
         rows.append(.changes(turn: turn.userItemID, checkpoint: checkpoint))
+    }
+
+    /// A finished turn that replied ends with its time and its reply to copy.
+    private static func appendEnd(_ turn: AgentChatTurn?, replies: [String], to rows: inout [TranscriptRow]) {
+        guard let turn, let completed = turn.completedAt, !replies.isEmpty else { return }
+        rows.append(.turnEnd(turn: turn.userItemID, duration: turn.workingTime(at: completed), completedAt: completed,
+                             reply: replies.joined(separator: "\n\n")))
     }
 
     /// The prompt that started the turn holding `item`, when `item` is one of its steps.

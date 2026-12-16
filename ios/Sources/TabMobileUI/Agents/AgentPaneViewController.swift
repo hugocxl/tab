@@ -980,6 +980,14 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate,
             guard let self, case .changes(_, let checkpoint)? = rows[id] else { return }
             cell.configure(checkpoint, comments: controller.reviewComments(for: checkpoint.id).count)
         }
+        let turnEnd = UICollectionView.CellRegistration<TurnEndCell, String> { [weak self] cell, _, id in
+            guard case .turnEnd(_, let duration, let completedAt, let reply)? = self?.rows[id] else { return }
+            cell.configure(duration: duration, completedAt: completedAt)
+            cell.onCopy = {
+                UIPasteboard.general.string = reply
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+            }
+        }
         dataSource = UICollectionViewDiffableDataSource(collectionView: collectionView) { [weak self] view, path, id in
             switch self?.rows[id] {
             case .user?: view.dequeueConfiguredReusableCell(using: user, for: path, item: id)
@@ -993,6 +1001,7 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate,
             case .plan?: view.dequeueConfiguredReusableCell(using: plan, for: path, item: id)
             case .todo?: view.dequeueConfiguredReusableCell(using: todo, for: path, item: id)
             case .automaticTurn?: view.dequeueConfiguredReusableCell(using: automatic, for: path, item: id)
+            case .turnEnd?: view.dequeueConfiguredReusableCell(using: turnEnd, for: path, item: id)
             case .notice?, nil: view.dequeueConfiguredReusableCell(using: notice, for: path, item: id)
             }
         }
@@ -1232,6 +1241,7 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate,
         case .tool(let item)?: text = item.tool?.output ?? item.detail ?? item.tool?.summary
         case .thinking(let item)?: text = item.detail
         case .automaticTurn(_, let note)?: text = [note.title, note.body].compactMap { $0 }.joined(separator: "\n\n")
+        case .turnEnd(_, _, _, let reply)?: text = reply
         default: text = nil
         }
         guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }

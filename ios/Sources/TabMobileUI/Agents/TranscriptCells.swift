@@ -1107,6 +1107,53 @@ final class WorkCell: UICollectionViewCell {
     }
 }
 
+/// "2s · 06:50" with a copy button under a finished reply, as the Mac ends a turn.
+final class TurnEndCell: UICollectionViewCell {
+    private let label = UILabel()
+    private let copy = UIButton(type: .system)
+    /// Copies the turn's reply.
+    var onCopy: (() -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        let column = ReadableColumn.guide(in: contentView)
+        label.font = .preferredFont(forTextStyle: .caption1)
+        label.adjustsFontForContentSizeCategory = true
+        label.textColor = .tertiaryLabel
+        var configuration = UIButton.Configuration.plain()
+        configuration.image = AppIcon.copy.systemImage
+        configuration.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(textStyle: .caption1)
+        configuration.baseForegroundColor = .tertiaryLabel
+        configuration.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 6, bottom: 6, trailing: 6)
+        copy.configuration = configuration
+        copy.accessibilityLabel = "Copy Reply"
+        copy.addAction(UIAction { [weak self] _ in self?.onCopy?() }, for: .primaryActionTriggered)
+        let stack = UIStackView(arrangedSubviews: [label, copy])
+        stack.spacing = 2
+        stack.alignment = .center
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: contentView.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -6),
+            stack.leadingAnchor.constraint(equalTo: column.leadingAnchor),
+            stack.trailingAnchor.constraint(lessThanOrEqualTo: column.trailingAnchor),
+            copy.widthAnchor.constraint(greaterThanOrEqualToConstant: 32),
+            copy.heightAnchor.constraint(greaterThanOrEqualToConstant: 32),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    func configure(duration: TimeInterval?, completedAt: Date) {
+        let time = completedAt.formatted(date: Calendar.current.isDateInToday(completedAt) ? .omitted : .abbreviated,
+                                         time: .shortened)
+        label.text = [duration.map(WorkCell.format), time].compactMap { $0 }.joined(separator: " · ")
+        label.accessibilityLabel = [duration.map { "Worked for \(WorkCell.format($0))" }, "finished \(time)"]
+            .compactMap { $0 }.joined(separator: ", ")
+    }
+}
+
 /// "3 files changed  +40 −12" at the end of a turn; it opens the turn's recorded diff.
 final class ChangesCell: UICollectionViewCell {
     private let label = UILabel()
