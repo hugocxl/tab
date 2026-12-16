@@ -87,6 +87,8 @@ public enum AppRequest: Hashable, Sendable, Codable {
     /// Lists the panes the app shows, or focuses, closes, zooms, moves or
     /// resizes one.
     case pane(AppPaneControl)
+    /// Lists this Mac and every configured remote host with live connection state.
+    case hosts
     /// A request from a newer `tab`; answer with an error.
     case unknown(String)
 
@@ -117,6 +119,7 @@ public enum AppRequest: Hashable, Sendable, Codable {
                 return
             }
             self = .pane(control)
+        case "hosts": self = .hosts
         default: self = .unknown(type)
         }
     }
@@ -140,6 +143,8 @@ public enum AppRequest: Hashable, Sendable, Codable {
         case .pane(let control):
             try container.encode("pane", forKey: .type)
             try container.encode(control, forKey: .control)
+        case .hosts:
+            try container.encode("hosts", forKey: .type)
         case .unknown(let type):
             try container.encode(type, forKey: .verb)
         }
@@ -288,10 +293,12 @@ public struct AppPaneControl: Hashable, Sendable, Codable {
     public var force: Bool?
     /// The Tab terminal or agent the command runs in.
     public var caller: SessionId?
+    /// `list`: limit tabs to the server this host name, ID or SSH alias names.
+    public var host: String?
 
     public init(_ action: Action, pane: String? = nil, other: String? = nil, edge: Direction? = nil,
                 percent: Int? = nil, axis: Axis? = nil, all: Bool? = nil, zoomed: Bool? = nil,
-                force: Bool? = nil, caller: SessionId? = nil) {
+                force: Bool? = nil, caller: SessionId? = nil, host: String? = nil) {
         self.action = action
         self.pane = pane
         self.other = other
@@ -302,6 +309,7 @@ public struct AppPaneControl: Hashable, Sendable, Codable {
         self.zoomed = zoomed
         self.force = force
         self.caller = caller
+        self.host = host
     }
 }
 

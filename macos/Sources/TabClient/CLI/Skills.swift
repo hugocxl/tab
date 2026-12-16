@@ -63,6 +63,7 @@ public enum AgentSkill {
     | "branch this", "fork the conversation" | `tab pane new agent --fork -- "<the branch's part>"` |
     | "a new tab in Home", "a new card in the sidebar" | `tab tab new terminal` (or agent, browser, simulator) |
     | "this pane", "that one", "the one on the left" | `tab pane list`, then pick by position, kind and title |
+    | "take this tab's work (id: …)", "find that tab" | `tab tab list` or `tab pane list --all` (includes remote hosts) |
     | "close it", "focus the server", "maximize that" | `tab pane close`, `tab pane focus`, `tab pane zoom` |
     | "close this tab", "close that card" | `tab tab close self`, `tab tab close <tab or pane>` |
     | "move it below", "swap them", "make it bigger", "even them out" | `tab pane move`, `swap`, `resize`, `equalize` |
@@ -160,11 +161,14 @@ public enum AgentSkill {
     ## See and arrange the panes on screen
 
     `pane list` prints the panes of your tab, one per line: id, kind, position,
-    flags, title, session and repository. `--all` lists every tab; `--json` adds the
-    tab, folders, browser URLs and each pane's share of the tab.
+    flags, title, session, repository, tab and host. `--all` lists every tab
+    across this Mac and connected remote hosts; `tab tab list` lists sidebar tabs
+    directly (id, host, kind, repository, shown, title, sessions). Add `--host HOST`
+    to filter to one host, and `--json` for folders, browser URLs and layout share.
 
     ```bash
     tab pane list
+    tab tab list
     # 6f1c…  agent     left         self             Agent           …
     # 9a2e…  terminal  top right    focused          npm run dev     …   wispy-cedar
     # c47b…  browser   bottom right                  localhost:3000
@@ -474,12 +478,28 @@ public enum AgentSkill {
 
     ## Other computers
 
-    From this Mac, put `--host user@computer` before a server command, such as
-    `session`, `agent`, `repo`, or `worktree`, to use another computer's server
-    over SSH. Folders are then absolute paths on that computer. `pane`, `tab`,
-    `browser` and `integrations` work on this Mac only and don't take `--host`.
-    `tab --host user@computer forward 8081` makes that computer's port 8081
-    reachable on this Mac's localhost until stopped.
+    `tab host list` prints this Mac and every configured remote host: id, name,
+    kind (`local`, `tab` or `ssh`), `--host` value, live connection state and
+    hardware specs. `tab tab list` and `tab pane list --all` include tabs and
+    panes on connected remote Tab servers, with each row's `host` and session or
+    agent ID.
+
+    ```bash
+    tab host list
+    tab tab list --host macbook-air-m2
+    tab --host macbook-air-m2 agent list
+    tab --host macbook-air-m2 agent read wispy-cedar --all
+    tab --host macbook-air-m2 pane list --all
+    ```
+
+    Put `--host HOST` before a server command (`session`, `agent`, `repo`,
+    `worktree`, `exec`, `simulator`, `pane list`, `tab list`, `forward`) to run
+    it on that Tab server over SSH. `HOST` may be a Tab host's name or ID from
+    `tab host list`, an `ssh_config` alias, `user@host` or `ssh://user@host:port`
+    (or `local` for this Mac). Folders are then absolute paths on that computer.
+    `pane new`, `tab new`, `browser` and `integrations` work on this Mac only and
+    don't take `--host`. `tab --host user@computer forward 8081` makes that
+    computer's port 8081 reachable on this Mac's localhost until stopped.
 
     """#
 }

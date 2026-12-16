@@ -14,8 +14,9 @@ extension CLIError: LocalizedError {
 
 /// A parsed `tab` command line.
 public struct CLIInvocation: Hashable, Sendable {
-    /// The other computer whose server the command uses, from a leading `--host`.
-    public var host: SSHTarget?
+    /// The other computer whose server the command uses, from a leading `--host`:
+    /// a Tab host name or ID, an SSH alias, or `user@host`.
+    public var host: String?
     public var command: CLICommand
 }
 
@@ -33,6 +34,10 @@ public enum CLICommand: Hashable, Sendable {
     case pane(CLIPane, json: Bool)
     /// Lists, focuses, closes, zooms, moves or resizes panes in the app on this computer.
     case paneControl(AppPaneControl, json: Bool)
+    /// Lists sidebar tabs across this Mac and connected remote hosts (or one host).
+    case tabList(host: String?, json: Bool)
+    /// Lists this Mac and configured remote hosts.
+    case host(CLIHost, json: Bool)
     case browser(BrowserInvocation)
     /// `tab browser batch`.
     case browserBatch(BrowserBatch)
@@ -46,6 +51,10 @@ public enum CLICommand: Hashable, Sendable {
     case stdio(BridgeStart)
     /// Answers an ssh prompt for the running app.
     case askpass(String)
+}
+
+public enum CLIHost: Hashable, Sendable {
+    case list
 }
 
 /// A command for a server.
@@ -349,13 +358,17 @@ public enum CLIParser {
         guard arguments.count >= 2 else { throw CLIError("usage: tab --host DESTINATION COMMAND") }
         let rest = Array(arguments.dropFirst(2))
         if rest.first == "--host" { throw CLIError("--host given twice") }
-        let host: SSHTarget
-        do {
-            host = try SSHTarget(destination: arguments[1])
-        } catch {
-            throw CLIError(String(describing: error))
+        let host = try HostResolver.validateSelector(arguments[1])
+        let parsed = try command(rest, remote: true)
+        switch parsed {
+        case .paneControl(let control, _) where control.host != nil:
+            throw CLIError("--host given twice")
+        case .tabList(let filter, _) where filter != nil:
+            throw CLIError("--host given twice")
+        default:
+            break
         }
-        return CLIInvocation(host: host, command: try command(rest, remote: true))
+        return CLIInvocation(host: host, command: parsed)
     }
 
     static func command(_ arguments: [String], remote: Bool) throws -> CLICommand {

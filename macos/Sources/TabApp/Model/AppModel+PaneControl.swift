@@ -16,7 +16,7 @@ extension AppModel {
         let selector = paneSelector(caller: caller)
         switch request.action {
         case .list:
-            return paneList(all: request.all ?? false, caller: caller)
+            return try paneList(all: request.all ?? false, caller: caller, host: request.host)
         case .focus:
             focusPane(try selector.resolve(request.pane))
             presenter?.bringToFront()
@@ -142,11 +142,15 @@ extension AppModel {
 
     // MARK: Listing
 
-    /// The tab holding `caller`, else the tab on screen, or with `all` every
-    /// tab, each with its panes: `{"tabs":[{…,"panes":[{…}]}]}`.
-    func paneList(all: Bool, caller: PaneId?) -> JSONValue {
+    /// The tab holding `caller`, else the tab on screen, or with `all` (or a
+    /// `host` filter) every matching tab, each with its panes:
+    /// `{"tabs":[{…,"panes":[{…}]}]}`.
+    func paneList(all: Bool, caller: PaneId?, host: String? = nil) throws -> JSONValue {
         var tabs = state.repositories.flatMap { repository in repository.tabs.map { (repository, $0) } }
-        if !all {
+        if let host {
+            let serverId = try resolveHostFilter(host)
+            tabs = tabs.filter { $0.0.serverId == serverId }
+        } else if !all {
             let shown = activeTab?.id
             let own = caller.flatMap { pane in tabs.first { $0.1.layout.contains(pane) } }
             tabs = (own ?? tabs.first { $0.1.id == shown }).map { [$0] } ?? []
@@ -157,6 +161,7 @@ extension AppModel {
     private func record(_ tab: Tab, of repository: Repository, caller: PaneId?) -> JSONValue {
         let onScreen = repository.id == currentRepository.id && activeTab?.id == tab.id
         let titled = tab.customTitle ?? (repository.home ? tab.panes.first.map(\.title) ?? repository.name : repository.name)
+        let host = hostDescriptor(for: repository.serverId)
         let panes = tab.layout.rects.compactMap { id, rect -> JSONValue? in
             guard let pane = tab.pane(id) else { return nil }
             var flags: [String] = []
@@ -172,6 +177,10 @@ extension AppModel {
                 "title": .string(pane.title),
                 "repository": .string(repository.name),
                 "tab": .string(tab.id.description),
+                "host": .string(host.host),
+                "hostName": .string(host.name),
+                "serverId": .string(repository.serverId.description),
+                "local": .bool(host.local),
                 "x": .int(Int64((rect.x * 100).rounded())),
                 "y": .int(Int64((rect.y * 100).rounded())),
                 "width": .int(Int64((rect.width * 100).rounded())),
@@ -208,6 +217,10 @@ extension AppModel {
             "kind": .string(repository.home ? "home" : repository.kind == .worktree ? "worktree"
                 : repository.isProject ? "project" : "repository"),
             "shown": .bool(onScreen),
+            "host": .string(host.host),
+            "hostName": .string(host.name),
+            "serverId": .string(repository.serverId.description),
+            "local": .bool(host.local),
             "panes": .array(panes),
         ])
     }

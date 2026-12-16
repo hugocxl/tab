@@ -200,7 +200,8 @@ public struct AgentContext: Hashable, Sendable {
         `tab tab new terminal|agent|browser|simulator`.
         - "this pane", "that one", "the one on the left", "the server terminal": run `tab pane list` first, and \
         pick by position, kind and title. `left`, `right`, `up` and `down` name the pane on that side of yours, \
-        and `focused` the one the user last focused.
+        and `focused` the one the user last focused. To look up a tab ID or see every open tab and its panes, \
+        run `tab tab list` or `tab pane list --all`.
         - "close", "focus", "zoom" or "maximize", "move", "swap", "make it bigger", "even them out": \
         `tab pane close|focus|zoom|move|swap|resize|equalize <pane>`.
         - "close this tab", "close the card": `tab tab close <tab or pane>`, such as `self` for yours. Closing your \
@@ -476,7 +477,8 @@ public struct AgentContext: Hashable, Sendable {
             return "- **\(computer.name)**\(you): \(what)\(group)\(specs)"
         }
 
-        let dest = atSeat ? "the host in its `ssh` command, such as an SSH config alias" : "the address after `ssh`"
+        let dest = atSeat ? "a Tab server's name, ID, or SSH host from `tab host list`"
+            : "a Tab server's name, ID, or the address after `ssh` from `tab host list`"
         return """
         ## The user's computers
 
@@ -484,12 +486,15 @@ public struct AgentContext: Hashable, Sendable {
 
         \(lines.joined(separator: "\n"))
 
-        To send work to a Tab server, run it there so it keeps running and shows in Tab: \
-        `tab --host DEST session new --repo REPO -- COMMAND` starts a terminal (follow it with \
-        `tab --host DEST session read` or `session wait`), and `tab --host DEST exec REPO -- PROGRAM` runs a \
-        short program; `tab --host DEST repo list` names its repositories. On an SSH-only computer, run \
-        `ssh DEST 'COMMAND'`, or open a shell the user can watch with `tab pane new terminal -- ssh DEST`. \
-        DEST is \(dest). Pick a computer that fits the work: its chip, architecture and memory are listed.
+        Run `tab host list` for live connection state and exact `--host` names, and `tab tab list` or \
+        `tab pane list --all` to find any tab, pane or agent ID across this Mac and connected Tab servers \
+        (each row includes its `host` and session/agent ID). To work on a Tab server, run it there so it keeps \
+        running and shows in Tab: `tab --host DEST session new --repo REPO -- COMMAND` starts a terminal (follow \
+        it with `tab --host DEST session read` or `session wait`), `tab --host DEST agent list|read|send` \
+        inspects or messages its agents, `tab --host DEST exec REPO -- PROGRAM` runs a short program, and \
+        `tab --host DEST repo list` names its repositories. On an SSH-only computer, run `ssh DEST 'COMMAND'`, \
+        or open a shell the user can watch with `tab pane new terminal -- ssh DEST`. DEST is \(dest). Pick a \
+        computer that fits the work: its chip, architecture and memory are listed.
         """
     }
 

@@ -29,8 +29,9 @@ public enum CLIHelp {
         repository means yours, and new panes open beside yours.
         Commands that print data take --json. Put -- before words that start with a
         dash. Use ./NAME to open a folder named like a command.
-        DESTINATION is user@host, an ssh_config alias or ssh://user@host:port; Tab
-        must be installed there, and folders are absolute paths on that computer.
+        DESTINATION is a Tab host's name or ID from tab host list, user@host, an
+        ssh_config alias or ssh://user@host:port; Tab must be installed there, and
+        folders are absolute paths on that computer.
         TAB_DIR selects the profile folder.
         """
     }()

@@ -128,7 +128,7 @@ final class CLIThreadTests: XCTestCase {
         XCTAssertEqual(try project(["project", "files", "--project", "beta"]).0, .files(project: "beta"))
 
         let remote = try CLIParser.parse(["--host", "dev@box", "project", "memory", "read"])
-        XCTAssertEqual(remote.host?.destination, "dev@box")
+        XCTAssertEqual(remote.host, "dev@box")
         XCTAssertTrue(CLIHelp.root.contains("  project "))
         XCTAssertTrue(CLIHelp.group(CLICommands.project).contains("project memory append"))
     }
@@ -154,7 +154,7 @@ final class CLIThreadTests: XCTestCase {
 
     func testWorksOverHost() throws {
         let invocation = try CLIParser.parse(["--host", "dev@box", "thread", "new", "--", "Do Z"])
-        XCTAssertEqual(invocation.host?.destination, "dev@box")
+        XCTAssertEqual(invocation.host, "dev@box")
         XCTAssertEqual(invocation.command, .thread(.new(project: nil, title: nil, provider: nil, model: nil, effort: nil,
                                                         prompt: "Do Z"), json: false))
     }

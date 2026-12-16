@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.230.0 - 2026-12-16
+
+### Added
+
+- Agents can list configured hosts, find tabs and panes across remote Macs, and target servers by name or ID with the CLI.
+
 ## 0.229.0 - 2026-12-16
 
 ### Added

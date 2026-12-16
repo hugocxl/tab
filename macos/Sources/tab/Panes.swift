@@ -420,47 +420,139 @@ enum Panes {
 }
 
 /// `pane list`, `focus`, `close`, `zoom`, `move`, `swap`, `resize` and
-/// `equalize`: one request to the app, which names panes against the one this
-/// command runs in.
+/// `equalize`, `tab list` and `tab close`: one request to the app, which names
+/// panes against the one this command runs in.
 enum PaneControl {
     /// How long the user has to answer the app's question before a pane closes.
     static let closeTime: TimeInterval = 120
 
-    static func run(_ control: AppPaneControl, json: Bool) async throws {
+    static func run(_ control: AppPaneControl, json: Bool, host: String? = nil) async throws {
         var control = control
         let environment = ProcessInfo.processInfo.environment
         control.caller = (environment["TAB_AGENT_ID"] ?? environment["TAB_SESSION_ID"]).flatMap(SessionId.init(string:))
+        if control.action == .list, let host {
+            let resolved = try Hosts.resolve(host)
+            if case .remote = resolved {
+                return try await listFromServer(all: control.all ?? false, caller: nil, resolved: resolved,
+                                                json: json, tabsOnly: false)
+            }
+            control.host = "local"
+        }
         if App.overSSH {
             guard control.action == .list else {
                 throw CLIError("panes are in the app on this Mac, not over SSH")
             }
-            return try await listFromServer(all: control.all ?? false, caller: control.caller, json: json)
+            let resolved = try Hosts.resolve(control.host)
+            let caller = resolved == .local ? control.caller : nil
+            return try await listFromServer(all: control.all ?? false, caller: caller, resolved: resolved,
+                                            json: json, tabsOnly: false)
         }
         let reply: JSONValue
         do {
             let extra = [.close, .closeTab].contains(control.action) ? closeTime : 0
             reply = try App.call(.pane(control), timeout: try App.replyTime() + extra, startApp: control.action == .list)
         } catch AppSocketError.notRunning where control.action == .list {
-            return try await listFromServer(all: control.all ?? false, caller: control.caller, json: json)
+            let resolved = try Hosts.resolve(control.host)
+            let caller = resolved == .local ? control.caller : nil
+            return try await listFromServer(all: control.all ?? false, caller: caller, resolved: resolved,
+                                            json: json, tabsOnly: false)
+        } catch AppSocketError.failed(let message) where control.action == .list && control.host != nil
+            && message.hasPrefix("no host is named") {
+            let resolved = try Hosts.resolve(control.host)
+            let caller = resolved == .local ? control.caller : nil
+            return try await listFromServer(all: control.all ?? false, caller: caller, resolved: resolved,
+                                            json: json, tabsOnly: false)
         } catch AppSocketError.failed(let message) where message.hasPrefix("unknown command") {
             let command = control.action == .closeTab ? "tab close" : "pane \(control.action.rawValue)"
             throw CLIError("this Tab app doesn't know tab \(command); update Tab")
         }
         guard control.action == .list else { return Output.ok(json: json) }
+        try printList(reply, json: json, tabsOnly: false)
+    }
+
+    static func listTabs(host: String?, directServer: Bool, json: Bool) async throws {
+        if directServer, let host {
+            let resolved = try Hosts.resolve(host)
+            if case .remote = resolved {
+                return try await listFromServer(all: true, caller: nil, resolved: resolved, json: json, tabsOnly: true)
+            }
+        }
+        let environment = ProcessInfo.processInfo.environment
+        let caller = (environment["TAB_AGENT_ID"] ?? environment["TAB_SESSION_ID"]).flatMap(SessionId.init(string:))
+        let filter = directServer && host != nil ? "local" : host
+        if App.overSSH {
+            let resolved = try Hosts.resolve(filter)
+            return try await listFromServer(all: true, caller: resolved == .local ? caller : nil,
+                                            resolved: resolved, json: json, tabsOnly: true)
+        }
+        let request = AppPaneControl(.list, all: true, caller: caller, host: filter)
+        let reply: JSONValue
+        do {
+            reply = try App.call(.pane(request), timeout: try App.replyTime(), startApp: true)
+        } catch AppSocketError.notRunning {
+            let resolved = try Hosts.resolve(filter)
+            return try await listFromServer(all: true, caller: resolved == .local ? caller : nil,
+                                            resolved: resolved, json: json, tabsOnly: true)
+        } catch AppSocketError.failed(let message) where filter != nil && message.hasPrefix("no host is named") {
+            let resolved = try Hosts.resolve(filter)
+            return try await listFromServer(all: true, caller: resolved == .local ? caller : nil,
+                                            resolved: resolved, json: json, tabsOnly: true)
+        }
+        try printList(reply, json: json, tabsOnly: true)
+    }
+
+    private static func printList(_ reply: JSONValue, json: Bool, tabsOnly: Bool) throws {
         if json { return Output.json(reply) }
         guard case .array(let tabs)? = reply["tabs"] else { throw CLIError("invalid reply from Tab") }
+        if tabsOnly {
+            let rows: [JSONValue] = tabs.map { tab in
+                guard case .object(var fields) = tab else { return tab }
+                var sessions: [String] = []
+                if case .array(let panes)? = fields["panes"] {
+                    sessions = panes.compactMap { $0["session"]?.string }
+                }
+                fields["sessions"] = .string(sessions.joined(separator: ","))
+                return .object(fields)
+            }
+            return Output.list(rows, columns: tabColumns, json: false)
+        }
         for tab in tabs {
             guard case .array(let panes)? = tab["panes"] else { continue }
             Output.list(panes, columns: columns, json: false)
         }
     }
 
-    /// Reads tabs directly from `tabd` when running over SSH or without a local desktop app.
-    private static func listFromServer(all: Bool, caller: SessionId?, json: Bool) async throws {
-        let client = try await Target(host: nil).connect(start: true)
+    /// Reads tabs directly from `tabd` when running over SSH, targeting a
+    /// remote server with `--host`, or without a local desktop app.
+    private static func listFromServer(all: Bool, caller: SessionId?, resolved: HostResolver.Resolved,
+                                       json: Bool, tabsOnly: Bool) async throws {
+        let target: Target
+        let hostToken: String
+        let hostName: String
+        let serverId: String
+        let isLocal: Bool
+        switch resolved {
+        case .local:
+            target = Target(host: nil)
+            hostToken = "local"
+            hostName = MachineInfo.current().name
+            serverId = ServerId.local.description
+            isLocal = true
+        case .remote(let sshTarget, let name, let id):
+            target = Target(host: sshTarget)
+            hostToken = sshTarget.isCustomCommand ? (name ?? sshTarget.destination) : sshTarget.destination
+            hostName = name ?? sshTarget.destination
+            serverId = id ?? sshTarget.destination
+            isLocal = false
+        }
+        let client = try await target.connect(start: true)
         defer { client.close() }
-        let snapshot = try await client.tabs()
-        let catalog = Dictionary(uniqueKeysWithValues: try await client.catalog().repositories.map { ($0.id, $0) })
+        let (snapshot, catalog) = try await target.explaining {
+            let snapshot = try await client.tabs()
+            let catalog = Dictionary(uniqueKeysWithValues: try await client.catalog().repositories.map { ($0.id, $0) })
+            return (snapshot, catalog)
+        }
+        let resolvedServerId = isLocal ? serverId : (serverId == hostToken ? client.server.server.description : serverId)
         let callerPane = caller.flatMap { Panes.findServerPane(showing: $0, in: snapshot)?.pane }
         var pairs: [(RepositoryDescriptor, Tab)] = []
         for entry in snapshot.repositories {
@@ -484,6 +576,10 @@ enum PaneControl {
                     "title": .string(pane.title),
                     "repository": .string(repo.name),
                     "tab": .string(tab.id.description),
+                    "host": .string(hostToken),
+                    "hostName": .string(hostName),
+                    "serverId": .string(resolvedServerId),
+                    "local": .bool(isLocal),
                     "x": .int(Int64((rect.x * 100).rounded())),
                     "y": .int(Int64((rect.y * 100).rounded())),
                     "width": .int(Int64((rect.width * 100).rounded())),
@@ -492,6 +588,9 @@ enum PaneControl {
                 if let session = pane.content.activitySession {
                     fields["session"] = .string(session.description)
                     fields["sessionName"] = .string(SessionName.of(session))
+                }
+                if case .agent(_, let provider) = pane.content {
+                    fields["provider"] = .string(provider.rawValue)
                 }
                 if case .simulator(let simulator) = pane.content, let name = simulator.name {
                     fields["simulator"] = .string(name)
@@ -507,15 +606,16 @@ enum PaneControl {
                 "directory": .string(repo.directory.rawValue),
                 "kind": .string(repo.home ? "home" : repo.kind == .worktree ? "worktree"
                     : repo.isProject ? "project" : "repository"),
+                "shown": .bool(false),
+                "host": .string(hostToken),
+                "hostName": .string(hostName),
+                "serverId": .string(resolvedServerId),
+                "local": .bool(isLocal),
                 "panes": .array(panes),
             ])
         }
         let reply = JSONValue.object(["tabs": .array(tabValues)])
-        if json { return Output.json(reply) }
-        for tab in tabValues {
-            guard case .array(let panes)? = tab["panes"] else { continue }
-            Output.list(panes, columns: columns, json: false)
-        }
+        try printList(reply, json: json, tabsOnly: tabsOnly)
     }
 
     private static func kindName(_ content: PaneContent) -> String {
@@ -530,5 +630,8 @@ enum PaneControl {
     }
 
     /// The columns `pane list` prints.
-    static let columns = ["id", "kind", "position", "flags", "title", "session", "repository"]
+    static let columns = ["id", "kind", "position", "flags", "title", "session", "repository", "tab", "host"]
+
+    /// The columns `tab list` prints.
+    static let tabColumns = ["id", "host", "kind", "repository", "shown", "title", "sessions"]
 }

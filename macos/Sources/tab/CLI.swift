@@ -20,7 +20,11 @@ enum CLI {
         case .pane(let pane, let json):
             try await Panes.run(pane, json: json)
         case .paneControl(let control, let json):
-            try await PaneControl.run(control, json: json)
+            try await PaneControl.run(control, json: json, host: invocation.host)
+        case .tabList(let filter, let json):
+            try await PaneControl.listTabs(host: invocation.host ?? filter, directServer: invocation.host != nil, json: json)
+        case .host(let host, let json):
+            try Hosts.run(host, json: json)
         case .browser(let browser):
             try BrowserCommandRunner.run(browser)
         case .browserBatch(let batch):
@@ -28,13 +32,13 @@ enum CLI {
         case .integrations(let action, let json):
             try await Integrations.run(action, json: json)
         case .thread(let thread, let json):
-            try await Threads.run(thread, json: json, host: invocation.host)
+            try await Threads.run(thread, json: json, host: try Hosts.resolveTarget(invocation.host))
         case .project(let project, let json):
-            try await Projects.run(project, json: json, host: invocation.host)
+            try await Projects.run(project, json: json, host: try Hosts.resolveTarget(invocation.host))
         case .stdio(let start):
             try StdioBridge.serve(try LocalServer.profile(), start: start)
         case .manage(let manage):
-            try await Manage.run(manage, host: invocation.host)
+            try await Manage.run(manage, host: try Hosts.resolveTarget(invocation.host))
         }
     }
 

@@ -99,7 +99,7 @@ enum CLICommands {
 
     static let groups: [CLIGroup] = [
         session, agent, thread, project, automation, mcp, repository, worktree, exec, git, files, activity, settings, mobile, server, simulator, forward,
-        pane, tab, browser, integrations, stdio,
+        pane, tab, browser, host, integrations, stdio,
     ]
 
     private static func manage(_ arguments: CLIArguments, _ action: ManageAction) -> CLICommand {
@@ -1055,10 +1055,11 @@ enum CLICommands {
                 .pane(try placed(a, CLIPane(placement: .pane, repository: a.value("--repo"),
                                             content: .diff(path: a.word(0), staged: a.flag("--staged")))), json: a.json)
             },
-            CLICommandSpec("pane list", ["[--all]"],
-                           "The panes of your tab, or of every tab: id, kind, position, flags, title, session, repository",
-                           flags: ["--all"], json: true, place: .app) { a in
-                .paneControl(AppPaneControl(.list, all: a.flag("--all")), json: a.json)
+            CLICommandSpec("pane list", ["[--all] [--host HOST]"],
+                           "The panes of your tab, or of every tab: id, kind, position, flags, title, session, repository, tab, host",
+                           values: ["--host"], flags: ["--all"], json: true, place: .server) { a in
+                let host = try a.value("--host").map(HostResolver.validateSelector)
+                return .paneControl(AppPaneControl(.list, all: a.flag("--all"), host: host), json: a.json)
             },
             CLICommandSpec("pane focus", ["PANE"], "Show a pane and give it the keyboard", words: 1 ... 1,
                            place: .app) { a in
@@ -1117,9 +1118,12 @@ enum CLICommands {
         A missing PANE means yours. A browser's ID is its pane's ID.
 
         pane list prints one line per pane of the tab this command runs in (else
-        the tab on screen); --all lists every tab. position is where the pane sits
-        in its tab, such as left, top right or whole; flags are self, focused,
-        zoomed and hidden (its tab isn't on screen). --json adds each pane's tab,
+        the tab on screen); --all lists every tab across this Mac and connected
+        remote hosts. --host HOST filters to one host (a name or ID from
+        tab host list, an SSH alias, or local), or tab --host HOST pane list
+        queries that server directly. position is where the pane sits in its
+        tab, such as left, top right or whole; flags are self, focused, zoomed
+        and hidden (its tab isn't on screen). --json adds each pane's tab, host,
         repository folder and its share of the tab (x, y, width and height, 0 to 100).
 
         pane close asks the user first when a program still runs in the pane, as
@@ -1154,8 +1158,14 @@ enum CLICommands {
         """)
 
     static let tab = CLIGroup(
-        name: "tab", summary: "Add a terminal, agent, browser or simulator tab to Home, or close a tab", section: .app,
+        name: "tab", summary: "List sidebar tabs, add one to Home, or close a tab", section: .app,
         commands: [
+            CLICommandSpec("tab list", ["[--host HOST]"],
+                           "Sidebar tabs across this Mac and connected remote hosts: id, host, kind, repository, shown, title, sessions",
+                           values: ["--host"], json: true, place: .server) { a in
+                let host = try a.value("--host").map(HostResolver.validateSelector)
+                return .tabList(host: host, json: a.json)
+            },
             CLICommandSpec("tab new terminal", ["[--directory DIR] [-- COMMAND...]"],
                            "Start a terminal in a new tab; prints the session ID", values: ["--directory"],
                            json: true, literal: true, place: .app) { a in
@@ -1183,13 +1193,17 @@ enum CLICommands {
             },
         ],
         notes: """
-        A tab is a card in the sidebar. Tabs open in Home in the app on this Mac,
-        which starts if it isn't running. To add a pane to an existing tab, use
-        tab pane new.
+        A tab is a card in the sidebar. tab list prints every tab the app shows,
+        including tabs on connected remote hosts, with its tab ID, host,
+        repository and session/agent IDs; --host HOST filters to one host, or
+        tab --host HOST tab list queries that server directly. Tabs open in Home
+        in the app on this Mac, which starts if it isn't running. To add a pane
+        to an existing tab, use tab pane new.
 
-        TAB is a tab's ID or a unique start of one from tab pane list --all, or
-        any PANE in it as tab pane names panes, such as self for the tab you run
-        in. Its panes ask the user first as tab pane close does, except your own.
+        TAB is a tab's ID or a unique start of one from tab tab list or
+        tab pane list --all, or any PANE in it as tab pane names panes, such as
+        self for the tab you run in. Its panes ask the user first as tab pane close
+        does, except your own.
         Closing a worktree's tab removes the worktree; its branch stays. When
         that would lose anything, such as uncommitted changes or files Git
         ignores, the command fails and says what: ask the user, then run it
@@ -1368,6 +1382,22 @@ enum CLICommands {
         /hooks. remove keeps every other skill, hook and setting. report prints
         nothing and never fails, so a missing server doesn't disturb the agent.
         status prints the columns agent, found, skill and hook.
+        """)
+
+    static let host = CLIGroup(
+        name: "host", summary: "This Mac and the remote computers Tab knows", section: .local,
+        commands: [
+            CLICommandSpec("host list", [""],
+                           "Configured computers, their --host value, live connection state and hardware",
+                           json: true, place: .local) { a in
+                .host(.list, json: a.json)
+            },
+        ],
+        notes: """
+        list prints one line per computer: id, name, kind (local, tab or ssh),
+        host, state and specs. Pass a Tab server's host, name or ID to
+        tab --host HOST <command>. ssh hosts don't run Tab; reach them with the
+        ssh command shown by --json.
         """)
 
     static let stdio = CLIGroup(

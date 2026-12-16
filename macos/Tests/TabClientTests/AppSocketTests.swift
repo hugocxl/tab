@@ -42,6 +42,7 @@ final class AppSocketTests: XCTestCase {
                             beside: SessionId())),
             .add(AppNewPane(content: .editor(path: "/srv/app/a.swift", line: 3), repository: RepositoryId(), placement: .tab)),
             .add(AppNewPane(content: .diff(path: "README.md", staged: true), repository: RepositoryId())),
+            .hosts,
         ]
         for value in values {
             XCTAssertEqual(try JSONDecoder().decode(AppRequest.self, from: AppSocket.encode(value)), value)
@@ -65,7 +66,8 @@ final class AppSocketTests: XCTestCase {
         let move = AppRequest.pane(AppPaneControl(.move, pane: "9a2e", other: "self", edge: .down, caller: caller))
         XCTAssertEqual(try json(move), #"{"control":{"action":"move","caller":"\#(caller)","edge":"down","#
                        + #""other":"self","pane":"9a2e"},"type":"pane"}"#)
-        for control in AppPaneControl.Action.allCases.map({ AppPaneControl($0, percent: 40, axis: .vertical, all: true) }) {
+        for control in AppPaneControl.Action.allCases.map({ AppPaneControl($0, percent: 40, axis: .vertical, all: true,
+                                                                           host: "macbook-air-m2") }) {
             let request = AppRequest.pane(control)
             XCTAssertEqual(try JSONDecoder().decode(AppRequest.self, from: AppSocket.encode(request)), request)
         }
@@ -106,6 +108,7 @@ final class AppSocketTests: XCTestCase {
                 case .show(let pane): return .ok(.string(pane.session.description))
                 case .add: return .ok(.bool(true))
                 case .pane(let control): return .ok(.string(control.action.rawValue))
+                case .hosts: return .ok(.array([]))
                 case .unknown(let type): return .failed(type)
 
                 }

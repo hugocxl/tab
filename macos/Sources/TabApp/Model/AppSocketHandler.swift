@@ -56,6 +56,8 @@ public final class AppSocketHandler {
             } catch {
                 return .failed(error.localizedDescription)
             }
+        case .hosts:
+            return .ok(model.hostList())
         case .unknown(let type):
             return .failed("unknown command \(type)")
         }

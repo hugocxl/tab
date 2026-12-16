@@ -88,18 +88,33 @@ final class ArgumentTests: XCTestCase {
 
     func testHostComesFirstAndOnlyWithServerCommands() throws {
         let invocation = try parse(["--host", "dev@box", "session", "list"])
-        XCTAssertEqual(invocation.host?.destination, "dev@box")
+        XCTAssertEqual(invocation.host, "dev@box")
         XCTAssertEqual(invocation.command, .manage(ManageInvocation(json: false, action: .session(.list(repository: nil,
                                                                                                          all: false)))))
         XCTAssertEqual(try parse(["--host", "ssh://dev@box:2222", "mobile", "status"]).command,
                        .manage(ManageInvocation(json: false, action: .mobile(.status))))
-        XCTAssertEqual(try parse(["--host", "box", "server", "status"]).host?.destination, "box")
+        XCTAssertEqual(try parse(["--host", "box", "server", "status"]).host, "box")
+        // Configured host display names may contain spaces; HostResolver rejects unknown names with spaces.
+        XCTAssertEqual(try parse(["--host", "MacBook Air M2", "agent", "list"]).host, "MacBook Air M2")
+        // Read-only listing commands accept leading or trailing --host, but not both.
+        XCTAssertEqual(try parse(["--host", "box", "pane", "list", "--all"]).command,
+                       .paneControl(AppPaneControl(.list, all: true), json: false))
+        XCTAssertEqual(try parse(["pane", "list", "--all", "--host", "MacBook Air M2", "--json"]).command,
+                       .paneControl(AppPaneControl(.list, all: true, host: "MacBook Air M2"), json: true))
+        XCTAssertEqual(try parse(["tab", "list", "--host", "box", "--json"]).command,
+                       .tabList(host: "box", json: true))
+        XCTAssertEqual(try parse(["--host", "box", "tab", "list"]).command,
+                       .tabList(host: nil, json: false))
+        XCTAssertEqual(try parse(["host", "list", "--json"]).command, .host(.list, json: true))
         for words in [
             ["--host"], ["--host", "box"], ["--host", "box", "--host", "other", "repo", "list"],
+            ["--host", "box", "pane", "list", "--host", "other"],
+            ["--host", "box", "tab", "list", "--host", "other"],
+            ["--host", "box", "host", "list"],
             ["--host", "box", "browser", "list"], ["--host", "box", "pane", "new", "terminal"],
             ["--host", "box", "tab", "new", "agent"], ["--host", "box", "integrations", "install"],
             ["--host", "box", "stdio"], ["--host", "box", "--help"], ["--host", "box", "/tmp"],
-            ["--host", "-oProxyCommand=evil", "repo", "list"], ["--host", "my box", "repo", "list"],
+            ["--host", "-oProxyCommand=evil", "repo", "list"], ["--host", "   ", "repo", "list"],
             ["repo", "list", "--host", "box"],
         ] {
             assertRefused(words)
@@ -422,7 +437,9 @@ final class ArgumentTests: XCTestCase {
         ] {
             assertRefused(words)
         }
-        XCTAssertThrowsError(try parse(["--host", "box", "pane", "list"]))
+        XCTAssertThrowsError(try parse(["--host", "box", "pane", "focus", "right"]))
+        XCTAssertEqual(try parse(["--host", "box", "pane", "list"]).command,
+                       .paneControl(AppPaneControl(.list, all: false), json: false))
     }
 
     func testWorktreeCommands() throws {

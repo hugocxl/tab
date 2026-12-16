@@ -104,4 +104,92 @@ final class PaneControlTests: XCTestCase {
         XCTAssertEqual(closedTab, .ok(.bool(true)))
         XCTAssertNil(model.state.pane(try XCTUnwrap(PaneId(right.tabId))))
     }
+
+    func testPaneListAndHostsIncludeRemoteServersAndFilterByHost() async throws {
+        let localIdentity = ServerId()
+        let localHome = RepositoryDescriptor.home(directory: ServerPath(NSHomeDirectory()))
+        let localServer = ModelFakeServer(identity: localIdentity, catalog: CatalogPage(
+            server: localIdentity, home: localHome.id, revision: 1, repositories: [localHome]
+        ))
+
+        let remoteServerId = ServerId()
+        let remoteEntry = ServerEntry(id: remoteServerId, name: "MacBook Air M2", kind: .tab, ssh: "macbook-air-m2")
+        let sshEntry = ServerEntry(id: ServerId(), name: "Mac Mini i5", kind: .ssh, ssh: "mac-mini-i5")
+        let remoteIdentity = ServerId()
+        let remoteHome = RepositoryDescriptor.home(directory: ServerPath("/Users/hugo"))
+        let remoteRepo = RepositoryDescriptor(id: RepositoryId(), directory: ServerPath("/Users/hugo/repos/vitruve"),
+                                              name: "vitruve")
+        let remoteSession = SessionId()
+        let remoteTab = Tab(pane: Pane(content: .agent(session: remoteSession, provider: .claude)))
+        let remoteServer = ModelFakeServer(identity: remoteIdentity, catalog: CatalogPage(
+            server: remoteIdentity, home: remoteHome.id, revision: 1, repositories: [remoteHome, remoteRepo]
+        ))
+        remoteServer.tabSnapshot = TabsSnapshot(revision: 1, applied: [], repositories: [
+            RepositoryTabs(repository: remoteRepo.id, tabs: [remoteTab]),
+        ])
+
+        let dirs = try ModelFixtures.profile()
+        var settings = Settings()
+        settings.servers = [remoteEntry, sshEntry]
+        try JSONEncoder().encode(settings).write(to: dirs.settings)
+
+        let model = AppModel(dirs: dirs, theme: AppTheme(systemIsDark: true)) { id, _ in
+            if id.isLocal { return FakeConnector(server: localServer) }
+            if id == remoteServerId { return FakeConnector(server: remoteServer) }
+            return nil
+        }
+        defer {
+            model.connection(.local)?.disconnect()
+            model.connection(remoteServerId)?.disconnect()
+        }
+        model.start()
+        let ready = await ModelFixtures.wait {
+            model.state.serverIdentity(.local) != nil
+                && model.state.repository(remoteRepo.id)?.tabs.contains(where: { $0.id == remoteTab.id }) == true
+        }
+        XCTAssertTrue(ready)
+
+        let handler = AppSocketHandler(model: model)
+        guard case .ok(let hostsReply) = await handler.handle(.hosts),
+              case .array(let hosts) = hostsReply else { return XCTFail("expected hosts array") }
+        XCTAssertEqual(hosts.map { $0["kind"]?.string }, ["local", "tab", "ssh"])
+        XCTAssertEqual(hosts[0]["host"]?.string, "local")
+        XCTAssertEqual(hosts[0]["state"]?.string, "connected")
+        XCTAssertEqual(hosts[1]["name"]?.string, "MacBook Air M2")
+        XCTAssertEqual(hosts[1]["host"]?.string, "macbook-air-m2")
+        XCTAssertEqual(hosts[1]["state"]?.string, "connected")
+        XCTAssertEqual(hosts[2]["name"]?.string, "Mac Mini i5")
+        XCTAssertEqual(hosts[2]["ssh"]?.string, "ssh mac-mini-i5")
+
+        // All tabs include remote tabs tagged with their host and serverId.
+        guard case .ok(let all) = await handler.handle(.pane(AppPaneControl(.list, all: true))),
+              case .array(let allTabs)? = all["tabs"] else { return XCTFail("no tabs") }
+        let foundRemote = allTabs.first { $0["id"]?.string == remoteTab.id.description }
+        XCTAssertEqual(foundRemote?["host"]?.string, "macbook-air-m2")
+        XCTAssertEqual(foundRemote?["hostName"]?.string, "MacBook Air M2")
+        XCTAssertEqual(foundRemote?["serverId"]?.string, remoteServerId.description)
+        XCTAssertEqual(foundRemote?["local"], .bool(false))
+        if case .array(let remotePanes)? = foundRemote?["panes"] {
+            XCTAssertEqual(remotePanes.first?["host"]?.string, "macbook-air-m2")
+            XCTAssertEqual(remotePanes.first?["session"]?.string, remoteSession.description)
+        } else {
+            XCTFail("expected remote panes")
+        }
+
+        // Filtering by host accepts display name, SSH alias, ID prefix, or "local".
+        for selector in ["MacBook Air M2", "macbook-air-m2", String(remoteServerId.description.prefix(8))] {
+            guard case .ok(let filtered) = await handler.handle(.pane(AppPaneControl(.list, all: true, host: selector))),
+                  case .array(let tabs)? = filtered["tabs"] else { return XCTFail("filtered \(selector) failed") }
+            XCTAssertEqual(tabs.map { $0["id"]?.string }, [remoteTab.id.description], selector)
+        }
+        guard case .ok(let localOnly) = await handler.handle(.pane(AppPaneControl(.list, all: true, host: "local"))),
+              case .array(let localTabs)? = localOnly["tabs"] else { return XCTFail("local filter failed") }
+        XCTAssertFalse(localTabs.contains { $0["id"]?.string == remoteTab.id.description })
+        XCTAssertTrue(localTabs.allSatisfy { $0["local"] == .bool(true) })
+
+        guard case .failed(let missing) = await handler.handle(.pane(AppPaneControl(.list, all: true, host: "unknown"))) else {
+            return XCTFail("expected missing host error")
+        }
+        XCTAssertTrue(missing.contains("no host is named"))
+    }
 }
