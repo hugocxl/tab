@@ -43,11 +43,11 @@ final class ThemeTests: XCTestCase {
 
     func testCardBlendsMatchStyleGuide() {
         let palette = AppTheme(catalog: ThemeCatalog(entries: []), systemIsDark: true).palette
-        let card = AppTheme.card(palette)
-        // 2.5% of #ced0c6 over #232721 is #272b25.
-        XCTAssertEqual(TabCore.RGBColor(card.nsColor), TabCore.RGBColor(0x272B25))
-        XCTAssertEqual(card.alpha, 1)
-        XCTAssertEqual(AppTheme.chrome(palette), palette.bg)
+        let chrome = AppTheme.chrome(palette)
+        // 2.5% of #ced0c6 over #232721 is #272b25: dark panes sit darker than the chrome.
+        XCTAssertEqual(TabCore.RGBColor(chrome.nsColor), TabCore.RGBColor(0x272B25))
+        XCTAssertEqual(chrome.alpha, 1)
+        XCTAssertEqual(AppTheme.card(palette), palette.bg)
     }
 
     func testLightThemesKeepCardsOnTheBackgroundAndDarkenTheChrome() {

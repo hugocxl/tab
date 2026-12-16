@@ -99,8 +99,10 @@ final class ThemeTests: XCTestCase {
         func hex(_ color: ChromeColor) -> UInt32 {
             [color.red, color.green, color.blue].reduce(0) { $0 << 8 | UInt32(($1 * 255).rounded()) }
         }
-        XCTAssertEqual(hex(dark.card), 0x272B25)
-        XCTAssertEqual(dark.chrome, dark.bg)
+        // Panes draw the theme's background, darker than the window and sidebars around them.
+        XCTAssertEqual(hex(dark.chrome), 0x272B25)
+        XCTAssertEqual(dark.card, dark.bg)
+        XCTAssertLessThan(dark.card.lightness, dark.chrome.lightness)
         XCTAssertEqual(dark.success, dark.diffAdd)
         XCTAssertEqual(dark.separator, dark.fg.withAlpha(0.10))
         XCTAssertEqual(dark.selection, dark.fg.withAlpha(0.10))

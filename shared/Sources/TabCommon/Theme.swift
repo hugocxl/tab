@@ -293,8 +293,6 @@ public struct ChromeTokens: Equatable, Sendable {
     }
 
     /// Whether the theme is light: its background is lighter than its text.
-    /// Light themes darken the window behind lighter pane cards; dark ones
-    /// lighten the cards instead.
     public var isLight: Bool { palette.bg.lightness > palette.fg.lightness }
 
     public var bg: ChromeColor { palette.bg }
@@ -328,11 +326,12 @@ public struct ChromeTokens: Equatable, Sendable {
 
     /// 2.5% foreground over the background (about `#161616` in the default theme).
     public var tint: ChromeColor { palette.fg.blended(over: palette.bg, amount: 0.025) }
-    /// Pane cards: lighter than the window in dark themes, and the theme's own
-    /// background in light ones, where the window darkens instead.
-    public var card: ChromeColor { isLight ? palette.bg : tint }
-    /// The window background behind the pane cards, shared by the sidebar.
-    public var chrome: ChromeColor { isLight ? tint : palette.bg }
+    /// Pane cards: the theme's own background, as its terminals draw it. In dark themes
+    /// they sit darker than the window and sidebars, in light ones lighter.
+    public var card: ChromeColor { palette.bg }
+    /// The window background behind the pane cards, shared by the sidebars: the theme's
+    /// background tinted 2.5% toward its text.
+    public var chrome: ChromeColor { tint }
     /// Card borders: 95% border over the background (about `#282827`).
     public var cardBorder: ChromeColor { palette.border.blended(over: palette.bg, amount: 0.95) }
     /// Raised surfaces such as settings sidebars and popovers.

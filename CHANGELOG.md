@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.221.0 - 2026-12-16
+
+### Changed
+
+- In dark themes, panes sit darker than the sidebars around them.
+
 ## 0.220.0 - 2026-12-16
 
 ### Changed
