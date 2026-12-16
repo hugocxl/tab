@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.224.1 - 2026-12-16
+
+### Fixed
+
+- Simulator panes on iPhone and iPad fill the pane again, with their controls at the bottom.
+
 ## 0.224.0 - 2026-12-16
 
 ### Changed

@@ -84,6 +84,10 @@ final class SimulatorPaneViewController: UIViewController {
         }
         controls.spacing = 10
         controls.alignment = .center
+        // The buttons keep their height; the screen takes the rest of the pane.
+        controls.setContentHuggingPriority(.required, for: .vertical)
+        controls.setContentCompressionResistancePriority(.required, for: .vertical)
+        screen.setContentHuggingPriority(.defaultLow - 1, for: .vertical)
 
         view.keyboardLayoutGuide.usesBottomSafeArea = true
         let guide = view.safeAreaLayoutGuide
@@ -104,7 +108,8 @@ final class SimulatorPaneViewController: UIViewController {
             message.topAnchor.constraint(equalTo: guide.topAnchor),
             message.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
             message.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
-            message.bottomAnchor.constraint(equalTo: controls.topAnchor),
+            // Tied to the pane rather than the controls, so its own height never moves them.
+            message.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor, constant: -72),
         ])
         view.bringSubviewToFront(controls)
     }
@@ -116,6 +121,8 @@ final class SimulatorPaneViewController: UIViewController {
 
     private func screenMoved(_ onScreen: Bool) {
         if onScreen {
+            // The stream starts at the size the screen has, so it must have its size first.
+            view.layoutIfNeeded()
             controller.maxPixels = screen.maxPixels
             controller.startScreen()
         } else {
