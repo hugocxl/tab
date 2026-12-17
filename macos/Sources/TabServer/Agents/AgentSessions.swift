@@ -1330,10 +1330,13 @@ final class AgentSessions: @unchecked Sendable {
             return
         }
         if case .setAccess(_, let mode) = request {
+            let before = Self.level(entry.snapshot)
             entry.snapshot.accessMode = mode
             // Ask means asking for everything, including tools allowed earlier: Tab's `.ask`, or
-            // whatever is the provider's Ask, as `.standard` is for Claude Code, OpenCode or Pi.
-            if mode == .ask || Self.level(entry.snapshot) == .ask { entry.alwaysAllowedTools.removeAll(); entry.approvalGrants.removeAll() }
+            // lowering to the provider's Ask, as `.standard` is for Claude Code, OpenCode or Pi.
+            if mode == .ask || (before != .ask && Self.level(entry.snapshot) == .ask) {
+                entry.alwaysAllowedTools.removeAll(); entry.approvalGrants.removeAll()
+            }
             touch(entry)
             persist(entry)
             if let runtime = entry.runtime {

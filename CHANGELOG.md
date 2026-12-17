@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.234.15 - 2026-12-17
+
+### Fixed
+
+- Re-selecting an agent's current Ask mode keeps its session grants instead of clearing them.
+
 ## 0.234.14 - 2026-12-17
 
 ### Fixed

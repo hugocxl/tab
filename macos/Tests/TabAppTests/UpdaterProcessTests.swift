@@ -320,7 +320,7 @@ private final class ProgressLog: @unchecked Sendable {
 }
 
 /// Exercises the HTTP stream without requiring a sandbox listener entitlement.
-private final class UpdateHTTPFixture: URLProtocol, @unchecked Sendable {
+private final class UpdateHTTPFixture: URLProtocol {
     static let payload = Data(repeating: 65, count: 130_000)
 
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "updates.test" }
