@@ -112,6 +112,49 @@ final class RemoteAccessTests: XCTestCase {
         XCTAssertNil(acceptor.next(timeout: 0.3))
     }
 
+    func testTheHandshakeRevealsNothingBeforeAuthentication() throws {
+        let acceptor = RecordingAcceptor()
+        let (remote, port) = try listening(acceptor)
+        let offer = try remote.startPairing(hosts: ["127.0.0.1"])
+        let stranger = try Phone(port: port, fingerprint: offer.fingerprint)
+        let reply = try stranger.hello()
+        XCTAssertEqual(reply.server, RemoteAccess.anonymousServer)
+        XCTAssertNotEqual(reply.server.build.version, server.build.version)
+        XCTAssertNotEqual(reply.server.server, server.server)
+        XCTAssertNil(reply.server.machine)
+    }
+
+    func testStalledConnectionsCannotKeepAPhoneOut() throws {
+        let acceptor = RecordingAcceptor()
+        let (remote, port) = try listening(acceptor)
+        let offer = try remote.startPairing(hosts: ["127.0.0.1"])
+        // More than the whole pool, all finishing TLS and then going quiet.
+        let stalled = try (0 ..< RemoteAccess.maxUnauthenticated + 4).map { _ in
+            try Phone(port: port, fingerprint: offer.fingerprint)
+        }
+        XCTAssertTrue(stalled[0].isClosedByServer())
+        XCTAssertLessThanOrEqual(remote.waitingCount, RemoteAccess.maxUnauthenticatedPerAddress)
+
+        let phone = try Phone(port: port, fingerprint: offer.fingerprint)
+        try phone.hello()
+        guard case .paired = try phone.request(.pair(PairRequest(code: offer.code, name: "Phone"))) else {
+            return XCTFail("expected paired")
+        }
+        XCTAssertNotNil(acceptor.next())
+    }
+
+    func testWaitingConnectionsCountPerHost() {
+        let port = NWEndpoint.Port(rawValue: 7419)!
+        func address(_ host: String) -> String {
+            RemoteAccess.address(of: .hostPort(host: NWEndpoint.Host(host), port: port))
+        }
+        XCTAssertEqual(address("192.168.1.20"), "192.168.1.20")
+        XCTAssertEqual(address("::ffff:192.168.1.20"), "192.168.1.20")
+        XCTAssertEqual(address("2001:db8::1"), address("2001:db8::2"))
+        XCTAssertNotEqual(address("2001:db8::1"), address("2001:db8:0:1::1"))
+        XCTAssertNotEqual(address("192.168.1.20"), address("192.168.1.21"))
+    }
+
     func testRevokeDisconnectsTheDevice() throws {
         let acceptor = RecordingAcceptor()
         let (remote, port) = try listening(acceptor)
@@ -389,11 +432,13 @@ private final class Phone {
         guard stream.start(timeout: timeout) else { throw TransportError.closed }
     }
 
-    func hello() throws {
+    @discardableResult
+    func hello() throws -> HelloReply {
         guard case .hello(let reply) = try request(.hello(Hello(client: .mobile, clientId: ClientId()))) else {
             throw TransportError.closed
         }
         XCTAssertEqual(reply.version, .current)
+        return reply
     }
 
     func send(_ message: Message) throws {

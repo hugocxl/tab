@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.234.2 - 2026-12-17
+
+### Fixed
+
+- Mobile access hides this Mac's name and version until a phone signs in, and stalled connections can't lock it out.
+
 ## 0.234.1 - 2026-12-17
 
 ### Changed

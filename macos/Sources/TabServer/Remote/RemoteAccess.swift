@@ -13,6 +13,9 @@ import TabProtocol
 ///
 /// 1. `hello` is answered with `.hello(HelloReply)` for the newest shared
 ///    protocol version (or `.versionUnsupported`, closing the connection).
+///    The reply carries `anonymousServer`, not this server's identity: the
+///    listener answers anyone on the network, and the Mac's name and app
+///    version wait until the phone proves a token or pairing code.
 /// 2. `authenticate` is answered with `.authenticated`, or `pair` with
 ///    `.paired(Paired)`. Anything else, or a failure, is answered with an
 ///    `unauthorized` error and the connection closes.
@@ -26,11 +29,14 @@ import TabProtocol
 /// phones may not send. `revoke` and disabling access close these streams,
 /// which the core sees as the peer closing.
 ///
-/// Unauthenticated connections are limited to 16 at a time and 10 seconds,
-/// with frames of at most 64 KiB.
+/// Unauthenticated connections get 10 seconds and frames of at most 64 KiB.
+/// At most 32 wait at a time, 4 from any one address; a new connection over
+/// either limit closes the oldest waiting one rather than being refused, so
+/// connections that never finish the handshake can't keep a phone out.
 public final class RemoteAccess: RemoteAccessProtocol, @unchecked Sendable {
     static let pairingLifetime: UInt64 = 5 * 60
-    static let maxUnauthenticated = 16
+    static let maxUnauthenticated = 32
+    static let maxUnauthenticatedPerAddress = 4
     static let admissionTimeout: TimeInterval = 10
     static let unauthenticatedFrameLimit = 64 * 1024
 
@@ -53,11 +59,20 @@ public final class RemoteAccess: RemoteAccessProtocol, @unchecked Sendable {
     private var acceptor: ConnectionAcceptor?
     private var listener: NWListener?
     private var streams: [ObjectIdentifier: MobileStream] = [:]
-    private var unauthenticated = 0
+    /// Connections still in admission, oldest first, with the address they came from.
+    private var waiting: [(stream: MobileStream, address: String)] = []
+
+    /// What a peer learns before it authenticates: only the protocol version,
+    /// which it needs to know whether it can talk to this server at all.
+    /// Phones take the server's identity from `Paired` instead.
+    static let anonymousServer = ServerInfo(
+        build: BuildInfo(version: ""), instance: 0,
+        server: ServerId(uuid: UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)))
+    )
 
     /// - Parameters:
     ///   - file: `remote.json`, normally `TabDirs.remoteAccess`.
-    ///   - server: This server's identity, sent in the `hello` reply and to paired phones.
+    ///   - server: This server's identity, sent to phones once they pair.
     ///   - events: Receives `.changed(topic: .remoteAccess, revision:)` on every change.
     ///   - bindAddress: An IPv4 address to listen on instead of every interface,
     ///     such as `127.0.0.1` in tests.
@@ -439,16 +454,18 @@ public final class RemoteAccess: RemoteAccessProtocol, @unchecked Sendable {
 
     private func accept(_ connection: NWConnection) {
         lock.lock()
-        guard unauthenticated < Self.maxUnauthenticated, acceptor != nil else {
+        guard acceptor != nil else {
             lock.unlock()
             connection.cancel()
             return
         }
-        unauthenticated += 1
+        let address = Self.address(of: connection.endpoint)
         let stream = MobileStream(connection: connection, queue: DispatchQueue(label: "tab.mobile.connection"))
+        let evicted = admitWaiting(stream, from: address)
         let key = ObjectIdentifier(stream)
         streams[key] = stream
         lock.unlock()
+        evicted?.close()
         stream.onClose { [weak self] in
             guard let self else { return }
             self.lock.lock()
@@ -461,12 +478,54 @@ public final class RemoteAccess: RemoteAccessProtocol, @unchecked Sendable {
         }
     }
 
+    /// Adds `stream` to the waiting connections and returns the one it
+    /// pushes out, if any. Call with `lock` held.
+    ///
+    /// Evicting the oldest keeps the listener open to a phone however many
+    /// stalled connections arrive: a phone finishes admission in moments, so
+    /// only a flood faster than that can push it out. The per-address limit
+    /// confines one flooding address to evicting its own connections.
+    private func admitWaiting(_ stream: MobileStream, from address: String) -> MobileStream? {
+        var evicted: MobileStream?
+        let same = waiting.indices.filter { waiting[$0].address == address }
+        if same.count >= Self.maxUnauthenticatedPerAddress, let oldest = same.first {
+            evicted = waiting.remove(at: oldest).stream
+        } else if waiting.count >= Self.maxUnauthenticated {
+            evicted = waiting.removeFirst().stream
+        }
+        waiting.append((stream, address))
+        return evicted
+    }
+
+    /// The remote host, without the port, so one machine's connections count together.
+    static func address(of endpoint: NWEndpoint) -> String {
+        if case .hostPort(let host, _) = endpoint {
+            switch host {
+            case .ipv4(let address): return "\(address)"
+            case .ipv6(let address):
+                if let mapped = address.asIPv4 { return "\(mapped)" }
+                // An IPv6 host may hold a whole /64; count it as one address.
+                return address.rawValue.prefix(8).map { String(format: "%02x", $0) }.joined()
+            case .name(let name, _): return name
+            @unknown default: return "\(host)"
+            }
+        }
+        return "\(endpoint)"
+    }
+
+    /// The number of connections still in admission, for tests.
+    var waitingCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return waiting.count
+    }
+
     private func admit(_ stream: MobileStream) {
         let released = MobileOnce()
         let release = { [weak self] in
             guard released.set(), let self else { return }
             self.lock.lock()
-            self.unauthenticated -= 1
+            self.waiting.removeAll { $0.stream === stream }
             self.lock.unlock()
         }
         defer { release() }
@@ -487,7 +546,7 @@ public final class RemoteAccess: RemoteAccessProtocol, @unchecked Sendable {
                 stream.close()
                 return
             }
-            try reader.send(.reply(helloId, .hello(HelloReply(version: version, server: server))))
+            try reader.send(.reply(helloId, .hello(HelloReply(version: version, server: Self.anonymousServer))))
             guard case .request(let id, let body)? = try reader.next() else {
                 try? reader.send(.event(.fatal(ErrorReply(code: .badRequest, message: "authentication required"))))
                 stream.close()
