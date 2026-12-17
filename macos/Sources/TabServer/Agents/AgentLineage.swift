@@ -296,7 +296,7 @@ extension AgentSessions {
             let reply = latestReply(snapshot).trimmingCharacters(in: .whitespacesAndNewlines)
             if !reply.isEmpty {
                 let clipped = utf8Prefix(reply, bytes: reportReplyBytes)
-                text += "\n\nIts reply" + (clipped.count < reply.count ? ", cut short:" : ":") + "\n\n" + clipped
+                text += "\n\nIts reply" + (clipped.count < reply.count ? ", cut short:" : ":") + "\n\n" + AgentReportFraming.wrap(clipped)
             }
         }
         text += "\n\nRead all of it with `tab agent read \(id) --all`; give it more work with `tab agent send \(id) \"…\"`."
@@ -340,7 +340,7 @@ extension AgentSessions {
             let reply = latestReply(snapshot).trimmingCharacters(in: .whitespacesAndNewlines)
             if !reply.isEmpty {
                 let clipped = utf8Prefix(reply, bytes: reportReplyBytes)
-                lines.append("\nReply" + (clipped.count < reply.count ? " (cut short):" : ":") + "\n\n" + clipped)
+                lines.append("\nReply" + (clipped.count < reply.count ? " (cut short):" : ":") + "\n\n" + AgentReportFraming.wrap(clipped))
             }
         }
         if !entry.threadLanes.isEmpty {
@@ -396,7 +396,7 @@ extension AgentSessions {
                 let reply = latestReply(snapshot).trimmingCharacters(in: .whitespacesAndNewlines)
                 if !reply.isEmpty {
                     let clipped = utf8Prefix(reply, bytes: perThreadLimit)
-                    header += "\n\n" + clipped + (clipped.count < reply.count ? "\n[…cut; read all with `tab agent read \(id) --all`]" : "")
+                    header += "\n\n" + AgentReportFraming.wrap(clipped + (clipped.count < reply.count ? "\n[…cut; read all with `tab agent read \(id) --all`]" : ""))
                 }
             }
             if entry.threadLanes.contains(where: { $0.branch != nil }) {

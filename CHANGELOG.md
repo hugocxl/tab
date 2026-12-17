@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.234.1 - 2026-12-17
+
+### Changed
+
+- Replies from agents an agent started reach it marked as their output, not as your instructions.
+
 ## 0.234.0 - 2026-12-17
 
 ### Changed
