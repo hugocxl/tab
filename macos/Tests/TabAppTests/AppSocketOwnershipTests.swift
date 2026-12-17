@@ -189,7 +189,11 @@ final class AppSocketCallerTests: XCTestCase {
     }
 
     func testTheServerHandsTheKernelPeerToTheHandler() async throws {
-        let socket = URL(fileURLWithPath: "/tmp/tab-peer-\(UUID().uuidString.prefix(8)).sock")
+        let folder = URL(fileURLWithPath: "/private/tmp/tab-peer-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let socket = folder.appendingPathComponent("app.sock")
         let server = try AppSocketServer(socket: socket, peerHandler: { _, peer in
             .ok(.int(Int64(peer.pid ?? -1)))
         })

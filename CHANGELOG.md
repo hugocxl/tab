@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.234.14 - 2026-12-17
+
+### Fixed
+
+- Server IPC, tunnels, mobile access, SSH targets and sockets now enforce strict authorization and limits.
+
 ## 0.234.13 - 2026-12-17
 
 ### Fixed

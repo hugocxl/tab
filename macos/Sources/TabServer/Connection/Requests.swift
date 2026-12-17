@@ -9,6 +9,7 @@ extension ClientConnection {
         do {
             try body.validate()
             try permit(body)
+            try permitAgent(body)
         } catch {
             reply(id, .error(errorReply(error)))
             return
@@ -31,9 +32,13 @@ extension ClientConnection {
             }
         case .files(let request):
             guard let files = server.services.files else { return unavailable(id, "Files") }
-            let client = self.client.id
+            let client = self.client
+            // Only the person's own desktop app on this Mac may browse outside a repository.
+            let allowCustomRoot = origin == .local && agent == nil && client.kind == .desktop
             Task { [self] in
-                reply(id, await asyncResult { .files(try await files.handle(request, client: client)) })
+                reply(id, await asyncResult {
+                    .files(try await files.handle(request, client: client.id, allowCustomRoot: allowCustomRoot))
+                })
             }
         case .agentAttachment(let request):
             Task { [self] in
@@ -196,17 +201,101 @@ extension ClientConnection {
     }
 
     /// Phones can reach a shell already, so the limits guard the server's
-    /// lifecycle, settings, commands and access management, not data.
+    /// lifecycle, settings, commands, tunnels and access management, not data.
+    /// Only what the iPhone and iPad app sends is allowed; anything new is refused
+    /// until it is added here on purpose.
     func permit(_ body: RequestBody) throws {
         guard case .mobile = origin else { return }
+        guard Self.mobileMayRequest(body) else { throw ServiceError(.unauthorized, "Not available to paired devices") }
+    }
+
+    /// The requests a paired phone may send.
+    static func mobileMayRequest(_ body: RequestBody) -> Bool {
         switch body {
-        case .stopServer, .stopServerIfIdle, .restartServer, .restartServerKeepingTerminals, .writeServerSettings,
-             .describeInfrastructure, .exec, .cancelExec, .readRemoteAccess, .writeRemoteAccess, .startPairing, .cancelPairing, .revokeDevice:
-            throw ServiceError(.unauthorized, "Not available to paired devices")
-        case .identifyClient(let kind) where kind != .mobile:
-            throw ServiceError(.unauthorized, "Not available to paired devices")
+        // Answered, or refused with their own error, before they reach a service.
+        case .hello, .ping, .authenticate, .pair, .unknown:
+            return true
+        case .identifyClient(let kind):
+            return kind == .mobile
+        // Agents
+        case .agentModelCatalog, .agentUsageLimits, .agentAttachment, .agentCheckpoint, .agentChat, .agentConversation,
+             .agentComposerContext, .agentHistory, .importAgentHistory, .readAgentProviders, .checkAgentProviders,
+             .maintainAgentProvider:
+            return true
+        case .automation(let request):
+            return request == .list
+        case .project:
+            return true
+        // Sessions
+        case .listSessions, .createSession, .attach, .attachWithoutResize, .detach, .endSession, .closeSession,
+             .discardSession, .readSavedScreen, .historyPage, .savedHistoryPage, .searchHistory, .clearScreen,
+             .setTerminalColors, .syncSessionReferences, .cancelCreation, .writeInput, .upload:
+            return true
+        // Catalog, tabs, Git and files
+        case .readCatalog, .listRepositorySessions, .listFolders, .readTabs, .mutateTabs, .git, .files:
+            return true
+        case .mutateRepository(let intent):
+            if case .setRunsSettingsCommands = intent.mutation { return false }
+            return true
+        // Activity and push
+        case .readActivity, .acknowledgeActivity, .claimActivity, .registerPush:
+            return true
+        // Simulators the phone shows; driving them is for agents.
+        case .listSimulators, .simulatorAction, .attachSimulator, .detachSimulator, .simulatorScreenshot:
+            return true
+        case .closeTunnel:
+            return true
+        case .reportAgentState, .readServerSettings, .writeServerSettings, .describeInfrastructure, .writeAgentProviders,
+             .probeAgentProvider, .stopServer, .stopServerIfIdle, .restartServer, .restartServerKeepingTerminals,
+             .exec, .cancelExec, .readRemoteAccess, .writeRemoteAccess, .startPairing, .cancelPairing, .revokeDevice,
+             .openTunnel, .simulatorDrive:
+            return false
+        }
+    }
+
+    /// What an agent running `tab` may not do, whatever its access: change how the server
+    /// runs, its providers, mobile access or repository settings commands, reach other hosts
+    /// through tunnels, or change files behind its own tools' protected-path checks. Running
+    /// commands, and ending terminals it didn't start, takes Full access.
+    func permitAgent(_ body: RequestBody) throws {
+        guard let agent else { return }
+        guard Self.agentMayRequest(body) else {
+            throw ServiceError(.unauthorized, "Only the user can do that. Ask them to do it in Tab.")
+        }
+        switch body {
+        case .exec:
+            guard server.agents.mayType(agent, into: nil) else {
+                throw ServiceError(.unauthorized, "An agent short of Full access can't run commands through Tab. Ask the user to run it, or start a terminal of your own with tab session new.")
+            }
+        case .endSession(let session), .closeSession(let session, _), .discardSession(let session):
+            let allowed = server.owner(session).map { mayType(into: $0) } ?? server.agents.mayType(agent, into: nil)
+            guard allowed else {
+                throw ServiceError(.unauthorized, "An agent short of Full access ends only terminals it started.")
+            }
         default:
-            return
+            break
+        }
+    }
+
+    /// Whether an agent may send `body` at all; see `permitAgent`.
+    static func agentMayRequest(_ body: RequestBody) -> Bool {
+        switch body {
+        case .writeServerSettings, .describeInfrastructure, .writeAgentProviders, .maintainAgentProvider,
+             .probeAgentProvider, .writeRemoteAccess, .readRemoteAccess, .startPairing, .cancelPairing, .revokeDevice,
+             .registerPush, .stopServer, .stopServerIfIdle, .restartServer, .restartServerKeepingTerminals, .openTunnel:
+            return false
+        case .mutateRepository(let intent):
+            switch intent.mutation {
+            case .setRunsSettingsCommands, .delete: return false
+            default: return true
+            }
+        case .files(let request):
+            switch request.action {
+            case .write, .writeBytes, .mkdir, .rename, .move, .delete: return false
+            default: return true
+            }
+        default:
+            return true
         }
     }
 
@@ -317,7 +406,10 @@ extension ClientConnection {
             try server.infrastructure.write(infrastructure)
             return .infrastructureDescribed
         case .readAgentProviders:
-            return .agentProviders(server.agentProviders.refreshingState())
+            var state = server.agentProviders.refreshingState()
+            // An agent asking which providers exist never reads the person's keys.
+            if agent != nil { state.settings = state.settings.redactedForAgent() }
+            return .agentProviders(state)
         case .writeAgentProviders(let settings):
             return .agentProviders(try server.agentProviders.write(settings))
         case let .maintainAgentProvider(id, action):

@@ -160,6 +160,17 @@ public final class MobileStream: ByteStream, @unchecked Sendable {
         finish()
     }
 
+    /// Ends the connection at once with a reset, leaving nothing in TIME_WAIT on the
+    /// listener's port, so access turned off and on again can listen there at once.
+    func abort() {
+        lock.lock()
+        let first = !closed
+        closed = true
+        lock.unlock()
+        if first { connection.forceCancel() }
+        finish()
+    }
+
     private func finish() {
         lock.lock()
         guard !finished else {

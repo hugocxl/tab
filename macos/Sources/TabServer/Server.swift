@@ -991,8 +991,20 @@ extension Server {
         case .completed, .failed: "agent.finished"
         case .notification, .unknown: nil
         }
+        let request = category == "agent.approval" ? pendingApproval(event.session) : nil
         return PushMessage(title: title, subtitle: repository?.name, body: body, server: info.server,
-                           session: event.session, event: event.id, category: category)
+                           session: event.session, event: event.id, category: category, request: request)
+    }
+
+    /// The approval `session`'s agent waits on, the one its pane answers: its first
+    /// unanswered approval that isn't a question.
+    func pendingApproval(_ session: SessionId) -> String? {
+        let snapshot = agents.queue.sync { agents.entries[session]?.snapshot }
+        return snapshot.flatMap(Self.pendingApproval)
+    }
+
+    static func pendingApproval(in snapshot: AgentChatSnapshot) -> String? {
+        snapshot.items.first { $0.kind == .approval && !$0.isComplete && $0.questionnaire == nil }?.id
     }
 }
 

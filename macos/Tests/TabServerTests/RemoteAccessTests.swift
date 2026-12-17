@@ -235,6 +235,135 @@ final class RemoteAccessTests: XCTestCase {
         XCTAssertNoThrow(try Phone(port: port, fingerprint: offer.fingerprint))
     }
 
+    // MARK: - Guessing and flooding
+
+    func testWrongPairingCodesInARowWithdrawTheCode() throws {
+        let (remote, _) = try listening(RecordingAcceptor())
+        let offer = try remote.startPairing(hosts: ["127.0.0.1"])
+        var wrong = offer.code
+        wrong[0] ^= 0xFF
+        for _ in 0 ..< RemoteAccess.maxFailedPairings {
+            XCTAssertThrowsError(try remote.pair(PairRequest(code: wrong, name: "Guess")))
+        }
+        XCTAssertNil(remote.state().pairingExpiresAt, "the code is withdrawn")
+        XCTAssertThrowsError(try remote.pair(PairRequest(code: offer.code, name: "Phone")), "even the right code is gone now")
+
+        // A new code starts the count again, and a few mistakes don't withdraw it.
+        let next = try remote.startPairing(hosts: ["127.0.0.1"])
+        var miss = next.code
+        miss[0] ^= 0xFF
+        for _ in 0 ..< RemoteAccess.maxFailedPairings - 1 {
+            XCTAssertThrowsError(try remote.pair(PairRequest(code: miss, name: "Typo")))
+        }
+        XCTAssertNoThrow(try remote.pair(PairRequest(code: next.code, name: "Phone")))
+    }
+
+    func testAnAddressThatKeepsFailingIsTurnedAwayForAWhile() throws {
+        let remote = makeRemote()
+        let clock = MobileBox<UInt64>(1_000)
+        remote.clock = { clock.value }
+        for _ in 0 ..< RemoteAccess.maxFailuresPerAddress - 1 { remote.recordFailure(from: "192.0.2.9") }
+        XCTAssertFalse(remote.isTurnedAway("192.0.2.9"))
+        remote.recordFailure(from: "192.0.2.9")
+        XCTAssertTrue(remote.isTurnedAway("192.0.2.9"))
+        XCTAssertFalse(remote.isTurnedAway("192.0.2.10"), "only that address")
+        clock.value += RemoteAccess.failureCooldown + 1
+        XCTAssertFalse(remote.isTurnedAway("192.0.2.9"), "the cooldown ends")
+        remote.recordFailure(from: "192.0.2.9")
+        XCTAssertFalse(remote.isTurnedAway("192.0.2.9"), "and the count starts over")
+
+        // Many addresses can't grow the table without bound.
+        for index in 0 ..< RemoteAccess.maxTrackedAddresses + 50 { remote.recordFailure(from: "10.0.\(index / 256).\(index % 256)") }
+    }
+
+    func testForgedTokensOverTLSGetTheAddressTurnedAway() throws {
+        let acceptor = RecordingAcceptor()
+        let (remote, port) = try listening(acceptor)
+        let offer = try remote.startPairing(hosts: ["127.0.0.1"])
+        let forged = DeviceCredential(device: DeviceId(), token: Data(repeating: 1, count: 32))
+        for _ in 0 ..< RemoteAccess.maxFailuresPerAddress {
+            let intruder = try Phone(port: port, fingerprint: offer.fingerprint)
+            try intruder.hello()
+            guard case .error(let error) = try intruder.request(.authenticate(forged)) else { return XCTFail("expected a refusal") }
+            XCTAssertEqual(error.code, .unauthorized)
+            XCTAssertTrue(intruder.isClosedByServer())
+        }
+        XCTAssertTrue(remote.isTurnedAway("127.0.0.1"))
+        XCTAssertThrowsError(try Phone(port: port, fingerprint: offer.fingerprint, timeout: 1).hello(),
+                             "the next connection from it is closed at once")
+        XCTAssertNil(acceptor.next(timeout: 0.2))
+    }
+
+    func testFramesOtherThanControlJSONAreRefusedBeforeAuthentication() throws {
+        let acceptor = RecordingAcceptor()
+        let (remote, port) = try listening(acceptor)
+        let offer = try remote.startPairing(hosts: ["127.0.0.1"])
+        let stranger = try Phone(port: port, fingerprint: offer.fingerprint)
+        // A screen frame on channel 0: never handed to the screen decoder.
+        var frame = Data([0, 0, 0, 4, FrameKind.screen.rawValue, 0, 0, 0, 0])
+        frame.append(contentsOf: [1, 2, 3, 4])
+        try stranger.stream.write(frame)
+        XCTAssertTrue(stranger.isClosedByServer())
+        // JSON on another channel is refused the same way.
+        let other = try Phone(port: port, fingerprint: offer.fingerprint)
+        var json = try FrameEncoder.encode(.request(RequestId(1), .hello(Hello(client: .mobile))))
+        json[8] = 1
+        try other.stream.write(json)
+        XCTAssertTrue(other.isClosedByServer())
+        XCTAssertNil(acceptor.next(timeout: 0.2))
+    }
+
+    func testADeviceKeepsAtMostItsConnectionLimit() throws {
+        let acceptor = RecordingAcceptor()
+        let (remote, port) = try listening(acceptor)
+        let offer = try remote.startPairing(hosts: ["127.0.0.1"])
+        let paired = try remote.pair(PairRequest(code: offer.code, name: "Phone"))
+        var phones: [Phone] = []
+        for _ in 0 ..< RemoteAccess.maxConnectionsPerDevice + 1 {
+            let phone = try Phone(port: port, fingerprint: offer.fingerprint)
+            try phone.hello()
+            XCTAssertEqual(try phone.request(.authenticate(paired.credential)), .authenticated)
+            _ = try XCTUnwrap(acceptor.next())
+            phones.append(phone)
+        }
+        XCTAssertTrue(phones[0].isClosedByServer(), "the oldest connection makes way")
+        XCTAssertEqual(remote.connectionCount(of: paired.credential.device), RemoteAccess.maxConnectionsPerDevice)
+    }
+
+    // MARK: - Identity
+
+    func testResettingTheIdentityReplacesTheCertificateAndForgetsEveryPhone() throws {
+        let acceptor = RecordingAcceptor()
+        let (remote, port) = try listening(acceptor)
+        let offer = try remote.startPairing(hosts: ["127.0.0.1"])
+        let phone = try Phone(port: port, fingerprint: offer.fingerprint)
+        try phone.hello()
+        guard case .paired(let paired) = try phone.request(.pair(PairRequest(code: offer.code, name: "Phone"))) else {
+            return XCTFail("expected paired")
+        }
+        _ = try XCTUnwrap(acceptor.next())
+        let before = try XCTUnwrap(RemoteStoreFile.load(file).identity)
+
+        try remote.resetIdentity()
+        XCTAssertTrue(phone.isClosedByServer(), "connected phones are disconnected")
+        XCTAssertTrue(remote.state().devices.isEmpty, "every phone pairs again")
+        XCTAssertEqual(remote.state().status, .listening)
+        let after = try XCTUnwrap(RemoteStoreFile.load(file).identity)
+        XCTAssertNotEqual(after.certificate, before.certificate)
+        XCTAssertNotEqual(after.privateKey, before.privateKey)
+        XCTAssertThrowsError(try remote.authenticate(paired.credential))
+        XCTAssertThrowsError(try Phone(port: port, fingerprint: offer.fingerprint, timeout: 2), "the old pin no longer matches")
+
+        let next = try remote.startPairing(hosts: ["127.0.0.1"])
+        XCTAssertNotEqual(next.fingerprint, offer.fingerprint)
+        XCTAssertNoThrow(try Phone(port: port, fingerprint: next.fingerprint))
+    }
+
+    func testRemoteJSONIsKeptOutOfBackups() throws {
+        let (_, _) = try listening(RecordingAcceptor())
+        XCTAssertTrue(RemoteStoreFile.isExcludedFromBackup(file), "it holds the server's private key")
+    }
+
     // MARK: - Pairing codes
 
     func testPairingCodesExpireAndCanBeCancelled() throws {

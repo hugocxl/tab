@@ -17,16 +17,50 @@ final class TunnelTable: @unchecked Sendable {
     private let outbox: Outbox
     /// Ends the connection over traffic that breaks the protocol.
     private let violation: @Sendable (String) -> Void
+    private let budget: Budget
     private var tunnels: [ChannelId: Tunnel] = [:]
     private var opening = 0
     private var closed = false
+
+    /// Name lookups and connects one connection may run at once, so a client can't tie up
+    /// the server's threads with lookups that hang.
+    static let maxOpening = 16
+
+    /// Tunnels open or opening across every connection of this server, so many
+    /// connections can't together use up its file descriptors.
+    final class Budget: @unchecked Sendable {
+        static let shared = Budget(limit: 512)
+        let limit: Int
+        private let lock = NSLock()
+        private var used = 0
+
+        init(limit: Int) {
+            self.limit = limit
+        }
+
+        /// Takes one tunnel's place; false when the server has none left.
+        func take() -> Bool {
+            lock.withLock {
+                guard used < limit else { return false }
+                used += 1
+                return true
+            }
+        }
+
+        func give() {
+            lock.withLock { used = max(0, used - 1) }
+        }
+
+        var inUse: Int { lock.withLock { used } }
+    }
 
     /// How long a name lookup and connect may take together.
     static let connectTimeout: TimeInterval = 10
     /// Credit goes back once this much was written, or the socket caught up.
     private static let creditBatch: UInt32 = 64 * 1024
 
-    init(number: Int, outbox: Outbox, violation: @escaping @Sendable (String) -> Void) {
+    init(number: Int, outbox: Outbox, budget: Budget = .shared, violation: @escaping @Sendable (String) -> Void) {
+        self.budget = budget
         queue = DispatchQueue(label: "tab.connection.\(number).tunnels", qos: .userInitiated)
         connecting = DispatchQueue(label: "tab.connection.\(number).tunnels.connect", qos: .utility, attributes: .concurrent)
         self.outbox = outbox
@@ -72,7 +106,8 @@ final class TunnelTable: @unchecked Sendable {
               reply: @escaping @Sendable (ReplyBody) -> Void) {
         queue.async { [self] in
             guard !closed else { return }
-            guard tunnels.count + opening < Limits.maxTunnelsPerConnection else {
+            guard tunnels.count + opening < Limits.maxTunnelsPerConnection, opening < Self.maxOpening,
+                  budget.take() else {
                 reply(.tunnelFailed(.tooMany))
                 return
             }
@@ -83,9 +118,11 @@ final class TunnelTable: @unchecked Sendable {
                     opening -= 1
                     switch result {
                     case .failure(let failure):
+                        budget.give()
                         reply(.tunnelFailed(failure))
                     case .success(let descriptor):
                         guard !closed else {
+                            budget.give()
                             Darwin.close(descriptor)
                             return
                         }
@@ -248,8 +285,10 @@ final class TunnelTable: @unchecked Sendable {
         free(tunnel)
     }
 
-    /// Cancels the sources; the last cancel handler closes the socket.
+    /// Cancels the sources; the last cancel handler closes the socket. Called once
+    /// per tunnel, after it left `tunnels`.
     private func free(_ tunnel: Tunnel) {
+        budget.give()
         tunnel.reader.cancel()
         tunnel.writer.cancel()
         resumeReader(tunnel)
@@ -300,6 +339,12 @@ final class TunnelTable: @unchecked Sendable {
         var entry: UnsafeMutablePointer<addrinfo>? = first
         while let address = entry {
             entry = address.pointee.ai_next
+            // Checked after the lookup, so a name that resolves to a metadata service
+            // (DNS rebinding) is refused like the address itself.
+            if let sockaddr = address.pointee.ai_addr, isRefused(sockaddr) {
+                failure = .unreachable
+                continue
+            }
             let remaining = deadline.timeIntervalSinceNow
             guard remaining > 0 else { return .failure(.timedOut) }
             switch connect(address.pointee, timeout: remaining) {
@@ -322,14 +367,7 @@ final class TunnelTable: @unchecked Sendable {
         if Darwin.connect(descriptor, address.ai_addr, address.ai_addrlen) != 0 {
             code = errno
             if code == EINPROGRESS {
-                var poller = pollfd(fd: descriptor, events: Int16(POLLOUT), revents: 0)
-                let ready = poll(&poller, 1, Int32(max(1, timeout * 1000)))
-                if ready == 0 {
-                    code = ETIMEDOUT
-                } else {
-                    var length = socklen_t(MemoryLayout<Int32>.size)
-                    getsockopt(descriptor, SOL_SOCKET, SO_ERROR, &code, &length)
-                }
+                code = waitForConnect(descriptor, timeout: timeout)
             }
         }
         guard code != 0 else { return .success(descriptor) }
@@ -340,6 +378,84 @@ final class TunnelTable: @unchecked Sendable {
         case ENETUNREACH, EHOSTUNREACH, EADDRNOTAVAIL, ENETDOWN, EHOSTDOWN: return .failure(.unreachable)
         default: return .failure(.failed)
         }
+    }
+}
+
+extension TunnelTable {
+    /// Waits for a non-blocking connect to finish: 0 once connected, else why not. A
+    /// signal restarts the wait with the time left; a failed `poll` is a failed connect.
+    static func waitForConnect(_ descriptor: Int32, timeout: TimeInterval,
+                               poll: (inout pollfd, Int32) -> Int32 = { Darwin.poll(&$0, 1, $1) }) -> Int32 {
+        let deadline = Date().addingTimeInterval(timeout)
+        var poller = pollfd(fd: descriptor, events: Int16(POLLOUT), revents: 0)
+        while true {
+            let remaining = deadline.timeIntervalSinceNow
+            guard remaining > 0 else { return ETIMEDOUT }
+            poller.revents = 0
+            let ready = poll(&poller, Int32(min(Double(Int32.max), max(1, remaining * 1000))))
+            if ready < 0 {
+                let code = errno
+                if code == EINTR { continue }
+                return code == 0 ? ECONNABORTED : code
+            }
+            if ready == 0 { return ETIMEDOUT }
+            var code: Int32 = 0
+            var length = socklen_t(MemoryLayout<Int32>.size)
+            guard getsockopt(descriptor, SOL_SOCKET, SO_ERROR, &code, &length) == 0 else { return errno == 0 ? ECONNABORTED : errno }
+            if code == 0, poller.revents & Int16(POLLERR | POLLHUP | POLLNVAL) != 0, poller.revents & Int16(POLLOUT) == 0 {
+                return ECONNABORTED
+            }
+            return code
+        }
+    }
+
+    /// Whether a resolved address is one a tunnel never reaches: link-local addresses,
+    /// where cloud metadata services such as 169.254.169.254 answer, in IPv4, IPv6 and
+    /// IPv4-mapped or NAT64 form, and AWS's IPv6 metadata address `fd00:ec2::254`.
+    static func isRefused(_ address: UnsafePointer<sockaddr>) -> Bool {
+        switch Int32(address.pointee.sa_family) {
+        case AF_INET:
+            let ipv4 = address.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr.s_addr }
+            return isRefusedIPv4(UInt32(bigEndian: ipv4))
+        case AF_INET6:
+            let bytes: [UInt8] = address.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { pointer in
+                withUnsafeBytes(of: pointer.pointee.sin6_addr) { Array($0) }
+            }
+            return isRefusedIPv6(bytes)
+        default:
+            // Only IPv4 and IPv6 are ever connected to.
+            return true
+        }
+    }
+
+    /// `address` in host byte order.
+    static func isRefusedIPv4(_ address: UInt32) -> Bool {
+        address & 0xFFFF_0000 == 0xA9FE_0000 // 169.254.0.0/16
+    }
+
+    static func isRefusedIPv6(_ bytes: [UInt8]) -> Bool {
+        guard bytes.count == 16 else { return true }
+        // fe80::/10, link-local.
+        if bytes[0] == 0xFE, bytes[1] & 0xC0 == 0x80 { return true }
+        // fd00:ec2::254, AWS's metadata service.
+        let metadata: [UInt8] = [0xFD, 0x00, 0x0E, 0xC2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x54]
+        if bytes == metadata { return true }
+        func ipv4(_ tail: ArraySlice<UInt8>) -> UInt32 {
+            tail.reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
+        }
+        // ::ffff:a.b.c.d, IPv4-mapped.
+        if bytes[0..<10].allSatisfy({ $0 == 0 }), bytes[10] == 0xFF, bytes[11] == 0xFF {
+            return isRefusedIPv4(ipv4(bytes[12..<16]))
+        }
+        // ::a.b.c.d, IPv4-compatible.
+        if bytes[0..<12].allSatisfy({ $0 == 0 }) {
+            return isRefusedIPv4(ipv4(bytes[12..<16]))
+        }
+        // 64:ff9b::a.b.c.d, NAT64.
+        if bytes[0..<4] == [0x00, 0x64, 0xFF, 0x9B], bytes[4..<12].allSatisfy({ $0 == 0 }) {
+            return isRefusedIPv4(ipv4(bytes[12..<16]))
+        }
+        return false
     }
 }
 

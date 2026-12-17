@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Where Tab keeps its files. Everything lives in one profile folder:
@@ -13,19 +14,41 @@ public struct TabDirs: Sendable, Equatable {
     }
 
     /// The profile folder for this build and environment, created owner-only
-    /// when missing.
+    /// when missing. One that is a link, another user's, or that others may
+    /// write to is refused: its sockets and locks would be theirs to swap.
     public static func profile(environment: [String: String] = ProcessInfo.processInfo.environment) throws -> TabDirs {
         let root = try resolveRoot(
             override: environment["TAB_DIR"],
             home: environment["HOME"] ?? NSHomeDirectory(),
             name: folderName(debug: Release.isDebugBuild, variant: Release.devVariant)
         )
-        try FileManager.default.createDirectory(
-            at: root,
-            withIntermediateDirectories: true,
-            attributes: [.posixPermissions: 0o700]
-        )
+        try FileManager.default.createDirectory(at: root.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try ownFolder(root)
         return TabDirs(root: root)
+    }
+
+    /// Makes `url` a folder only this user can open, or checks that it is one,
+    /// tightening it to `0700`. A link, a file, or a folder of another user is
+    /// refused, since others could have made the name first.
+    public static func ownFolder(_ url: URL) throws {
+        let path = url.path
+        if mkdir(path, 0o700) != 0, errno != EEXIST {
+            throw DirsError.notPrivate(path, String(cString: strerror(errno)))
+        }
+        var info = stat()
+        guard lstat(path, &info) == 0 else { throw DirsError.notPrivate(path, String(cString: strerror(errno))) }
+        guard info.st_mode & S_IFMT == S_IFDIR else { throw DirsError.notPrivate(path, "it isn't a folder") }
+        guard info.st_uid == geteuid() else { throw DirsError.notPrivate(path, "another user owns it") }
+        if info.st_mode & 0o077 != 0, chmod(path, 0o700) != 0 {
+            throw DirsError.notPrivate(path, "it can't be made private: \(String(cString: strerror(errno)))")
+        }
+    }
+
+    /// Lets only this user connect to the socket at `path`, or throws.
+    public static func ownSocket(_ path: String) throws {
+        guard chmod(path, 0o600) == 0 else {
+            throw DirsError.notPrivate(path, "the socket can't be made private: \(String(cString: strerror(errno)))")
+        }
     }
 
     /// Release and debug builds keep their data apart, and so do debug
@@ -132,11 +155,14 @@ public struct TabDirs: Sendable, Equatable {
 public enum DirsError: Error, Equatable, CustomStringConvertible {
     case emptyOverride
     case noHome
+    /// A folder or socket that isn't only this user's: its path and why.
+    case notPrivate(String, String)
 
     public var description: String {
         switch self {
         case .emptyOverride: return "TAB_DIR must not be empty"
         case .noHome: return "HOME is not set"
+        case .notPrivate(let path, let reason): return "\(path) isn't a private folder of this user: \(reason)"
         }
     }
 }

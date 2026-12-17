@@ -159,7 +159,7 @@ final class PaneControlTests: XCTestCase {
         XCTAssertEqual(hosts[1]["host"]?.string, "macbook-air-m2")
         XCTAssertEqual(hosts[1]["state"]?.string, "connected")
         XCTAssertEqual(hosts[2]["name"]?.string, "Mac Mini i5")
-        XCTAssertEqual(hosts[2]["ssh"]?.string, "ssh mac-mini-i5")
+        XCTAssertEqual(hosts[2]["ssh"]?.string, "ssh -- mac-mini-i5")
 
         // All tabs include remote tabs tagged with their host and serverId.
         guard case .ok(let all) = await handler.handle(.pane(AppPaneControl(.list, all: true))),

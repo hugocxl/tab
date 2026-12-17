@@ -33,12 +33,25 @@ import TabProtocol
 /// At most 32 wait at a time, 4 from any one address; a new connection over
 /// either limit closes the oldest waiting one rather than being refused, so
 /// connections that never finish the handshake can't keep a phone out.
+///
+/// Guessing is limited three ways: a pairing code is withdrawn after 5 wrong
+/// tries in a row, an address with 8 failed admissions is turned away for a
+/// minute, and one device keeps at most 8 connections, its oldest closing first.
 public final class RemoteAccess: RemoteAccessProtocol, @unchecked Sendable {
     static let pairingLifetime: UInt64 = 5 * 60
     static let maxUnauthenticated = 32
     static let maxUnauthenticatedPerAddress = 4
     static let admissionTimeout: TimeInterval = 10
     static let unauthenticatedFrameLimit = 64 * 1024
+    /// Wrong pairing codes in a row that withdraw the code on offer.
+    static let maxFailedPairings = 5
+    /// Failed admissions after which an address is turned away for `failureCooldown`.
+    static let maxFailuresPerAddress = 8
+    static let failureCooldown: UInt64 = 60
+    /// Addresses whose failures are remembered at once; the stalest are forgotten first.
+    static let maxTrackedAddresses = 1024
+    /// Authenticated connections one device may hold; a new one closes the oldest.
+    static let maxConnectionsPerDevice = 8
 
     private let file: URL
     private let server: ServerInfo
@@ -61,6 +74,18 @@ public final class RemoteAccess: RemoteAccessProtocol, @unchecked Sendable {
     private var streams: [ObjectIdentifier: MobileStream] = [:]
     /// Connections still in admission, oldest first, with the address they came from.
     private var waiting: [(stream: MobileStream, address: String)] = []
+    /// Wrong codes sent for the current pairing offer, in a row.
+    private var failedPairings = 0
+    /// Failed admissions by address, and until when one is turned away.
+    private var failures: [String: AddressFailures] = [:]
+    /// Admitted connections, oldest first, with their device.
+    private var admittedOrder: [(key: ObjectIdentifier, device: DeviceId)] = []
+
+    private struct AddressFailures {
+        var count = 0
+        var blockedUntil: UInt64 = 0
+        var last: UInt64 = 0
+    }
 
     /// What a peer learns before it authenticates: only the protocol version,
     /// which it needs to know whether it can talk to this server at all.
@@ -194,6 +219,7 @@ public final class RemoteAccess: RemoteAccessProtocol, @unchecked Sendable {
         }
         let expiresAt = clock() + Self.pairingLifetime
         offer = (code, expiresAt)
+        failedPairings = 0
         lock.unlock()
         changed()
         return PairingOffer(invite: invite, expiresAt: expiresAt)
@@ -229,7 +255,22 @@ public final class RemoteAccess: RemoteAccessProtocol, @unchecked Sendable {
             lock.unlock()
             throw refused
         }
-        guard constantTimeEqual(pending.code, request.code), store.devices.count < Limits.maxDevices else {
+        guard constantTimeEqual(pending.code, request.code) else {
+            // A code can't be guessed: a few wrong ones in a row withdraw it.
+            failedPairings += 1
+            let withdrawn = failedPairings >= Self.maxFailedPairings
+            if withdrawn {
+                offer = nil
+                failedPairings = 0
+            }
+            lock.unlock()
+            if withdrawn {
+                Log.mobile.warning("pairing code withdrawn after \(Self.maxFailedPairings) wrong tries")
+                changed()
+            }
+            throw refused
+        }
+        guard store.devices.count < Limits.maxDevices else {
             lock.unlock()
             throw refused
         }
@@ -257,6 +298,7 @@ public final class RemoteAccess: RemoteAccessProtocol, @unchecked Sendable {
         }
         store = stored
         offer = nil
+        failedPairings = 0
         lock.unlock()
         changed()
         Log.mobile.info("paired device \(id.description, privacy: .public)")
@@ -318,6 +360,36 @@ public final class RemoteAccess: RemoteAccessProtocol, @unchecked Sendable {
         changed()
     }
 
+    /// Replaces the server's TLS identity and forgets every paired phone, for when
+    /// the key may have leaked: phones pinned the old certificate, so each pairs again.
+    /// Pairing offers and every network connection end; the listener restarts with
+    /// the new certificate.
+    public func resetIdentity() throws {
+        configuring.lock()
+        defer { configuring.unlock() }
+        lock.lock()
+        var stored = unreadable == nil ? store : RemoteStore()
+        do {
+            stored.identity = stored.settings.enabled ? try ServerCertificate.generate() : nil
+            stored.devices = []
+            try save(stored)
+        } catch {
+            lock.unlock()
+            throw error
+        }
+        store = stored
+        unreadable = nil
+        offer = nil
+        failedPairings = 0
+        failures = [:]
+        let closing = Array(streams.values)
+        lock.unlock()
+        closing.forEach { $0.abort() }
+        Log.mobile.info("server identity reset; every device must pair again")
+        changed()
+        applyListener()
+    }
+
     public func start(acceptor: ConnectionAcceptor) {
         configuring.lock()
         defer { configuring.unlock() }
@@ -356,7 +428,7 @@ public final class RemoteAccess: RemoteAccessProtocol, @unchecked Sendable {
         let closing = wanted == nil ? Array(streams.values) : []
         lock.unlock()
         old?.cancel()
-        closing.forEach { $0.close() }
+        closing.forEach { $0.abort() }
 
         let status: ListenerStatus
         if let (port, identity) = wanted {
@@ -378,22 +450,35 @@ public final class RemoteAccess: RemoteAccessProtocol, @unchecked Sendable {
         changed()
     }
 
+    /// Listens on `port`. The port is never shared (no `SO_REUSEPORT`), so a listener
+    /// cancelled a moment ago may still hold it: the bind is tried again for a while.
     private func startListener(port: UInt16, identity: StoredIdentity) -> ListenerStatus {
+        let deadline = Date().addingTimeInterval(Self.rebindWait)
+        while true {
+            let (status, addressInUse) = startListenerOnce(port: port, identity: identity)
+            guard addressInUse, Date() < deadline else { return status }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+    }
+
+    /// How long a listener waits for its port to be let go of.
+    static let rebindWait: TimeInterval = 3
+
+    private func startListenerOnce(port: UInt16, identity: StoredIdentity) -> (ListenerStatus, addressInUse: Bool) {
         let parameters: NWParameters
         do {
             let secIdentity = try ServerCertificate.secIdentity(identity)
             guard let secured = sec_identity_create(secIdentity) else {
-                return .failed("Couldn't load the server's TLS identity")
+                return (.failed("Couldn't load the server's TLS identity"), false)
             }
             let tls = NWProtocolTLS.Options()
             sec_protocol_options_set_local_identity(tls.securityProtocolOptions, secured)
             sec_protocol_options_set_min_tls_protocol_version(tls.securityProtocolOptions, .TLSv13)
             parameters = NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
         } catch {
-            return .failed(String(describing: error))
+            return (.failed(String(describing: error)), false)
         }
-        parameters.allowLocalEndpointReuse = true
-        guard let endpointPort = NWEndpoint.Port(rawValue: port) else { return .failed("Invalid port \(port)") }
+        guard let endpointPort = NWEndpoint.Port(rawValue: port) else { return (.failed("Invalid port \(port)"), false) }
         let created: NWListener
         do {
             if let bindAddress {
@@ -404,20 +489,25 @@ public final class RemoteAccess: RemoteAccessProtocol, @unchecked Sendable {
             }
         } catch {
             Log.mobile.error("mobile access cannot listen on port \(port): \(String(describing: error), privacy: .public)")
-            return .failed(String(describing: error))
+            return (.failed(String(describing: error)), Self.isAddressInUse(error))
         }
         let ready = DispatchSemaphore(value: 0)
         let outcome = MobileBox<ListenerStatus?>(nil)
+        let inUse = MobileBox<Bool>(false)
         let reported = MobileOnce()
         created.stateUpdateHandler = { [weak self, weak created] state in
             var result: ListenerStatus?
+            var addressInUse = false
             switch state {
             case .ready: result = .listening
-            case .failed(let error), .waiting(let error): result = .failed(String(describing: error))
+            case .failed(let error), .waiting(let error):
+                result = .failed(String(describing: error))
+                addressInUse = Self.isAddressInUse(error)
             default: break
             }
             guard let result else { return }
             if reported.set() {
+                inUse.value = addressInUse
                 outcome.value = result
                 ready.signal()
                 return
@@ -436,18 +526,23 @@ public final class RemoteAccess: RemoteAccessProtocol, @unchecked Sendable {
         created.start(queue: DispatchQueue(label: "tab.mobile.listener"))
         guard ready.wait(timeout: .now() + 5) == .success, let result = outcome.value else {
             created.cancel()
-            return .failed("The listener didn't start on port \(port)")
+            return (.failed("The listener didn't start on port \(port)"), false)
         }
         guard result == .listening else {
             created.cancel()
             Log.mobile.error("mobile access cannot listen on port \(port)")
-            return result
+            return (result, inUse.value)
         }
         lock.lock()
         listener = created
         lock.unlock()
         Log.mobile.info("mobile access listening on port \(port)")
-        return .listening
+        return (.listening, false)
+    }
+
+    static func isAddressInUse(_ error: Error) -> Bool {
+        if case .posix(let code) = error as? NWError { return code == .EADDRINUSE }
+        return false
     }
 
     // MARK: - Admission
@@ -460,6 +555,12 @@ public final class RemoteAccess: RemoteAccessProtocol, @unchecked Sendable {
             return
         }
         let address = Self.address(of: connection.endpoint)
+        // An address that kept failing is turned away until its cooldown ends.
+        if isCoolingDown(address) {
+            lock.unlock()
+            connection.cancel()
+            return
+        }
         let stream = MobileStream(connection: connection, queue: DispatchQueue(label: "tab.mobile.connection"))
         let evicted = admitWaiting(stream, from: address)
         let key = ObjectIdentifier(stream)
@@ -470,11 +571,12 @@ public final class RemoteAccess: RemoteAccessProtocol, @unchecked Sendable {
             guard let self else { return }
             self.lock.lock()
             self.streams[key] = nil
+            self.admittedOrder.removeAll { $0.key == key }
             self.lock.unlock()
             if stream.device != nil { self.changed() }
         }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            self?.admit(stream)
+            self?.admit(stream, from: address)
         }
     }
 
@@ -513,6 +615,70 @@ public final class RemoteAccess: RemoteAccessProtocol, @unchecked Sendable {
         return "\(endpoint)"
     }
 
+    /// Whether `address` is turned away now. Call with `lock` held.
+    private func isCoolingDown(_ address: String) -> Bool {
+        guard let entry = failures[address] else { return false }
+        return entry.blockedUntil > clock()
+    }
+
+    /// Counts a failed admission from `address`; enough of them turn it away for a while.
+    func recordFailure(from address: String) {
+        let now = clock()
+        lock.lock()
+        defer { lock.unlock() }
+        var entry = failures[address] ?? AddressFailures()
+        if entry.blockedUntil != 0, entry.blockedUntil <= now { entry = AddressFailures() }
+        entry.count += 1
+        entry.last = now
+        if entry.count >= Self.maxFailuresPerAddress {
+            entry.blockedUntil = now + Self.failureCooldown
+            Log.mobile.warning("turning away \(address, privacy: .public) after \(entry.count) failed admissions")
+        }
+        failures[address] = entry
+        if failures.count > Self.maxTrackedAddresses {
+            // Forget the stalest addresses that aren't turned away, else the stalest of all.
+            let stale = failures.filter { $0.value.blockedUntil <= now }.min { $0.value.last < $1.value.last }?.key
+                ?? failures.min { $0.value.last < $1.value.last }?.key
+            if let stale { failures[stale] = nil }
+        }
+    }
+
+    /// A successful admission clears the address's failures.
+    private func recordSuccess(from address: String) {
+        lock.lock()
+        failures[address] = nil
+        lock.unlock()
+    }
+
+    /// Whether `address` is turned away now, for tests.
+    func isTurnedAway(_ address: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return isCoolingDown(address)
+    }
+
+    /// Admitted connections of `device` still open, for tests.
+    func connectionCount(of device: DeviceId) -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return admittedOrder.filter { $0.device == device && streams[$0.key]?.isClosed == false }.count
+    }
+
+    /// Counts `stream` as one of `device`'s connections, returning the oldest ones over
+    /// the limit, to close.
+    private func admitConnection(_ stream: MobileStream, device: DeviceId) -> [MobileStream] {
+        lock.lock()
+        defer { lock.unlock() }
+        let key = ObjectIdentifier(stream)
+        admittedOrder.removeAll { $0.key == key || streams[$0.key] == nil }
+        admittedOrder.append((key, device))
+        let mine = admittedOrder.filter { $0.device == device && streams[$0.key]?.isClosed == false }
+        guard mine.count > Self.maxConnectionsPerDevice else { return [] }
+        let excess = mine.prefix(mine.count - Self.maxConnectionsPerDevice).map(\.key)
+        admittedOrder.removeAll { excess.contains($0.key) }
+        return excess.compactMap { streams[$0] }
+    }
+
     /// The number of connections still in admission, for tests.
     var waitingCount: Int {
         lock.lock()
@@ -520,7 +686,7 @@ public final class RemoteAccess: RemoteAccessProtocol, @unchecked Sendable {
         return waiting.count
     }
 
-    private func admit(_ stream: MobileStream) {
+    private func admit(_ stream: MobileStream, from address: String) {
         let released = MobileOnce()
         let release = { [weak self] in
             guard released.set(), let self else { return }
@@ -580,10 +746,13 @@ public final class RemoteAccess: RemoteAccessProtocol, @unchecked Sendable {
                 stream.close()
                 return
             }
+            recordSuccess(from: address)
+            for oldest in admitConnection(stream, device: device) { oldest.close() }
             Log.mobile.info("device connected: \(device.description, privacy: .public)")
             changed()
             acceptor.accept(stream: stream, origin: .mobile(device))
         } catch {
+            if (error as? ServiceError)?.code == .unauthorized { recordFailure(from: address) }
             if let id = reader.lastRequest {
                 let message = (error as? ServiceError)?.message ?? "This device is not paired with the server"
                 try? reader.send(.reply(id, .error(ErrorReply(code: .unauthorized, message: message))))
@@ -708,7 +877,13 @@ struct AdmissionReader {
                 if buffer.count >= Frame.headerSize + length {
                     let channel = UInt32(buffer[5]) << 24 | UInt32(buffer[6]) << 16 | UInt32(buffer[7]) << 8
                         | UInt32(buffer[8])
-                    let frame = Frame(kind: FrameKind(rawValue: buffer[4]), channel: ChannelId(channel),
+                    let kind = FrameKind(rawValue: buffer[4])
+                    // Only JSON on the control channel is read before a phone is trusted, so
+                    // a stranger never reaches the screen or video decoders.
+                    guard kind == .json, channel == 0 else {
+                        throw ServiceError(.badRequest, "expected a control message")
+                    }
+                    let frame = Frame(kind: kind, channel: ChannelId(channel),
                                       payload: Data(buffer[Frame.headerSize ..< Frame.headerSize + length]))
                     buffer.removeFirst(Frame.headerSize + length)
                     guard case .message(let message) = try frame.decoded() else {

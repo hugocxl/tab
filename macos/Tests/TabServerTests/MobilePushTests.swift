@@ -58,6 +58,35 @@ final class MobilePushTests: XCTestCase {
         wait(for: [recorder.delivered, dropped], timeout: 2)
     }
 
+    func testApprovalPushesNameTheRequestTheyAskAbout() throws {
+        let session = SessionId()
+        let approval = PushMessage(title: "Fix the build", body: "Claude Code: Needs your attention", server: ServerId(),
+                                   session: session, event: 7, category: "agent.approval", request: "approval-42")
+        let payload = approval.payload()
+        XCTAssertEqual(payload["request"] as? String, "approval-42")
+        XCTAssertEqual(payload["event"] as? String, "7")
+        XCTAssertEqual((payload["aps"] as? [String: Any])?["category"] as? String, "agent.approval")
+        // It survives the JSON the transports send.
+        let json = try JSONSerialization.jsonObject(with: JSONSerialization.data(withJSONObject: payload)) as? [String: Any]
+        XCTAssertEqual(json?["request"] as? String, "approval-42")
+
+        let finished = PushMessage(title: "Done", body: "Claude Code: Finished", server: ServerId(), session: session,
+                                   event: 8, category: "agent.finished")
+        XCTAssertNil(finished.payload()["request"], "only an approval names a request")
+    }
+
+    func testThePendingApprovalIsTheFirstUnansweredOneThatIsntAQuestion() {
+        var snapshot = AgentChatSnapshot(session: SessionId(), repository: RepositoryId(), provider: .claude)
+        XCTAssertNil(Server.pendingApproval(in: snapshot))
+        snapshot.items = [
+            AgentChatItem(id: "answered", kind: .approval, text: "Bash", isComplete: true),
+            AgentChatItem(id: "tool", kind: .tool, text: "Read", isComplete: false),
+            AgentChatItem(id: "waiting", kind: .approval, text: "Bash", isComplete: false),
+            AgentChatItem(id: "later", kind: .approval, text: "Write", isComplete: false),
+        ]
+        XCTAssertEqual(Server.pendingApproval(in: snapshot), "waiting")
+    }
+
     func testPushRegistrationSurvivesSavingAndLoading() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("tab-push-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }

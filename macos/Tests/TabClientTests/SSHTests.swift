@@ -39,6 +39,36 @@ final class SSHTests: XCTestCase {
         }
         XCTAssertThrowsError(try SSHTarget(destination: "box", user: "-oevil"))
         XCTAssertThrowsError(try SSHTarget(destination: "box", user: "a b"))
+        XCTAssertThrowsError(try SSHTarget(destination: "box", user: "dev\u{7}"), "a control character in the user")
+        XCTAssertThrowsError(try SSHTarget(destination: "box", user: "dev\u{1b}[2J"))
+    }
+
+    func testDestinationsHoldOnlyHostCharacters() {
+        for accepted in ["box-1.example.com", "dev_user@host", "[fe80::1]", "ssh://dev@[::1]:2222", "dev+ci@box", "10.0.0.4"] {
+            XCTAssertNoThrow(try SSHTarget(destination: accepted), accepted)
+        }
+        for refused in ["box;id", "box|id", "box&id", "$(id)", "`id`", "box'x", "box\"x", "box\\x", "box(x)", "box<x",
+                        "box>x", "box!", "box*", "box?", "~box", "box%h", "box,x", "box=x", "bóx"] {
+            XCTAssertThrowsError(try SSHTarget(destination: refused), refused)
+        }
+    }
+
+    func testAHostNameNeverRunsAsShellCodeInTheProxyLine() throws {
+        let proxy = ProxyCommand(program: "/usr/bin/printf", arguments: ["%s|"])
+        // What ssh substitutes for %h when a host name slipped through: it stays one word.
+        let line = proxy.option.dropFirst("ProxyCommand=".count)
+            .replacingOccurrences(of: "%h", with: "a;exit 7").replacingOccurrences(of: "%p", with: "22")
+            .replacingOccurrences(of: "%%", with: "%")
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", "exec \(line)"]
+        let output = Pipe()
+        process.standardOutput = output
+        try process.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0)
+        XCTAssertEqual(String(decoding: data, as: UTF8.self), "a;exit 7|22|")
     }
 
     func testPasswordLoginAllowsOnePromptThroughAskpass() throws {
@@ -99,7 +129,7 @@ final class SSHTests: XCTestCase {
     /// Expands the line as ssh does, then runs it the way ssh runs it.
     func testTheProxyLineSurvivesSSHExpansionAndTheShell() throws {
         let proxy = ProxyCommand(program: "/usr/bin/printf", arguments: ["%s|", "it's"], environment: ["P": "1"])
-        XCTAssertEqual(proxy.option, #"ProxyCommand='/usr/bin/printf' '%%s|' 'it'\''s' %h %p"#)
+        XCTAssertEqual(proxy.option, #"ProxyCommand='/usr/bin/printf' '%%s|' 'it'\''s' '%h' '%p'"#)
         let line = proxy.option.dropFirst("ProxyCommand=".count)
             .replacingOccurrences(of: "%h", with: "box.example").replacingOccurrences(of: "%p", with: "22")
             .replacingOccurrences(of: "%%", with: "%")
@@ -264,13 +294,50 @@ final class AskpassTests: XCTestCase {
     Are you sure you want to continue connecting (yes/no/[fingerprint])? 
     """
 
+    /// A socket in a new folder only this user can open, as the askpass server requires.
     private func socket() -> URL {
-        URL(fileURLWithPath: "/tmp/tab-ask-\(UUID().uuidString.prefix(8)).sock")
+        let folder = URL(fileURLWithPath: "/tmp/tab-ask-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        return folder.appendingPathComponent("a.sock")
     }
 
     private func ask(_ server: AskpassServer, _ askpass: Askpass, _ prompt: String) throws -> String {
         try AskpassServer.ask(socket: server.socket.path, token: askpass.environment[AskpassServer.tokenVariable] ?? "",
                               prompt: prompt)
+    }
+
+    func testAStalledClientDoesntHoldUpOtherPrompts() throws {
+        let server = AskpassServer(socket: socket(), program: "/usr/bin/false")
+        let askpass = server.askpass(for: "server-1", login: "dev@box")
+        try server.setPassword("hunter2", for: "server-1")
+        // Connects and never writes, which used to block every later prompt.
+        let stalled = try FileDescriptorStream.connect(unixSocket: server.socket.path)
+        defer { stalled.close() }
+        let started = Date()
+        XCTAssertEqual(try ask(server, askpass, "dev@box's password: "), "hunter2")
+        XCTAssertLessThan(Date().timeIntervalSince(started), 2)
+    }
+
+    func testAskpassClientsPastTheLimitAreTurnedAway() throws {
+        let server = AskpassServer(socket: socket(), program: "/usr/bin/false")
+        let askpass = server.askpass(for: "server-1", login: "dev@box")
+        try server.setPassword("hunter2", for: "server-1")
+        let stalled = try (0 ..< AskpassServer.maxResponders).map { _ in
+            try FileDescriptorStream.connect(unixSocket: server.socket.path)
+        }
+        defer { stalled.forEach { $0.close() } }
+        Thread.sleep(forTimeInterval: 0.2)
+        // No place left: closed at once, not queued, so the prompt gets nothing (or a broken pipe).
+        XCTAssertEqual((try? ask(server, askpass, "dev@box's password: ")) ?? "", "")
+        stalled.forEach { $0.close() }
+        let deadline = Date().addingTimeInterval(AskpassServer.ioTimeout + 2)
+        var answer = ""
+        while answer.isEmpty, Date() < deadline {
+            answer = (try? ask(server, askpass, "dev@box's password: ")) ?? ""
+            if answer.isEmpty { Thread.sleep(forTimeInterval: 0.05) }
+        }
+        XCTAssertEqual(answer, "hunter2", "places free up once the stalled clients leave")
     }
 
     func testPasswordsTypedThisSessionAnswerOnlyTheDestinationsOwnPrompts() throws {

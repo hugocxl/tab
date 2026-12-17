@@ -188,11 +188,30 @@ enum RemoteStoreFile {
             unlink(temporary.path)
             throw POSIXError(POSIXErrorCode(rawValue: failure) ?? .EIO)
         }
+        // The server's private key and device tokens never go to Time Machine or iCloud.
+        excludeFromBackup(url)
         let folder = open(directory.path, O_RDONLY | O_CLOEXEC)
         if folder >= 0 {
             fsync(folder)
             close(folder)
         }
+    }
+}
+
+extension RemoteStoreFile {
+    static func excludeFromBackup(_ url: URL) {
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        var url = url
+        do {
+            try url.setResourceValues(values)
+        } catch {
+            ServerLog.error("\(url.lastPathComponent) not excluded from backups: \(error)")
+        }
+    }
+
+    static func isExcludedFromBackup(_ url: URL) -> Bool {
+        (try? url.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup) == true
     }
 }
 

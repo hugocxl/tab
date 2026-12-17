@@ -49,11 +49,11 @@ final class ClientConnection: @unchecked Sendable {
     /// The agent conversation this client runs under, found from `peer`; nil for the
     /// user's own clients. See `AgentCallers`.
     var agent: SessionId? {
-        let (known, kind) = lock.withLock { (callerAgent, identity.kind) }
-        if let known { return known }
+        if let known = lock.withLock({ callerAgent }) { return known }
         // `tab` run directly as a command Tab started for an agent can say hello before
-        // Tab registers it, so a CLI looks again; the app never runs under an agent.
-        guard kind == .cli, let peer, let found = AgentCallers.shared.agent(for: peer) else { return nil }
+        // Tab registers it, so every local client looks again, whatever kind it claims:
+        // an agent could otherwise say it is the desktop app to pass for the user.
+        guard let peer, let found = AgentCallers.shared.agent(for: peer) else { return nil }
         lock.withLock { callerAgent = found }
         return found
     }
@@ -87,6 +87,11 @@ final class ClientConnection: @unchecked Sendable {
     // MARK: Lifecycle
 
     func start() {
+        // A client that stops reading while its replies pile up is ended, off whatever
+        // lock the push that overflowed holds.
+        outbox.onOverflow { [weak self] in
+            DispatchQueue.global(qos: .utility).async { self?.disconnect() }
+        }
         let writer = Thread { [self] in
             while let data = outbox.next() {
                 do {

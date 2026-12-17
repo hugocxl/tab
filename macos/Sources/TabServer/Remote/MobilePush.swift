@@ -49,6 +49,9 @@ struct PushMessage: Hashable, Sendable {
     /// The phone's notification category, which offers its actions: Allow and
     /// Deny on `agent.approval`, Reply on `agent.finished`.
     var category: String?
+    /// The approval an `agent.approval` push asks about, so the phone's Allow answers
+    /// that request only and never one that arrived after it.
+    var request: String?
 
     /// The APNs payload: an alert grouped and replaced per session, with the
     /// pane a tap opens.
@@ -57,12 +60,14 @@ struct PushMessage: Hashable, Sendable {
         if let subtitle { alert["subtitle"] = subtitle }
         var aps: [String: Any] = ["alert": alert, "sound": "default", "thread-id": session.description]
         if let category { aps["category"] = category }
-        return [
+        var payload: [String: Any] = [
             "aps": aps,
             "server": server.description,
             "session": session.description,
             "event": String(event),
         ]
+        if let request, !request.isEmpty { payload["request"] = request }
+        return payload
     }
 }
 

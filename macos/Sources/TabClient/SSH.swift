@@ -34,7 +34,8 @@ public struct ProxyCommand: Hashable, Sendable {
         func quote(_ value: String) -> String {
             "'" + value.replacingOccurrences(of: "'", with: #"'\''"#).replacingOccurrences(of: "%", with: "%%") + "'"
         }
-        return "ProxyCommand=" + ([program] + arguments).map(quote).joined(separator: " ") + " %h %p"
+        // The host and port are quoted too, so a host name never reaches the shell as code.
+        return "ProxyCommand=" + ([program] + arguments).map(quote).joined(separator: " ") + " '%h' '%p'"
     }
 }
 
@@ -74,14 +75,28 @@ public struct SSHTarget: Hashable, Sendable, CustomStringConvertible {
         guard !destination.hasPrefix("-") else { throw SSHTargetError.invalid("SSH destination must not start with -") }
         guard !destination.unicodeScalars.contains(where: { $0.properties.isWhitespace || $0.properties.generalCategory == .control })
         else { throw SSHTargetError.invalid("SSH destination must not contain spaces or control characters") }
+        guard destination.unicodeScalars.allSatisfy(Self.isDestinationCharacter) else {
+            throw SSHTargetError.invalid("SSH destination may only hold letters, digits and . - _ + @ : [ ] /")
+        }
         if let user {
-            guard !user.isEmpty, !user.hasPrefix("-"), !user.contains(where: { $0.isWhitespace || $0 == "@" })
+            guard !user.isEmpty, !user.hasPrefix("-"),
+                  !user.unicodeScalars.contains(where: { $0.properties.isWhitespace || $0.properties.generalCategory == .control || $0 == "@" })
             else { throw SSHTargetError.invalid("SSH user must be one word") }
         }
         self.destination = destination
         self.user = user
         self.port = port
         self.identity = identity
+    }
+
+    /// What a host name, an IPv4 or bracketed IPv6 address, `user@host`, an `ssh_config`
+    /// alias or `ssh://user@host:port` is made of. Anything a shell or ssh's `%` expansion
+    /// would read, such as `;|&$`'"\()<>!*?~%` or spaces, is refused.
+    static func isDestinationCharacter(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar {
+        case "a"..."z", "A"..."Z", "0"..."9", ".", "-", "_", "+", "@", ":", "[", "]", "/": true
+        default: false
+        }
     }
 
     /// A command prefix, split like a shell would split it (quotes and

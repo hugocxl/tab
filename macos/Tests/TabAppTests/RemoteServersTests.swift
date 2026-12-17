@@ -206,13 +206,15 @@ final class RemoteServersModelTests: XCTestCase {
     override func setUp() async throws {
         folder = FileManager.default.temporaryDirectory.appendingPathComponent("remote-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        askpass = AskpassServer(socket: URL(fileURLWithPath: "/tmp/tab-ap-\(UInt32.random(in: 0...UInt32.max)).sock"),
-                                program: "/usr/bin/false")
+        // The askpass socket's folder must be this user's alone, and its path short.
+        let sockets = URL(fileURLWithPath: "/tmp/tab-ap-\(UInt32.random(in: 0...UInt32.max))", isDirectory: true)
+        try FileManager.default.createDirectory(at: sockets, withIntermediateDirectories: true)
+        askpass = AskpassServer(socket: sockets.appendingPathComponent("a.sock"), program: "/usr/bin/false")
     }
 
     override func tearDown() async throws {
         try? FileManager.default.removeItem(at: folder)
-        try? FileManager.default.removeItem(at: askpass.socket)
+        try? FileManager.default.removeItem(at: askpass.socket.deletingLastPathComponent())
     }
 
     private func unreachableTools() -> RemoteServersModel.Tools {

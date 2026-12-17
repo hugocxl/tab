@@ -84,7 +84,11 @@ public protocol GitServiceProtocol: AnyObject, Sendable {
 
 /// File operations and search for a repository.
 public protocol FilesServiceProtocol: AnyObject, Sendable {
+    /// Handles one request inside its repository; a request's `root` is refused.
     func handle(_ request: FilesRequest, client: ClientId) async throws -> FilesReply
+    /// `allowCustomRoot` is the connection's say that the client may browse any folder:
+    /// only the person's desktop app on this Mac, never an agent or a paired phone.
+    func handle(_ request: FilesRequest, client: ClientId, allowCustomRoot: Bool) async throws -> FilesReply
     func clientDisconnected(_ client: ClientId)
 }
 

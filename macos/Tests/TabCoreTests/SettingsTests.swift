@@ -450,7 +450,7 @@ final class SettingsTests: XCTestCase {
         let legacy = try JSONDecoder().decode(ServerEntry.self, from: Data(legacyJSON.utf8))
         XCTAssertEqual(legacy.kind, .tab)
         XCTAssertTrue(legacy.isTabServer)
-        XCTAssertEqual(legacy.interactiveSSHCommand, "ssh mac-mini-m2")
+        XCTAssertEqual(legacy.interactiveSSHCommand, "ssh -- mac-mini-m2")
 
         let sshEntry = ServerEntry(
             name: "Mini i5", kind: .ssh, ssh: "mac-mini-i5",
@@ -459,10 +459,23 @@ final class SettingsTests: XCTestCase {
         let decoded = try JSONDecoder().decode(ServerEntry.self, from: JSONEncoder().encode(sshEntry))
         XCTAssertEqual(decoded.kind, .ssh)
         XCTAssertFalse(decoded.isTabServer)
-        XCTAssertEqual(decoded.interactiveSSHCommand, "ssh -p 2222 -i '/Users/me/my keys/id_ed25519' mac-mini-i5")
+        XCTAssertEqual(decoded.interactiveSSHCommand, "ssh -p 2222 -i '/Users/me/my keys/id_ed25519' -- mac-mini-i5")
 
         let custom = ServerEntry(name: "VM", kind: .ssh, ssh: "", sshCommand: "vm ssh devbox")
         XCTAssertEqual(custom.interactiveSSHCommand, "vm ssh devbox")
+    }
+
+    func testServerEntriesRefuseDestinationsSSHOrAShellCouldMisread() {
+        for accepted in ["mac-mini-m2", "dev@10.0.0.4", "ssh://dev@box.example.com:2222", "dev@[fe80::1]", "box_1"] {
+            XCTAssertNoThrow(try ServerEntry(name: "Box", ssh: accepted).validate(), accepted)
+        }
+        for refused in ["", " ", "-oProxyCommand=open -a Calculator", "-J evil", "box;id", "box id", "$(id)", "`id`",
+                        "box|id", "box&", "box'", "box\"", "box\\", "box\u{7}", "box\n", "~/box", "box*", "box?", "box!",
+                        "box<", "box>", "box(", "box)"] {
+            XCTAssertThrowsError(try ServerEntry(name: "Box", ssh: refused).validate(), refused.debugDescription)
+        }
+        // Even if a destination slipped past validation, `--` keeps ssh from reading it as an option.
+        XCTAssertTrue(ServerEntry(name: "Box", ssh: "-oProxyCommand=x").interactiveSSHCommand.contains(" -- "))
     }
 
     private var homeLab: Infrastructure {

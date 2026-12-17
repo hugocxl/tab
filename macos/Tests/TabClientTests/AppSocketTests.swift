@@ -92,7 +92,10 @@ final class AppSocketTests: XCTestCase {
     }
 
     func testTheAppAnswersOverItsSocket() async throws {
-        let socket = URL(fileURLWithPath: "/tmp/tab-app-\(UUID().uuidString.prefix(8)).sock")
+        let folder = URL(fileURLWithPath: "/tmp/tab-app-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let socket = folder.appendingPathComponent("app.sock")
         XCTAssertThrowsError(try AppSocket.call(socket: socket, .open(path: "/"), timeout: 1)) { error in
             XCTAssertEqual(error as? AppSocketError, .notRunning)
         }
@@ -139,4 +142,49 @@ final class AppSocketTests: XCTestCase {
             XCTAssertEqual(error, .noResponse)
         }
     }
+
+    func testAStalledClientDoesntHoldUpTheApp() async throws {
+        let folder = URL(fileURLWithPath: "/tmp/tab-app-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let socket = folder.appendingPathComponent("app.sock")
+        let server = try AppSocketServer(socket: socket) { _ in .ok(.bool(true)) }
+        defer { server.close() }
+        let attributes = try FileManager.default.attributesOfItem(atPath: socket.path)
+        XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+        // Connections that never send a request.
+        let stalled = try (0 ..< AppSocketServer.maxClients - 1).map { _ in
+            try FileDescriptorStream.connect(unixSocket: socket.path)
+        }
+        defer { stalled.forEach { $0.close() } }
+        let answered = try await blocking { try AppSocket.call(socket: socket, .open(path: "/"), timeout: 2) }
+        XCTAssertEqual(answered, .bool(true), "one place left: served at once")
+
+        // Every place taken: the next is closed instead of waiting.
+        try await Task.sleep(for: .milliseconds(200))
+        let last = try FileDescriptorStream.connect(unixSocket: socket.path)
+        defer { last.close() }
+        try await Task.sleep(for: .milliseconds(200))
+        await XCTAssertThrowsErrorAsync(try await blocking { try AppSocket.call(socket: socket, .open(path: "/"), timeout: 1) })
+    }
+
+    func testAppSocketsRefuseAFolderOthersCouldSwap() throws {
+        let folder = URL(fileURLWithPath: "/tmp/tab-app-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        let real = URL(fileURLWithPath: folder.path + "-real", isDirectory: true)
+        try FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: folder, withDestinationURL: real)
+        defer {
+            try? FileManager.default.removeItem(at: folder)
+            try? FileManager.default.removeItem(at: real)
+        }
+        XCTAssertThrowsError(try AppSocketServer(socket: folder.appendingPathComponent("app.sock")) { _ in .ok(.null) })
+    }
+}
+
+private func XCTAssertThrowsErrorAsync<T>(_ expression: @autoclosure () async throws -> T,
+                                          file: StaticString = #filePath, line: UInt = #line) async {
+    do {
+        _ = try await expression()
+        XCTFail("expected an error", file: file, line: line)
+    } catch {}
 }

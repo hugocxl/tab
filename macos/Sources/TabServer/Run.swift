@@ -107,12 +107,19 @@ public final class ServerRunner: @unchecked Sendable {
         _ = ftruncate(descriptor, 0)
         _ = pid.withUnsafeBytes { pwrite(descriptor, $0.baseAddress, $0.count, 0) }
         self.lockFile = lockFile
+        // Only this user may reach the folder holding the socket, so nobody swaps it.
+        try TabDirs.ownFolder(configuration.socket.deletingLastPathComponent())
         do {
             listener = try UnixSocketListener(path: configuration.socket.path)
         } catch TransportError.addressInUse {
             throw ServerStartError.alreadyRunning(configuration.socket.path)
         }
-        chmod(configuration.socket.path, 0o600)
+        do {
+            try TabDirs.ownSocket(configuration.socket.path)
+        } catch {
+            listener.close()
+            throw error
+        }
     }
 
     /// Takes the profile's lock. A server that restarts closes its socket

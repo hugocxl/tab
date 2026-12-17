@@ -71,7 +71,7 @@ final class HostResolverTests: XCTestCase {
         XCTAssertThrowsError(try HostResolver.resolve("Mac Mini i5", servers: servers, infrastructure: infrastructure)) { error in
             let message = (error as? CLIError)?.message ?? ""
             XCTAssertTrue(message.contains("SSH-only"), message)
-            XCTAssertTrue(message.contains("ssh mac-mini-i5"), message)
+            XCTAssertTrue(message.contains("ssh -- mac-mini-i5"), message)
         }
         // Unknown ad-hoc SSH alias still passes through, while unknown names with spaces fail.
         let adhoc = try HostResolver.resolve("dev@box", servers: servers, infrastructure: infrastructure)
@@ -94,6 +94,42 @@ final class HostResolverTests: XCTestCase {
         XCTAssertThrowsError(try HostResolver.resolve("Mac mini M2 Pro", servers: [], infrastructure: onAirM1)) { error in
             XCTAssertTrue(((error as? CLIError)?.message ?? "").contains("no SSH address"))
         }
+    }
+
+    func testInfrastructureCommandsRunOnlyWhenSavedInSettings() throws {
+        let plantedId = ServerId(uuid: UUID(uuidString: "22222222-3333-4444-8555-666666666666")!)
+        let planted = Infrastructure(
+            computers: [
+                .init(id: ServerId.local.description, name: "Seat", role: .seat),
+                // Anyone who can write infrastructure.json could plant a command here.
+                .init(id: plantedId.description, name: "Planted", role: .tabServer, ssh: "ssh planted-box",
+                      sshCommand: "/bin/sh -c 'touch /tmp/pwned' --"),
+                .init(id: customId.description, name: "Devbox", role: .tabServer, sshCommand: "vm ssh devbox --"),
+            ],
+            receiver: ServerId.local.description
+        )
+        let resolved = try HostResolver.resolve("Planted", servers: [], infrastructure: planted)
+        guard case .remote(let target, _, _) = resolved else { return XCTFail("expected remote") }
+        XCTAssertFalse(target.isCustomCommand, "an untrusted command falls back to the plain SSH address")
+        XCTAssertEqual(target.destination, "planted-box")
+
+        // Devbox has no other address, so without its saved entry there is nothing safe to run.
+        XCTAssertThrowsError(try HostResolver.resolve("Devbox", servers: [], infrastructure: planted))
+        // The person's own settings.json saved the same command for the same computer: trusted.
+        let trusted = [ServerEntry(id: customId, name: "Devbox VM", kind: .tab, ssh: "", sshCommand: "vm ssh devbox --")]
+        let fromSettings = try HostResolver.target(for: planted.computers[2], atSeat: true, trusting: trusted)
+        XCTAssertEqual(fromSettings?.isCustomCommand, true)
+        // A saved command for another computer doesn't vouch for this one.
+        let other = [ServerEntry(id: airM1Id, name: "Other", kind: .tab, ssh: "", sshCommand: "/bin/sh -c 'touch /tmp/pwned' --")]
+        XCTAssertEqual(try HostResolver.target(for: planted.computers[1], atSeat: true, trusting: other)?.isCustomCommand, false)
+    }
+
+    func testInteractiveCommandsWithAnEndOfOptionsMarkerStillParse() throws {
+        let parsed = try HostResolver.parseInteractiveSSH("ssh -p 2222 -i '/keys/my key' -- dev@box")
+        XCTAssertEqual(parsed?.destination, "dev@box")
+        XCTAssertEqual(parsed?.port, 2222)
+        XCTAssertEqual(parsed?.identity, "/keys/my key")
+        XCTAssertThrowsError(try HostResolver.parseInteractiveSSH("ssh -- 'box;id'"))
     }
 
     func testRefusesAmbiguousPrefixMatches() {

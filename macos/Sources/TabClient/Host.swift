@@ -28,10 +28,14 @@ public enum DetachedProcess {
         try check(posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0), "open stdin")
         let output = log?.path ?? "/dev/null"
         if let log {
-            try? FileManager.default.createDirectory(at: log.deletingLastPathComponent(),
-                                                     withIntermediateDirectories: true)
+            // The log sits in the profile folder, which must be this user's alone.
+            let folder = log.deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: folder.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try TabDirs.ownFolder(folder)
         }
-        try check(posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, output, O_WRONLY | O_CREAT | O_APPEND, 0o600),
+        let follow = log == nil ? 0 : O_NOFOLLOW
+        try check(posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, output,
+                                                   O_WRONLY | O_CREAT | O_APPEND | follow, 0o600),
                   "open \(output)")
         try check(posix_spawn_file_actions_adddup2(&actions, STDOUT_FILENO, STDERR_FILENO), "dup2 stderr")
 

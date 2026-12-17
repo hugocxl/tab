@@ -76,7 +76,8 @@ public struct ServerEntry: Codable, Equatable, Hashable, Sendable, Identifiable 
         var parts = ["ssh"]
         if let port { parts += ["-p", String(port)] }
         if let identityFile { parts += ["-i", Self.shellQuote(identityFile)] }
-        parts.append(Self.shellQuote(ssh))
+        // `--` ends ssh's options, so the destination is never read as one.
+        parts += ["--", Self.shellQuote(ssh)]
         return parts.joined(separator: " ")
     }
 
@@ -87,6 +88,19 @@ public struct ServerEntry: Codable, Equatable, Hashable, Sendable, Identifiable 
         }
         guard !safe || value.isEmpty else { return value }
         return "'" + value.replacingOccurrences(of: "'", with: #"'\''"#) + "'"
+    }
+
+    /// Whether `value` is an SSH destination ssh can't read as an option and a shell can't
+    /// read as code: host names, IPv4 or bracketed IPv6 addresses, `user@host`, aliases and
+    /// `ssh://user@host:port`.
+    public static func isSSHDestination(_ value: String) -> Bool {
+        guard !value.isEmpty, !value.hasPrefix("-"), value.utf8.count <= 1024 else { return false }
+        return value.unicodeScalars.allSatisfy { scalar in
+            switch scalar {
+            case "a"..."z", "A"..."Z", "0"..."9", ".", "-", "_", "+", "@", ":", "[", "]", "/": true
+            default: false
+            }
+        }
     }
 
     public func validate() throws {
@@ -108,8 +122,8 @@ public struct ServerEntry: Codable, Equatable, Hashable, Sendable, Identifiable 
             } catch {
                 throw SettingsError("servers", "\(error)")
             }
-        } else if ssh.trimmingCharacters(in: .whitespaces).isEmpty || ssh.hasControlCharacter {
-            throw SettingsError("servers", "enter an SSH destination without control characters")
+        } else if !Self.isSSHDestination(ssh) {
+            throw SettingsError("servers", "enter an SSH destination: a host name, address, user@host or ~/.ssh/config alias, without spaces, a leading - or shell characters")
         }
         if let path = identityFile, path.trimmingCharacters(in: .whitespaces).isEmpty || path.hasControlCharacter {
             throw SettingsError("servers", "enter an identity file path without control characters")

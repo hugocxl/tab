@@ -9,8 +9,37 @@ import TabProtocol
 /// has credit; tunnels send only what their reader granted.
 final class Outbox: @unchecked Sendable {
     private let condition = NSCondition()
-    private var control: [Message] = []
+    private var control: [ControlItem] = []
     private var controlHead = 0
+    /// Encoded bytes of the replies waiting in `control`.
+    private var controlBytes = 0
+    /// Most control messages, and reply bytes, that may wait for a client that doesn't
+    /// read: past them the client is a slow consumer, or pipelines requests to exhaust
+    /// the server's memory, and the connection closes.
+    let maxControlMessages: Int
+    let maxControlBytes: Int
+    static let defaultMaxControlMessages = 8192
+    static let defaultMaxControlBytes = 128 * 1024 * 1024
+    /// Runs, off the lock, once the control queue overflowed and the outbox closed.
+    private var overflowHandler: (@Sendable () -> Void)?
+
+    /// A reply is encoded as it is queued, so its size counts against the limit; events
+    /// stay messages so newer ones can replace them.
+    private enum ControlItem {
+        case message(Message)
+        case encoded(Data)
+    }
+
+    init(maxControlMessages: Int = Outbox.defaultMaxControlMessages,
+         maxControlBytes: Int = Outbox.defaultMaxControlBytes) {
+        self.maxControlMessages = maxControlMessages
+        self.maxControlBytes = maxControlBytes
+    }
+
+    /// What runs when the client fell too far behind, such as ending its connection.
+    func onOverflow(_ handler: @escaping @Sendable () -> Void) {
+        condition.withLock { overflowHandler = handler }
+    }
     private var channelMessages: [ChannelId: [SessionMessage]] = [:]
     private var frames: [ChannelId: ScreenFrame] = [:]
     /// Channels whose last frame was acknowledged (or that got none yet).
@@ -44,37 +73,58 @@ final class Outbox: @unchecked Sendable {
     // MARK: Control
 
     func push(_ message: Message) {
-        condition.withLock {
-            guard !closed, !finishing else { return }
-            if coalesce(message) { return }
-            control.append(message)
-            condition.signal()
+        var item = ControlItem.message(message)
+        var size = 0
+        if case .reply = message {
+            guard let data = encode({ try FrameEncoder.encode(message) }) else { return }
+            item = .encoded(data)
+            size = data.count
         }
+        let overflowed: (@Sendable () -> Void)?? = condition.withLock {
+            guard !closed, !finishing else { return nil }
+            if case .message = item, coalesce(message) { return nil }
+            guard control.count - controlHead < maxControlMessages, controlBytes + size <= maxControlBytes else {
+                ServerLog.error("client fell behind by \(control.count - controlHead) messages and \(controlBytes) bytes; closing it")
+                let handler = overflowHandler
+                closeLocked()
+                return .some(handler)
+            }
+            control.append(item)
+            controlBytes += size
+            condition.signal()
+            return nil
+        }
+        if case .some(let handler) = overflowed { handler?() }
+    }
+
+    /// Messages and reply bytes waiting on the control channel.
+    var pendingControl: (messages: Int, bytes: Int) {
+        condition.withLock { (control.count - controlHead, controlBytes) }
     }
 
     /// Replaces a queued message the new one makes stale.
     private func coalesce(_ message: Message) -> Bool {
         guard case .event(let event) = message else { return false }
         for index in controlHead..<control.count {
-            guard case .event(let queued) = control[index] else { continue }
+            guard case .message(.event(let queued)) = control[index] else { continue }
             switch (queued, event) {
             case (.changed(let topic, let old), .changed(let newTopic, let revision)) where topic == newTopic:
-                control[index] = .event(.changed(topic: topic, revision: max(old, revision)))
+                control[index] = .message(.event(.changed(topic: topic, revision: max(old, revision))))
                 return true
             case (.agentChatChanged(let session, let old), .agentChatChanged(let newSession, let revision))
                 where session == newSession:
-                control[index] = .event(.agentChatChanged(session: session, revision: max(old, revision)))
+                control[index] = .message(.event(.agentChatChanged(session: session, revision: max(old, revision))))
                 return true
             case (.sessionMetadata(let session, _), .sessionMetadata(let newSession, _)) where session == newSession,
                  (.progress(let session, _), .progress(let newSession, _)) where session == newSession:
-                control[index] = message
+                control[index] = .message(message)
                 return true
             case (.gitChanged(let repository), .gitChanged(let newRepository)) where repository == newRepository:
                 return true
             case (.filesChanged(let repository, var changes), .filesChanged(let newRepository, let newChanges))
                 where repository == newRepository && changes.root == newChanges.root:
                 changes.merge(newChanges)
-                control[index] = .event(.filesChanged(repository: repository, changes: changes))
+                control[index] = .message(.event(.filesChanged(repository: repository, changes: changes)))
                 return true
             default:
                 continue
@@ -86,8 +136,8 @@ final class Outbox: @unchecked Sendable {
     /// Drops queued metadata and progress events of sessions this client no longer shows.
     func dropSessionEvents(keeping sessions: Set<SessionId>) {
         condition.withLock {
-            control.removeSubrange(controlHead..<control.count, where: { message in
-                guard case .event(let event) = message else { return false }
+            control.removeSubrange(controlHead..<control.count, where: { item in
+                guard case .message(.event(let event)) = item else { return false }
                 switch event {
                 case .sessionMetadata(let session, _), .progress(let session, _): return !sessions.contains(session)
                 default: return false
@@ -275,14 +325,20 @@ final class Outbox: @unchecked Sendable {
         defer { condition.unlock() }
         while true {
             if controlHead < control.count {
-                let message = control[controlHead]
+                let item = control[controlHead]
                 controlHead += 1
                 if controlHead > 256, controlHead * 2 > control.count {
                     control.removeFirst(controlHead)
                     controlHead = 0
                 }
-                if let data = encode({ try FrameEncoder.encode(message) }) { return data }
-                continue
+                switch item {
+                case .encoded(let data):
+                    controlBytes -= data.count
+                    return data
+                case .message(let message):
+                    if let data = encode({ try FrameEncoder.encode(message) }) { return data }
+                    continue
+                }
             }
             if closed || finishing { return nil }
             if let channel = channelMessages.keys.min(), var queued = channelMessages[channel], !queued.isEmpty {
@@ -346,19 +402,22 @@ final class Outbox: @unchecked Sendable {
     }
 
     func close() {
-        condition.withLock {
-            closed = true
-            control.removeAll()
-            controlHead = 0
-            channelMessages.removeAll()
-            frames.removeAll()
-            credit.removeAll()
-            sent.removeAll()
-            videos.removeAll()
-            streams.removeAll()
-            openStreams.removeAll()
-            condition.broadcast()
-        }
+        condition.withLock { closeLocked() }
+    }
+
+    private func closeLocked() {
+        closed = true
+        control.removeAll()
+        controlHead = 0
+        controlBytes = 0
+        channelMessages.removeAll()
+        frames.removeAll()
+        credit.removeAll()
+        sent.removeAll()
+        videos.removeAll()
+        streams.removeAll()
+        openStreams.removeAll()
+        condition.broadcast()
     }
 }
 

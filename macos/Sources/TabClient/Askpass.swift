@@ -106,16 +106,41 @@ public final class AskpassServer: @unchecked Sendable {
         return token
     }
 
+    /// Prompts answered at once; more wait for a place, so a client that connects
+    /// and never writes holds up only its own place, never every ssh prompt.
+    static let maxResponders = 16
+    /// How long a client may take to send its prompt or read the answer.
+    static let ioTimeout: TimeInterval = 5
+    private let responders = DispatchQueue(label: "TabClient.askpass.respond", attributes: .concurrent)
+
     /// Answers on the socket from now on; only this user can open it.
     private func listen() throws {
         try lock.withLock {
             guard listener == nil else { return }
+            try TabDirs.ownFolder(socket.deletingLastPathComponent())
             let listener = try UnixSocketListener(path: socket.path)
-            chmod(socket.path, 0o600)
+            do {
+                try TabDirs.ownSocket(socket.path)
+            } catch {
+                listener.close()
+                throw error
+            }
             self.listener = listener
+            let slots = SocketSlots(Self.maxResponders)
+            let responders = responders
             let thread = Thread { [weak self] in
                 while let client = try? listener.accept() {
-                    self?.respond(client)
+                    // Over the limit, the newest is refused rather than queued.
+                    guard slots.take() else {
+                        client.close()
+                        continue
+                    }
+                    SocketSlots.setTimeouts(client, seconds: Self.ioTimeout)
+                    responders.async { [weak self] in
+                        defer { slots.give() }
+                        guard let self else { return client.close() }
+                        SocketSlots.withDeadline(client, seconds: Self.ioTimeout) { self.respond(client) }
+                    }
                 }
             }
             thread.name = "TabClient.askpass"

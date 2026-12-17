@@ -63,7 +63,7 @@ public enum HostResolver {
 
         if let infrastructure,
            let resolved = try matchInfrastructure(trimmed, word: word, infrastructure: infrastructure,
-                                                  atSeat: atSeat, localIds: localIds) {
+                                                  atSeat: atSeat, localIds: localIds, servers: servers) {
             return resolved
         }
 
@@ -207,7 +207,8 @@ public enum HostResolver {
     }
 
     private static func matchInfrastructure(_ raw: String, word: String, infrastructure: Infrastructure,
-                                            atSeat: Bool, localIds: Set<String>) throws -> Resolved? {
+                                            atSeat: Bool, localIds: Set<String>,
+                                            servers: [ServerEntry]) throws -> Resolved? {
         let others = infrastructure.computers.filter { $0.id != infrastructure.receiver }
         guard !others.isEmpty else { return nil }
 
@@ -236,7 +237,7 @@ public enum HostResolver {
                 let command = sshHint(for: computer, atSeat: atSeat) ?? "ssh"
                 throw CLIError("\(computer.name) is an SSH-only host without Tab; use \(command)")
             }
-            guard let target = try target(for: computer, atSeat: atSeat) else {
+            guard let target = try target(for: computer, atSeat: atSeat, trusting: servers) else {
                 throw CLIError("\(computer.name) has no SSH address configured in Tab; pass user@host to --host")
             }
             return .remote(target, name: computer.name, id: computer.id)
@@ -289,9 +290,13 @@ public enum HostResolver {
         return computer.sshCommand ?? computer.ssh
     }
 
-    static func target(for computer: Infrastructure.Computer, atSeat: Bool) throws -> SSHTarget? {
+    /// `infrastructure.json` is metadata anyone with the server's socket can write, so its
+    /// custom command runs only when it is one the person saved in this computer's own
+    /// `settings.json` (`trusting`); otherwise the computer's plain SSH address is used.
+    static func target(for computer: Infrastructure.Computer, atSeat: Bool,
+                       trusting servers: [ServerEntry] = []) throws -> SSHTarget? {
         if atSeat {
-            if let command = computer.sshCommand, !command.isEmpty {
+            if let command = trustedCommand(for: computer, servers: servers) {
                 return try SSHTarget.customCommand(command)
             }
             if let ssh = computer.ssh, let target = try parseInteractiveSSH(ssh) { return target }
@@ -305,6 +310,18 @@ public enum HostResolver {
             return target
         }
         return nil
+    }
+
+    /// `computer`'s custom command, if a server saved in `settings.json` has the same one.
+    static func trustedCommand(for computer: Infrastructure.Computer, servers: [ServerEntry]) -> String? {
+        guard let command = computer.sshCommand?.trimmingCharacters(in: .whitespacesAndNewlines), !command.isEmpty else {
+            return nil
+        }
+        let trusted = servers.contains { entry in
+            guard let saved = entry.sshCommand?.trimmingCharacters(in: .whitespacesAndNewlines) else { return false }
+            return saved == command && entry.id.description.lowercased() == computer.id.lowercased()
+        }
+        return trusted ? command : nil
     }
 
     /// Parses `"user@host"` or `"user@host -p 2222"`, as `AppModel.resolveAddresses` writes it.
@@ -323,7 +340,7 @@ public enum HostResolver {
         (try? parseInteractiveSSH(text))?.destination
     }
 
-    /// Parses `"ssh [-p PORT] [-i KEY] DEST"`, as `ServerEntry.interactiveSSHCommand` writes it.
+    /// Parses `"ssh [-p PORT] [-i KEY] [--] DEST"`, as `ServerEntry.interactiveSSHCommand` writes it.
     static func parseInteractiveSSH(_ text: String) throws -> SSHTarget? {
         let words = try Executable.commandArguments(text)
         guard words.first == "ssh" else { return nil }
@@ -333,7 +350,11 @@ public enum HostResolver {
         var index = 1
         while index < words.count {
             let word = words[index]
-            if word == "-p", index + 1 < words.count {
+            if word == "--" {
+                // Everything after `--` is the destination, as ssh reads it.
+                if index + 1 < words.count { destination = words[index + 1] }
+                break
+            } else if word == "-p", index + 1 < words.count {
                 port = UInt16(words[index + 1])
                 index += 2
             } else if word == "-i", index + 1 < words.count {

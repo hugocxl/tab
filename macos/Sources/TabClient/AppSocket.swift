@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import TabCore
 import TabProtocol
 
 /// Any JSON value, for browser command arguments and results.
@@ -463,18 +464,38 @@ public final class AppSocketServer: @unchecked Sendable {
     public typealias PeerHandler = @Sendable (AppRequest, AppSocketPeer) async -> AppReply
 
     private let listener: UnixSocketListener
+    /// Connections served at once; more are closed at once, so a client that opens
+    /// many and never writes can't tie up the app.
+    static let maxClients = 32
+    /// How long a client may take to send its request or read the reply.
+    static let ioTimeout: TimeInterval = 5
 
     public convenience init(socket: URL, handler: @escaping Handler) throws {
         try self.init(socket: socket, peerHandler: { request, _ in await handler(request) })
     }
 
     public init(socket: URL, peerHandler handler: @escaping PeerHandler) throws {
+        try TabDirs.ownFolder(socket.deletingLastPathComponent())
         listener = try UnixSocketListener(path: socket.path)
-        chmod(socket.path, 0o600)
+        do {
+            try TabDirs.ownSocket(socket.path)
+        } catch {
+            listener.close()
+            throw error
+        }
         let listener = listener
+        let slots = SocketSlots(Self.maxClients)
         let thread = Thread {
             while let client = try? listener.accept() {
-                Task.detached { await Self.serve(client, handler) }
+                guard slots.take() else {
+                    client.close()
+                    continue
+                }
+                SocketSlots.setTimeouts(client, seconds: Self.ioTimeout)
+                Task.detached {
+                    await Self.serve(client, handler)
+                    slots.give()
+                }
             }
         }
         thread.name = "TabClient.app-socket"
@@ -494,7 +515,11 @@ public final class AppSocketServer: @unchecked Sendable {
         // Read before the request: the kernel's answer, not anything the
         // client says about itself.
         let peer = AppSocketPeer(descriptor: client.readDescriptor)
-        let request = try? await blocking { try AppSocket.readAll(client, limit: AppSocket.maxRequestBytes) }
+        let request = try? await blocking {
+            try SocketSlots.withDeadline(client, seconds: ioTimeout) {
+                try AppSocket.readAll(client, limit: AppSocket.maxRequestBytes)
+            }
+        }
         let reply: AppReply
         if let request, let decoded = try? JSONDecoder().decode(AppRequest.self, from: request) {
             reply = await handler(decoded, peer)
@@ -502,7 +527,7 @@ public final class AppSocketServer: @unchecked Sendable {
             reply = .failed("invalid request")
         }
         if let data = try? AppSocket.encode(reply) {
-            try? client.write(data)
+            _ = try? await blocking { try SocketSlots.withDeadline(client, seconds: ioTimeout) { try client.write(data) } }
         }
         client.close()
     }
@@ -652,4 +677,71 @@ public enum BrowserCommand: String, Hashable, Sendable, CaseIterable {
     public static let defaultWait: TimeInterval = 5
     public static let defaultNavigationWait: TimeInterval = 10
     public static let maxWait: TimeInterval = 60
+}
+
+/// How many accepted connections a socket serves at once, and their I/O timeouts.
+final class SocketSlots: @unchecked Sendable {
+    private let lock = NSLock()
+    private let limit: Int
+    private var used = 0
+
+    init(_ limit: Int) {
+        self.limit = limit
+    }
+
+    /// Takes a place; false when every place is taken.
+    func take() -> Bool {
+        lock.withLock {
+            guard used < limit else { return false }
+            used += 1
+            return true
+        }
+    }
+
+    func give() {
+        lock.withLock { used = max(0, used - 1) }
+    }
+
+    var inUse: Int { lock.withLock { used } }
+
+    /// Runs `work`, closing `stream` if it takes longer than `seconds`, which wakes
+    /// a read or write blocked on it. `FileDescriptorStream` waits with `poll`, which
+    /// socket timeouts don't bound, so this is what ends a client that stalls.
+    static func withDeadline<T>(_ stream: FileDescriptorStream, seconds: TimeInterval,
+                                _ work: () throws -> T) rethrows -> T {
+        let state = Deadline()
+        // Weak: the stream's descriptor closes when it is freed, which must not wait for the timer.
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + seconds) { [weak stream] in
+            if state.expire() { stream?.close() }
+        }
+        defer { state.finish() }
+        return try work()
+    }
+
+    private final class Deadline: @unchecked Sendable {
+        private let lock = NSLock()
+        private var done = false
+
+        /// True when the work was still running, which now counts as timed out.
+        func expire() -> Bool {
+            lock.withLock {
+                defer { done = true }
+                return !done
+            }
+        }
+
+        func finish() {
+            lock.withLock { done = true }
+        }
+    }
+
+    /// A read or write that waits longer than `seconds` fails instead of blocking.
+    static func setTimeouts(_ stream: FileDescriptorStream, seconds: TimeInterval) {
+        var time = timeval(tv_sec: Int(seconds), tv_usec: Int32((seconds - seconds.rounded(.down)) * 1_000_000))
+        let size = socklen_t(MemoryLayout<timeval>.size)
+        for descriptor in Set([stream.readDescriptor, stream.writeDescriptor]) {
+            setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &time, size)
+            setsockopt(descriptor, SOL_SOCKET, SO_SNDTIMEO, &time, size)
+        }
+    }
 }

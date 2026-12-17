@@ -39,8 +39,9 @@ do {
 }
 
 do {
-    try FileManager.default.createDirectory(at: configuration.dirs.root, withIntermediateDirectories: true,
-                                            attributes: [.posixPermissions: 0o700])
+    try FileManager.default.createDirectory(at: configuration.dirs.root.deletingLastPathComponent(),
+                                            withIntermediateDirectories: true)
+    try TabDirs.ownFolder(configuration.dirs.root)
     try ServerLog.open(configuration.log)
 } catch {
     fail("cannot open the log: \(error)", code: 1)
