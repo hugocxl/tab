@@ -32,10 +32,10 @@ public final class GlassView: NSView {
 
         /// Flat, desktop-sampling vibrancy with a translucent palette overlay.
         public static let workspace = Style(cornerRadius: 0, fallbackMaterial: .underWindowBackground, usesLiquidGlass: false)
-        /// The main window's background: HUD vibrancy sampling the desktop,
-        /// as other apps' windows do. Never Liquid Glass: glass over glass
-        /// goes flat, and the panes' glass must find the desktop beneath it.
-        public static let window = Style(cornerRadius: 0, fallbackMaterial: .hudWindow, usesLiquidGlass: false)
+        /// The main window's background: the standard sidebar vibrancy
+        /// sampling the desktop. Never Liquid Glass: glass over glass goes
+        /// flat, and the panes' glass must find the desktop beneath it.
+        public static let window = Style(cornerRadius: 0, fallbackMaterial: .sidebar, usesLiquidGlass: false)
         /// A pane's continuous glass surface, underneath its header and content.
         public static let pane = Style(cornerRadius: Metrics.cardRadius, regular: true)
         /// A glass card in the sidebar: the selected tab card.
@@ -66,8 +66,7 @@ public final class GlassView: NSView {
     private let backdropPlane = NSView()
     private let fillPlane = NSView()
 
-    /// A color layer under the glass, such as a darkening plate. Behind-window
-    /// vibrancy covers it, so window backgrounds use `fill` and `tint` only.
+    /// A color layer under the glass, such as a darkening plate.
     public var backdrop: GlassPlane? {
         didSet { if backdrop != oldValue { backdropPlane.apply(backdrop) } }
     }
@@ -90,7 +89,24 @@ public final class GlassView: NSView {
         }
     }
 
+    /// The corner radius of the material and its planes, such as 0 for
+    /// compact panes that meet edge to edge.
+    public var cornerRadius: CGFloat {
+        didSet {
+            guard cornerRadius != oldValue else { return }
+            if let glass = material as? NSGlassEffectView {
+                glass.cornerRadius = cornerRadius
+            } else {
+                material.layer?.cornerRadius = cornerRadius
+            }
+            for plane in [backdropPlane, fillPlane, fallbackTint].compactMap({ $0 }) {
+                plane.layer?.cornerRadius = cornerRadius
+            }
+        }
+    }
+
     public init(style: Style, behindWindow: Bool = false) {
+        cornerRadius = style.cornerRadius
         if style.usesLiquidGlass {
             let glass = NSGlassEffectView()
             glass.style = style.regular ? .regular : .clear

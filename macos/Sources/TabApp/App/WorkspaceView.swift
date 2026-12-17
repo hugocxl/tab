@@ -11,9 +11,6 @@ final class WorkspaceView: ThemedView {
     let splits: SplitContainerView
     private let rightSidebar = RightSidebarView()
     private let backdrop = GlassView(style: .window, behindWindow: true)
-    private let veil = WindowVeilView()
-    private let rim = WindowRimView()
-    private var inWorkspaceTransition = false
     /// The window's notices: updates, the connection, toasts.
     let notices = NoticeStack()
     private var shownPanel: String?
@@ -38,8 +35,6 @@ final class WorkspaceView: ThemedView {
         splits = SplitContainerView(model: model)
         super.init(frame: .zero)
         addSubview(backdrop)
-        addSubview(veil)
-        addSubview(rim)
         addSubview(sidebar.view)
         addSubview(splits)
         addSubview(rightSidebar)
@@ -80,10 +75,6 @@ final class WorkspaceView: ThemedView {
         rightSidebarToggle.onPress = { [weak model] in model?.toggleRightSidebar() }
         subscription = model.changes.sink { [weak self] changes in self?.modelChanged(changes) }
         model.prepareTabAction = { [weak splits] tab in splits?.prepare(tab) }
-        splits.onLayout = { [weak self] animated in
-            guard let self, !self.inWorkspaceTransition else { return }
-            self.cutVeil(animated: animated)
-        }
         splits.reload()
         syncPanel()
         updateConnectionNotice()
@@ -137,10 +128,7 @@ final class WorkspaceView: ThemedView {
     override func updateLayer() {
         backdrop.isHidden = !theme.glassEnabled
         backdrop.appearance = theme.nsAppearance
-        backdrop.apply(theme.windowBackdrop(isKey: window?.isKeyWindow ?? true))
-        veil.isHidden = !theme.glassEnabled
-        veil.apply(theme.windowVeil(isKey: window?.isKeyWindow ?? true))
-        rim.isHidden = !theme.glassEnabled
+        backdrop.fill = theme.windowTint(isKey: window?.isKeyWindow ?? true)
         layer?.backgroundColor = (theme.glassEnabled ? NSColor.clear : theme.chrome).cgColor
         window?.isOpaque = !theme.glassEnabled
         window?.backgroundColor = theme.glassEnabled ? .clear : theme.chrome
@@ -257,8 +245,6 @@ final class WorkspaceView: ThemedView {
     override func layout() {
         super.layout()
         backdrop.frame = bounds
-        veil.frame = bounds
-        rim.frame = bounds
         let oldSplitFrame = InterfaceMotion.frame(splits)
         let oldSidebarFrame = InterfaceMotion.frame(sidebar.view)
         let oldPanelFrame = InterfaceMotion.frame(rightSidebar)
@@ -267,17 +253,12 @@ final class WorkspaceView: ThemedView {
         let style = model.appearance.animationStyle
         defer {
             if changed {
-                inWorkspaceTransition = true
                 splits.layoutForWorkspaceTransition()
-                inWorkspaceTransition = false
                 InterfaceMotion.animate(splits, from: oldSplitFrame, style: style)
                 if model.sidebarExpanded {
                     InterfaceMotion.animate(sidebar.view, from: previousSidebarExpanded == true ? oldSidebarFrame : nil, style: style)
                 }
                 if shownSidebarVisible { InterfaceMotion.animate(rightSidebar, from: previousSidebarVisible == true ? oldPanelFrame : nil, style: style) }
-                cutVeil(animated: true)
-            } else {
-                cutVeil(animated: false)
             }
             previousSidebarExpanded = model.sidebarExpanded
             previousSidebarVisible = shownSidebarVisible
@@ -299,14 +280,6 @@ final class WorkspaceView: ThemedView {
         splits.rightSidebarToggle = shownSidebarVisible ? nil : rightSidebarToggle
         splits.frame = NSRect(x: sidebarWidth, y: 0, width: max(right - sidebarWidth, 0), height: bounds.height)
         notices.frame = bounds
-    }
-
-    /// Cuts the veil out under every glass surface, following the cards'
-    /// animation when they move.
-    private func cutVeil(animated: Bool) {
-        guard theme.glassEnabled else { return }
-        let holes = splits.surfaceFrames.map { splits.convert($0, to: veil) }
-        veil.cutOut(holes, radius: theme.compactPanes ? 0 : Metrics.cardRadius, duration: animated ? InterfaceMotion.duration(model.appearance.animationStyle) : 0)
     }
 
     /// Shows the updater's chip among the notices.
@@ -373,111 +346,5 @@ final class PanelResizeHandle: NSView {
             if next.type == .leftMouseUp { break }
         }
         onDrag?(nil)
-    }
-}
-
-/// The chrome's tint and darkening over the window backdrop, cut out under
-/// every glass surface so its glass samples the backdrop alone and the
-/// desktop's colors repository through it.
-private final class WindowVeilView: ThemedView {
-    private let planes = [CALayer(), CALayer()]
-    private let masks = [CAShapeLayer(), CAShapeLayer()]
-    private var holeCount = 0
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        for (plane, mask) in zip(planes, masks) {
-            mask.fillRule = .evenOdd
-            plane.mask = mask
-            layer?.addSublayer(plane)
-        }
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-    func apply(_ recipe: GlassRecipe) {
-        planes[0].backgroundColor = recipe.tint.cgColor
-        planes[1].isHidden = recipe.fill == nil
-        planes[1].backgroundColor = recipe.fill?.color.cgColor
-        planes[1].compositingFilter = recipe.fill?.blend
-    }
-
-    /// Leaves `holes` clear, moving there over `duration` when the number
-    /// of holes is unchanged, as the cards they follow do.
-    func cutOut(_ holes: [CGRect], radius: CGFloat, duration: TimeInterval) {
-        let path = CGMutablePath()
-        path.addRect(bounds)
-        for hole in holes { path.addRoundedRect(in: hole, cornerWidth: radius, cornerHeight: radius) }
-        let animates = duration > 0 && holes.count == holeCount
-        holeCount = holes.count
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        for mask in masks {
-            let previous = mask.presentation()?.path ?? mask.path
-            mask.frame = bounds
-            mask.path = path
-            guard animates, let previous, previous != path else {
-                mask.removeAnimation(forKey: "interface")
-                continue
-            }
-            let motion = CABasicAnimation(keyPath: "path")
-            motion.fromValue = previous
-            motion.toValue = path
-            motion.duration = duration
-            motion.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.8, 0.2, 1)
-            mask.add(motion, forKey: "interface")
-        }
-        CATransaction.commit()
-    }
-
-    override func layout() {
-        super.layout()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        for plane in planes { plane.frame = bounds }
-        CATransaction.commit()
-    }
-}
-
-/// The light along the inside of a glass window's edge, strongest at the
-/// top: a shadow cast inward by a ring around the window, clipped to it.
-private final class WindowRimView: ThemedView {
-    private let ring = CALayer()
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        layer?.masksToBounds = true
-        ring.shadowColor = NSColor.white.cgColor
-        layer?.addSublayer(ring)
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-    override var wantsUpdateLayer: Bool { true }
-
-    override func updateLayer() {
-        layer?.compositingFilter = theme.isLight ? "plusL" : "overlayBlendMode"
-        ring.shadowOpacity = theme.isLight ? 0.15 : 0.6
-        ring.shadowRadius = theme.isLight ? 1 : 2.5
-        ring.shadowOffset = CGSize(width: 0, height: theme.isLight ? 0.5 : 1.5)
-    }
-
-    override func layout() {
-        super.layout()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        ring.frame = bounds
-        let path = CGMutablePath()
-        path.addRect(bounds.insetBy(dx: -20, dy: -20))
-        // Wound the other way, so the window's own area stays a hole.
-        path.addLines(between: [CGPoint(x: bounds.minX, y: bounds.minY), CGPoint(x: bounds.minX, y: bounds.maxY),
-                                CGPoint(x: bounds.maxX, y: bounds.maxY), CGPoint(x: bounds.maxX, y: bounds.minY)])
-        path.closeSubpath()
-        ring.shadowPath = path
-        CATransaction.commit()
     }
 }

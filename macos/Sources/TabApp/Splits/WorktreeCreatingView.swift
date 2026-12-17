@@ -102,8 +102,10 @@ final class WorktreeCreatingView: ThemedView {
         glass.isHidden = !theme.glassPanes
         glass.appearance = theme.nsAppearance
         glass.apply(theme.paneGlass(isKey: window?.isKeyWindow ?? true, isActive: true))
+        glass.cornerRadius = theme.compactPanes ? 0 : Metrics.cardRadius
         layer?.backgroundColor = theme.paneBackground.cgColor
-        layer?.borderWidth = theme.glassPanes ? 0 : Metrics.border
+        layer?.borderWidth = theme.glassPanes || theme.compactPanes ? 0 : Metrics.border
+        layer?.cornerRadius = theme.compactPanes ? 0 : Metrics.cardRadius
         layer?.borderColor = theme.cardBorder.cgColor
     }
 

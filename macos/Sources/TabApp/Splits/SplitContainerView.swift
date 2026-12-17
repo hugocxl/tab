@@ -375,16 +375,6 @@ final class SplitContainerView: ThemedView {
         card.removeFromSuperview()
     }
 
-    /// Called after each layout pass with whether the cards animate to their
-    /// new frames, so the workspace can keep its veil cut out under them.
-    var onLayout: ((_ animated: Bool) -> Void)?
-
-    /// The glass surfaces' frames, in this view's coordinates.
-    var surfaceFrames: [CGRect] {
-        if !creatingView.isHidden { return [creatingView.frame] }
-        return emptyView.isHidden ? visibleCards.values.map(\.frame) : [emptyView.frame]
-    }
-
     /// The workspace animates this whole surface when a sidebar changes.
     func layoutForWorkspaceTransition() {
         animateNextLayout = false
@@ -414,7 +404,6 @@ final class SplitContainerView: ThemedView {
             animateNextLayout = false
             switchedTab = false
             hasLaidOut = true
-            onLayout?(shouldAnimate)
         }
         emptyView.frame = content
         creatingView.frame = content
@@ -756,6 +745,7 @@ final class EmptyRepositoryView: ThemedView {
         glass.isHidden = !theme.glassPanes
         glass.appearance = theme.nsAppearance
         glass.apply(theme.paneGlass(isKey: window?.isKeyWindow ?? true, isActive: true))
+        glass.cornerRadius = theme.compactPanes ? 0 : Metrics.cardRadius
         layer?.backgroundColor = theme.paneBackground.cgColor
         layer?.borderWidth = theme.glassPanes || theme.compactPanes ? 0 : Metrics.border
         layer?.cornerRadius = theme.compactPanes ? 0 : Metrics.cardRadius

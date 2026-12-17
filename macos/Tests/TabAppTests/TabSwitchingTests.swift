@@ -105,7 +105,6 @@ final class TabSwitchingTests: XCTestCase {
         settle(shown.window)
         XCTAssertTrue(card.isHiddenOrHasHiddenAncestor)
         XCTAssertNotNil(content.window, "a hidden tab's panes stay in the window")
-        XCTAssertEqual(shown.workspace.splits.surfaceFrames.count, 1, "hidden cards cut no glass")
 
         shown.model.selectTab(shown.tabs[0])
         settle(shown.window)

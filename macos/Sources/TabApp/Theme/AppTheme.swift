@@ -244,31 +244,10 @@ public final class AppTheme: ObservableObject {
         let color = isLight ? ChromeColor(red: 1, green: 1, blue: 1).blended(over: palette.bg, amount: 0.65).nsColor : floating
         return glassEnabled ? color.withAlphaComponent(0.3) : color
     }
-    /// What lies under every glass surface in the Glass interface style:
-    /// HUD vibrancy sampling the desktop, under a plate that desaturates it
-    /// toward the raised color in dark themes or whitens it with the canvas
-    /// in light ones. Panes sample this, so the desktop's colors still
-    /// repository through their glass.
-    public func windowBackdrop(isKey: Bool) -> GlassRecipe {
-        let canvas = palette.bg.nsColor
-        if isLight {
-            return GlassRecipe(tint: .clear, fill: GlassPlane(canvas.withAlphaComponent(isKey ? 0.35 : 0.45)))
-        }
-        return GlassRecipe(tint: .clear, fill: GlassPlane(palette.raised.nsColor.withAlphaComponent(isKey ? 0.3 : 0.42)))
-    }
-
-    /// The window chrome between the glass surfaces: a canvas tint over the
-    /// backdrop, darkened further in dark themes. It is cut out under every
-    /// pane, so their glass sees the backdrop alone.
-    public func windowVeil(isKey: Bool) -> GlassRecipe {
-        let canvas = palette.bg.nsColor
-        if isLight {
-            return GlassRecipe(tint: canvas.withAlphaComponent(isKey ? 0.3 : 0.4))
-        }
-        return GlassRecipe(
-            tint: canvas.withAlphaComponent(isKey ? 0.32 : 0.4),
-            fill: isKey ? GlassPlane(NSColor.black.withAlphaComponent(0.15), blend: "overlayBlendMode") : GlassPlane(NSColor.black.withAlphaComponent(0.12))
-        )
+    /// The theme's touch on the window's vibrancy in the Glass interface
+    /// style, under the sidebars and panes: lighter than the panes' own plate.
+    public func windowTint(isKey: Bool) -> GlassPlane {
+        GlassPlane(palette.bg.nsColor.withAlphaComponent(isKey ? 0.25 : 0.3))
     }
 
     /// A pane's glass when glass panes are on: glass with a faint canvas
@@ -279,17 +258,20 @@ public final class AppTheme: ObservableObject {
         let canvas = palette.bg.nsColor
         if isLight {
             let raised = palette.raised.nsColor
-            let fill: GlassPlane? = switch (isKey, isActive) {
-            case (true, true): GlassPlane(raised.withAlphaComponent(0.25))
-            case (true, false): GlassPlane(fg(alpha: 0.05), blend: "plusD")
-            case (false, _): GlassPlane(raised.withAlphaComponent(0.2))
+            let fill: GlassPlane = switch (isKey, isActive) {
+            case (true, true): GlassPlane(raised.withAlphaComponent(0.45))
+            case (true, false): GlassPlane((canvas.blended(withFraction: 0.04, of: .black) ?? canvas).withAlphaComponent(0.45))
+            case (false, _): GlassPlane(raised.withAlphaComponent(0.4))
             }
-            return GlassRecipe(tint: canvas.withAlphaComponent(0.1), backdrop: isKey && isActive ? GlassPlane(raised.withAlphaComponent(0.35)) : nil, fill: fill)
+            return GlassRecipe(tint: canvas.withAlphaComponent(0.16), backdrop: isKey && isActive ? GlassPlane(raised.withAlphaComponent(0.35)) : nil, fill: fill)
         }
+        // A canvas plate over the glass carries the theme's color, so panes
+        // read as part of the theme while the desktop still shows through.
+        let dimmed = canvas.blended(withFraction: 0.25, of: .black) ?? canvas
         return GlassRecipe(
-            tint: canvas.withAlphaComponent(0.22),
+            tint: canvas.withAlphaComponent(0.32),
             backdrop: isKey ? nil : GlassPlane(NSColor.black.withAlphaComponent(0.25)),
-            fill: isKey && !isActive ? GlassPlane(NSColor.black.withAlphaComponent(0.12)) : nil
+            fill: GlassPlane((isKey && isActive ? canvas : dimmed).withAlphaComponent(0.45))
         )
     }
 

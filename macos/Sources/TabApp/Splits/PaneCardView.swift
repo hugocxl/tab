@@ -270,6 +270,7 @@ final class PaneCardView: HoverView {
         glass.isHidden = !theme.glassPanes
         glass.appearance = theme.nsAppearance
         glass.apply(theme.paneGlass(isKey: window?.isKeyWindow ?? true, isActive: isActive))
+        glass.cornerRadius = theme.compactPanes ? 0 : Metrics.cardRadius
         layer?.backgroundColor = theme.paneBackground.cgColor
         header.wantsLayer = true
         header.layer?.backgroundColor = theme.paneBackground.cgColor

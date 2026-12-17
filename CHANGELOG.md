@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.231.0 - 2026-12-17
+
+### Changed
+
+- Glass mode uses plain sidebar vibrancy tinted by the theme, and glass panes stay square in compact mode.
+
 ## 0.230.0 - 2026-12-16
 
 ### Added
