@@ -11,6 +11,10 @@ source "$ROOT/scripts/codesign.sh"
 
 BUILD_NUMBER="$(git -C "$ROOT" rev-list --count HEAD 2>/dev/null || echo 0)"
 VERSION="${RELEASE_VERSION:-$("$ROOT/../scripts/changelog.sh" version)}"
+if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[1-9][0-9]*)?$ ]]; then
+    echo "Error: expected an X.Y.Z or X.Y.Z-beta.N release version, got $VERSION" >&2
+    exit 1
+fi
 SHORT_VERSION="${VERSION%%-*}"
 
 BIN="$(cd "$ROOT" && swift build "${SWIFT_FLAGS[@]}" -c "$CONFIG" --show-bin-path)"
@@ -82,38 +86,27 @@ build_plugin() {
             -output "$bundle/Contents/MacOS/$module" "$bundle/Contents/MacOS/$module"
     fi
 
-    cat > "$bundle/Contents/Info.plist" <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>CFBundleDevelopmentRegion</key>
-    <string>en</string>
-    <key>CFBundleExecutable</key>
-    <string>$module</string>
-    <key>CFBundleIdentifier</key>
-    <string>com.hugocorta.tab.plugin.$id</string>
-    <key>CFBundleInfoDictionaryVersion</key>
-    <string>6.0</string>
-    <key>CFBundleName</key>
-    <string>$display_name</string>
-    <key>CFBundlePackageType</key>
-    <string>BNDL</string>
-    <key>CFBundleShortVersionString</key>
-    <string>$SHORT_VERSION</string>
-    <key>CFBundleVersion</key>
-    <string>$BUILD_NUMBER</string>
-    <key>LSMinimumSystemVersion</key>
-    <string>27.0</string>
-    <key>NSPrincipalClass</key>
-    <string>$principal</string>
-    <key>TabPluginId</key>
-    <string>$id</string>
-    <key>TabPluginVersion</key>
-    <string>$VERSION</string>
-</dict>
-</plist>
-EOF
+    # plistlib escapes every value, so no field can break out of its string.
+    python3 -I - "$bundle/Contents/Info.plist" "$module" "com.hugocorta.tab.plugin.$id" "$display_name" \
+        "$SHORT_VERSION" "$BUILD_NUMBER" "$principal" "$id" "$VERSION" <<'PY'
+import plistlib, sys
+path, module, identifier, name, short_version, build, principal, plugin_id, version = sys.argv[1:]
+with open(path, "wb") as file:
+    plistlib.dump({
+        "CFBundleDevelopmentRegion": "en",
+        "CFBundleExecutable": module,
+        "CFBundleIdentifier": identifier,
+        "CFBundleInfoDictionaryVersion": "6.0",
+        "CFBundleName": name,
+        "CFBundlePackageType": "BNDL",
+        "CFBundleShortVersionString": short_version,
+        "CFBundleVersion": build,
+        "LSMinimumSystemVersion": "27.0",
+        "NSPrincipalClass": principal,
+        "TabPluginId": plugin_id,
+        "TabPluginVersion": version,
+    }, file)
+PY
     plutil -lint "$bundle/Contents/Info.plist" > /dev/null
     codesign_retry "${SIGN_ARGS[@]}" "$bundle/Contents/MacOS/$module"
     codesign_retry "${SIGN_ARGS[@]}" "$bundle"

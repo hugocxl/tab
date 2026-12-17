@@ -9,11 +9,25 @@ VT="$ROOT/vendor/ghostty-vt"
 OUT="$ROOT/vendor/GhosttyVT.xcframework"
 OPTIMIZE="${GHOSTTY_OPTIMIZE:-ReleaseFast}"
 
+ZIG_VERSION="0.17.0"
+
+command -v zig > /dev/null || { echo "Error: Zig $ZIG_VERSION is required (brew install zig)" >&2; exit 1; }
+FOUND_ZIG="$(zig version)"
+if [ "$FOUND_ZIG" != "$ZIG_VERSION" ]; then
+    echo "Error: Ghostty's pinned commit builds with Zig $ZIG_VERSION, found $FOUND_ZIG" >&2
+    exit 1
+fi
+
 if [ ! -d "$SRC/.git" ]; then
     git clone --quiet https://github.com/ghostty-org/ghostty.git "$SRC"
 fi
-git -C "$SRC" checkout --quiet "$COMMIT"
-git -C "$SRC" checkout --quiet -- .
+if ! git -C "$SRC" cat-file -e "$COMMIT^{commit}" 2> /dev/null; then
+    git -C "$SRC" fetch --quiet origin "$COMMIT"
+fi
+git -C "$SRC" checkout --quiet --force "$COMMIT"
+# Start from the pinned tree alone: no earlier patch, build output or stray file.
+git -C "$SRC" reset --quiet --hard "$COMMIT"
+git -C "$SRC" clean -fdxq
 git -C "$SRC" apply "$VT/clear-screen.patch"
 
 (cd "$SRC" && zig build -Demit-lib-vt=true "-Doptimize=$OPTIMIZE" -Demit-xcframework=false \

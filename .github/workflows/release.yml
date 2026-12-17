@@ -27,8 +27,16 @@ jobs:
       setup-command: |
         command -v rg > /dev/null || brew install ripgrep
         command -v zig > /dev/null || brew install zig
+        zig_version="$(zig version)"
+        if [ "$zig_version" != 0.17.0 ]; then
+          echo "Error: Ghostty's pinned build needs Zig 0.17.0, found $zig_version" >&2
+          exit 1
+        fi
       artifact-paths: |
         build/release/Tab-${RELEASE_VERSION}-arm64.dmg
         build/release/update.json
         build/release/TabPlugin-*-${RELEASE_VERSION}-arm64.zip
+    # Required for now: reusable-release-macos.yml does not declare
+    # workflow_call.secrets yet, so the signing, notarization and update-feed
+    # secrets can only reach it by inheritance. Pass them by name once it does.
     secrets: inherit

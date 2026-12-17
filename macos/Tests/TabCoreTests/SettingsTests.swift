@@ -470,11 +470,11 @@ final class SettingsTests: XCTestCase {
             .init(id: "seat", name: "MacBook Air", role: .seat,
                   machine: MachineInfo(name: "MacBook Air", chip: "Apple M2", architecture: "arm64")),
             .init(id: "pro", name: "Mac Mini M2 Pro", role: .tabServer, ssh: "ssh mac-mini-m2-pro",
-                  address: "hugo@mac-mini-m2-pro.ts.net",
+                  address: "alex@build-mac.example",
                   machine: MachineInfo(name: "Mac Mini M2 Pro", chip: "Apple M2 Pro", architecture: "arm64", cores: 12,
                                        memoryBytes: 32 * 1_073_741_824)),
             .init(id: "i5", name: "Mac Mini i5", role: .sshHost, ssh: "ssh mac-mini-i5",
-                  address: "hugo@mac-mini-i5.ts.net", group: "Lab"),
+                  address: "alex@lab-mac.example", group: "Lab"),
         ])
     }
 
@@ -493,7 +493,7 @@ final class SettingsTests: XCTestCase {
         XCTAssertTrue(text.contains("You run on **MacBook Air**"))
         XCTAssertTrue(text.contains("the Mac the user sits at"))
         XCTAssertTrue(text.contains("- **MacBook Air** (you): where the user sits"))
-        XCTAssertTrue(text.contains("- **Mac Mini M2 Pro**: Tab server, `ssh mac-mini-m2-pro` (hugo@mac-mini-m2-pro.ts.net)"))
+        XCTAssertTrue(text.contains("- **Mac Mini M2 Pro**: Tab server, `ssh mac-mini-m2-pro` (alex@build-mac.example)"))
         XCTAssertTrue(text.contains("Apple M2 Pro, arm64, 12 cores, 32 GB"))
         XCTAssertTrue(text.contains("- **Mac Mini i5**: SSH only, no Tab, `ssh mac-mini-i5`"))
         XCTAssertTrue(text.contains("tab --host DEST session new"))
@@ -505,7 +505,7 @@ final class SettingsTests: XCTestCase {
         XCTAssertTrue(text.contains("You run on **Mac Mini M2 Pro** (Apple M2 Pro, arm64), a Tab server."))
         XCTAssertTrue(text.contains("The user sits at **MacBook Air**"))
         XCTAssertTrue(text.contains("- **Mac Mini M2 Pro** (you): Tab server"))
-        XCTAssertTrue(text.contains("- **Mac Mini i5**: SSH only, no Tab, `ssh hugo@mac-mini-i5.ts.net`, group Lab"))
+        XCTAssertTrue(text.contains("- **Mac Mini i5**: SSH only, no Tab, `ssh alex@lab-mac.example`, group Lab"))
         XCTAssertFalse(text.contains("`ssh mac-mini-i5`"), "the seat's aliases may not exist here")
     }
 

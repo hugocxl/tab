@@ -7,6 +7,8 @@ set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 BUILD=$(git -C "$ROOT" rev-list --count HEAD)
 VERSION_SETTINGS=$("$ROOT/scripts/version.sh")
+MARKETING_VERSION_SETTING=$(printf '%s\n' "$VERSION_SETTINGS" | sed -n 1p)
+PROJECT_VERSION_SETTING=$(printf '%s\n' "$VERSION_SETTINGS" | sed -n 2p)
 ARCHIVE="$ROOT/.build/release/Tab.xcarchive"
 OPTIONS="$ROOT/.build/release/ExportOptions.plist"
 
@@ -16,7 +18,7 @@ mkdir -p "$ROOT/.build/release"
 echo "== Archive (build $BUILD)"
 xcodebuild archive -project "$ROOT/App/Tab.xcodeproj" -scheme Tab -configuration Release \
     -destination "generic/platform=iOS" -archivePath "$ARCHIVE" -derivedDataPath "$ROOT/.build/app-release" \
-    -allowProvisioningUpdates -quiet $VERSION_SETTINGS
+    -allowProvisioningUpdates -quiet "$MARKETING_VERSION_SETTING" "$PROJECT_VERSION_SETTING"
 
 cat > "$OPTIONS" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>

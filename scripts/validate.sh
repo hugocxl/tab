@@ -26,7 +26,7 @@ for project in "${PROJECTS[@]}"; do
         website)
             (
                 cd website
-                npm ci --silent
+                npm ci --silent --ignore-scripts
                 npm run --silent build:site
                 npm run --silent check:site
             )

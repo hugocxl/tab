@@ -69,11 +69,32 @@ cp "$ROOT/packaging/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 # Settings → Changelog reads the repository's changelog from the bundle.
 cp "$ROOT/../CHANGELOG.md" "$APP/Contents/Resources/CHANGELOG.md"
 cp "$ROOT/../THIRD_PARTY_NOTICES.md" "$APP/Contents/Resources/THIRD_PARTY_NOTICES.md"
-sed -e "s/__BUNDLE_ID__/$BUNDLE_ID/g" -e "s/__APP_NAME__/$APP_NAME/g" -e "s/__VERSION__/$VERSION/g" \
-    -e "s/__SHORT_VERSION__/$SHORT_VERSION/g" \
-    -e "s/__BUILD_NUMBER__/$BUILD_NUMBER/g" \
-    -e "s/__DEV_VARIANT__/$DEV_VARIANT/g" \
-    "$ROOT/packaging/Info.plist" > "$APP/Contents/Info.plist"
+# plistlib replaces the template's placeholders value by value, so no name or
+# version can break out of its string or into another key.
+python3 -I - "$ROOT/packaging/Info.plist" "$APP/Contents/Info.plist" "$BUNDLE_ID" "$APP_NAME" "$VERSION" \
+    "$SHORT_VERSION" "$BUILD_NUMBER" "$DEV_VARIANT" <<'PY'
+import plistlib, re, sys
+template, output, bundle_id, app_name, version, short_version, build, variant = sys.argv[1:]
+values = {"__BUNDLE_ID__": bundle_id, "__APP_NAME__": app_name, "__VERSION__": version,
+          "__SHORT_VERSION__": short_version, "__BUILD_NUMBER__": build, "__DEV_VARIANT__": variant}
+def fill(value):
+    if isinstance(value, str):
+        for key, replacement in values.items():
+            value = value.replace(key, replacement)
+        return value
+    if isinstance(value, dict):
+        return {key: fill(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [fill(item) for item in value]
+    return value
+with open(template, "rb") as file:
+    info = plistlib.load(file)
+filled = fill(info)
+if re.search(r"__[A-Z_]+__", repr(filled)):
+    sys.exit("Info.plist template has an unknown placeholder")
+with open(output, "wb") as file:
+    plistlib.dump(filled, file, sort_keys=False)
+PY
 plutil -lint "$APP/Contents/Info.plist"
 echo -n "APPL????" > "$APP/Contents/PkgInfo"
 SIGN_ARGS=(--force --sign "${CODESIGN_IDENTITY:--}")

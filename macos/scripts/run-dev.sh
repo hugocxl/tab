@@ -18,16 +18,22 @@ PROFILE="$SUPPORT/$APP_NAME"
 if [ "$APP_NAME" != "Tab Dev" ] && [ ! -d "$PROFILE" ]; then
     mkdir -m 700 -p "$PROFILE"
     for file in settings.json server.json; do
-        [ -f "$SUPPORT/Tab Dev/$file" ] && cp "$SUPPORT/Tab Dev/$file" "$PROFILE/$file"
+        if [ -f "$SUPPORT/Tab Dev/$file" ]; then install -m 600 "$SUPPORT/Tab Dev/$file" "$PROFILE/$file"; fi
     done
 fi
 if [ "$APP_NAME" != "Tab Dev" ] && [ ! -f "$PROFILE/agent-providers.json" ]; then
     mkdir -m 700 -p "$PROFILE"
-    LATEST="$(ls -t "$SUPPORT"/Tab/agent-providers.json "$SUPPORT"/Tab\ Dev*/agent-providers.json 2>/dev/null | head -1 || true)"
-    [ -n "$LATEST" ] && cp "$LATEST" "$PROFILE/agent-providers.json"
+    LATEST=""
+    LATEST_TIME=0
+    for candidate in "$SUPPORT"/Tab/agent-providers.json "$SUPPORT"/Tab\ Dev*/agent-providers.json; do
+        [ -f "$candidate" ] || continue
+        modified="$(stat -f %m "$candidate")"
+        if [ "$modified" -gt "$LATEST_TIME" ]; then LATEST="$candidate"; LATEST_TIME="$modified"; fi
+    done
+    if [ -n "$LATEST" ]; then install -m 600 "$LATEST" "$PROFILE/agent-providers.json"; fi
 fi
 
-osascript -e "quit app id \"$BUNDLE_ID\"" 2>/dev/null || true
+osascript -e 'on run argv' -e 'quit app id (item 1 of argv)' -e 'end run' -- "$BUNDLE_ID" 2>/dev/null || true
 for _ in $(seq 50); do
     pgrep -f "^$APP/Contents/MacOS/TabDesktop" >/dev/null || break
     sleep 0.1

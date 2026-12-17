@@ -43,11 +43,14 @@ const vector = (name) =>
     .replace(/\n\s*/g, "");
 
 // ─── Changelog ──────────────────────────────────────────────────────────
+// A Markdown link becomes a link only to the web, to mail or to a relative
+// path; any other scheme (javascript:, data:, vbscript: …) stays plain text.
+const safeHref = (href) => /^(https?:\/\/|mailto:)/i.test(href) || !/^[^/?#]*:/.test(href);
 const inline = (text) =>
   escape(text)
     .replace(/`([^`]+)`/g, "<code>$1</code>")
     .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-    .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, '<a href="$2">$1</a>');
+    .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (match, label, href) => (safeHref(href) ? `<a href="${href}">${label}</a>` : match));
 
 const versions = [];
 for (const line of read("../CHANGELOG.md").split("\n")) {
@@ -170,27 +173,27 @@ function seo(page) {
   // The 404 page is served at any depth, so its links resolve from the site's root.
   if (!page.indexed) return ['  <base href="/tab/">', '  <meta name="robots" content="noindex">'].join("\n");
   return [
-    `  <link rel="canonical" href="${page.url}">`,
+    `  <link rel="canonical" href="${escape(page.url)}">`,
     '  <link rel="sitemap" type="application/xml" href="sitemap.xml">',
-    `  <link rel="alternate" type="text/markdown" href="${page.name}.md">`,
+    `  <link rel="alternate" type="text/markdown" href="${escape(page.name)}.md">`,
     '  <meta property="og:type" content="website">',
     '  <meta property="og:site_name" content="Tab">',
     '  <meta property="og:locale" content="en_US">',
-    `  <meta property="og:title" content="${page.title}">`,
-    `  <meta property="og:description" content="${page.description}">`,
-    `  <meta property="og:url" content="${page.url}">`,
-    `  <meta property="og:image" content="${social.image}">`,
+    `  <meta property="og:title" content="${escape(page.title)}">`,
+    `  <meta property="og:description" content="${escape(page.description)}">`,
+    `  <meta property="og:url" content="${escape(page.url)}">`,
+    `  <meta property="og:image" content="${escape(social.image)}">`,
     '  <meta property="og:image:type" content="image/png">',
     '  <meta property="og:image:width" content="1200">',
     '  <meta property="og:image:height" content="630">',
-    `  <meta property="og:image:alt" content="${social.alt}">`,
+    `  <meta property="og:image:alt" content="${escape(social.alt)}">`,
     '  <meta name="twitter:card" content="summary_large_image">',
     '  <meta name="twitter:site" content="@hugocxl">',
     '  <meta name="twitter:creator" content="@hugocxl">',
-    `  <meta name="twitter:title" content="${page.title}">`,
-    `  <meta name="twitter:description" content="${page.description}">`,
-    `  <meta name="twitter:image" content="${social.image}">`,
-    `  <meta name="twitter:image:alt" content="${social.alt}">`,
+    `  <meta name="twitter:title" content="${escape(page.title)}">`,
+    `  <meta name="twitter:description" content="${escape(page.description)}">`,
+    `  <meta name="twitter:image" content="${escape(social.image)}">`,
+    `  <meta name="twitter:image:alt" content="${escape(social.alt)}">`,
     `  <script type="application/ld+json">${structured(page)}</script>`,
   ].join("\n");
 }
@@ -203,7 +206,7 @@ const picture = (_, name, width, height, widths, sizes, alt, eager) => {
   const img = (theme) => {
     const files = widths.split(" ").map((w) => `assets/pictures/${name}-${theme}-${w}.webp ${w}w`);
     const loading = eager && theme === "light" ? 'fetchpriority="high"' : 'loading="lazy"';
-    return `<img data-theme-only="${theme}" src="${files.at(-1).split(" ")[0]}" srcset="${files.join(", ")}" sizes="${sizes}" width="${width}" height="${height}" alt="${alt}" ${loading}>`;
+    return `<img data-theme-only="${theme}" src="${escape(files.at(-1).split(" ")[0])}" srcset="${escape(files.join(", "))}" sizes="${escape(sizes)}" width="${width}" height="${height}" alt="${escape(alt)}" ${loading}>`;
   };
   return `<figure>${img("light")}${img("dark")}</figure>`;
 };
@@ -215,7 +218,7 @@ function render(page) {
   const masthead = partial("masthead").replace(`<a href="${page.name}">`, `<a href="${page.name}" aria-current="page">`);
   const html = page.template
     .replace(/\{\{head [^}]*\}\}/, () =>
-      partial("head").replace(/\{\{(\w+)\}\}/g, (_, key) => (key === "seo" ? seo(page) : page[key] ?? "")),
+      partial("head").replace(/\{\{(\w+)\}\}/g, (_, key) => (key === "seo" ? seo(page) : escape(page[key] ?? ""))),
     )
     .replace("{{masthead}}", masthead)
     .replace("{{footer}}", partial("footer"))

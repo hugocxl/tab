@@ -32,7 +32,7 @@ final class HostResolverTests: XCTestCase {
                 .init(id: airM1Id.description, name: "MacBook Air M1", role: .tabServer,
                       ssh: "ssh macbook-air-m1", address: "hugo@macbook-air-m1"),
                 .init(id: i5Id.description, name: "Mac Mini i5", role: .sshHost,
-                      ssh: "ssh mac-mini-i5", address: "hugo@100.97.21.15"),
+                      ssh: "ssh mac-mini-i5", address: "alex@192.0.2.15"),
             ],
             receiver: ServerId.local.description
         )

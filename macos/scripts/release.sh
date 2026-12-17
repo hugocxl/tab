@@ -142,16 +142,10 @@ if [ "$IDENTITY" != - ] && [ "${#NOTARY_ARGS[@]}" != 0 ]; then
     spctl --assess --type open --context context:primary-signature --verbose=2 "$DMG"
 fi
 hdiutil verify "$DMG"
-hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$MOUNT" "$DMG"
-MOUNTED=1
-codesign --verify --deep --strict --verbose=2 "$MOUNT/Tab.app"
-[ "$(readlink "$MOUNT/Applications")" = /Applications ]
-cmp packaging/AppIcon.icns "$MOUNT/.VolumeIcon.icns"
-cmp packaging/AppIcon.icns "$MOUNT/Tab.app/Contents/Resources/AppIcon.icns"
-xcrun GetFileInfo -a "$MOUNT" | grep -q C
-swift scripts/release-metadata.swift "$MOUNT/Tab.app" "$DMG" "$TEAM" "$STAGING/update.json"
-detach
-mv "$STAGING/update.json" "$OUTPUT/update.json"
+# Plugins ship as zips beside the DMG. Each is notarized, its bundle stapled so
+# it passes Gatekeeper offline, and re-zipped; update.json lists every zip's
+# digest, signed with the feed.
+PLUGIN_ZIPS=()
 for plugin_bundle in "$OUTPUT"/plugins/*.bundle; do
     [ -d "$plugin_bundle" ] || continue
     plugin_id="$(basename "$plugin_bundle" .bundle)"
@@ -159,8 +153,24 @@ for plugin_bundle in "$OUTPUT"/plugins/*.bundle; do
     rm -f "$plugin_zip"
     ditto -c -k --sequesterRsrc --keepParent "$plugin_bundle" "$plugin_zip"
     notarize "$plugin_zip"
-    echo "==> Built $plugin_zip"
+    if [ "$IDENTITY" != - ] && [ "${#NOTARY_ARGS[@]}" != 0 ]; then
+        staple "$plugin_bundle"
+        rm -f "$plugin_zip"
+        ditto -c -k --sequesterRsrc --keepParent "$plugin_bundle" "$plugin_zip"
+    fi
+    PLUGIN_ZIPS+=("$plugin_zip")
 done
+hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$MOUNT" "$DMG"
+MOUNTED=1
+codesign --verify --deep --strict --verbose=2 "$MOUNT/Tab.app"
+[ "$(readlink "$MOUNT/Applications")" = /Applications ]
+cmp packaging/AppIcon.icns "$MOUNT/.VolumeIcon.icns"
+cmp packaging/AppIcon.icns "$MOUNT/Tab.app/Contents/Resources/AppIcon.icns"
+xcrun GetFileInfo -a "$MOUNT" | grep -q C
+swift scripts/release-metadata.swift "$MOUNT/Tab.app" "$DMG" "$TEAM" "$STAGING/update.json" ${PLUGIN_ZIPS[@]+"${PLUGIN_ZIPS[@]}"}
+detach
+mv "$STAGING/update.json" "$OUTPUT/update.json"
 echo "==> Built $APP"
+for plugin_zip in ${PLUGIN_ZIPS[@]+"${PLUGIN_ZIPS[@]}"}; do echo "==> Built $plugin_zip"; done
 echo "==> Built $DMG"
 echo "==> Built $OUTPUT/update.json"

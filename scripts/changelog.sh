@@ -13,6 +13,18 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 APP_NAME="${APP_NAME:-$(basename "$ROOT")}"
 
+# Revisions come from the command line and hooks; one starting with "-" would
+# reach git as an option.
+revision() {
+    local value
+    for value in "$@"; do
+        if [ -z "$value" ] || [ "${value#-}" != "$value" ]; then
+            echo "Error: invalid revision \"$value\"" >&2
+            exit 1
+        fi
+    done
+}
+
 version_at() {
     { git show "$1:CHANGELOG.md" 2> /dev/null || true; } | sed -n 's/^## \([0-9][0-9.]*\) - .*/\1/p' | head -1
 }
@@ -28,7 +40,7 @@ check_pushed() {
     else
         range="$before..$after"
     fi
-    for commit in $(git rev-list --reverse --first-parent --no-merges "$range"); do
+    for commit in $(git rev-list --reverse --first-parent --no-merges "$range" --); do
         current="$(version_at "$commit")"
         [ -n "$current" ] || { echo "Error: $commit has no version in CHANGELOG.md" >&2; exit 1; }
         parent="$(git rev-parse --verify --quiet "$commit^" || true)"
@@ -47,7 +59,7 @@ tag_versions() {
     commits=()
     local range="$after"
     if [ -n "$last" ]; then range="$last..$after"; fi
-    while IFS= read -r commit; do commits+=("$commit"); done < <(git rev-list --reverse --first-parent "$range")
+    while IFS= read -r commit; do commits+=("$commit"); done < <(git rev-list --reverse --first-parent "$range" --)
     for index in "${!commits[@]}"; do
         commit="${commits[$index]}"
         current="$(version_at "$commit")"
@@ -67,7 +79,7 @@ tag_new() {
     last="$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' --exclude '*-*' "$after" 2> /dev/null || true)"
     range="$after"
     if [ -n "$last" ]; then range="$last..$after"; fi
-    for commit in $(git rev-list --reverse --first-parent "$range"); do
+    for commit in $(git rev-list --reverse --first-parent "$range" --); do
         current="$(version_at "$commit")"
         [ -n "$current" ] || continue
         parent="$(git rev-parse --verify --quiet "$commit^" || true)"
@@ -95,16 +107,22 @@ notes_version() {
 
 case "${1:-}" in
     check) python3 scripts/check-changelog.py ;;
-    check-pushed) check_pushed "$2" "$3" ;;
+    check-pushed)
+        [ "$#" = 3 ] || { echo "Usage: $0 check-pushed BEFORE AFTER" >&2; exit 1; }
+        revision "$2" "$3"
+        check_pushed "$2" "$3"
+        ;;
     version)
+        if [ "$#" -gt 1 ]; then revision "$2"; fi
         if [ "$#" = 1 ]; then sed -n 's/^## \([0-9][0-9.]*\) - .*/\1/p' CHANGELOG.md | head -1; else version_at "$2"; fi
         ;;
     tag)
         [ "$#" = 3 ] || { echo "Usage: $0 tag BEFORE AFTER" >&2; exit 1; }
+        revision "$2" "$3"
         check_pushed "$2" "$3"
         tag_versions "$3"
         ;;
-    tag-new) tag_new "${2:-HEAD}" ;;
+    tag-new) revision "${2:-HEAD}"; tag_new "${2:-HEAD}" ;;
     notes) notes "${2:-}" ;;
     notes-version) [ "$#" = 2 ] || { echo "Usage: $0 notes-version VERSION" >&2; exit 1; }; notes_version "$2" ;;
     *) echo "Usage: $0 check | check-pushed BEFORE AFTER | version [REV] | tag BEFORE AFTER | tag-new [REV] | notes [SINCE] | notes-version VERSION" >&2; exit 1 ;;

@@ -116,9 +116,9 @@ final class PaneControlTests: XCTestCase {
         let remoteEntry = ServerEntry(id: remoteServerId, name: "MacBook Air M2", kind: .tab, ssh: "macbook-air-m2")
         let sshEntry = ServerEntry(id: ServerId(), name: "Mac Mini i5", kind: .ssh, ssh: "mac-mini-i5")
         let remoteIdentity = ServerId()
-        let remoteHome = RepositoryDescriptor.home(directory: ServerPath("/Users/hugo"))
-        let remoteRepo = RepositoryDescriptor(id: RepositoryId(), directory: ServerPath("/Users/hugo/repos/vitruve"),
-                                              name: "vitruve")
+        let remoteHome = RepositoryDescriptor.home(directory: ServerPath("/Users/alex"))
+        let remoteRepo = RepositoryDescriptor(id: RepositoryId(), directory: ServerPath("/Users/alex/repos/app"),
+                                              name: "app")
         let remoteSession = SessionId()
         let remoteTab = Tab(pane: Pane(content: .agent(session: remoteSession, provider: .claude)))
         let remoteServer = ModelFakeServer(identity: remoteIdentity, catalog: CatalogPage(

@@ -15,10 +15,28 @@ const pages = { "index.html": "home", "docs.html": "docs", "changelog.html": "ch
 const docs = new Map(
   Object.keys(pages).map((name) => [name, new JSDOM(readFileSync(`${site}/${name}`, "utf8")).window.document]),
 );
-const local = (href) => !/^(https?:|mailto:|data:)/.test(href);
+const local = (href) => !/^(https?:|mailto:)/.test(href);
+// Browsers ignore leading whitespace and control characters before a scheme.
+const scriptable = (href) => /^(javascript|data|vbscript):/i.test(href.replace(/^[\u0000-\u0020]+/, "").replace(/[\t\n\r]/g, ""));
 let links = 0;
 
 for (const [name, doc] of docs) {
+  for (const link of doc.querySelectorAll("a[href], area[href]")) {
+    assert.ok(!scriptable(link.getAttribute("href")), `${name}: link to a script or data URL: ${link.getAttribute("href")}`);
+  }
+  // Every page carries the same strict Content-Security-Policy and referrer policy.
+  assert.equal(
+    doc.querySelector('head meta[http-equiv="Content-Security-Policy"]')?.getAttribute("content"),
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none';",
+    `${name}: Content-Security-Policy`,
+  );
+  assert.equal(doc.querySelector('head meta[name="referrer"]')?.getAttribute("content"), "strict-origin-when-cross-origin", `${name}: referrer policy`);
+  // The policy allows no inline or third-party scripts, styles or images.
+  for (const script of doc.querySelectorAll("script")) {
+    const src = script.getAttribute("src");
+    assert.ok(script.type === "application/ld+json" || (src && local(src)), `${name}: inline or third-party script`);
+  }
+  for (const img of doc.querySelectorAll("img[src]")) assert.ok(local(img.getAttribute("src")), `${name}: third-party image`);
   for (const a of doc.querySelectorAll("a[href]")) {
     const href = a.getAttribute("href");
     if (!local(href)) continue;

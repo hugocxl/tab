@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.234.6 - 2026-12-17
+
+### Fixed
+
+- Release workflows, plugin downloads, build scripts and the website now enforce stricter integrity checks.
+
 ## 0.234.5 - 2026-12-17
 
 ### Fixed

@@ -134,7 +134,11 @@ def update_changelog(root: Path, prefix: str, desc: str) -> str | None:
 
 
 def lint_range(root: Path, rev_range: str) -> int:
-    out = git("log", "--no-merges", "--first-parent", "--format=%H%x09%s", rev_range, cwd=root)
+    # A range starting with "-" would reach git as an option.
+    if not rev_range or rev_range.startswith("-"):
+        print(f"Invalid revision range: {rev_range!r}", file=sys.stderr)
+        return 2
+    out = git("log", "--no-merges", "--first-parent", "--format=%H%x09%s", rev_range, "--", cwd=root)
     errors = []
     for line in out.splitlines():
         if not line.strip():
