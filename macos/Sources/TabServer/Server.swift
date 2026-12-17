@@ -607,7 +607,7 @@ public final class Server: @unchecked Sendable {
         operations.lock()
         defer { operations.unlock() }
         switch intent.mutation {
-        case .rename(let repository, _), .pruneWorktree(let repository):
+        case .rename(let repository, _), .pruneWorktree(let repository), .setRunsSettingsCommands(let repository, _):
             try services.worktreeGuard?.checkMutation(of: [repository])
         case .delete(let repository):
             try services.worktreeGuard?.checkMutation(of: [repository] + catalog.children(of: repository).map(\.id))
@@ -618,13 +618,13 @@ public final class Server: @unchecked Sendable {
         let existing: RepositoryDescriptor? = switch intent.mutation {
         case .create(let repository): try? catalog.repository(repository.id)
         case .delete(let repository): try? catalog.repository(repository)
-        case .rename, .pruneWorktree: nil
+        case .rename, .pruneWorktree, .setRunsSettingsCommands: nil
         }
         let revision = try catalog.mutate(intent)
         switch intent.mutation {
         case .delete: try finishDeletions()
         case .pruneWorktree: try pruneTabs()
-        case .create, .rename: break
+        case .create, .rename, .setRunsSettingsCommands: break
         }
         switch intent.mutation {
         case .create(let repository):
@@ -642,7 +642,7 @@ public final class Server: @unchecked Sendable {
                     services.git?.runDefaultBranchCommands(existing, closing: true)
                 }
             }
-        case .rename, .pruneWorktree:
+        case .rename, .pruneWorktree, .setRunsSettingsCommands:
             break
         }
         return max(revision, catalog.revision)

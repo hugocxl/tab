@@ -74,7 +74,7 @@ public final class GitService: GitServiceProtocol, @unchecked Sendable {
         case .worktree(let intent):
             return try worktree(owner: request.repository, intent: intent)
         case .branchSettings:
-            return .branchSettings(try commands.settings(repositoryDirectory: try root(of: request.repository).directory.rawValue))
+            return .branchSettings(try commands.settings(of: try root(of: request.repository)))
         case .unwatch:
             clientDisconnected(client)
             return .done
@@ -240,7 +240,7 @@ public final class GitService: GitServiceProtocol, @unchecked Sendable {
                 return worktree
             })
         case .worktreeHooks(let teardown):
-            let settings = try commands.settings(repositoryDirectory: try root(of: repository.id).directory.rawValue)
+            let settings = try commands.settings(of: try root(of: repository.id))
             let list = teardown ? settings.worktreeCommands.close : settings.worktreeCommands.open
             return .worktreeHooks(list.map { WorktreeHook(command: $0.command, name: $0.name, repository: $0.repository) })
         case .inspectRemoval: return .removal(try inspectRemoval(repository))
@@ -287,9 +287,11 @@ public final class GitService: GitServiceProtocol, @unchecked Sendable {
     public func runDefaultBranchCommands(_ repository: RepositoryDescriptor, closing: Bool) {
         guard !repository.home, repository.kind == nil, repository.parentId == nil else { return }
         let directory = repository.directory.rawValue
+        // The catalog's copy: a removed repository is gone from it, so this one says what it allowed.
+        let root = repository
         DispatchQueue.global(qos: .utility).async { [commands, git, events] in
             do {
-                let settings = try commands.settings(repositoryDirectory: directory)
+                let settings = try commands.settings(of: root)
                 let list = closing ? settings.defaultBranchCommands.close : settings.defaultBranchCommands.open
                 guard !list.isEmpty else { return }
                 guard Self.isDirectory(directory) else { throw gitError("its folder is missing") }

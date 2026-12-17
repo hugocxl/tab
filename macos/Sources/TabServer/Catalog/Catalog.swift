@@ -151,10 +151,19 @@ final class Catalog: @unchecked Sendable {
             }
             try state.validateParent(repository)
             if let parent = repository.parentId, state.deleting.contains(parent) { throw ServiceError.unknownRepository(parent) }
+            var repository = repository
+            // Only the person's later choice turns a repository's own commands on, never adding it.
+            repository.runsSettingsCommands = nil
             state.repositories[repository.id] = repository
         case .rename(let id, let name):
             guard !state.deleting.contains(id), state.repositories[id] != nil else { throw ServiceError.unknownRepository(id) }
             state.repositories[id]?.name = name
+        case .setRunsSettingsCommands(let id, let enabled):
+            guard !state.deleting.contains(id), let repository = state.repositories[id] else { throw ServiceError.unknownRepository(id) }
+            guard !repository.home, !repository.isProject, repository.parentId == nil else {
+                throw ServiceError(.badRequest, "Only a repository you added runs its own settings commands")
+            }
+            state.repositories[id]?.runsSettingsCommands = enabled ? true : nil
         case .delete(let id):
             guard id != state.home else { throw ServiceError(.badRequest, "Home can't be removed") }
             guard state.repositories[id] != nil else { throw ServiceError.unknownRepository(id) }

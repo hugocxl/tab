@@ -4,8 +4,10 @@ import TabProtocol
 
 /// Reads a repository's branch settings, its `.config/tab/settings.json` over
 /// the user's `~/.config/tab/settings.json` (see `TabConfig`), and runs their
-/// `open` and `close` commands. Commands run without asking: being in a
-/// settings file is the user's say-so.
+/// `open` and `close` commands. The user's own commands run without asking: being
+/// in their file is their say-so. The repository's run only once the person turned
+/// them on for it (`RepositoryDescriptor.runsSettingsCommands`): its file comes
+/// with whatever was cloned, and adding a folder must never run someone else's code.
 struct BranchCommandRunner: Sendable {
     /// How long one event's commands may take together.
     static let limit: TimeInterval = 300
@@ -17,7 +19,25 @@ struct BranchCommandRunner: Sendable {
         self.userFile = userFile
     }
 
-    /// The settings of the repository whose folder is `directory`.
+    /// The settings of `root`, a repository the person added, with only the commands
+    /// that may run: the repository's own drop out until it is trusted with them.
+    func settings(of root: RepositoryDescriptor) throws -> BranchSettings {
+        Self.runnable(try settings(repositoryDirectory: root.directory.rawValue), trusted: root.runsSettingsCommands == true)
+    }
+
+    /// `settings` without the repository's own commands unless `trusted`.
+    static func runnable(_ settings: BranchSettings, trusted: Bool) -> BranchSettings {
+        guard !trusted else { return settings }
+        var settings = settings
+        for keyPath in [\BranchSettings.defaultBranchCommands, \BranchSettings.worktreeCommands] {
+            settings[keyPath: keyPath].open.removeAll(where: \.repository)
+            settings[keyPath: keyPath].close.removeAll(where: \.repository)
+        }
+        return settings
+    }
+
+    /// Every setting of the repository whose folder is `directory`, commands included:
+    /// for its names, paths and clones, never for running.
     func settings(repositoryDirectory directory: String) throws -> BranchSettings {
         do {
             return try TabConfig.branchSettings(repositoryDirectory: directory, userFile: userFile)

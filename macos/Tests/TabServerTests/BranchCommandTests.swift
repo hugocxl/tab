@@ -6,8 +6,45 @@ import TabProtocol
 /// The `open` and `close` commands of `settings.json`, for worktrees and for
 /// a repository's default branch, and the default branch it names.
 final class BranchCommandTests: XCTestCase {
-    private func repositorySettings(_ repo: GitTestRepo, _ json: String) throws {
+    /// Writes the repository's file and, unless `trusted` is false, lets its commands run.
+    private func repositorySettings(_ repo: GitTestRepo, _ json: String, trusted: Bool = true) throws {
         try repo.write(".config/tab/settings.json", json)
+        var root = try repo.catalog.repository(repo.repository)
+        root.runsSettingsCommands = trusted ? true : nil
+        repo.catalog.add(root)
+    }
+
+    func testARepositorysOwnCommandsRunOnlyOnceTrusted() throws {
+        let repo = try GitTestRepo(commit: true)
+        try userSettings(repo, #"{"worktrees":{"open":["printf user > order"]},"defaultBranch":{"open":["printf user > default"]}}"#)
+        try repositorySettings(repo, #"""
+            {"worktrees":{"open":["printf project >> order"],"close":["printf project > \"$TAB_REPOSITORY_PATH/removed\""]},
+             "defaultBranch":{"open":["printf project > cloned"]}}
+            """#, trusted: false)
+        guard case .branchSettings(let settings) = try repo.git(.branchSettings) else { return XCTFail("settings") }
+        XCTAssertEqual(settings.worktreeCommands.open.map(\.repository), [false])
+        XCTAssertTrue(settings.worktreeCommands.close.isEmpty)
+        guard case .worktreeHooks(let hooks) = try repo.git(.worktreeHooks(teardown: false)) else { return XCTFail("hooks") }
+        XCTAssertEqual(hooks.map(\.repository), [false])
+
+        // Adding it runs only the user's default-branch commands.
+        repo.service.runDefaultBranchCommands(try repo.catalog.repository(repo.repository), closing: false)
+        try waitUntil { repo.exists("default") }
+        Thread.sleep(forTimeInterval: 0.3)
+        XCTAssertFalse(repo.exists("cloned"))
+
+        // Commands a client sends back as the repository's don't run either.
+        let sent = [WorktreeHook(command: "printf sent > sent", repository: true)]
+        guard case .repository(let worktree) = try repo.git(createAction(repo, runCommands: nil, hooks: sent)) else {
+            return XCTFail("worktree")
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: worktree.directory.rawValue + "/sent"))
+        XCTAssertEqual(try repo.git(try removeAction(repo, worktree.id), repository: worktree.id), .done)
+        XCTAssertFalse(repo.exists("removed"))
+
+        try repositorySettings(repo, #"{"worktrees":{"open":["printf project >> order"]}}"#)
+        guard case .repository(let trusted) = try repo.git(createAction(repo, branch: "trusted")) else { return XCTFail("trusted") }
+        XCTAssertEqual(try String(contentsOfFile: trusted.directory.rawValue + "/order", encoding: .utf8), "userproject")
     }
 
     private func userSettings(_ repo: GitTestRepo, _ json: String) throws {

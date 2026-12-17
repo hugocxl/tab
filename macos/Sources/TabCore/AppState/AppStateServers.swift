@@ -121,7 +121,7 @@ extension AppState {
             switch intent.mutation {
             case .create(let record): return record.id == id
             case .delete(let other), .pruneWorktree(let other): return other == id
-            case .rename: return false
+            case .rename, .setRunsSettingsCommands: return false
             }
         }
         guard !waiting else { return }
@@ -158,6 +158,8 @@ extension AppState {
                 descriptors[repository.id] = repository
             case let .rename(repository, name):
                 descriptors[repository]?.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            case let .setRunsSettingsCommands(repository, enabled):
+                descriptors[repository]?.runsSettingsCommands = enabled ? true : nil
             case .delete(let repository), .pruneWorktree(let repository):
                 descriptors = descriptors.filter { $0.key != repository && $0.value.parentId != repository }
             }

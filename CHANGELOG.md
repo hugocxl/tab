@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.232.0 - 2026-12-17
+
+### Changed
+
+- A repository's own open and close commands run only once you turn them on in Settings › Repositories.
+
 ## 0.231.0 - 2026-12-17
 
 ### Changed

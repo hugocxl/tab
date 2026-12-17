@@ -29,15 +29,21 @@ public struct RepositoryDescriptor: Hashable, Codable, Sendable {
     public var kind: RepositoryKind?
     /// The repository a worktree belongs to.
     public var parentId: RepositoryId?
+    /// Whether the `open` and `close` commands in the repository's own
+    /// `.config/tab/settings.json` run. Off until the person turns it on: a cloned
+    /// repository's file is someone else's code, which must not run on adding it.
+    /// A worktree follows its parent's. The server ignores it on `.create`.
+    public var runsSettingsCommands: Bool?
 
     public init(id: RepositoryId = RepositoryId(), home: Bool = false, directory: ServerPath, name: String,
-                kind: RepositoryKind? = nil, parentId: RepositoryId? = nil) {
+                kind: RepositoryKind? = nil, parentId: RepositoryId? = nil, runsSettingsCommands: Bool? = nil) {
         self.id = id
         self.home = home
         self.directory = directory
         self.name = name
         self.kind = kind
         self.parentId = parentId
+        self.runsSettingsCommands = runsSettingsCommands
     }
 
     /// Whether this is a project; see `RepositoryKind.project`.
@@ -61,6 +67,9 @@ public enum RepositoryMutation: Hashable, Codable, Sendable {
     case delete(RepositoryId)
     /// Removes a worktree repository whose folder was deleted outside Tab.
     case pruneWorktree(RepositoryId)
+    /// Turns the repository's own settings commands on or off; see
+    /// `RepositoryDescriptor.runsSettingsCommands`.
+    case setRunsSettingsCommands(repository: RepositoryId, enabled: Bool)
 
     public init(from decoder: Decoder) throws {
         let c = try TaggedDecoding(decoder)
@@ -69,6 +78,8 @@ public enum RepositoryMutation: Hashable, Codable, Sendable {
         case "rename": self = .rename(repository: try c("repository"), name: try c("name"))
         case "delete": self = .delete(try c("repository"))
         case "pruneWorktree": self = .pruneWorktree(try c("repository"))
+        case "setRunsSettingsCommands":
+            self = .setRunsSettingsCommands(repository: try c("repository"), enabled: try c("enabled"))
         default: throw unknownCase(c.type, decoder)
         }
     }
@@ -88,6 +99,10 @@ public enum RepositoryMutation: Hashable, Codable, Sendable {
         case .pruneWorktree(let repository):
             var c = try TaggedEncoding(encoder, "pruneWorktree")
             try c(repository, "repository")
+        case .setRunsSettingsCommands(let repository, let enabled):
+            var c = try TaggedEncoding(encoder, "setRunsSettingsCommands")
+            try c(repository, "repository")
+            try c(enabled, "enabled")
         }
     }
 }

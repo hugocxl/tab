@@ -25,8 +25,9 @@ import TabProtocol
 /// ```
 ///
 /// The repository's `name` and `location` win over the user's. Commands add
-/// up: `open` runs the user's first, `close` the repository's first. They run
-/// on their own, without asking.
+/// up: `open` runs the user's first, `close` the repository's first. The user's
+/// run on their own; the repository's only once the person turned them on for it
+/// in Settings › Repositories (`RepositoryDescriptor.runsSettingsCommands`).
 public struct TabConfig: Equatable, Sendable {
     /// Where a repository keeps its file, relative to its folder.
     public static let repositoryFile = ".config/tab/settings.json"

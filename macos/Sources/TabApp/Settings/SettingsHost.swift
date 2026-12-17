@@ -57,6 +57,21 @@ public struct BrowserImportSource: Equatable, Sendable {
     }
 }
 
+/// A repository the person added, as Settings › Repositories lists it.
+public struct SettingsRepository: Equatable, Sendable {
+    public var id: RepositoryId
+    public var name: String
+    public var directory: String
+    /// The computer it is on, nil for this Mac.
+    public var computer: String?
+    public var runsSettingsCommands: Bool
+
+    public init(id: RepositoryId, name: String, directory: String, computer: String?, runsSettingsCommands: Bool) {
+        self.id = id; self.name = name; self.directory = directory; self.computer = computer
+        self.runsSettingsCommands = runsSettingsCommands
+    }
+}
+
 /// What Settings needs from the rest of the app: the server, mobile access,
 /// browser profiles and the app model. Settings reads and writes
 /// `settings.json` and `terminal.json` itself and tells the host after each
@@ -176,6 +191,13 @@ public protocol SettingsHost: AnyObject {
     /// The local repositories with their layouts and workspaces, as the backup
     /// stores them (`state.json`'s configuration).
     func backupState() throws -> Data
+
+    // MARK: Repositories
+
+    /// The repositories the person added, on every computer, for their own commands.
+    var settingsRepositories: [SettingsRepository] { get }
+    /// Lets a repository's own `.config/tab/settings.json` commands run, or stops them.
+    func setRunsSettingsCommands(_ repository: RepositoryId, _ enabled: Bool)
 }
 
 public extension SettingsHost {
@@ -192,6 +214,8 @@ public extension SettingsHost {
     func uninstallPlugin(_ id: PluginId) throws {}
     func hasPluginSettings(_ id: PluginId) -> Bool { false }
     func pluginSettingsView(for id: PluginId, store: SettingsStore) -> AnyView? { nil }
+    var settingsRepositories: [SettingsRepository] { [] }
+    func setRunsSettingsCommands(_ repository: RepositoryId, _ enabled: Bool) {}
 }
 
 /// A host with no app behind it: a running server with default settings,

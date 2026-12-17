@@ -268,6 +268,7 @@ final class SettingsModel: ObservableObject {
         case .interface: buildInterface(builder)
         case .terminal: buildTerminal(builder)
         case .keyboard: buildKeyboard(builder)
+        case .repositories: buildRepositories(builder)
         case .agents: buildAgents(builder)
         case .plugins:
             builder.row("plugins", .disclosure { [weak self] in self?.select(.plugins) })

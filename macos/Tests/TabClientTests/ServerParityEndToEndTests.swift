@@ -175,7 +175,7 @@ final class ServerParityEndToEndTests: XCTestCase {
             let object = try XCTUnwrap(try JSONSerialization.jsonObject(with: result.stdout) as? [String: Any])
             XCTAssertEqual(Set(object.keys), ["version", "compatibility", "protocol"])
             XCTAssertEqual(object["compatibility"] as? Int, 21)
-            XCTAssertEqual(object["protocol"] as? [Int], [7])
+            XCTAssertEqual(object["protocol"] as? [Int], [8])
             builds.append(try JSONDecoder().decode(BuildInfo.self, from: result.stdout))
             XCTAssertFalse(FileManager.default.fileExists(atPath: absent.path))
         }
@@ -190,6 +190,18 @@ final class ServerParityEndToEndTests: XCTestCase {
         let parent = try await repository(client)
         try write("home/.config/tab/settings.json", #"{"defaultBranch":{"name":"main"},"worktrees":{"open":["printf user > order"],"close":["printf user >> \"$TAB_REPOSITORY_PATH/removed\""]}}"#)
         try write("repo/.config/tab/settings.json", #"{"worktrees":{"location":"../{base-dir}.{branch}","open":["printf project >> order","printf '%s\\n' \"$TAB_REPOSITORY_PATH\" \"$TAB_BRANCH_PATH\" \"$TAB_WORKTREE_NAME\" \"$TAB_BRANCH\" \"$TAB_WORKTREE_ID\" \"$PWD\" > open-env"],"close":["printf project > \"$TAB_REPOSITORY_PATH/removed\""]}}"#)
+        // Until the person turns them on, only the user's own commands run.
+        let cloned = try XCTUnwrap(try JSONSerialization.jsonObject(
+            with: try cli(["worktree", "new", parent.id.description, "Cloned", "--branch", "cloned", "--json"])) as? [String: Any])
+        let clonedPath = try XCTUnwrap(cloned["directory"] as? String)
+        XCTAssertEqual(try String(contentsOfFile: clonedPath + "/order", encoding: .utf8), "user")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: clonedPath + "/open-env"))
+        _ = try cli(["worktree", "remove", try XCTUnwrap(cloned["id"] as? String), "--force", "--yes"])
+        XCTAssertEqual(try String(contentsOf: repository.appendingPathComponent("removed"), encoding: .utf8), "user")
+        _ = try await client.mutateRepository(RepositoryIntent(mutation: .setRunsSettingsCommands(repository: parent.id, enabled: true)))
+        let trusted = try await client.catalog().repositories.first { $0.id == parent.id }
+        XCTAssertEqual(trusted?.runsSettingsCommands, true)
+
         let target = repository.deletingLastPathComponent().appendingPathComponent(repository.lastPathComponent + ".feature")
         let data = try cli(["worktree", "new", parent.id.description, "Friendly", "--branch", "feature", "--json"])
         let object = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])

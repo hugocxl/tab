@@ -3,7 +3,7 @@ import TabCore
 
 /// A page of the Settings window, in sidebar order.
 public enum SettingsCategory: String, CaseIterable, Sendable {
-    case general, interface, appearance, terminal, keyboard, agents, plugins, notifications, privacy, browser, server, remoteServers, mobile, backup, changelog
+    case general, interface, appearance, terminal, keyboard, repositories, agents, plugins, notifications, privacy, browser, server, remoteServers, mobile, backup, changelog
 
     public var title: String {
         switch self {
@@ -12,6 +12,7 @@ public enum SettingsCategory: String, CaseIterable, Sendable {
         case .appearance: return "Themes"
         case .terminal: return "Terminal"
         case .keyboard: return "Shortcuts"
+        case .repositories: return "Repositories"
         case .agents: return "Agents"
         case .plugins: return "Plugins"
         case .notifications: return "Notifications"
@@ -34,6 +35,7 @@ public enum SettingsCategory: String, CaseIterable, Sendable {
         case .appearance: return (.themes, 0x3FA2FF, 0xC04BF2, 0xFFFFFF)
         case .terminal: return (.bash, 0x3A3A3C, 0x151515, 0x5BE37A)
         case .keyboard: return (.command, 0xF7F7F8, 0xDCDCDF, 0x6E6E73)
+        case .repositories: return (.folder, 0x6CB8FF, 0x2F7FE0, 0xFFFFFF)
         case .agents: return (.agents, 0xFFB86B, 0xF2701B, 0xFFFFFF)
         case .plugins: return (.extensions, 0x7C6BFF, 0x4E3CE0, 0xFFFFFF)
         case .notifications: return (.bell, 0xFF8A65, 0xE5484D, 0xFFFFFF)
@@ -141,6 +143,9 @@ public enum SettingsCatalog {
         SettingItem("confirm-process", "Confirm before closing a running process", "Ask before ending a running command. Detaching never requires confirmation.", .general, "Closing terminals"),
         SettingItem("file-opener", "Open files with", "Opens files you click in a terminal. Files open in the Tab editor or another application.", .general, "Files"),
         SettingItem("worktree-location", "Worktree location", "Where new worktrees go, such as ../{base-dir}.{branch}. Must include {branch}; also supports {repository-name} and {base-dir}. Relative paths start in the repository folder. Saved as worktrees.location in ~/.config/tab/settings.json; a repository's .config/tab/settings.json overrides it.", .general, "Worktrees"),
+        SettingItem("repository-commands", "Run each repository's commands",
+                    "A repository's .config/tab/settings.json can list open and close commands, which run when you add or remove it and when you create or remove its worktrees. They are the repository's code, so they run only for the repositories turned on here. Your own commands in ~/.config/tab/settings.json always run.",
+                    .repositories, "Repository commands"),
         SettingItem("update-status", "Software updates", "Check for new versions of Tab.", .general, "Updates"),
         SettingItem("update-auto-download", "Download new updates when available", "Download updates in the background, except on a Low Data Mode or hotspot network.", .general, "Updates"),
         SettingItem("update-auto-install", "Install updates automatically", "Install when Tab quits, and relaunch into the new version while you’re away or Tab is hidden, just as it was. Your terminals and agents keep running.", .general, "Updates"),

@@ -42,6 +42,11 @@ extension AppModel {
         edit { try $0.renameRepository(repository, to: name) }
     }
 
+    /// Lets the repository's own `.config/tab/settings.json` commands run, or stops them.
+    public func setRunsSettingsCommands(_ repository: RepositoryId, _ enabled: Bool) {
+        edit { try $0.setRunsSettingsCommands(repository, enabled) }
+    }
+
     /// Moves a repository before `target` in the sidebar, among its own
     /// server's repositories.
     public func moveRepository(_ repository: RepositoryId, before target: RepositoryId) {

@@ -656,7 +656,7 @@ extension RepositoryMutation {
             try repository.validate()
         case .rename(_, let name):
             try Validation.name(name)
-        case .delete, .pruneWorktree:
+        case .delete, .pruneWorktree, .setRunsSettingsCommands:
             break
         }
     }

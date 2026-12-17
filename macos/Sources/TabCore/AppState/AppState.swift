@@ -250,6 +250,18 @@ public struct AppState: Codable, Equatable, Sendable {
         repositories[try repositoryIndex(id)].name = name
     }
 
+    /// Turns the repository's own settings commands on or off; see
+    /// `RepositoryDescriptor.runsSettingsCommands`.
+    public mutating func setRunsSettingsCommands(_ id: RepositoryId, _ enabled: Bool) throws {
+        let repository = repositories[try repositoryIndex(id)]
+        guard !repository.home, !repository.isProject, repository.parentId == nil else {
+            throw AppError.invalidState("only a repository you added runs its own settings commands")
+        }
+        guard let server = repositoryServer(id) else { throw AppError.unknownRepository(id) }
+        try queueRepository(server, .setRunsSettingsCommands(repository: id, enabled: enabled))
+        repositories[try repositoryIndex(id)].runsSettingsCommands = enabled
+    }
+
     /// Moves a repository in the sidebar order. Each server's Home stays first
     /// among its repositories.
     public mutating func moveRepository(_ id: RepositoryId, to destination: Int) throws {

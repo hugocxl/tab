@@ -24,6 +24,7 @@ public final class SettingsHostImpl: SettingsHost {
             if !changes.isDisjoint(with: [.activity, .settings]) { self.store?.agentComputersChanged() }
             if changes.contains(.remoteAccess) { self.refreshRemoteAccess() }
             if !changes.isDisjoint(with: [.panel, .settings]) { self.store?.pluginsDidChange() }
+            if changes.contains(.state) { self.store?.repositoriesChanged() }
         }
     }
 
@@ -69,6 +70,18 @@ public final class SettingsHostImpl: SettingsHost {
     }
 
     public func readServerSettings() async throws -> ServerSettingsDoc { try await local().serverSettings() }
+
+    public var settingsRepositories: [SettingsRepository] {
+        model.state.repositories.filter { !$0.home && !$0.isProject && $0.parentId == nil }.map { repository in
+            SettingsRepository(id: repository.id, name: repository.name, directory: repository.directory.rawValue,
+                               computer: repository.serverId.isLocal ? nil : model.serverName(repository.serverId) ?? "Another computer",
+                               runsSettingsCommands: repository.runsSettingsCommands)
+        }
+    }
+
+    public func setRunsSettingsCommands(_ repository: RepositoryId, _ enabled: Bool) {
+        model.setRunsSettingsCommands(repository, enabled)
+    }
 
     public var agentComputers: [AgentComputer] {
         [AgentComputer(id: .local, name: "This Mac", connected: model.connectionState(.local).isReady)]

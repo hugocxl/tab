@@ -299,6 +299,22 @@ public final class SettingsStore {
         loadAgentProviders(check: true)
     }
 
+    public var settingsRepositories: [SettingsRepository] { host?.settingsRepositories ?? [] }
+    private var lastSettingsRepositories: [SettingsRepository] = []
+
+    public func setRunsSettingsCommands(_ repository: RepositoryId, _ enabled: Bool) {
+        host?.setRunsSettingsCommands(repository, enabled)
+        repositoriesChanged()
+    }
+
+    /// Shows the repositories again when one was added, removed or changed.
+    public func repositoriesChanged() {
+        let repositories = settingsRepositories
+        guard repositories != lastSettingsRepositories else { return }
+        lastSettingsRepositories = repositories
+        changed()
+    }
+
     /// Reads the shown computer's providers again when its connection changed, such as
     /// a remote server that connected while Settings showed it.
     public func agentComputersChanged() {

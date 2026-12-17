@@ -34,7 +34,7 @@ extension GitService {
             return try operations.reserve(reserved, removal: removing ? canonical(subject.directory.rawValue) : nil) {
                 _ = try catalog.repository(parentRepository.id)
                 _ = try catalog.repository(owner)
-                let run = try commandsToRun(intent, repo: repo, removing: removing)
+                let run = try commandsToRun(intent, root: parentRepository, removing: removing)
                 switch intent.action {
                 case .create(let repository, let directory, let branch, let base):
                     return try create(parent: subject, repository: repository, directory: directory, branch: branch,
@@ -61,13 +61,15 @@ extension GitService {
     /// The commands a worktree action runs: the worktree's `open` or `close`
     /// commands from `settings.json` when the client asks for them, else
     /// those the client sent.
-    private func commandsToRun(_ intent: WorktreeIntent, repo: String, removing: Bool) throws -> [BranchCommand] {
+    private func commandsToRun(_ intent: WorktreeIntent, root: RepositoryDescriptor, removing: Bool) throws -> [BranchCommand] {
         if case .register = intent.action { return [] }
         if intent.options?.runCommands == true {
-            let settings = try commands.settings(repositoryDirectory: repo).worktreeCommands
+            let settings = try commands.settings(of: root).worktreeCommands
             return removing ? settings.close : settings.open
         }
-        return (intent.options?.hooks ?? []).map { BranchCommand(command: $0.command, name: $0.name, repository: $0.repository) }
+        let hooks = (intent.options?.hooks ?? []).map { BranchCommand(command: $0.command, name: $0.name, repository: $0.repository) }
+        // A client sends back what it read; the repository's commands still need the repository's say-so.
+        return root.runsSettingsCommands == true ? hooks : hooks.filter { !$0.repository }
     }
 
     // MARK: - Create and register

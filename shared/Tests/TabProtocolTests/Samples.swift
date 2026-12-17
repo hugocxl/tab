@@ -221,7 +221,7 @@ enum Samples {
     ]
 
     static let requests: [RequestBody] = [
-        .hello(Hello(versions: [.v7], client: .desktop, clientId: client,
+        .hello(Hello(versions: [.v8], client: .desktop, clientId: client,
                      build: BuildInfo(version: "1.0.0"))),
         .ping, .listSessions,
         .createSession(CreateSession(repository: repository, operation: operation, directory: directory, size: size,
@@ -242,6 +242,7 @@ enum Samples {
         .mutateRepository(RepositoryIntent(operation: operation, mutation: .rename(repository: repository, name: "New"))),
         .mutateRepository(RepositoryIntent(operation: operation, mutation: .delete(repository))),
         .mutateRepository(RepositoryIntent(operation: operation, mutation: .pruneWorktree(repository))),
+        .mutateRepository(RepositoryIntent(operation: operation, mutation: .setRunsSettingsCommands(repository: repository, enabled: true))),
         .readTabs,
         .createSession(CreateSession(repository: repository, operation: pane.creationToken, directory: directory, size: size,
                                      pane: pane, input: "make test")),
@@ -294,9 +295,9 @@ enum Samples {
     )
 
     static let replies: [ReplyBody] = [
-        .hello(HelloReply(version: .v7,
+        .hello(HelloReply(version: .v8,
                           server: ServerInfo(build: BuildInfo(version: "1.0.0"), instance: 77, server: server))),
-        .versionUnsupported(supported: [.v7]), .pong,
+        .versionUnsupported(supported: [.v8]), .pong,
         .error(ErrorReply(code: .unknownSession, message: "gone")),
         .sessions([SessionInfo(repository: repository, id: session, directory: directory)]),
         .sessionCreated(SessionInfo(repository: repository, id: session, directory: directory)),

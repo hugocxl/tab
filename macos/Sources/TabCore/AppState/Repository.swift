@@ -17,6 +17,9 @@ public struct Repository: Codable, Equatable, Sendable, Identifiable {
     public var directory: ServerPath
     public var kind: RepositoryKind?
     public var parentId: RepositoryId?
+    /// See `RepositoryDescriptor.runsSettingsCommands`; the server's catalog is its only
+    /// source, so it isn't saved with the app's state.
+    public var runsSettingsCommands = false
     /// The tabs shown, from its server; read from `state.json` only after a backup is restored.
     public internal(set) var tabs: [Tab]
     /// Checked on disk for this computer's repositories; never saved.
@@ -61,6 +64,7 @@ public struct Repository: Codable, Equatable, Sendable, Identifiable {
         directory = descriptor.directory
         kind = descriptor.kind
         parentId = descriptor.parentId
+        runsSettingsCommands = descriptor.runsSettingsCommands == true
         tabs = []
         refreshStatus()
     }
@@ -72,6 +76,7 @@ public struct Repository: Codable, Equatable, Sendable, Identifiable {
         directory = descriptor.directory
         kind = descriptor.kind
         parentId = descriptor.parentId
+        runsSettingsCommands = descriptor.runsSettingsCommands == true
         refreshStatus()
     }
 
@@ -159,7 +164,7 @@ extension RepositoryMutation {
     public var repository: RepositoryId {
         switch self {
         case .create(let descriptor): return descriptor.id
-        case .rename(let id, _), .delete(let id), .pruneWorktree(let id): return id
+        case .rename(let id, _), .delete(let id), .pruneWorktree(let id), .setRunsSettingsCommands(let id, _): return id
         }
     }
 }
