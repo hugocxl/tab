@@ -83,7 +83,10 @@ public enum KeyMapping {
         if flags.contains(.command) || flags.contains(.control) { return false }
         if flags.contains(.option) && treatsOptionAsAlt(flags, optionKey, usLayout: usLayout) { return false }
         if named[event.keyCode] != nil && event.keyCode != 49 { return false }
-        guard let text = event.characters, !text.isEmpty else { return false }
+        guard let text = event.characters else { return false }
+        // A dead key (Option+N, Option+E on ABC; ´ on Spanish) types nothing
+        // yet: the input method composes it with the next key into ñ, é…
+        if text.isEmpty { return true }
         return printable(text)
     }
 

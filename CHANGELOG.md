@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.230.1 - 2026-12-17
+
+### Fixed
+
+- Dead keys type ñ and accented letters in terminals, such as Option+N then N on the ABC layout.
+
 ## 0.230.0 - 2026-12-16
 
 ### Added
