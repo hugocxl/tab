@@ -113,11 +113,24 @@ final class AgentInstallationGate: @unchecked Sendable {
     }
 }
 
-/// An exclusive `flock` on `/tmp/tab-provider-updates/<hash>.lock`, one per installation, so
-/// servers of several worktrees or profiles never update the same npm prefix, Homebrew or
-/// native install at once. The kernel drops it when its holder exits, crashed or not.
+/// An exclusive `flock` on `<per-user temporary folder>/tab-provider-updates/<hash>.lock`,
+/// one per installation, so servers of several worktrees or profiles never update the same
+/// npm prefix, Homebrew or native install at once. The kernel drops it when its holder
+/// exits, crashed or not.
+///
+/// The folder is the user's own (`_CS_DARWIN_USER_TEMP_DIR`, mode 0700), not a shared one
+/// in `/tmp`, so another account can't plant lock files or links that block or redirect an
+/// update; the folder and every lock file are still checked to be this user's, since their
+/// names are predictable.
 final class AgentUpdateLock: @unchecked Sendable {
-    static let defaultDirectory = URL(fileURLWithPath: "/tmp/tab-provider-updates", isDirectory: true)
+    static let defaultDirectory: URL = {
+        var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+        let length = confstr(_CS_DARWIN_USER_TEMP_DIR, &buffer, buffer.count)
+        let base = length > 0 && length <= buffer.count
+            ? URL(fileURLWithPath: String(cString: buffer), isDirectory: true)
+            : FileManager.default.temporaryDirectory
+        return base.appendingPathComponent("tab-provider-updates", isDirectory: true)
+    }()
 
     private var descriptor: Int32
     let url: URL
@@ -139,13 +152,9 @@ final class AgentUpdateLock: @unchecked Sendable {
 
     /// Takes the lock of `key`, waiting up to `timeout` for another holder; blocks.
     static func acquire(_ key: String, directory: URL = defaultDirectory, timeout: TimeInterval) throws -> AgentUpdateLock {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
-                                                attributes: [.posixPermissions: 0o777])
+        try prepare(directory)
         let file = url(key, directory: directory)
-        let descriptor = open(file.path, O_RDWR | O_CREAT | O_CLOEXEC, 0o666)
-        guard descriptor >= 0 else {
-            throw AgentRuntimeError("Couldn't open the update lock: \(String(cString: strerror(errno)))")
-        }
+        let descriptor = try openOwned(file, flags: O_CREAT)
         let deadline = Date().addingTimeInterval(timeout)
         var pause: useconds_t = 20_000
         while flock(descriptor, LOCK_EX | LOCK_NB) != 0 {
@@ -159,10 +168,39 @@ final class AgentUpdateLock: @unchecked Sendable {
         return AgentUpdateLock(descriptor: descriptor, url: file)
     }
 
+    /// Makes `directory` if needed, and refuses one that isn't a private folder of this user.
+    static func prepare(_ directory: URL) throws {
+        try FileManager.default.createDirectory(at: directory.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        if mkdir(directory.path, 0o700) != 0, errno != EEXIST {
+            throw AgentRuntimeError("Couldn't make the update lock folder: \(String(cString: strerror(errno)))")
+        }
+        var info = stat()
+        guard lstat(directory.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR, info.st_uid == getuid() else {
+            throw AgentRuntimeError("The update lock folder \(directory.path) doesn't belong to you")
+        }
+        if info.st_mode & 0o077 != 0, chmod(directory.path, 0o700) != 0 {
+            throw AgentRuntimeError("Couldn't make the update lock folder private: \(String(cString: strerror(errno)))")
+        }
+    }
+
+    /// Opens the lock file at `file` without following a link, and only if this user owns it.
+    private static func openOwned(_ file: URL, flags: Int32) throws -> Int32 {
+        let descriptor = open(file.path, O_RDWR | O_NOFOLLOW | O_CLOEXEC | flags, 0o600)
+        guard descriptor >= 0 else {
+            throw AgentRuntimeError("Couldn't open the update lock: \(String(cString: strerror(errno)))")
+        }
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == getuid() else {
+            close(descriptor)
+            throw AgentRuntimeError("The update lock \(file.path) doesn't belong to you")
+        }
+        return descriptor
+    }
+
     /// Whether some process holds the lock of `key`.
     static func isHeld(_ key: String, directory: URL = defaultDirectory) -> Bool {
-        let descriptor = open(url(key, directory: directory).path, O_RDWR | O_CLOEXEC)
-        guard descriptor >= 0 else { return false }
+        guard let descriptor = try? openOwned(url(key, directory: directory), flags: 0) else { return false }
         defer { close(descriptor) }
         guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else { return true }
         flock(descriptor, LOCK_UN)

@@ -131,6 +131,29 @@ final class AgentProviderReliabilityTests: XCTestCase {
         XCTAssertEqual(free.status, 0)
     }
 
+    func testUpdateLocksStayInAPrivateFolderAndNeverFollowLinks() throws {
+        XCTAssertFalse(AgentUpdateLock.defaultDirectory.path.hasPrefix("/tmp/"))
+        XCTAssertFalse(AgentUpdateLock.defaultDirectory.path.hasPrefix("/private/tmp/"))
+
+        let directory = try root().appendingPathComponent("locks")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o777])
+        let target = try root().appendingPathComponent("elsewhere")
+        try Data().write(to: target)
+        try FileManager.default.createSymbolicLink(at: AgentUpdateLock.url("brew", directory: directory),
+                                                   withDestinationURL: target)
+        XCTAssertThrowsError(try AgentUpdateLock.acquire("brew", directory: directory, timeout: 0.1))
+        XCTAssertFalse(AgentUpdateLock.isHeld("brew", directory: directory))
+
+        let held = try AgentUpdateLock.acquire("npm", directory: directory, timeout: 1)
+        defer { held.release() }
+        let folder = try FileManager.default.attributesOfItem(atPath: directory.path)
+        XCTAssertEqual((folder[.posixPermissions] as? NSNumber)?.intValue, 0o700)
+        let lock = try FileManager.default.attributesOfItem(atPath: held.url.path)
+        let mode = try XCTUnwrap((lock[.posixPermissions] as? NSNumber)?.intValue)
+        XCTAssertEqual(mode & 0o077, 0)
+    }
+
     // MARK: Installations
 
     func testMiseVoltaYarnAndMacPortsInstallsAreRecognised() throws {

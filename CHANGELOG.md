@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.234.3 - 2026-12-17
+
+### Fixed
+
+- Provider updates keep their locks in your own private temporary folder instead of a shared one in /tmp.
+
 ## 0.234.2 - 2026-12-17
 
 ### Fixed
