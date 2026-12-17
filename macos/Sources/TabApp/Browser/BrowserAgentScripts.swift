@@ -439,7 +439,7 @@ public enum BrowserAgentScripts {
     const linkToken = el => {
       let token = frameTokens.get(el);
       if (!token) {
-        token = Math.random().toString(36).slice(2) + Date.now().toString(36);
+        token = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
         frameTokens.set(el, token);
         tokenFrames.set(token, new WeakRef(el));
       }
@@ -768,14 +768,27 @@ public enum BrowserAgentScripts {
 
     /// Captures console messages, uncaught errors and fetch/XHR requests and
     /// posts them to the app. Runs in the page's world, at document start.
-    static let logCapture = #"""
+    /// Every message carries `nonce`, kept inside the script's closure, so
+    /// the app drops messages the page's own scripts post to the handler.
+    static func logCapture(nonce: String) -> String {
+        logCaptureSource.replacingOccurrences(of: "__TAB_NONCE__", with: BrowserScripts.literal(nonce))
+    }
+
+    /// A nonce for one pane's log capture: 128 random bits as hex.
+    static func makeNonce() -> String {
+        var generator = SystemRandomNumberGenerator()
+        return (0..<16).map { _ in String(format: "%02x", UInt8.random(in: .min ... .max, using: &generator)) }.joined()
+    }
+
+    static let logCaptureSource = #"""
     (() => {
     if (window.__tabAgentLogs) return;
     Object.defineProperty(window, '__tabAgentLogs', { value: true });
+    const NONCE = __TAB_NONCE__;
     const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.tabAgentLog;
     if (!handler) return;
     const post = handler.postMessage.bind(handler);
-    const send = message => { try { post(message); } catch (error) {} };
+    const send = message => { try { message.nonce = NONCE; post(message); } catch (error) {} };
     const format = value => {
       try {
         if (typeof value === 'string') return value;
@@ -811,7 +824,7 @@ public enum BrowserAgentScripts {
         return originalOpen.apply(this, arguments);
       };
     }
-    const prefix = Math.random().toString(36).slice(2, 8) + '-';
+    const prefix = Array.from(crypto.getRandomValues(new Uint8Array(4)), byte => byte.toString(16).padStart(2, '0')).join('') + '-';
     let sequence = 0;
     const BODY_LIMIT = 32768;
     const absolute = url => { try { return new URL(String(url), location.href).href; } catch (error) { return String(url); } };

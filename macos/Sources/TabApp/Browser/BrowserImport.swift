@@ -517,12 +517,15 @@ final class SQLiteReader {
     }
 
     private var database: OpaquePointer?
-    private let folder: URL
+    /// The private temporary folder holding the copy.
+    let folder: URL
 
     init(copying file: URL) throws {
         let fileManager = FileManager.default
         folder = fileManager.temporaryDirectory.appendingPathComponent("tab-import-\(UUID().uuidString)", isDirectory: true)
-        try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
+        // Only this user may read the copied cookie databases.
+        try fileManager.createDirectory(at: folder, withIntermediateDirectories: true,
+                                        attributes: [.posixPermissions: 0o700])
         let copy = folder.appendingPathComponent(file.lastPathComponent)
         do {
             try fileManager.copyItem(at: file, to: copy)

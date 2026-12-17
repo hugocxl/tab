@@ -5,8 +5,12 @@ import WebKit
 /// What agents do to a browser pane: run the ref runtime, send real mouse
 /// and keyboard events, wait for the page to settle, and take screenshots.
 extension BrowserPaneController {
-    static let logCaptureScript = WKUserScript(source: BrowserAgentScripts.logCapture, injectionTime: .atDocumentStart,
-                                               forMainFrameOnly: false, in: .page)
+    /// Log capture for this pane, carrying its nonce so the app can tell its
+    /// messages from ones the page's own scripts post.
+    var logCaptureScript: WKUserScript {
+        WKUserScript(source: BrowserAgentScripts.logCapture(nonce: agent.logNonce), injectionTime: .atDocumentStart,
+                     forMainFrameOnly: false, in: .page)
+    }
     static let frameListenerScript = WKUserScript(source: BrowserAgentScripts.frameListener, injectionTime: .atDocumentStart,
                                                   forMainFrameOnly: false, in: BrowserAgentScripts.world)
 
@@ -14,8 +18,8 @@ extension BrowserPaneController {
     /// captured, starting with the page on screen.
     func beginAgentControl() {
         guard !agent.drive(), let webView = ensureWebView() else { return }
-        webView.configuration.userContentController.addUserScript(Self.logCaptureScript)
-        webView.evaluateJavaScript(BrowserAgentScripts.logCapture, in: nil, in: .page) { _ in }
+        webView.configuration.userContentController.addUserScript(logCaptureScript)
+        webView.evaluateJavaScript(BrowserAgentScripts.logCapture(nonce: agent.logNonce), in: nil, in: .page) { _ in }
     }
 
     /// Lets cross-origin frames answer `linkFrames`: every frame a page loads

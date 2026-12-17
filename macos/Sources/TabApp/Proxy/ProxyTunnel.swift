@@ -9,9 +9,12 @@ import TabCore
 public enum ProxyTunnel {
     /// The app runs as ssh's proxy command when this is its first argument.
     public static let argument = "--tab-proxy-tunnel"
-    /// Which proxy the tunnel uses. It is only in the environment of the
-    /// app's own ssh runs.
-    static let settingsVariable = "TAB_PROXY"
+    /// The path of the private file (see `ProxyCredentialFile`) holding the
+    /// proxy the tunnel uses, credentials included. Only the path is in the
+    /// environment of the app's own ssh runs, never the password.
+    static let fileVariable = "TAB_PROXY_FILE"
+    /// The largest proxy file read.
+    static let maxSettingsFile = 64 * 1024
     /// Covers connecting to the proxy and its handshake.
     static let timeout: TimeInterval = 10
     /// The longest proxy reply header accepted.
@@ -25,9 +28,8 @@ public enum ProxyTunnel {
         do {
             guard arguments.count >= 4 else { throw TunnelError("missing host or port") }
             guard let port = UInt16(arguments[3]) else { throw TunnelError("invalid port") }
-            guard let json = environment[settingsVariable],
-                  let proxy = try? JSONDecoder().decode(ProxySettings.self, from: Data(json.utf8))
-            else { throw TunnelError("missing proxy") }
+            guard let path = environment[fileVariable], !path.isEmpty else { throw TunnelError("missing proxy") }
+            let proxy = try readSettings(path)
             let socket = try connect(proxy, host: arguments[2], port: port)
             relay(socket)
             return 0
@@ -35,6 +37,30 @@ public enum ProxyTunnel {
             FileHandle.standardError.write(Data("Tab proxy: \(error)\n".utf8))
             return 1
         }
+    }
+
+    /// The proxy in the file at `path`, which must be a regular file of
+    /// this user that nobody else can read or write, not a link.
+    static func readSettings(_ path: String) throws -> ProxySettings {
+        let descriptor = Darwin.open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard descriptor >= 0 else { throw TunnelError("missing proxy") }
+        defer { close(descriptor) }
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == getuid(),
+              info.st_mode & 0o077 == 0, info.st_size <= off_t(maxSettingsFile)
+        else { throw TunnelError("the proxy file is not private") }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while data.count <= maxSettingsFile {
+            let got = buffer.withUnsafeMutableBytes { read(descriptor, $0.baseAddress, $0.count) }
+            if got < 0 && errno == EINTR { continue }
+            guard got > 0 else { break }
+            data.append(contentsOf: buffer[0..<got])
+        }
+        guard data.count <= maxSettingsFile, let proxy = try? JSONDecoder().decode(ProxySettings.self, from: data) else {
+            throw TunnelError("missing proxy")
+        }
+        return proxy
     }
 
     /// A connected socket to `host:port` through `proxy`, or straight there

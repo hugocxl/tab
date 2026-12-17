@@ -107,7 +107,7 @@ enum SOCKS5 {
         Data([version, code.rawValue, 0, 1, 0, 0, 0, 0, 0, 0])
     }
 
-    private static func constantTimeEqual(_ lhs: Data, _ rhs: Data) -> Bool {
+    static func constantTimeEqual(_ lhs: Data, _ rhs: Data) -> Bool {
         guard lhs.count == rhs.count else { return false }
         return zip(lhs, rhs).reduce(UInt8(0)) { $0 | ($1.0 ^ $1.1) } == 0
     }

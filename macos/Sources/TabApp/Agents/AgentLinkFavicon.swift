@@ -11,27 +11,37 @@ final class AgentLinkFavicon {
     private var images: [String: NSImage] = [:]
     private var failed: Set<String> = []
     private let fetch: Fetch
-    /// The remote-image setting: with `never`, no link icon is fetched either.
+    /// The remote-image setting: only with `always` are link icons fetched.
     var policy: () -> RemoteImagePolicy = { AgentSettings().remoteImages }
 
     init(fetch: Fetch? = nil) {
-        self.fetch = fetch ?? { url in
-            var request = URLRequest(url: url)
-            request.timeoutInterval = 15
-            let (data, response) = try await Self.session.data(for: request)
-            guard let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode), data.count <= 256 * 1024 else { throw URLError(.badServerResponse) }
-            return data
-        }
+        self.fetch = fetch ?? { url in try await Self.fetchIcon(url, session: Self.session) }
+    }
+
+    /// The largest icon read, in bytes.
+    nonisolated static let maximumBytes = 256 * 1024
+
+    /// The icon at `url`, streamed and refused past `maximumBytes`.
+    nonisolated static func fetchIcon(_ url: URL, session: URLSession) async throws -> Data {
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 15
+        request.httpShouldHandleCookies = false
+        return try await GuardedFetch.data(for: request, session: session, limit: maximumBytes).0
+    }
+
+    /// Whether an icon request may follow a redirect to `target`: only to
+    /// https, never down to http, and only to a public host.
+    nonisolated static func allowsRedirect(to target: URL) -> Bool {
+        guard target.scheme?.lowercased() == "https", let host = host(for: target) else { return false }
+        return AgentFaviconHost.isPublic(host)
     }
 
     /// Carries no cookies or cache, so a site learns nothing from its icon's request but
-    /// that something shows a link to it.
+    /// that something shows a link to it, and follows redirects only to public https hosts.
     nonisolated static let session: URLSession = {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpShouldSetCookies = false
-        configuration.httpCookieAcceptPolicy = .never
-        configuration.urlCache = nil
-        return URLSession(configuration: configuration)
+        let configuration = GuardedFetch.privateConfiguration(timeout: 15)
+        let delegate = GuardedFetch.RedirectGuard { target, _ in allowsRedirect(to: target) }
+        return URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
     }()
 
     nonisolated static let hostMarks: [String: AppIcon] = [
@@ -90,7 +100,8 @@ final class AgentLinkFavicon {
             return AppIcon.globe.image(size: 14, scale: AppIcon.inlineScale, color: color)
         }
         if let image = images[host] { return image }
-        guard allowed, policy() != .never else { return AppIcon.globe.image(size: 14, scale: AppIcon.inlineScale, color: color) }
+        // Only "Always" fetches by itself: with "Click to load" a link's site isn't told it was shown either.
+        guard allowed, policy() == .always else { return AppIcon.globe.image(size: 14, scale: AppIcon.inlineScale, color: color) }
         if var observers = waiting[host] {
             if let manager, !observers.contains(where: { $0.manager === manager }) {
                 observers.removeAll { $0.manager == nil }; observers.append(Observer(manager: manager)); waiting[host] = observers
@@ -102,7 +113,7 @@ final class AgentLinkFavicon {
         Task { [weak self, fetch] in
             let data = try? await fetch(request)
             guard let self else { return }
-            if let data, data.count <= 256 * 1024, let image = NSImage(data: data), image.isValid {
+            if let data, data.count <= Self.maximumBytes, let image = NSImage(data: data), image.isValid {
                 image.size = NSSize(width: 14, height: 14)
                 self.images[host] = image
             } else { self.failed.insert(host) }

@@ -14,15 +14,20 @@ public enum ProxyEnvironment {
 
     /// How ssh reaches other computers while `proxy` applies to the whole
     /// app: through `ProxyTunnel` run from `program`, which honors the
-    /// bypass list. `nil` when there is no whole-app proxy.
-    public static func sshCommand(_ proxy: ProxySettings?, program: String? = Executable.currentURL()?.path) throws -> ProxyCommand? {
-        guard let proxy, proxy.global else { return nil }
+    /// bypass list and reads the proxy from `credentials`' private file, so
+    /// its password is never in an environment. `nil` when there is no
+    /// whole-app proxy, and then the file is removed.
+    @MainActor
+    public static func sshCommand(_ proxy: ProxySettings?, credentials: ProxyCredentialFile,
+                                  program: String? = Executable.currentURL()?.path) throws -> ProxyCommand? {
+        guard let proxy, proxy.global else {
+            credentials.remove()
+            return nil
+        }
         guard let program else { throw TunnelError("this app's executable was not found") }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = .sortedKeys
-        let settings = String(decoding: try encoder.encode(proxy), as: UTF8.self)
+        let file = try credentials.write(proxy)
         return ProxyCommand(program: program, arguments: [ProxyTunnel.argument],
-                            environment: [ProxyTunnel.settingsVariable: settings])
+                            environment: [ProxyTunnel.fileVariable: file.path])
     }
 
     /// A session configuration for the app's own downloads: through `proxy`

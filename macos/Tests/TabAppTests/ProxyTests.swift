@@ -96,6 +96,52 @@ final class ProxyTests: XCTestCase {
         XCTAssertFalse(model.creationEnvironment(for: pane, localServer: true).proxied)
     }
 
+    func testProxyFileIsPrivateFollowsChangesAndGoesAway() throws {
+        let credentials = ProxyCredentialFile(parent: folder)
+        let model = ProxyModel(file: folder.appendingPathComponent("proxy.json"), credentials: credentials)
+        try model.save(proxy())
+        let command = try XCTUnwrap(try model.sshCommand())
+        let path = try XCTUnwrap(command.environment[ProxyTunnel.fileVariable])
+        var info = stat()
+        XCTAssertEqual(stat(path, &info), 0)
+        XCTAssertEqual(info.st_mode & 0o777, 0o600)
+        XCTAssertEqual(stat(credentials.directory.path, &info), 0)
+        XCTAssertEqual(info.st_mode & 0o777, 0o700)
+
+        var changed = proxy()
+        changed.password = "rotated"
+        try model.save(changed)
+        XCTAssertEqual(try ProxyTunnel.readSettings(path).password, "rotated", "ssh set up earlier reads the new proxy")
+        try model.save(nil)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: credentials.directory.path))
+    }
+
+    func testTheTunnelReadsOnlyAPrivateProxyFile() throws {
+        let data = try JSONEncoder().encode(proxy())
+        let open = folder.appendingPathComponent("open.json")
+        try data.write(to: open)
+        chmod(open.path, 0o644)
+        XCTAssertThrowsError(try ProxyTunnel.readSettings(open.path)) { XCTAssertEqual("\($0)", "the proxy file is not private") }
+        chmod(open.path, 0o600)
+        XCTAssertEqual(try ProxyTunnel.readSettings(open.path), proxy())
+        let link = folder.appendingPathComponent("link.json")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: open)
+        XCTAssertThrowsError(try ProxyTunnel.readSettings(link.path), "a link could point anywhere")
+        XCTAssertThrowsError(try ProxyTunnel.readSettings(folder.appendingPathComponent("missing").path))
+        XCTAssertEqual(ProxyTunnel.runIfRequested(arguments: ["tab", ProxyTunnel.argument, "box", "22"],
+                                                  environment: ["TAB_PROXY": String(decoding: data, as: UTF8.self)]), 1,
+                       "the old variable carrying the password is not read")
+    }
+
+    func testStaleProxyFoldersOfEndedRunsAreSwept() throws {
+        let stale = folder.appendingPathComponent("\(ProxyCredentialFile.prefix)99999999-x")
+        let live = folder.appendingPathComponent("\(ProxyCredentialFile.prefix)\(getppid())-x")
+        for directory in [stale, live] { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true) }
+        _ = ProxyCredentialFile(parent: folder)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stale.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: live.path))
+    }
+
     func testTerminalMenuOffersSetUpApplyOrRemove() throws {
         let model = ProxyModel(file: folder.appendingPathComponent("proxy.json"))
         XCTAssertEqual(model.menuItem(paneUsesProxy: false, canRestart: true), .setUp)
@@ -107,12 +153,19 @@ final class ProxyTests: XCTestCase {
     }
 
     func testSSHAndDownloadsUseOnlyAWholeAppProxy() throws {
-        XCTAssertNil(try ProxyEnvironment.sshCommand(proxy(global: false), program: "/Applications/Tab.app/Contents/MacOS/Tab"))
-        XCTAssertNil(try ProxyEnvironment.sshCommand(nil, program: "/x"))
-        let command = try XCTUnwrap(try ProxyEnvironment.sshCommand(proxy(), program: "/Applications/Tab.app/Contents/MacOS/Tab"))
+        let credentials = ProxyCredentialFile(parent: folder)
+        XCTAssertNil(try ProxyEnvironment.sshCommand(proxy(global: false), credentials: credentials,
+                                                     program: "/Applications/Tab.app/Contents/MacOS/Tab"))
+        XCTAssertNil(try ProxyEnvironment.sshCommand(nil, credentials: credentials, program: "/x"))
+        let command = try XCTUnwrap(try ProxyEnvironment.sshCommand(proxy(), credentials: credentials,
+                                                                    program: "/Applications/Tab.app/Contents/MacOS/Tab"))
         XCTAssertEqual(command.arguments, [ProxyTunnel.argument])
-        let json = try XCTUnwrap(command.environment[ProxyTunnel.settingsVariable])
-        XCTAssertEqual(try JSONDecoder().decode(ProxySettings.self, from: Data(json.utf8)), proxy())
+        XCTAssertFalse(command.environment.values.contains { $0.contains("secret") }, "the password is never in the environment")
+        XCTAssertNil(command.environment["TAB_PROXY"])
+        let path = try XCTUnwrap(command.environment[ProxyTunnel.fileVariable])
+        XCTAssertEqual(try ProxyTunnel.readSettings(path), proxy())
+        XCTAssertNil(try ProxyEnvironment.sshCommand(proxy(global: false), credentials: credentials, program: "/x"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: path), "no whole-app proxy leaves no file")
 
         XCTAssertTrue(ProxyEnvironment.sessionConfiguration(proxy(global: false)).proxyConfigurations.isEmpty)
         XCTAssertEqual(ProxyEnvironment.sessionConfiguration(proxy()).proxyConfigurations.count, 1)
@@ -154,8 +207,12 @@ final class ProxyTunnelTests: XCTestCase {
             let process = Process()
             process.executableURL = executable
             process.arguments = [ProxyTunnel.argument, "box.example", "22"]
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("tunnel-\(UUID().uuidString).json")
+            FileManager.default.createFile(atPath: file.path, contents: try JSONEncoder().encode(proxy),
+                                           attributes: [.posixPermissions: 0o600])
+            defer { try? FileManager.default.removeItem(at: file) }
             var environment = ProcessInfo.processInfo.environment
-            environment[ProxyTunnel.settingsVariable] = String(decoding: try JSONEncoder().encode(proxy), as: UTF8.self)
+            environment[ProxyTunnel.fileVariable] = file.path
             process.environment = environment
             let input = Pipe()
             let output = Pipe()

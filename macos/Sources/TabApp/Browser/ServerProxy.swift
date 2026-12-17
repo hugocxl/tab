@@ -33,17 +33,86 @@ enum RemoteLoopback {
         return components.string ?? url
     }
 
-    /// The host the server connects to for a name the browser asked for.
+    /// The reserved names `proxied` hands out, without their trailing dot.
+    static let reservedNames: Set<String> = ["localhost" + suffix, "127.0.0.1" + suffix, ip6Name + suffix]
+
+    /// Whether `host` is one of the reserved names for the server's loopback.
+    static func isReserved(_ host: String) -> Bool {
+        reservedNames.contains(bare(host))
+    }
+
+    /// The host the server connects to for a name the browser asked for:
+    /// only the reserved names map to the server's loopback; every other
+    /// name, even one ending in `.tab-remote`, is passed on as it is.
     static func serverHost(_ host: String) -> String {
-        let lowered = host.lowercased()
-        guard lowered.hasSuffix(suffix) else { return host }
-        let real = String(lowered.dropLast(suffix.count))
+        let name = bare(host)
+        guard reservedNames.contains(name) else { return host }
+        let real = String(name.dropLast(suffix.count))
         return real == ip6Name ? "::1" : real
     }
 
     /// Whether `url` names this computer, which a remote tab must not load directly.
     static func isLoopback(_ url: URL) -> Bool {
-        ["localhost", "127.0.0.1", "::1", "[::1]"].contains(url.host?.lowercased() ?? "")
+        url.host.map(isLoopbackHost) ?? false
+    }
+
+    /// Whether `host` names a loopback address: `localhost` and its
+    /// subdomains, 127.0.0.0/8, 0.0.0.0/8, `::1`, `::` and IPv4-mapped
+    /// loopback, in any spelling `inet_aton` accepts and with a trailing dot.
+    static func isLoopbackHost(_ host: String) -> Bool {
+        let name = bare(host)
+        if name == "localhost" || name.hasSuffix(".localhost") || name == ip6Name { return true }
+        if let address = ipv4(name) { return address >> 24 == 127 || address >> 24 == 0 }
+        guard let bytes = ipv6(name) else { return false }
+        if bytes.allSatisfy({ $0 == 0 }) { return true }
+        if bytes[0..<15].allSatisfy({ $0 == 0 }) && bytes[15] == 1 { return true }
+        // IPv4-mapped (::ffff:a.b.c.d) and IPv4-compatible (::a.b.c.d) loopback.
+        let mapped = bytes[0..<10].allSatisfy { $0 == 0 } && bytes[10] == 0xFF && bytes[11] == 0xFF
+        let compatible = bytes[0..<12].allSatisfy { $0 == 0 }
+        return (mapped || compatible) && (bytes[12] == 127 || bytes[12] == 0)
+    }
+
+    /// Whether `host` is a link-local address or a cloud metadata service,
+    /// which a page must never reach through the server.
+    static func isLinkLocalOrMetadata(_ host: String) -> Bool {
+        let name = bare(host)
+        if ["metadata", "metadata.google.internal", "metadata.goog", "instance-data",
+            "instance-data.ec2.internal"].contains(name) { return true }
+        if let address = ipv4(name) {
+            return address >> 16 == 0xA9FE || address == 0x6464_64C8
+        }
+        guard let bytes = ipv6(name) else { return false }
+        if bytes[0] == 0xFE && bytes[1] & 0xC0 == 0x80 { return true }
+        // fd00:ec2::254, the EC2 metadata service over IPv6.
+        let ec2: [UInt8] = [0xFD, 0x00, 0x0E, 0xC2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x54]
+        if bytes == ec2 { return true }
+        let mapped = bytes[0..<10].allSatisfy { $0 == 0 } && bytes[10] == 0xFF && bytes[11] == 0xFF
+        return mapped && bytes[12] == 169 && bytes[13] == 254
+    }
+
+    /// `host` lowercased, without IPv6 brackets, an IPv6 zone or trailing dots.
+    private static func bare(_ host: String) -> String {
+        var name = host.lowercased()
+        if name.hasPrefix("["), name.hasSuffix("]") { name = String(name.dropFirst().dropLast()) }
+        if name.contains(":"), let percent = name.firstIndex(of: "%") { name = String(name[..<percent]) }
+        while name.hasSuffix(".") { name.removeLast() }
+        return name
+    }
+
+    /// An IPv4 address in any form `inet_aton` reads, such as `127.1` or `0x7f000001`.
+    private static func ipv4(_ name: String) -> UInt32? {
+        guard !name.isEmpty, name.allSatisfy({ $0.isASCII && ($0.isHexDigit || $0 == "." || $0 == "x") }),
+              name.first?.isNumber == true else { return nil }
+        var address = in_addr()
+        guard inet_aton(name, &address) == 1 else { return nil }
+        return UInt32(bigEndian: address.s_addr)
+    }
+
+    private static func ipv6(_ name: String) -> [UInt8]? {
+        guard name.contains(":") else { return nil }
+        var address = in6_addr()
+        guard inet_pton(AF_INET6, name, &address) == 1 else { return nil }
+        return withUnsafeBytes(of: &address) { Array($0) }
     }
 }
 
@@ -66,7 +135,6 @@ final class ServerProxy: @unchecked Sendable {
         queue = DispatchQueue(label: "com.hugocorta.tab.browser.proxy.\(name)")
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
-        parameters.allowLocalEndpointReuse = true
         listener = try NWListener(using: parameters)
         self.server = server
         let ready = DispatchSemaphore(value: 0)
@@ -100,6 +168,16 @@ final class ServerProxy: @unchecked Sendable {
         let proxy = ProxyConfiguration(socksv5Proxy: .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port) ?? .any))
         proxy.applyCredential(username: username, password: password)
         return proxy
+    }
+
+    /// Where the server connects for a host the browser asked for, or `nil`
+    /// when the proxy refuses it: link-local addresses and cloud metadata
+    /// services, and loopback named any way but by a reserved name, which
+    /// only a page the content rules let through can ask for.
+    static func serverTarget(_ host: String) -> String? {
+        if RemoteLoopback.isReserved(host) { return RemoteLoopback.serverHost(host) }
+        if RemoteLoopback.isLoopbackHost(host) || RemoteLoopback.isLinkLocalOrMetadata(host) { return nil }
+        return host
     }
 
     private func accept(_ connection: NWConnection) {
@@ -174,7 +252,7 @@ final class ServerProxy: @unchecked Sendable {
         }
 
         private func open(_ target: SOCKS5.Target) {
-            let host = RemoteLoopback.serverHost(target.host)
+            guard let host = ServerProxy.serverTarget(target.host) else { return finish(SOCKS5.reply(.notAllowed)) }
             Task { [self] in
                 guard let api = await proxy.server() else { return finish(SOCKS5.reply(.networkUnreachable)) }
                 do {

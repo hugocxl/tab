@@ -40,8 +40,12 @@ public final class ProxyModel {
     /// choice.
     private var choices: [PaneId: Bool] = [:]
 
-    public init(file: URL) {
+    /// The private file ssh's proxy command reads the proxy from.
+    public let credentials: ProxyCredentialFile
+
+    public init(file: URL, credentials: ProxyCredentialFile = ProxyCredentialFile()) {
         self.file = file
+        self.credentials = credentials
         do {
             settings = try ProxySettings.load(file)
         } catch {
@@ -62,11 +66,17 @@ public final class ProxyModel {
         }
         self.settings = settings
         loadError = nil
+        // ssh runs already set up read the same path: give them the new proxy, or none.
+        if let settings, settings.global, credentials.file != nil {
+            _ = try? credentials.write(settings)
+        } else {
+            credentials.remove()
+        }
     }
 
     /// How ssh reaches other computers now; `nil` goes directly.
     public func sshCommand() throws -> ProxyCommand? {
-        try ProxyEnvironment.sshCommand(settings)
+        try ProxyEnvironment.sshCommand(settings, credentials: credentials)
     }
 
     /// A session configuration for the app's own downloads.

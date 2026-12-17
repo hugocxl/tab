@@ -20,6 +20,8 @@ final class BrowserAgentState {
     /// Whether an agent has driven the pane, so its page logs are captured
     /// and dialogs wait for `tab browser dialog` when nobody can see them.
     private(set) var driven = false
+    /// What this pane's log capture stamps its messages with.
+    let logNonce = BrowserAgentScripts.makeNonce()
     private(set) var console: [ConsoleEntry] = []
     private(set) var errors: [ErrorEntry] = []
     private(set) var requests: [RequestEntry] = []
@@ -128,8 +130,13 @@ final class BrowserAgentState {
 
     // MARK: Logs
 
+    /// A message log capture posted: kept only while an agent drives the
+    /// pane and only when it carries this pane's nonce, so a page can't
+    /// forge console lines, requests or opened windows.
     func receive(_ body: Any) {
-        guard let message = body as? [String: Any], let kind = message["kind"] as? String else { return }
+        guard driven, let message = body as? [String: Any], let kind = message["kind"] as? String,
+              let nonce = message["nonce"] as? String, SOCKS5.constantTimeEqual(Data(nonce.utf8), Data(logNonce.utf8))
+        else { return }
         let now = Date().timeIntervalSince(started)
         func text(_ key: String) -> String { (message[key] as? String) ?? "" }
         func number(_ key: String) -> Int? { (message[key] as? NSNumber)?.intValue }

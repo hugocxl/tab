@@ -42,6 +42,10 @@ public final class BrowserProfiles {
     public var notify: ((String, _ isError: Bool) -> Void)?
     /// The proxy that sends a remote server's pages through it.
     var proxy: ((ServerId) -> ProxyConfiguration?)?
+    /// How the app's own requests for a local tab's pages, such as their
+    /// icons, reach the web: `ProxyModel.sessionConfiguration()`. Unset,
+    /// they go directly.
+    public var localSessionConfiguration: (() -> URLSessionConfiguration)?
     /// Every remote server the app knows, whose stores go with a profile.
     var remoteServers: () -> [ServerId] = { [] }
 

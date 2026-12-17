@@ -1,4 +1,5 @@
 import AppKit
+import TabCore
 import XCTest
 @testable import TabApp
 
@@ -35,6 +36,7 @@ final class AgentLinkFaviconTests: XCTestCase {
     func testFetchIsCoalescedAndFailureSticks() async throws {
         var calls = 0
         let icons = AgentLinkFavicon(fetch: { _ in calls += 1; throw URLError(.cannotLoadFromNetwork) })
+        icons.policy = { .always }
         let url = try XCTUnwrap(URL(string: "https://example.com"))
         // A globe holds the place while the icon loads, so the link shows no gap.
         XCTAssertNotNil(icons.image(for: url, color: .blue))
@@ -51,6 +53,7 @@ final class AgentLinkFaviconTests: XCTestCase {
         let data = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
         var calls = 0
         let icons = AgentLinkFavicon(fetch: { _ in calls += 1; return data })
+        icons.policy = { .always }
         let url = try XCTUnwrap(URL(string: "https://example.com"))
         let placeholder = try XCTUnwrap(icons.image(for: url, color: .blue))
         for _ in 0..<100 {
@@ -62,6 +65,58 @@ final class AgentLinkFaviconTests: XCTestCase {
         XCTAssertTrue(image === icons.image(for: url, color: .red))
         XCTAssertEqual(calls, 1)
         XCTAssertEqual(image.size, NSSize(width: 14, height: 14))
+    }
+
+    func testClickToLoadAndNeverFetchNoLinkIcons() async throws {
+        _ = NSApplication.shared
+        var calls = 0
+        let icons = AgentLinkFavicon(fetch: { _ in calls += 1; throw URLError(.cannotLoadFromNetwork) })
+        let url = try XCTUnwrap(URL(string: "https://example.com/page"))
+        for policy in [RemoteImagePolicy.clickToLoad, .never] {
+            icons.policy = { policy }
+            XCTAssertNotNil(icons.image(for: url, color: .blue), "a globe stands in")
+        }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(calls, 0, "only Always tells a linked site it was shown")
+        icons.policy = { .always }
+        _ = icons.image(for: url, color: .blue)
+        for _ in 0..<50 where calls == 0 { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(calls, 1)
+    }
+
+    func testIconRedirectsStayOnPublicHTTPS() throws {
+        for allowed in ["https://cdn.example.com/icon.png", "https://8.8.8.8/favicon.ico"] {
+            XCTAssertTrue(AgentLinkFavicon.allowsRedirect(to: try XCTUnwrap(URL(string: allowed))), allowed)
+        }
+        for refused in ["http://example.com/favicon.ico", "https://127.0.0.1/", "https://localhost/", "https://169.254.169.254/",
+                        "https://10.0.0.1/", "https://[::1]/", "https://2130706433/", "https://printer.local/", "file:///etc/passwd",
+                        "ftp://example.com/x"] {
+            XCTAssertFalse(AgentLinkFavicon.allowsRedirect(to: try XCTUnwrap(URL(string: refused))), refused)
+            XCTAssertFalse(AgentMediaLoader.allowsRedirect(to: try XCTUnwrap(URL(string: refused))), refused)
+        }
+        for session in [AgentLinkFavicon.session, AgentMediaLoader.session] {
+            let guardian = try XCTUnwrap(session.delegate as? GuardedFetch.RedirectGuard)
+            XCTAssertFalse(redirect(guardian, to: "http://example.com/favicon.ico"), "never down to http")
+            XCTAssertFalse(redirect(guardian, to: "https://192.168.1.1/favicon.ico"))
+            XCTAssertTrue(redirect(guardian, to: "https://www.example.com/favicon.ico"))
+        }
+        XCTAssertNil(AgentLinkFavicon.session.configuration.httpCookieStorage)
+    }
+
+    func testIconDownloadsStreamUpToTheirLimit() async throws {
+        StubProtocol.bodies = ["/ok.ico": Data(count: 2048), "/huge.ico": Data(count: AgentLinkFavicon.maximumBytes + 1)]
+        let configuration = GuardedFetch.privateConfiguration(timeout: 10)
+        configuration.protocolClasses = [StubProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let small = try await AgentLinkFavicon.fetchIcon(try XCTUnwrap(URL(string: "https://stub.test/ok.ico")), session: session)
+        XCTAssertEqual(small.count, 2048)
+        do {
+            _ = try await AgentLinkFavicon.fetchIcon(try XCTUnwrap(URL(string: "https://stub.test/huge.ico")), session: session)
+            XCTFail("an icon past 256 KiB is refused")
+        } catch let failure as GuardedFetch.Failure {
+            XCTAssertEqual(failure.reason, "the file is too large")
+        }
     }
 
     // Captured from source e5909e53 hostClassification.ts and favicon.ts.

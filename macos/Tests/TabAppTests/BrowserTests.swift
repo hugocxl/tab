@@ -130,8 +130,8 @@ final class BrowserHistoryTests: XCTestCase {
     func testDownloadsGetAFreeName() throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         FileManager.default.createFile(atPath: folder.appendingPathComponent("report.pdf").path, contents: Data())
-        XCTAssertEqual(BrowserPaneController.downloadDestination(for: "report.pdf", in: folder).lastPathComponent, "report 2.pdf")
-        XCTAssertEqual(BrowserPaneController.downloadDestination(for: "../evil", in: folder).lastPathComponent, "download..-evil")
+        XCTAssertEqual(BrowserPaneController.downloadDestination(for: "report.pdf", in: folder)?.lastPathComponent, "report 2.pdf")
+        XCTAssertEqual(BrowserPaneController.downloadDestination(for: "../evil", in: folder)?.lastPathComponent, "download..-evil")
     }
 }
 

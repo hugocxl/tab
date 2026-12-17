@@ -294,7 +294,14 @@ final class AgentMediaLoader {
         return (data, mime)
     }
 
-    /// No cookies, credentials or shared caches; every request times out after 20 s.
+    /// Whether a web media request may follow a redirect to `target`: only
+    /// to https, never down to http, and only to a public host.
+    nonisolated static func allowsRedirect(to target: URL) -> Bool {
+        AgentLinkFavicon.allowsRedirect(to: target)
+    }
+
+    /// No cookies, credentials or shared caches; every request times out after 20 s,
+    /// and redirects go only to public https hosts.
     nonisolated static let session: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpCookieAcceptPolicy = .never
@@ -305,7 +312,8 @@ final class AgentMediaLoader {
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.timeoutIntervalForRequest = 20
         configuration.timeoutIntervalForResource = 20
-        return URLSession(configuration: configuration)
+        let delegate = GuardedFetch.RedirectGuard { target, _ in allowsRedirect(to: target) }
+        return URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
     }()
 
     nonisolated static func urlSessionFetch(_ url: URL, limit: Int) async throws -> (data: Data, mimeType: String?) {

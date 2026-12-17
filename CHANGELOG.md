@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.234.13 - 2026-12-17
+
+### Fixed
+
+- Browser panes, proxies and agent link icons now block SSRF, unsafe links, spoofed logs and silent downloads.
+
 ## 0.234.12 - 2026-12-17
 
 ### Fixed

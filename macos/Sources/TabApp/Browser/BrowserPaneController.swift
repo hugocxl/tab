@@ -59,6 +59,8 @@ public final class BrowserPaneController: NSViewController {
     /// Whose network the pane loads from, fixed by its tab.
     private lazy var network: BrowserNetwork = host?.browserNetwork(forTab: tabId) ?? .local
     private var findQuery = ""
+    /// While a remote tab's loopback rules compile, the address to load once they are in place.
+    private var waitingForRules: String??
 
     /// A pane showing `state`'s address with its profile (the default
     /// profile when it has none or it is gone).
@@ -185,10 +187,11 @@ public final class BrowserPaneController: NSViewController {
         configuration.websiteDataStore = profiles.dataStore(for: profile, server: network.server)
         configuration.userContentController.add(BrowserLogHandler(pane: self), contentWorld: .page,
                                                 name: BrowserAgentScripts.logHandler)
-        if agent.driven { configuration.userContentController.addUserScript(Self.logCaptureScript) }
+        if agent.driven { configuration.userContentController.addUserScript(logCaptureScript) }
         listenToFrames(configuration)
         configuration.preferences.isElementFullscreenEnabled = true
-        configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
+        // Pages open windows only from a click; a popup opens a pane.
+        configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         let webView = BrowserWebView(frame: content.bounds, configuration: configuration)
         webView.controller = self
         webView.isInspectable = true
@@ -204,6 +207,19 @@ public final class BrowserPaneController: NSViewController {
         observe(webView)
         toolbar.profile.name = profile.name
         if case .remote(_, let name) = network { toolbar.via = name }
+        guard network.server != nil else { return start(url) }
+        // A remote tab's pages load only once the loopback rules are in place.
+        let controller = configuration.userContentController
+        waitingForRules = .some(url)
+        RemoteLoopbackRules.load { [weak self, weak webView] rules in
+            guard let self, let webView, self.webView === webView, case .some(let pending) = self.waitingForRules else { return }
+            if let rules { controller.add(rules) }
+            self.waitingForRules = nil
+            self.start(pending)
+        }
+    }
+
+    private func start(_ url: String?) {
         if let url, !BrowserAddress.isBlank(url) {
             load(url)
         } else {
@@ -219,6 +235,8 @@ public final class BrowserPaneController: NSViewController {
         webView.stopLoading()
         webView.navigationDelegate = nil
         webView.uiDelegate = nil
+        if case .some(let pending) = waitingForRules, let pending { initialURL = pending }
+        waitingForRules = nil
         webView.configuration.userContentController.removeAllScriptMessageHandlers()
         webView.removeFromSuperview()
         webViewConstraints = []
@@ -334,6 +352,10 @@ public final class BrowserPaneController: NSViewController {
         page.error = nil
         guard let webView else {
             initialURL = url
+            return
+        }
+        if waitingForRules != nil {
+            waitingForRules = .some(url)
             return
         }
         guard let address = URL(string: url) else {
@@ -543,7 +565,60 @@ public final class BrowserPaneController: NSViewController {
             .sorted { $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending }
     }
 
+    /// What happens to an address the built-in browser can't load.
+    enum ExternalOpen: Equatable {
+        /// Web pages and mail: opened in their app.
+        case open
+        /// Another app's link: opened once the user agrees.
+        case confirm
+        /// Local files, file shares, scripts and Tab's own links, which a
+        /// page could use to run or reveal things on this Mac: never opened.
+        case blocked
+    }
+
+    nonisolated static let blockedSchemes: Set<String> = ["file", "smb", "afp", "nfs", "cifs", "ftp", "ftps", "vnc",
+                                                          "javascript", "vbscript", "tab", "x-apple-helpbook"]
+
+    nonisolated static func externalOpen(_ url: URL) -> ExternalOpen {
+        let scheme = url.scheme?.lowercased() ?? ""
+        if scheme.isEmpty || blockedSchemes.contains(scheme) || scheme.hasPrefix("tab-") { return .blocked }
+        if ["http", "https", "mailto"].contains(scheme) { return .open }
+        return .confirm
+    }
+
     func openExternally(_ url: URL, application: URL? = nil) {
+        switch Self.externalOpen(url) {
+        case .blocked:
+            host?.showToast("Tab doesn't open \(url.scheme ?? "these") links from the browser", isError: true)
+            return
+        case .confirm:
+            Task { [weak self] in
+                guard let self, await confirmExternalOpen(url) else { return }
+                self.launch(url, application: application)
+            }
+            return
+        case .open:
+            launch(url, application: application)
+        }
+    }
+
+    /// Asks before another app opens a page's link, naming the link and the app.
+    private func confirmExternalOpen(_ url: URL) async -> Bool {
+        guard let target = NSWorkspace.shared.urlForApplication(toOpen: url) else {
+            host?.showToast("No app opens \(url.scheme ?? "this") links", isError: true)
+            return false
+        }
+        let appName = FileManager.default.displayName(atPath: target.path)
+        let alert = NSAlert()
+        alert.messageText = "Open this link in \(appName)?"
+        alert.informativeText = String(url.absoluteString.prefix(2000))
+        alert.window.appearance = host?.theme.nsAppearance
+        alert.addButton(withTitle: "Open")
+        alert.addButton(withTitle: "Cancel")
+        return await present(alert) == .alertFirstButtonReturn
+    }
+
+    private func launch(_ url: URL, application: URL?) {
         guard let application else {
             if !NSWorkspace.shared.open(url) { host?.showToast("Could not open link: \(url.absoluteString)", isError: true) }
             return
@@ -572,7 +647,8 @@ public final class BrowserPaneController: NSViewController {
         refreshChrome()
         let script = BrowserScripts.elementPicker(accent: Self.hex(host?.theme.accent ?? .controlAccentColor))
         Task { [weak self] in
-            let result = try? await BrowserPage.run(script, in: webView, timeout: 3600)
+            // The page's own scripts can't see or tamper with the picker in its own world.
+            let result = try? await BrowserPage.run(script, in: webView, timeout: 3600, world: Self.pickerWorld)
             guard let self, pickerGeneration == generation else { return }
             selectingElement = false
             refreshChrome()
@@ -588,8 +664,11 @@ public final class BrowserPaneController: NSViewController {
         selectingElement = false
         pickerGeneration += 1
         refreshChrome()
-        Task { _ = try? await BrowserPage.run(BrowserScripts.cancelElementPicker, in: webView, timeout: 5) }
+        Task { _ = try? await BrowserPage.run(BrowserScripts.cancelElementPicker, in: webView, timeout: 5, world: Self.pickerWorld) }
     }
+
+    /// The world the element picker runs in, apart from the page's scripts.
+    static var pickerWorld: WKContentWorld { .defaultClient }
 
     static func hex(_ color: NSColor) -> String {
         let rgb = color.usingColorSpace(.sRGB) ?? color
@@ -655,7 +734,17 @@ public final class BrowserPaneController: NSViewController {
 
     // MARK: Favicon
 
-    private static var favicons: [String: NSImage] = [:]
+    /// A session for the pane's icons, routed the way its pages are; `nil`
+    /// in a remote tab whose server's proxy isn't running, since going
+    /// direct would leave the server's network.
+    private func faviconSession() -> URLSession? {
+        if let server = network.server {
+            guard let proxy = profiles.proxy?(server) else { return nil }
+            return BrowserFavicons.session(remote: true, proxy: proxy, base: .ephemeral)
+        }
+        return BrowserFavicons.session(remote: false, proxy: nil,
+                                       base: profiles.localSessionConfiguration?() ?? .ephemeral)
+    }
 
     private func loadFavicon() {
         guard let webView else { return }
@@ -664,19 +753,24 @@ public final class BrowserPaneController: NSViewController {
         return link ? link.href : new URL('/favicon.ico', location.href).href;
         """
         let pageURL = page.url
+        let remote = network.server != nil
+        let scope = (profile: profile.id, server: network.server.map { "\($0)" })
         Task { [weak self] in
             guard let value = try? await BrowserPage.run(script, in: webView, timeout: 5, world: .defaultClient),
-                  let href = value.string, let url = URL(string: href),
-                  ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+                  let href = value.string, let url = URL(string: href), BrowserFavicons.allows(url, remote: remote),
                   self?.webView === webView, self?.page.url == pageURL
             else { return }
-            if let cached = Self.favicons[href] {
+            let key = BrowserFavicons.key(profile: scope.profile, server: scope.server, href: href)
+            if let cached = BrowserFavicons.shared.image(for: key) {
                 self?.setFavicon(cached)
                 return
             }
-            guard let (data, _) = try? await URLSession.shared.data(from: url), let image = NSImage(data: data) else { return }
+            guard let session = self?.faviconSession() else { return }
+            defer { session.finishTasksAndInvalidate() }
+            guard let data = await BrowserFavicons.fetch(url, session: session, remote: remote),
+                  let image = NSImage(data: data), image.isValid else { return }
             image.size = NSSize(width: 16, height: 16)
-            Self.favicons[href] = image
+            BrowserFavicons.shared.store(image, for: key)
             guard let self, self.webView === webView, self.page.url == pageURL else { return }
             self.setFavicon(image)
             self.host?.browserPane(self, didLoadFavicon: image, for: pageURL)
@@ -751,10 +845,24 @@ extension BrowserPaneController: WKNavigationDelegate, WKUIDelegate, WKDownloadD
             if byUser { openExternally(url) }
             return (.cancel, preferences)
         }
-        if network.server != nil, RemoteLoopback.isLoopback(url), navigationAction.targetFrame?.isMainFrame == true {
-            // A loopback address would bypass the server's proxy; load its reserved name instead.
-            load(url.absoluteString)
-            return (.cancel, preferences)
+        if network.server != nil {
+            let mainFrame = navigationAction.targetFrame?.isMainFrame == true
+            let subframe = navigationAction.targetFrame?.isMainFrame == false
+            if mainFrame, RemoteLoopback.isLoopback(url) {
+                // A loopback address would bypass the server's proxy; load its reserved name instead.
+                let proxied = RemoteLoopback.proxied(url.absoluteString)
+                if proxied != url.absoluteString {
+                    load(url.absoluteString)
+                } else {
+                    page.error = LoadError(url: url.absoluteString,
+                                           message: "This address names this Mac. Use localhost to reach the server's.")
+                    refreshChrome()
+                }
+                return (.cancel, preferences)
+            }
+            if subframe, RemoteLoopbackRules.blocksFrameNavigation(to: url, top: webView.url) {
+                return (.cancel, preferences)
+            }
         }
         if navigationAction.shouldPerformDownload { return (.download, preferences) }
         if navigationAction.modifierFlags.contains(.command), navigationAction.navigationType == .linkActivated {
@@ -765,6 +873,7 @@ extension BrowserPaneController: WKNavigationDelegate, WKUIDelegate, WKDownloadD
     }
 
     public func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse) async -> WKNavigationResponsePolicy {
+        // Downloads ask first in `decideDestinationUsing`, unless an agent drives the pane.
         navigationResponse.canShowMIMEType ? .allow : .download
     }
 
@@ -841,9 +950,33 @@ extension BrowserPaneController: WKNavigationDelegate, WKUIDelegate, WKDownloadD
     }
 
     public func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String) async -> URL? {
-        let destination = Self.downloadDestination(for: suggestedFilename)
-        if let id = agent.downloadIds[ObjectIdentifier(download)] { agent.download(id, path: destination.path) }
+        let id = agent.downloadIds[ObjectIdentifier(download)]
+        guard let destination = Self.downloadDestination(for: suggestedFilename) else {
+            if let id { agent.download(id, state: "failed", error: "the file name is not allowed") }
+            return nil
+        }
+        // A page can start a download on its own; only an agent's go without asking.
+        if !agent.driven {
+            let source = RemoteLoopback.unproxied(response.url?.absoluteString ?? "")
+            guard await confirmDownload(destination.lastPathComponent, from: source) else {
+                if let id { agent.download(id, state: "cancelled") }
+                return nil
+            }
+        }
+        if let id { agent.download(id, path: destination.path) }
         return destination
+    }
+
+    /// Asks before saving a file a page sent; with no window to ask on, it isn't saved.
+    private func confirmDownload(_ name: String, from source: String) async -> Bool {
+        let alert = NSAlert()
+        alert.messageText = "Download “\(name)”?"
+        let origin = URL(string: source)?.host ?? source
+        alert.informativeText = origin.isEmpty ? "It will be saved in Downloads." : "From \(origin). It will be saved in Downloads."
+        alert.window.appearance = host?.theme.nsAppearance
+        alert.addButton(withTitle: "Download")
+        alert.addButton(withTitle: "Cancel")
+        return await present(alert) == .alertFirstButtonReturn
     }
 
     public func downloadDidFinish(_ download: WKDownload) {
@@ -853,27 +986,68 @@ extension BrowserPaneController: WKNavigationDelegate, WKUIDelegate, WKDownloadD
     }
 
     public func download(_ download: WKDownload, didFailWithError error: any Error, resumeData: Data?) {
-        if let id = agent.downloadIds.removeValue(forKey: ObjectIdentifier(download)) {
+        let cancelled = (error as NSError).domain == NSURLErrorDomain && (error as NSError).code == NSURLErrorCancelled
+        if let id = agent.downloadIds.removeValue(forKey: ObjectIdentifier(download)), !cancelled {
             agent.download(id, state: "failed", error: error.localizedDescription)
         }
+        guard !cancelled else { return }
         host?.showToast("Download failed: \(error.localizedDescription)", isError: true)
     }
 
-    /// A free name for `suggested` in ~/Downloads: `name 2.ext` and so on.
-    static func downloadDestination(for suggested: String, in folder: URL? = nil) -> URL {
-        let downloads = folder ?? FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads")
-        let clean = suggested.replacingOccurrences(of: "/", with: "-").trimmingCharacters(in: .whitespaces)
-        let name = clean.isEmpty || clean.hasPrefix(".") ? "download\(clean)" : clean
+    /// The longest file name kept, in UTF-8 bytes (APFS allows 255).
+    nonisolated static let maximumFileNameBytes = 200
+
+    /// `suggested` as a safe file name: no path separators, control
+    /// characters or Unicode direction overrides that could disguise its
+    /// extension, at most `maximumFileNameBytes` long with its extension kept.
+    nonisolated static func sanitizedFileName(_ suggested: String) -> String {
+        let hidden: Set<UInt32> = [0x200E, 0x200F, 0x061C, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E,
+                                   0x2066, 0x2067, 0x2068, 0x2069, 0xFEFF]
+        var scalars = String.UnicodeScalarView()
+        for scalar in suggested.unicodeScalars {
+            if hidden.contains(scalar.value) { continue }
+            switch scalar.properties.generalCategory {
+            case .control, .format, .lineSeparator, .paragraphSeparator: continue
+            default: break
+            }
+            scalars.append(scalar == "/" || scalar == ":" || scalar == "\\" ? "-" : scalar)
+        }
+        let clean = String(scalars).trimmingCharacters(in: .whitespaces)
+        var name = clean.isEmpty || clean.hasPrefix(".") ? "download\(clean)" : clean
+        guard name.utf8.count > maximumFileNameBytes else { return name }
+        var ext = (name as NSString).pathExtension
+        if ext.utf8.count > 16 { ext = "" }
+        var base = ext.isEmpty ? name : (name as NSString).deletingPathExtension
+        let budget = maximumFileNameBytes - (ext.isEmpty ? 0 : ext.utf8.count + 1)
+        while base.utf8.count > budget { base.removeLast() }
+        name = ext.isEmpty ? base : base + "." + ext
+        return name
+    }
+
+    /// A free name for `suggested` in ~/Downloads: `name 2.ext` and so on;
+    /// `nil` when the name would leave the folder.
+    nonisolated static func downloadDestination(for suggested: String, in folder: URL? = nil) -> URL? {
+        let downloads = (folder ?? FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads")).standardizedFileURL
+        let name = sanitizedFileName(suggested)
         let base = (name as NSString).deletingPathExtension
         let ext = (name as NSString).pathExtension
         var candidate = downloads.appendingPathComponent(name)
         var number = 2
-        while FileManager.default.fileExists(atPath: candidate.path) {
+        // lstat, so a dangling link with the name counts as taken.
+        func taken(_ url: URL) -> Bool {
+            var info = stat()
+            return lstat(url.path, &info) == 0
+        }
+        while taken(candidate) {
+            guard number < 10_000 else { return nil }
             candidate = downloads.appendingPathComponent(ext.isEmpty ? "\(base) \(number)" : "\(base) \(number).\(ext)")
             number += 1
         }
-        return candidate
+        let resolved = candidate.standardizedFileURL
+        guard resolved.deletingLastPathComponent().path == downloads.path,
+              ![".", ".."].contains(resolved.lastPathComponent) else { return nil }
+        return resolved
     }
 
     public func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
