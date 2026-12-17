@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.234.5 - 2026-12-17
+
+### Fixed
+
+- Link icons in agent replies come from each site itself, so Google no longer sees the domains you link to.
+
 ## 0.234.4 - 2026-12-17
 
 ### Fixed

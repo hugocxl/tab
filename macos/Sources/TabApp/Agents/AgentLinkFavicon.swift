@@ -18,11 +18,21 @@ final class AgentLinkFavicon {
         self.fetch = fetch ?? { url in
             var request = URLRequest(url: url)
             request.timeoutInterval = 15
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await Self.session.data(for: request)
             guard let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode), data.count <= 256 * 1024 else { throw URLError(.badServerResponse) }
             return data
         }
     }
+
+    /// Carries no cookies or cache, so a site learns nothing from its icon's request but
+    /// that something shows a link to it.
+    nonisolated static let session: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpShouldSetCookies = false
+        configuration.httpCookieAcceptPolicy = .never
+        configuration.urlCache = nil
+        return URLSession(configuration: configuration)
+    }()
 
     nonisolated static let hostMarks: [String: AppIcon] = [
         "github.com": .github, "gitlab.com": .gitlab, "bitbucket.org": .bitbucket,
@@ -59,11 +69,14 @@ final class AgentLinkFavicon {
         return [24, 16, 8, 0].map { String((value >> $0) & 255) }.joined(separator: ".")
     }
 
+    /// The site's own `/favicon.ico`. Asking an icon service instead, such as Google's,
+    /// would tell it every domain in every conversation; a site that keeps its icon
+    /// elsewhere shows the globe.
     nonisolated static func requestURL(host: String) -> URL? {
-        guard AgentFaviconHost.isPublic(host) else { return nil }
-        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.!~*'()")
-        guard let encoded = host.addingPercentEncoding(withAllowedCharacters: allowed) else { return nil }
-        return URL(string: "https://www.google.com/s2/favicons?domain=\(encoded)&sz=32")
+        guard AgentFaviconHost.isPublic(host),
+              host.unicodeScalars.allSatisfy({ $0.isASCII && (CharacterSet.alphanumerics.contains($0) || "-_.[]:".unicodeScalars.contains($0)) })
+        else { return nil }
+        return URL(string: "https://\(host)/favicon.ico")
     }
 
     /// The icon for `url`'s host. `fetch` false, as while the message still streams and

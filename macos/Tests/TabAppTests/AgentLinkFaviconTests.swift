@@ -398,13 +398,14 @@ final class AgentLinkFaviconTests: XCTestCase {
     ]
     """########
 
-    // Captured from source e5909e53 hostClassification.ts and favicon.ts.
+    // Hosts captured from source e5909e53 hostClassification.ts; requests go to each site itself, never to an
+    // icon service that would see every linked domain.
     private static let urls = ########"""
     [
       {
         "url": "https://example.com/a",
         "host": "example.com",
-        "request": "https://www.google.com/s2/favicons?domain=example.com&sz=32"
+        "request": "https://example.com/favicon.ico"
       },
       {
         "url": "http://LOCALHOST:3000/a",
@@ -434,17 +435,17 @@ final class AgentLinkFaviconTests: XCTestCase {
       {
         "url": "https://8.8.8.8",
         "host": "8.8.8.8",
-        "request": "https://www.google.com/s2/favicons?domain=8.8.8.8&sz=32"
+        "request": "https://8.8.8.8/favicon.ico"
       },
       {
         "url": "https://[2606:4700:4700::1111]",
         "host": "[2606:4700:4700::1111]",
-        "request": "https://www.google.com/s2/favicons?domain=%5B2606%3A4700%3A4700%3A%3A1111%5D&sz=32"
+        "request": "https://[2606:4700:4700::1111]/favicon.ico"
       },
       {
         "url": "https://github.com.",
         "host": "github.com.",
-        "request": "https://www.google.com/s2/favicons?domain=github.com.&sz=32"
+        "request": "https://github.com./favicon.ico"
       },
       {
         "url": "https://api.internal.example.com",
@@ -454,12 +455,12 @@ final class AgentLinkFaviconTests: XCTestCase {
       {
         "url": "https://bücher.de",
         "host": "xn--bcher-kva.de",
-        "request": "https://www.google.com/s2/favicons?domain=xn--bcher-kva.de&sz=32"
+        "request": "https://xn--bcher-kva.de/favicon.ico"
       },
       {
         "url": "https://[0:0:0:0:0:ffff:8.8.8.8]",
         "host": "[::ffff:808:808]",
-        "request": "https://www.google.com/s2/favicons?domain=%5B%3A%3Affff%3A808%3A808%5D&sz=32"
+        "request": "https://[::ffff:808:808]/favicon.ico"
       },
       {
         "url": "https://[0:0:0:0:0:ffff:192.168.1.1]",
