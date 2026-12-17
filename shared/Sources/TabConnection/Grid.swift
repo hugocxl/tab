@@ -103,13 +103,17 @@ public struct RunGrid: Hashable, Sendable {
         if frame.reset {
             clearHistory()
             size = frame.size
-            let height = max(Int(frame.size.rows), (frame.rows.map { Int($0.index) + 1 }.max() ?? 0))
-            rows = Array(repeating: [], count: height)
+            // The frame's own height: rows below it are dropped, never grown into.
+            rows = Self.blank(frame.size.rows)
             changes.full = true
         }
         if historyTotal != frame.historyRows {
             if scrollOffset > 0, frame.historyRows > historyTotal {
-                scrollOffset += Int(frame.historyRows - historyTotal)
+                // Saturating: a server's history count is any UInt64, and `clampScroll` brings
+                // the offset back within the fetched history right after.
+                let added = frame.historyRows - historyTotal
+                let room = UInt64(Int.max - scrollOffset)
+                scrollOffset = added >= room ? Int.max : scrollOffset + Int(added)
             }
             historyTotal = frame.historyRows
             changes.full = changes.full || scrollOffset > 0

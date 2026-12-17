@@ -113,7 +113,9 @@ final class PaneTrafficTests: XCTestCase {
     }
 
     func testSimulatorDriveValidationBoundsAgentInput() {
-        func drive(_ steps: [SimulatorStep]) -> RequestBody { .simulatorDrive(simulator: .iOS("X"), drive: SimulatorDrive(steps: steps)) }
+        func drive(_ steps: [SimulatorStep]) -> RequestBody {
+            .simulatorDrive(simulator: .iOS("8B6C7A2E-1F3D-4C5B-9A8E-7D6C5B4A3F21"), drive: SimulatorDrive(steps: steps))
+        }
         XCTAssertNoThrow(try drive([.tap(.ref("e1"), count: 1, hold: 0)]).validate())
         XCTAssertThrowsError(try drive([.tap(.ref("e1"), count: 0, hold: 0)]).validate())
         XCTAssertThrowsError(try drive([.tap(.point(x: .nan, y: 1), count: 1, hold: 0)]).validate())

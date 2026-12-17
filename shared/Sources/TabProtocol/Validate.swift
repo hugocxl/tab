@@ -69,6 +69,35 @@ public enum Validation {
 
     static func hasNul(_ text: String) -> Bool { text.utf8.contains(0) }
 
+    /// A bundle ID, Android package or AVD name: an ASCII letter or digit, then letters,
+    /// digits, `.`, `_` and `-`, so a tool given it as an argument never reads an option or path.
+    static func isAppIdentifier(_ text: String) -> Bool {
+        let bytes = text.utf8
+        guard let first = bytes.first, bytes.count <= 256, isAlphanumeric(first) else { return false }
+        return bytes.allSatisfy { isAlphanumeric($0) || $0 == UInt8(ascii: ".") || $0 == UInt8(ascii: "_") || $0 == UInt8(ascii: "-") }
+    }
+
+    private static func isAlphanumeric(_ byte: UInt8) -> Bool {
+        (UInt8(ascii: "a") ... UInt8(ascii: "z")).contains(byte) || (UInt8(ascii: "A") ... UInt8(ascii: "Z")).contains(byte)
+            || (UInt8(ascii: "0") ... UInt8(ascii: "9")).contains(byte)
+    }
+
+    /// A URL a simulator opens: a scheme, no control characters or leading `-`, and not
+    /// `file:`, which would open the server's own files inside the simulator.
+    static func simulatorURL(_ url: String) throws(ErrorCode) {
+        guard !url.isEmpty, url.utf8.count <= Limits.maxLinkURI, !url.hasPrefix("-"), !hasControl(url),
+              let colon = url.firstIndex(of: ":") else { throw .badRequest }
+        let scheme = url[..<colon]
+        guard let first = scheme.unicodeScalars.first, first.isASCII, first.properties.isAlphabetic,
+              scheme.unicodeScalars.allSatisfy({ $0.isASCII && ($0.properties.isAlphabetic || ("0" ... "9").contains($0) || "+.-".unicodeScalars.contains($0)) }),
+              scheme.lowercased() != "file" else { throw .badRequest }
+    }
+
+    /// A path the server reads, as an app to install: no control characters or leading `-`.
+    static func simulatorPath(_ path: String) throws(ErrorCode) {
+        if path.isEmpty || path.utf8.count > 4096 || path.hasPrefix("-") || hasControl(path) { throw .badRequest }
+    }
+
     static func isBlank(_ text: String) -> Bool {
         text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
@@ -545,6 +574,8 @@ extension MouseEvent {
 extension ScreenFrame {
     public func validate() throws(ErrorCode) {
         try Validation.size(size)
+        // Rows only on the screen it describes, so a frame can't grow a client's grid.
+        guard rows.count <= Int(size.rows), rows.allSatisfy({ $0.index < size.rows }) else { throw .badRequest }
         try graphics?.validate()
     }
 }

@@ -177,8 +177,10 @@ public final class FileDescriptorStream: ByteStream, @unchecked Sendable {
     }
 }
 
+#if os(macOS)
 /// A listening Unix socket. A stale socket file left by a crashed server is
-/// replaced; a live one makes `init` throw `addressInUse`.
+/// replaced; a live one makes `init` throw `addressInUse`. Only processes of
+/// this user connect: `accept` drops any other peer before reading a byte.
 public final class UnixSocketListener: @unchecked Sendable {
     public let path: String
     private let descriptor: Int32
@@ -225,11 +227,20 @@ public final class UnixSocketListener: @unchecked Sendable {
             Darwin.close(fd)
             throw error
         }
+        for wake in pipe { _ = fcntl(wake, F_SETFD, FD_CLOEXEC) }
+        // What `bind` made must be this user's socket, not a file or link another
+        // process swapped in, which `close` would otherwise unlink.
+        var bound = stat()
+        guard lstat(path, &bound) == 0, bound.st_mode & S_IFMT == S_IFSOCK, bound.st_uid == geteuid() else {
+            Darwin.close(fd)
+            Darwin.close(pipe[0])
+            Darwin.close(pipe[1])
+            throw TransportError.system(operation: "bind", errno: EPERM)
+        }
         descriptor = fd
         wakeRead = pipe[0]
         wakeWrite = pipe[1]
-        var bound = stat()
-        fileIdentity = lstat(path, &bound) == 0 ? (bound.st_dev, bound.st_ino) : nil
+        fileIdentity = (bound.st_dev, bound.st_ino)
     }
 
     deinit {
@@ -261,6 +272,12 @@ public final class UnixSocketListener: @unchecked Sendable {
                 throw TransportError.last("accept")
             }
             _ = fcntl(client, F_SETFD, FD_CLOEXEC)
+            // Another user's process may reach the socket through a lax folder; refuse it.
+            var peerUID = uid_t(), peerGID = gid_t()
+            guard getpeereid(client, &peerUID, &peerGID) == 0, peerUID == geteuid() else {
+                Darwin.close(client)
+                continue
+            }
             return try FileDescriptorStream(socket: client)
         }
     }
@@ -287,6 +304,7 @@ public func removeOwnedFile(_ path: String, identity: (device: dev_t, inode: ino
     }
     unlink(path)
 }
+#endif
 
 private struct UnixSocketAddress {
     var storage = sockaddr_un()

@@ -459,14 +459,9 @@ extension SimulatorStep {
             try target.validate()
             try Self.seconds(timeout, max: 120)
         case .launch(let app), .terminate(let app), .uninstall(let app):
-            if app.isEmpty { throw .badRequest }
-            try Self.text(app, limit: 1024)
-        case .install(let path):
-            if path.isEmpty { throw .badRequest }
-            try Self.text(path, limit: 4096)
-        case .openURL(let url):
-            if url.isEmpty { throw .badRequest }
-            try Self.text(url, limit: Limits.maxLinkURI)
+            if !Validation.isAppIdentifier(app) { throw .badRequest }
+        case .install(let path): try Validation.simulatorPath(path)
+        case .openURL(let url): try Validation.simulatorURL(url)
         case .location(let latitude, let longitude):
             if !(-90 ... 90).contains(latitude) || !(-180 ... 180).contains(longitude) { throw .badRequest }
         case .button, .unknown: break
@@ -486,7 +481,7 @@ extension SimulatorDrive {
             if !logs.seconds.isFinite || logs.seconds <= 0 || logs.seconds > 86_400 || !(1 ... 10_000).contains(logs.lines) {
                 throw .badRequest
             }
-            if let app = logs.app { try SimulatorStep.text(app, limit: 1024) }
+            if let app = logs.app, !Validation.isAppIdentifier(app) { throw .badRequest }
         }
     }
 }

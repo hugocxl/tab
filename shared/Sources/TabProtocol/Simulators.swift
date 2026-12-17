@@ -408,8 +408,13 @@ extension SimulatorInput {
 }
 
 extension SimulatorRef {
+    /// A simulator's UDID, or an AVD's name: the server hands either to `simctl` or the
+    /// emulator as an argument, so nothing it could read as an option, path or `booted`.
     func validate() throws(ErrorCode) {
-        if id.isEmpty || id.utf8.count > 256 || Validation.hasNul(id) || id.contains("/") { throw .badRequest }
+        switch platform {
+        case .iOS: if UUID(uuidString: id) == nil { throw .badRequest }
+        case .android: if !Validation.isAppIdentifier(id) { throw .badRequest }
+        }
     }
 }
 
@@ -418,7 +423,7 @@ extension SimulatorAction {
         switch self {
         case .input(let input): try SimulatorInput.validate(input)
         case .type(let text): if text.utf8.count > Limits.maxInput || Validation.hasNul(text) { throw .badRequest }
-        case .openURL(let url): if url.isEmpty || url.utf8.count > Limits.maxLinkURI || Validation.hasNul(url) { throw .badRequest }
+        case .openURL(let url): try Validation.simulatorURL(url)
         case .rotate(let turns): if abs(turns) > 4 { throw .badRequest }
         case .boot, .shutDown, .setDark, .setHardwareKeyboard, .readSettings, .unknown: break
         }

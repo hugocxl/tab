@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.234.7 - 2026-12-17
+
+### Fixed
+
+- Shared protocol validation now tightens protected paths, screen bounds, sockets and simulator inputs.
+
 ## 0.234.6 - 2026-12-17
 
 ### Fixed

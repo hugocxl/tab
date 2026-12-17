@@ -44,14 +44,25 @@ final class GridTests: XCTestCase {
         XCTAssertTrue(grid.takeChanges().isEmpty)
     }
 
-    func testResetFrameBlanksUnnamedRowsAndGrowsToItsRows() {
+    func testResetFrameBlanksUnnamedRowsAndKeepsItsOwnHeight() {
         var grid = RunGrid(snapshot: snapshot())
         XCTAssertTrue(grid.apply(frame(1, reset: true, [row(1, "only")])).full)
         XCTAssertEqual(grid.rows, [[], [run("only")], []])
-        grid.apply(frame(2, reset: true, [row(4, "fifth")]))
-        XCTAssertEqual(grid.rows.count, 5)
+        let changes = grid.apply(frame(2, reset: true, [row(4, "fifth"), row(UInt16.max, "far")]))
+        XCTAssertEqual(grid.rows.count, 3, "rows below the frame's height never grow the grid")
         XCTAssertEqual(grid.rowText(1), "")
-        XCTAssertEqual(grid.rowText(4), "fifth")
+        XCTAssertTrue(changes.rows.isEmpty)
+    }
+
+    func testHugeHistoryGrowthWhileScrolledUpSaturates() {
+        var grid = RunGrid(snapshot: snapshot(history: [row(0, "a"), row(0, "b")], historyTotal: 2))
+        grid.scroll(by: 1)
+        grid.apply(frame(1, reset: false, [], historyRows: .max))
+        XCTAssertEqual(grid.historyTotal, .max)
+        XCTAssertEqual(grid.scrollOffset, 2, "clamped to the fetched history, not trapped on overflow")
+        grid.apply(frame(2, reset: false, [], historyRows: 3))
+        grid.apply(frame(3, reset: false, [], historyRows: .max))
+        XCTAssertEqual(grid.scrollOffset, 2)
     }
 
     func testResetAfterADelayedLargerFrameReturnsToTheRequestedHeight() {

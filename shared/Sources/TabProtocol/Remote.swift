@@ -255,6 +255,22 @@ public struct PushRegistration: Hashable, Codable, Sendable {
 
     public func validate() throws(ErrorCode) {
         if token.isEmpty || token.count > Self.maxTokenBytes { throw .badRequest }
-        if topic.isEmpty || topic.utf8.count > Self.maxTopicLength { throw .badRequest }
+        if !Self.isTopic(topic) { throw .badRequest }
+    }
+
+    /// An app's bundle ID, as APNs takes in its `apns-topic` header: ASCII letters, digits,
+    /// `.` and `-`, not starting or ending with `.`. Nothing a header could be split at.
+    static func isTopic(_ topic: String) -> Bool {
+        let bytes = topic.utf8
+        guard !bytes.isEmpty, bytes.count <= maxTopicLength, bytes.first != UInt8(ascii: "."), bytes.last != UInt8(ascii: ".") else {
+            return false
+        }
+        return bytes.allSatisfy { byte in
+            switch byte {
+            case UInt8(ascii: "a") ... UInt8(ascii: "z"), UInt8(ascii: "A") ... UInt8(ascii: "Z"), UInt8(ascii: "0") ... UInt8(ascii: "9"),
+                 UInt8(ascii: "."), UInt8(ascii: "-"): true
+            default: false
+            }
+        }
     }
 }

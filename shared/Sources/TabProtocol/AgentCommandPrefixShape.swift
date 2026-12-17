@@ -18,7 +18,11 @@ struct AgentCommandPrefixShape: Sendable {
         /// Operands, `flags`, and `valued` options with their value attached (`--name=value`)
         /// or in the next word; after `--`, operands only. Without `operands`, no operand. `numeric` also allows `-<n>` and
         /// the listed single-letter options with a number attached, such as `-n20` or `-U3`.
-        case only(flags: Set<String>, valued: Set<String>, numeric: Set<Character> = [], operands: Bool = true)
+        /// With `relativeOperands`, every operand, `--` or not, must be `.`, a path below
+        /// `./`, or a relative `.go` file, with no `..` component: a Go package elsewhere, by
+        /// absolute path, `..` or import path, is code outside the repository the grant was for.
+        case only(flags: Set<String>, valued: Set<String>, numeric: Set<Character> = [], operands: Bool = true,
+                  relativeOperands: Bool = false)
         /// Operands and, after `--`, anything plain: what follows `--` goes to a script the
         /// person already trusts by granting it, and options before it configure the
         /// package manager, which can name a shell to run the script with.
@@ -46,21 +50,31 @@ struct AgentCommandPrefixShape: Sendable {
 
     /// Whether `arguments`, the words after the shape's own, are all allowed.
     func allows(_ arguments: [String]) -> Bool {
+        // The words a shape requires past its own, such as `npm run`'s script name, must name
+        // something: `npm run --` would otherwise grant every script there is.
+        let required = minimumWords - words.count
+        if required > 0 {
+            guard arguments.count >= required,
+                  !arguments.prefix(required).contains(where: { $0.isEmpty || $0.hasPrefix("-") }) else { return false }
+        }
         switch options {
         case .any:
             return true
         case .passthrough:
             guard let separator = arguments.firstIndex(of: "--") else { return !arguments.contains { $0.hasPrefix("-") } }
             return !arguments[..<separator].contains { $0.hasPrefix("-") }
-        case .only(let flags, let valued, let numeric, let operands):
+        case .only(let flags, let valued, let numeric, let operands, let relativeOperands):
             var index = arguments.startIndex
             while index < arguments.endIndex {
                 let word = arguments[index]
                 index += 1
                 // Past `--` every word is an operand, such as a path, even one starting with `-`.
-                if word == "--" { return operands }
+                if word == "--" {
+                    guard operands else { return false }
+                    return !relativeOperands || arguments[index...].allSatisfy(Self.isRelativePackage)
+                }
                 guard word.hasPrefix("-") else {
-                    if !operands { return false }
+                    if !operands || (relativeOperands && !Self.isRelativePackage(word)) { return false }
                     continue
                 }
                 if flags.contains(word) { continue }
@@ -79,6 +93,14 @@ struct AgentCommandPrefixShape: Sendable {
             }
             return true
         }
+    }
+
+    /// `.`, `./…` or a relative `.go` file, with no `..` component.
+    static func isRelativePackage(_ word: String) -> Bool {
+        guard word == "." || word.hasPrefix("./") || (word.hasSuffix(".go") && !word.hasPrefix("/") && !word.hasPrefix("~")) else {
+            return false
+        }
+        return !word.split(separator: "/", omittingEmptySubsequences: false).contains("..")
     }
 
     /// `-<digits>`, or `-<letter><digits>` for one of `letters`.
@@ -163,9 +185,10 @@ struct AgentCommandPrefixShape: Sendable {
         .init("cargo check", .only(flags: ["--release", "--all-targets", "--workspace", "-q", "--quiet", "-v", "--verbose", "--locked",
                                            "--offline", "--all-features"],
                                    valued: ["-p", "--package", "--features"])),
-        // Not `-exec`, `-toolexec`, `-ldflags` or `-o`.
-        .init("go test", .only(flags: ["-v", "-race", "-short", "-cover", "-failfast", "-json"], valued: ["-run", "-count", "-timeout", "-skip"])),
-        .init("go build", .only(flags: ["-v", "-race"], valued: [])),
-        .init("go vet", .only(flags: [], valued: [])),
+        // Not `-exec`, `-toolexec`, `-ldflags` or `-o`, and only packages inside the repository.
+        .init("go test", .only(flags: ["-v", "-race", "-short", "-cover", "-failfast", "-json"], valued: ["-run", "-count", "-timeout", "-skip"],
+                               relativeOperands: true)),
+        .init("go build", .only(flags: ["-v", "-race"], valued: [], relativeOperands: true)),
+        .init("go vet", .only(flags: [], valued: [], relativeOperands: true)),
     ]
 }

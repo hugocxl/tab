@@ -38,14 +38,17 @@ public struct AgentProtectedPaths: Sendable, Hashable {
         self.files = files
     }
 
-    /// Agents' and editors' settings, git's configuration and hooks, CI workflows, environment
-    /// loaders, package manager settings and shell startup files.
+    /// Agents' and editors' settings (Tab's own under `~/.config/tab` among them), git's
+    /// configuration and hooks, CI workflows, environment loaders, package manager settings,
+    /// shell startup files, GnuPG's keys and launchd's agents and daemons, which run at login.
     public static let standard = AgentProtectedPaths(
         folders: [".git", ".claude", ".codex", ".agents", ".gemini", ".cursor", ".vscode", ".idea", ".zed", ".husky", ".githooks",
-                  ".github", ".devcontainer", ".direnv", ".ssh"],
+                  ".github", ".devcontainer", ".direnv", ".ssh", ".config", ".opencode", ".pi", ".kiro", ".agent", ".grok",
+                  ".gnupg", "LaunchAgents", "LaunchDaemons"],
         files: [".mcp.json", "CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "GEMINI.md", ".envrc", ".gitattributes", ".gitmodules",
                 ".gitconfig", ".npmrc", ".yarnrc", ".yarnrc.yml", ".pre-commit-config.yaml", ".zshrc", ".zshenv", ".zprofile",
-                ".zlogin", ".zlogout", ".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".profile", ".inputrc"])
+                ".zlogin", ".zlogout", ".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".profile", ".inputrc",
+                "opencode.json", "opencode.jsonc", "config.fish"])
 
     /// Whether `path` names a protected file or lies in a protected folder. Inside `folder`,
     /// such as the repository's, only the part below it counts, so a repository that itself lives
