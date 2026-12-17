@@ -347,6 +347,15 @@ public final class SourceControlController: NSViewController, NSTableViewDataSou
         }
     }
 
+    /// A pull request's page, only when it is a web address: the URL comes
+    /// from the Git host's CLI, and a `file:`, `smb:` or other URL would
+    /// open a local app or share instead of a page.
+    nonisolated static func pullRequestURL(_ text: String) -> URL? {
+        guard let url = URL(string: text), ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+              let host = url.host, !host.isEmpty else { return nil }
+        return url
+    }
+
     private func openPullRequest(_ draft: GitDraft, transport: NativeTransport, repository: RepositoryId) {
         setBusy(true)
         let action = GitAction.pullRequest(.create(title: draft.title, body: draft.body, baseBranch: nil, draft: false))
@@ -357,7 +366,7 @@ public final class SourceControlController: NSViewController, NSTableViewDataSou
             switch result {
             case .success(.pullRequest(let pullRequest?)):
                 self.host?.showToast("Opened pull request #\(pullRequest.number).", style: .success)
-                if let url = URL(string: pullRequest.url) { NSWorkspace.shared.open(url) }
+                if let url = Self.pullRequestURL(pullRequest.url) { NSWorkspace.shared.open(url) }
             case .success:
                 self.host?.showToast("Opened the pull request.", style: .success)
             case .failure(let error):

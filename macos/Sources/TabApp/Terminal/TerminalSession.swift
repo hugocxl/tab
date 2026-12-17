@@ -62,8 +62,12 @@ public enum TerminalSessionState: Equatable, Sendable {
     func terminalSession(_ session: TerminalSessionController, didChangeDirectory directory: ServerPath)
     func terminalSession(_ session: TerminalSessionController, didChangeForegroundProcess process: ForegroundProcess)
     func terminalSessionDidRingBell(_ session: TerminalSessionController)
-    /// A program wrote the clipboard (OSC 52); the text is already on it.
+    /// A program in the focused terminal wrote the clipboard (OSC 52); the
+    /// text is already on it.
     func terminalSession(_ session: TerminalSessionController, didWriteClipboard text: String)
+    /// A program in a terminal the user is not typing in tried to write the
+    /// clipboard (OSC 52); the clipboard was left alone.
+    func terminalSession(_ session: TerminalSessionController, didRefuseClipboardWrite text: String)
     func terminalSession(_ session: TerminalSessionController, didChangeInputModes modes: InputModes)
     func terminalSession(_ session: TerminalSessionController, didChangeFontSize size: Double)
     func terminalSession(_ session: TerminalSessionController, didFail error: Error)
@@ -76,6 +80,7 @@ public extension TerminalSessionControllerDelegate {
     func terminalSession(_ session: TerminalSessionController, didChangeForegroundProcess process: ForegroundProcess) {}
     func terminalSessionDidRingBell(_ session: TerminalSessionController) {}
     func terminalSession(_ session: TerminalSessionController, didWriteClipboard text: String) {}
+    func terminalSession(_ session: TerminalSessionController, didRefuseClipboardWrite text: String) {}
     func terminalSession(_ session: TerminalSessionController, didChangeInputModes modes: InputModes) {}
     func terminalSession(_ session: TerminalSessionController, didChangeFontSize size: Double) {}
     func terminalSession(_ session: TerminalSessionController, didFail error: Error) {}
@@ -126,6 +131,14 @@ public extension TerminalSessionControllerDelegate {
         return path
     }
 
+    /// The pasteboard OSC 52 writes go to; tests swap in a private one.
+    var clipboard: NSPasteboard = .general
+    /// Whether the user is typing in this terminal: the app is active, its
+    /// window is key and the terminal is its first responder. Only then may
+    /// a program write the clipboard, so a background, hidden or remote
+    /// terminal cannot silently replace what the user copied.
+    var isFocusedForClipboard: () -> Bool = { false }
+
     private var visible = true
     private var attachTask: Task<Void, Never>?
     private var eventTask: Task<Void, Never>?
@@ -160,6 +173,8 @@ public extension TerminalSessionControllerDelegate {
         containerView.findBar.delegate = self
         view.host = self
         if let cachedGrid { view.setGrid(cachedGrid) }
+        let terminal = view
+        isFocusedForClipboard = { [weak terminal] in terminal?.isFocusedForTyping ?? false }
     }
 
     // MARK: Attaching
@@ -348,7 +363,11 @@ public extension TerminalSessionControllerDelegate {
             view.updateGrid { $0.screenPrompts(seq: seq, rows: rows) }
         case .clipboardWrite(let text):
             guard !text.isEmpty, text.utf8.count <= Limits.maxClipboardText else { return }
-            let pasteboard = NSPasteboard.general
+            guard isFocusedForClipboard() else {
+                delegate?.terminalSession(self, didRefuseClipboardWrite: text)
+                return
+            }
+            let pasteboard = clipboard
             pasteboard.clearContents()
             pasteboard.setString(text, forType: .string)
             delegate?.terminalSession(self, didWriteClipboard: text)

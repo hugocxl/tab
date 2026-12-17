@@ -2,6 +2,7 @@ import AppKit
 import Darwin
 import TabClient
 import TabCore
+import TabProtocol
 
 /// Answers `app.sock`: `tab <folder>`, a second launch handing its folder
 /// over, `tab browser`, showing terminals and agents in panes, opening
@@ -11,6 +12,9 @@ import TabCore
 public final class AppSocketHandler {
     unowned let model: AppModel
     private var server: AppSocketServer?
+    /// Agent conversations the user let run a sensitive command, by command,
+    /// until the app quits.
+    private var approved: Set<String> = []
 
     public init(model: AppModel) {
         self.model = model
@@ -20,9 +24,10 @@ public final class AppSocketHandler {
     public func listen() throws {
         guard server == nil else { return }
         let socket = model.dirs.appSocket
-        server = try AppSocketServer(socket: socket) { [weak self] request in
-            await self?.handle(request) ?? .failed("Tab is closing")
-        }
+        server = try AppSocketServer(socket: socket, peerHandler: { [weak self] request, peer in
+            let caller = AppSocketCaller.resolve(pid: peer.pid)
+            return await self?.handle(request, caller: caller) ?? .failed("Tab is closing")
+        })
     }
 
     public func close() {
@@ -30,11 +35,23 @@ public final class AppSocketHandler {
         server = nil
     }
 
-    public func handle(_ request: AppRequest) async -> AppReply {
+    /// Browser commands that hand out the user's sign-ins: an agent needs
+    /// the user's say-so for them.
+    static let sensitiveBrowserCommands: Set<String> = [BrowserCommand.cookiesGet.rawValue, BrowserCommand.stateSave.rawValue]
+
+    /// Answers `request` from `caller`, who the kernel says connected. A
+    /// caller inside an agent conversation, or one that could not be checked,
+    /// may not read the browser's cookies or saved state without the user
+    /// agreeing, nor force a tab closed when that would lose work.
+    public func handle(_ request: AppRequest, caller: AppSocketCaller = .user) async -> AppReply {
         switch request {
         case .open(let path):
             return open(path)
         case .browser(let command, let args):
+            if Self.sensitiveBrowserCommands.contains(command), caller.isRestricted,
+               !(await approve(command, caller: caller)) {
+                return .failed("The user did not let this agent run browser \(command)")
+            }
             do {
                 return .ok(try await model.browserAutomation.handle(command: command, args: args))
             } catch {
@@ -52,7 +69,7 @@ public final class AppSocketHandler {
             return .ok(.bool(true))
         case .pane(let control):
             do {
-                return .ok(try await model.control(control))
+                return .ok(try await model.control(Self.limit(control, for: caller)))
             } catch {
                 return .failed(error.localizedDescription)
             }
@@ -61,6 +78,33 @@ public final class AppSocketHandler {
         case .unknown(let type):
             return .failed("unknown command \(type)")
         }
+    }
+
+    /// What `caller` may ask of `control`: an agent cannot force a tab
+    /// closed, so the app's own check stands and a worktree's tab that would
+    /// lose work stays open.
+    nonisolated static func limit(_ control: AppPaneControl, for caller: AppSocketCaller) -> AppPaneControl {
+        var control = control
+        if control.action == .closeTab, control.force == true, caller.isRestricted { control.force = false }
+        return control
+    }
+
+    /// Asks the user whether `caller` may run the sensitive `command`,
+    /// remembering a yes for that conversation until the app quits.
+    private func approve(_ command: String, caller: AppSocketCaller) async -> Bool {
+        let key = caller.agentProcess.map { "\($0) \(command)" }
+        if let key, approved.contains(key) { return true }
+        guard let presenter = model.presenter else { return false }
+        let what = command == BrowserCommand.cookiesGet.rawValue
+            ? "read the browser’s cookies" : "save the browser’s cookies and site data"
+        let who = caller.agentProcess == nil ? "A program Tab could not identify" : "An agent"
+        presenter.bringToFront()
+        let allowed = await presenter.confirm(
+            title: "Let \(who.lowercased()) \(what)?",
+            message: "\(who) asked to \(what) with `tab browser`. They hold your sign-ins to the sites you opened.",
+            confirm: "Allow", destructive: true)
+        if allowed, let key { approved.insert(key) }
+        return allowed
     }
 
     /// Why a new pane can't open beside the pane `anchor` names; `nil` when
@@ -87,6 +131,96 @@ public final class AppSocketHandler {
         }
         guard model.addRepository(resolved) != nil else { return .failed("Could not open \(path)") }
         return .ok(.bool(true))
+    }
+}
+
+/// Who sent an `app.sock` request, from the kernel's process tree rather
+/// than anything the caller reports. `tabd` starts every terminal and agent:
+/// a terminal's process gets a pseudo-terminal, an agent conversation's runs
+/// on pipes. So a caller whose session process (the child of the outermost
+/// `tabd` above it) has no controlling terminal runs inside an agent, however
+/// it changed its own environment or terminal. A caller outside `tabd` with a
+/// terminal is the user's shell in another app; one with neither could be
+/// anything, such as a process an agent left behind, and counts as unverified.
+public struct AppSocketCaller: Hashable, Sendable {
+    public enum Kind: Hashable, Sendable {
+        /// A Tab terminal, or a terminal in another app.
+        case user
+        /// Inside an agent conversation whose process is `pid`.
+        case agent(pid_t)
+        /// The kernel could not say, or the caller runs without a terminal
+        /// outside Tab.
+        case unverified
+    }
+
+    public var kind: Kind
+
+    public init(_ kind: Kind) {
+        self.kind = kind
+    }
+
+    public static let user = AppSocketCaller(.user)
+
+    /// Runs inside an agent conversation, or could not be checked.
+    public var isRestricted: Bool { kind != .user }
+
+    /// What a remembered approval is keyed by: the agent's process.
+    var agentProcess: pid_t? {
+        if case .agent(let pid) = kind { return pid }
+        return nil
+    }
+
+    static let maxDepth = 256
+
+    /// One process as the walk needs it.
+    struct Process: Hashable {
+        var parent: pid_t
+        var name: String
+        var hasTerminal: Bool
+    }
+
+    /// The caller with process `pid`.
+    public static func resolve(pid: pid_t?) -> AppSocketCaller {
+        resolve(pid: pid, process: ProcessTree.process(_:))
+    }
+
+    static func resolve(pid: pid_t?, process: (pid_t) -> Process?) -> AppSocketCaller {
+        guard let pid, pid > 1, let caller = process(pid) else { return AppSocketCaller(.unverified) }
+        // The chain from the caller up to launchd.
+        var chain: [(pid: pid_t, process: Process)] = [(pid, caller)]
+        while let last = chain.last, last.process.parent > 1, chain.count < maxDepth {
+            guard let parent = process(last.process.parent) else { return AppSocketCaller(.unverified) }
+            chain.append((last.process.parent, parent))
+        }
+        guard chain.count < maxDepth else { return AppSocketCaller(.unverified) }
+        // The outermost tabd: one an agent started itself would sit below the real one.
+        if let server = chain.lastIndex(where: { $0.process.name == Executable.server }) {
+            guard server > 0 else { return AppSocketCaller(.user) } // tabd itself
+            let session = chain[server - 1]
+            return AppSocketCaller(session.process.hasTerminal ? .user : .agent(session.pid))
+        }
+        return AppSocketCaller(caller.hasTerminal ? .user : .unverified)
+    }
+}
+
+/// Reads other processes from the kernel.
+enum ProcessTree {
+    static func process(_ pid: pid_t) -> AppSocketCaller.Process? {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0, info.kp_proc.p_pid == pid else { return nil }
+        var path = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        let length = proc_pidpath(pid, &path, UInt32(path.count))
+        let name: String
+        if length > 0 {
+            name = URL(fileURLWithPath: String(decoding: path[..<Int(length)].map { UInt8(bitPattern: $0) }, as: UTF8.self))
+                .lastPathComponent
+        } else {
+            name = withUnsafeBytes(of: info.kp_proc.p_comm) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        }
+        let terminal = info.kp_proc.p_flag & P_CONTROLT != 0 && info.kp_eproc.e_tdev != -1
+        return AppSocketCaller.Process(parent: info.kp_eproc.e_ppid, name: name, hasTerminal: terminal)
     }
 }
 

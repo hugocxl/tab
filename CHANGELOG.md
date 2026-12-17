@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.234.12 - 2026-12-17
+
+### Fixed
+
+- Terminal links, OSC 52 clipboard writes, PR links and app socket actions now verify targets and callers.
+
 ## 0.234.11 - 2026-12-17
 
 ### Fixed

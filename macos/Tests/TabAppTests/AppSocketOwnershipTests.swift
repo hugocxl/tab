@@ -128,3 +128,102 @@ final class AppSocketOwnershipTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: dirs.appSocket.path))
     }
 }
+
+@MainActor
+final class AppSocketCallerTests: XCTestCase {
+    func testAgentsAreFoundFromTheProcessTreeHoweverTheCallerDressesUp() {
+        typealias P = AppSocketCaller.Process
+        func resolve(_ pid: pid_t?, _ tree: [pid_t: P]) -> AppSocketCaller {
+            AppSocketCaller.resolve(pid: pid, process: { tree[$0] })
+        }
+        // launchd ← 10 tabd ← 20 agent CLI (pipes) ← 30 sh ← 40 script (new pty) ← 50 tab.
+        let agentTree: [pid_t: P] = [
+            10: P(parent: 1, name: "tabd", hasTerminal: false),
+            20: P(parent: 10, name: "claude", hasTerminal: false),
+            30: P(parent: 20, name: "sh", hasTerminal: false),
+            40: P(parent: 30, name: "script", hasTerminal: false),
+            50: P(parent: 40, name: "tab", hasTerminal: true),
+        ]
+        XCTAssertEqual(resolve(50, agentTree).kind, .agent(20), "a pseudo-terminal of its own does not make it the user")
+        // An agent that starts its own "tabd" to look like a terminal is still below the real one.
+        var fake = agentTree
+        fake[45] = P(parent: 40, name: "tabd", hasTerminal: false)
+        fake[46] = P(parent: 45, name: "zsh", hasTerminal: true)
+        fake[50] = P(parent: 46, name: "tab", hasTerminal: true)
+        XCTAssertEqual(resolve(50, fake).kind, .agent(20))
+        // The user's shell in a Tab terminal: tabd ← zsh on a pty ← tab.
+        let terminal: [pid_t: P] = [
+            10: P(parent: 1, name: "tabd", hasTerminal: false),
+            20: P(parent: 10, name: "zsh", hasTerminal: true),
+            30: P(parent: 20, name: "tab", hasTerminal: true),
+        ]
+        XCTAssertEqual(resolve(30, terminal), .user)
+        // Another terminal app, and a process without a terminal outside Tab.
+        let outside: [pid_t: P] = [
+            10: P(parent: 1, name: "iTerm2", hasTerminal: false),
+            20: P(parent: 10, name: "zsh", hasTerminal: true),
+            30: P(parent: 20, name: "tab", hasTerminal: true),
+            40: P(parent: 1, name: "tab", hasTerminal: false),
+        ]
+        XCTAssertEqual(resolve(30, outside), .user)
+        XCTAssertEqual(resolve(40, outside).kind, .unverified, "a daemonized process is not trusted")
+        XCTAssertEqual(resolve(nil, outside).kind, .unverified)
+        XCTAssertEqual(resolve(30, [30: P(parent: 20, name: "tab", hasTerminal: true)]).kind, .unverified,
+                       "a walk cut short could hide an agent")
+        XCTAssertEqual(resolve(5, [5: P(parent: 5, name: "x", hasTerminal: true)]).kind, .unverified, "a loop ends")
+    }
+
+    func testTheKernelReportsParentsNamesAndTerminals() throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        process.arguments = ["5"]
+        process.standardInput = Pipe()
+        process.standardOutput = Pipe()
+        try process.run()
+        defer { process.terminate() }
+        let child = try XCTUnwrap(ProcessTree.process(process.processIdentifier))
+        XCTAssertEqual(child.parent, getpid())
+        XCTAssertEqual(child.name, "sleep")
+        XCTAssertNotNil(ProcessTree.process(getpid()))
+        XCTAssertNil(ProcessTree.process(pid_t(Int32.max)))
+    }
+
+    func testTheServerHandsTheKernelPeerToTheHandler() async throws {
+        let socket = URL(fileURLWithPath: "/tmp/tab-peer-\(UUID().uuidString.prefix(8)).sock")
+        let server = try AppSocketServer(socket: socket, peerHandler: { _, peer in
+            .ok(.int(Int64(peer.pid ?? -1)))
+        })
+        defer { server.close() }
+        let reply = try await Task.detached { try AppSocket.call(socket: socket, .hosts, timeout: 5) }.value
+        XCTAssertEqual(reply, .int(Int64(getpid())))
+    }
+
+    func testAgentsNeedTheUserForCookiesAndStateAndCannotForceTabsClosed() async throws {
+        let model = AppModel(dirs: try ModelFixtures.profile())
+        let presenter = ModelTestPresenter()
+        presenter.confirms = false
+        model.presenter = presenter
+        let handler = AppSocketHandler(model: model)
+        let agent = AppSocketCaller(.agent(4242))
+        for command in ["cookies.get", "state.save"] {
+            let reply = await handler.handle(.browser(command: command, args: [:]), caller: agent)
+            XCTAssertEqual(reply, .failed("The user did not let this agent run browser \(command)"))
+        }
+        XCTAssertEqual(presenter.confirmations.count, 2)
+        _ = await handler.handle(.browser(command: "cookies.get", args: [:]), caller: .user)
+        XCTAssertEqual(presenter.confirmations.count, 2, "the user's own shell is not asked")
+        _ = await handler.handle(.browser(command: "cookies.get", args: [:]),
+                                 caller: AppSocketCaller(.unverified))
+        XCTAssertEqual(presenter.confirmations.count, 3, "an unverified caller is asked")
+
+        presenter.confirms = true
+        _ = await handler.handle(.browser(command: "cookies.get", args: [:]), caller: agent)
+        _ = await handler.handle(.browser(command: "cookies.get", args: [:]), caller: agent)
+        XCTAssertEqual(presenter.confirmations.count, 4, "a yes holds for that agent")
+
+        let forced = AppPaneControl(.closeTab, pane: "x", force: true)
+        XCTAssertEqual(AppSocketHandler.limit(forced, for: agent).force, false)
+        XCTAssertEqual(AppSocketHandler.limit(forced, for: .user).force, true)
+        XCTAssertEqual(AppSocketHandler.limit(AppPaneControl(.close, force: true), for: agent).force, true)
+    }
+}

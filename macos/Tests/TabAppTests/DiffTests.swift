@@ -118,4 +118,13 @@ final class DiffDocumentTests: XCTestCase {
         XCTAssertTrue(DiffPaneController.existing(repository: host.nativeRepository.id, path: "a.swift", staged: true) === pane)
         XCTAssertNil(DiffPaneController.existing(repository: host.nativeRepository.id, path: "a.swift", staged: false))
     }
+
+    func testPullRequestURLsOpenOnlyWebPages() {
+        XCTAssertEqual(SourceControlController.pullRequestURL("https://github.com/o/r/pull/7")?.host, "github.com")
+        XCTAssertNotNil(SourceControlController.pullRequestURL("HTTP://git.example.com/pr/1"))
+        for url in ["file:///Applications/Calculator.app", "smb://attacker.example/share", "javascript:alert(1)",
+                    "https:///no-host", "vnc://host", "x-apple.systempreferences:", "", "github.com/o/r/pull/7"] {
+            XCTAssertNil(SourceControlController.pullRequestURL(url), url)
+        }
+    }
 }

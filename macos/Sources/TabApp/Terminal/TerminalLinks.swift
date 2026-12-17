@@ -8,11 +8,44 @@ public struct TerminalLinkCandidate: Hashable, Sendable {
     public var row: Int
     public var columns: Range<UInt16>
     public var text: String
+    /// An OSC 8 hyperlink, whose shown text can differ from where it goes.
+    public var isHyperlink: Bool
 
-    public init(row: Int, columns: Range<UInt16>, text: String) {
+    public init(row: Int, columns: Range<UInt16>, text: String, isHyperlink: Bool = false) {
         self.row = row
         self.columns = columns
         self.text = text
+        self.isHyperlink = isHyperlink
+    }
+}
+
+/// Where a link really goes, for its tooltip and confirmations: the full
+/// URL or path, with invisible and direction-changing characters escaped so
+/// the text a program printed cannot disguise it.
+public enum TerminalLinkPreview {
+    public static func text(for target: TerminalLinkTarget) -> String {
+        switch target {
+        case .url(let url):
+            return escape(url.absoluteString)
+        case .file(let path, let line, let column):
+            var text = escape(path)
+            if let line { text += ":\(line)" }
+            if let column { text += ":\(column)" }
+            return text
+        }
+    }
+
+    static func escape(_ text: String) -> String {
+        var result = ""
+        for scalar in text.unicodeScalars {
+            switch scalar.properties.generalCategory {
+            case .control, .format, .lineSeparator, .paragraphSeparator, .privateUse, .unassigned, .surrogate:
+                result += String(format: "\\u{%X}", scalar.value)
+            default:
+                result.unicodeScalars.append(scalar)
+            }
+        }
+        return result
     }
 }
 
@@ -32,7 +65,7 @@ public enum TerminalLinkDetector {
 
     public static func detect(runs: [Run], row: Int, column: UInt16, links: [LinkSpan] = []) -> TerminalLinkCandidate? {
         if let span = links.first(where: { $0.start <= column && column < $0.end }) {
-            return TerminalLinkCandidate(row: row, columns: span.start..<span.end, text: span.uri)
+            return TerminalLinkCandidate(row: row, columns: span.start..<span.end, text: span.uri, isHyperlink: true)
         }
         var scalars: [Unicode.Scalar] = []
         var cells: [Range<UInt16>] = []

@@ -1,4 +1,5 @@
 import AppKit
+import UniformTypeIdentifiers
 import TabClient
 import TabCore
 import TabProtocol
@@ -276,6 +277,14 @@ extension TerminalPane: TerminalSessionControllerDelegate {
         model?.notify(.state)
     }
 
+    func terminalSession(_ session: TerminalSessionController, didWriteClipboard text: String) {
+        model?.presenter?.showToast("A program in the terminal copied to the clipboard", style: .info)
+    }
+
+    func terminalSession(_ session: TerminalSessionController, didRefuseClipboardWrite text: String) {
+        model?.presenter?.showToast("Kept the clipboard: a terminal you are not typing in tried to copy to it", style: .info)
+    }
+
     func terminalSession(_ session: TerminalSessionController, didChangeFontSize size: Double) {
         fontSize = size
         model?.terminalFontSizes[pane.description] = size
@@ -296,6 +305,18 @@ extension TerminalPane: TerminalViewDelegate {
     func terminalView(_ view: TerminalView, openURL url: URL) {
         guard let model else { return }
         let scheme = url.scheme?.lowercased() ?? ""
+        if url.isFileURL {
+            // Never straight to Launch Services: a file link could name an
+            // app or script, which would run without asking.
+            let path = url.path
+            guard !path.isEmpty else { return }
+            if session?.isRemote ?? false {
+                terminalView(view, openRemoteFile: path, line: nil, column: nil)
+            } else {
+                terminalView(view, openFile: path, line: nil, column: nil)
+            }
+            return
+        }
         if model.settings.browser.enabled, model.settings.browser.openTerminalLinks, ["http", "https"].contains(scheme) {
             model.openBrowser(url: url.absoluteString, repository: repository)
             return
@@ -318,7 +339,7 @@ extension TerminalPane: TerminalViewDelegate {
             Task { @MainActor in
                 let open = await model.presenter?.confirm(
                     title: "Open this link in \(name)?",
-                    message: "A program in the terminal printed “\(url.absoluteString)”.",
+                    message: "A program in the terminal printed “\(TerminalLinkPreview.text(for: .url(url)))”.",
                     confirm: "Open", destructive: false
                 ) ?? false
                 if open { NSWorkspace.shared.open(url) }
@@ -326,26 +347,117 @@ extension TerminalPane: TerminalViewDelegate {
         }
     }
 
-    /// Links that open without asking: web, mail and files.
-    static let directLinkSchemes: Set<String> = ["http", "https", "mailto", "file"]
+    /// Links that open without asking: web and mail. File links never do,
+    /// since a file can be an app or script.
+    static let directLinkSchemes: Set<String> = ["http", "https", "mailto"]
+
+    /// What a local file link does.
+    enum FileLinkAction: Equatable {
+        /// Inside a repository other than Home: Tab's editor.
+        case editor(RepositoryId)
+        /// The user's chosen file opener, given the file as a document.
+        case openWith(app: URL)
+        /// An app, script, executable or package: shown in Finder, never run.
+        case reveal
+        /// A plain folder: opens in Finder.
+        case folder
+        /// A document outside the repositories: opens in its default app,
+        /// as the Terminal settings' app link policy says.
+        case document
+    }
+
+    static func fileLinkAction(path: String, opener: String, server: ServerId, repositories: [Repository],
+                               launchable: (String) -> Bool = TerminalPane.isLaunchable,
+                               isFolder: (String) -> Bool = TerminalPane.isPlainFolder) -> FileLinkAction {
+        let path = URL(fileURLWithPath: path).standardizedFileURL.path
+        guard opener == OpenerSettings.tabEditor else { return .openWith(app: URL(fileURLWithPath: opener)) }
+        if let owner = repositories
+            .filter({ $0.serverId == server && !$0.home && RemoteFileCopy.relative(path, to: $0.directory) != nil })
+            .max(by: { $0.directory.rawValue.count < $1.directory.rawValue.count }) {
+            return .editor(owner.id)
+        }
+        if launchable(path) { return .reveal }
+        if isFolder(path) { return .folder }
+        return .document
+    }
+
+    /// Extensions Launch Services runs or installs rather than shows.
+    nonisolated static let launchableExtensions: Set<String> = [
+        "app", "appex", "action", "applescript", "bash", "command", "csh", "definition", "fileloc", "inetloc",
+        "jar", "js", "jxa", "kext", "ksh", "mobileconfig", "mpkg", "osax", "pkg", "pl", "plugin", "prefpane",
+        "py", "rb", "saver", "scpt", "scptd", "service", "sh", "shortcut", "terminal", "tool", "url", "webloc",
+        "workflow", "wflow", "zsh",
+    ]
+
+    /// Whether opening `path` could run code: a known script or app
+    /// extension, a package or app bundle, an executable type, or a file
+    /// with its execute bit set.
+    nonisolated static func isLaunchable(_ path: String) -> Bool {
+        let url = URL(fileURLWithPath: path)
+        for candidate in [url, url.resolvingSymlinksInPath()] {
+            if launchableExtensions.contains(candidate.pathExtension.lowercased()) { return true }
+            let values = try? candidate.resourceValues(forKeys: [
+                .isDirectoryKey, .isApplicationKey, .isExecutableKey, .contentTypeKey,
+            ])
+            if values?.isApplication == true { return true }
+            if let type = values?.contentType,
+               [UTType.application, .executable, .script, .shellScript, .appleScript, .unixExecutable,
+                .applicationBundle, .bundle].contains(where: { type.conforms(to: $0) }) { return true }
+            if values?.isDirectory != true, values?.isExecutable == true { return true }
+        }
+        return false
+    }
+
+    nonisolated static func isPlainFolder(_ path: String) -> Bool {
+        var directory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &directory) && directory.boolValue
+    }
 
     func terminalView(_ view: TerminalView, openFile path: String, line: Int?, column: Int?) {
         guard let model else { return }
-        if model.settings.openers.file == OpenerSettings.tabEditor,
-           let owner = model.state.repositories.first(where: {
-               $0.serverId == server && (path == $0.directory.rawValue || path.hasPrefix($0.directory.rawValue + "/"))
-                   && !$0.home
-           }) {
-            model.openEditor(repository: owner.id, path: path, line: line, column: column)
-            return
-        }
-        let url = URL(fileURLWithPath: path)
-        if model.settings.openers.file == OpenerSettings.tabEditor {
+        let url = URL(fileURLWithPath: path).standardizedFileURL
+        switch Self.fileLinkAction(path: path, opener: model.settings.openers.file, server: server,
+                                   repositories: model.state.repositories) {
+        case .editor(let owner):
+            model.openEditor(repository: owner, path: url.path, line: line, column: column)
+        case .openWith(let app):
+            NSWorkspace.shared.open([url], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
+        case .folder:
             NSWorkspace.shared.open(url)
+        case .reveal:
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+            model.presenter?.showToast("Showed “\(url.lastPathComponent)” in Finder instead of running it", style: .info)
+        case .document:
+            openDocument(url, model: model)
+        }
+    }
+
+    /// A document outside the repositories: asks first, naming the file and
+    /// the app it opens in, unless the app link policy says otherwise.
+    private func openDocument(_ url: URL, model: AppModel) {
+        guard let app = NSWorkspace.shared.urlForApplication(toOpen: url) else {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
             return
         }
-        let app = URL(fileURLWithPath: model.settings.openers.file)
-        NSWorkspace.shared.open([url], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
+        switch model.terminalSettings.appLinks {
+        case .always:
+            NSWorkspace.shared.open([url], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
+        case .never:
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        case .ask:
+            let name = FileManager.default.displayName(atPath: app.path)
+            Task { @MainActor in
+                let open = await model.presenter?.confirm(
+                    title: "Open this file in \(name)?",
+                    message: "A program in the terminal linked to “\(TerminalLinkPreview.text(for: .file(path: url.path, line: nil, column: nil)))”.",
+                    confirm: "Open", destructive: false
+                ) ?? false
+                if open {
+                    NSWorkspace.shared.open([url], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration(),
+                                            completionHandler: nil)
+                }
+            }
+        }
     }
 
     func terminalView(_ view: TerminalView, openRemoteFile path: String, line: Int?, column: Int?) {

@@ -479,6 +479,12 @@ public final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation
         return true
     }
 
+    /// The user is typing here: the app is active, the window is key and
+    /// this terminal is its first responder.
+    var isFocusedForTyping: Bool {
+        NSApp.isActive && window?.isKeyWindow == true && window?.firstResponder === self && !isHiddenOrHasHiddenAncestor
+    }
+
     @objc private func windowKeyChanged() {
         let focused = window?.isKeyWindow == true && window?.firstResponder === self
         setFocused(focused)
@@ -1225,14 +1231,19 @@ public final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation
         guard flags.contains(.command), let windowLocation else { return setLink(nil) }
         let location = convert(windowLocation, from: nil)
         guard bounds.contains(location) else { return setLink(nil) }
-        let candidate = linkCandidate(at: location)
-        setLink(candidate.flatMap { linkTarget(for: $0) == nil ? nil : $0 })
+        guard let candidate = linkCandidate(at: location), let target = linkTarget(for: candidate) else {
+            return setLink(nil)
+        }
+        setLink(candidate, preview: candidate.isHyperlink ? TerminalLinkPreview.text(for: target) : nil)
     }
 
-    private func setLink(_ candidate: TerminalLinkCandidate?) {
+    private func setLink(_ candidate: TerminalLinkCandidate?, preview: String? = nil) {
         guard candidate != link else { return }
         for old in [link, candidate].compactMap({ $0 }) { invalidateContentRow(old.row) }
         link = candidate
+        // An OSC 8 hyperlink shows where it really goes, since its text
+        // is whatever the program printed.
+        toolTip = preview
         if candidate != nil { NSCursor.pointingHand.set() } else { NSCursor.iBeam.set() }
     }
 

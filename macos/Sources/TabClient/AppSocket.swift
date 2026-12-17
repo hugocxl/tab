@@ -459,10 +459,16 @@ public enum AppSocket {
 /// and answers each request with `handler`. Only this user can open the socket.
 public final class AppSocketServer: @unchecked Sendable {
     public typealias Handler = @Sendable (AppRequest) async -> AppReply
+    /// A handler told who connected, as the kernel reports it.
+    public typealias PeerHandler = @Sendable (AppRequest, AppSocketPeer) async -> AppReply
 
     private let listener: UnixSocketListener
 
-    public init(socket: URL, handler: @escaping Handler) throws {
+    public convenience init(socket: URL, handler: @escaping Handler) throws {
+        try self.init(socket: socket, peerHandler: { request, _ in await handler(request) })
+    }
+
+    public init(socket: URL, peerHandler handler: @escaping PeerHandler) throws {
         listener = try UnixSocketListener(path: socket.path)
         chmod(socket.path, 0o600)
         let listener = listener
@@ -484,11 +490,14 @@ public final class AppSocketServer: @unchecked Sendable {
         listener.close()
     }
 
-    private static func serve(_ client: FileDescriptorStream, _ handler: Handler) async {
+    private static func serve(_ client: FileDescriptorStream, _ handler: PeerHandler) async {
+        // Read before the request: the kernel's answer, not anything the
+        // client says about itself.
+        let peer = AppSocketPeer(descriptor: client.readDescriptor)
         let request = try? await blocking { try AppSocket.readAll(client, limit: AppSocket.maxRequestBytes) }
         let reply: AppReply
         if let request, let decoded = try? JSONDecoder().decode(AppRequest.self, from: request) {
-            reply = await handler(decoded)
+            reply = await handler(decoded, peer)
         } else {
             reply = .failed("invalid request")
         }
@@ -496,6 +505,26 @@ public final class AppSocketServer: @unchecked Sendable {
             try? client.write(data)
         }
         client.close()
+    }
+}
+
+/// The process on the other end of an `app.sock` connection, from the
+/// kernel (`LOCAL_PEERPID`), so the app can check what the caller runs inside
+/// instead of trusting the environment variables it reports.
+public struct AppSocketPeer: Hashable, Sendable {
+    /// `nil` when the kernel could not say.
+    public var pid: pid_t?
+
+    public init(pid: pid_t?) {
+        self.pid = pid
+    }
+
+    /// The peer of a connected Unix socket.
+    public init(descriptor: Int32) {
+        var pid: pid_t = 0
+        var size = socklen_t(MemoryLayout<pid_t>.size)
+        let ok = getsockopt(descriptor, SOL_LOCAL, LOCAL_PEERPID, &pid, &size) == 0 && pid > 0
+        self.pid = ok ? pid : nil
     }
 }
 
