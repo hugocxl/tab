@@ -197,6 +197,16 @@ final class TerminalKeyMappingTests: XCTestCase {
         XCTAssertEqual(key.consumedModifiers, [])
     }
 
+    func testDeadKeysGoThroughTheInputMethod() throws {
+        // Option+N on ABC types nothing until the next key composes ñ.
+        let optionN = try event(keyCode: 45, characters: "", flags: .option)
+        XCTAssertTrue(KeyMapping.usesTextInput(optionN, optionKey: .characters, usLayout: true))
+        XCTAssertFalse(KeyMapping.usesTextInput(optionN, optionKey: .alt, usLayout: true))
+        // ´ on Spanish is a dead key with no modifier.
+        let acute = try event(keyCode: 33, characters: "", flags: [])
+        XCTAssertTrue(KeyMapping.usesTextInput(acute, optionKey: .automatic, usLayout: false))
+    }
+
     private func event(keyCode: UInt16, characters: String, flags: NSEvent.ModifierFlags) throws -> NSEvent {
         try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
                                        windowNumber: 0, context: nil, characters: characters,
