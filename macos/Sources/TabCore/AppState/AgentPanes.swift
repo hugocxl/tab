@@ -40,10 +40,12 @@ public struct AgentComposerPreferences: Codable, Equatable, Sendable {
     public var providerID: String?
     public var model: String?
     public var effort: AgentReasoningEffort?
-    public var access: AgentAccessMode?
+    /// What `provider`'s conversations may do without asking; a change of provider starts at
+    /// `AgentPermissionLevel.default` instead.
+    public var permission: AgentPermissionLevel?
     public init(provider: AgentChatProvider, providerID: String? = nil, model: String?, effort: AgentReasoningEffort?,
-                access: AgentAccessMode?) {
-        self.provider = provider; self.providerID = providerID; self.model = model; self.effort = effort; self.access = access
+                permission: AgentPermissionLevel?) {
+        self.provider = provider; self.providerID = providerID; self.model = model; self.effort = effort; self.permission = permission
     }
 }
 

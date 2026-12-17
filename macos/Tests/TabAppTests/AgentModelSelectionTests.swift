@@ -45,7 +45,7 @@ final class AgentModelSelectionTests: XCTestCase {
         snapshot.model = "opus"
         let pane = pane(snapshot)
         defer { pane.dispose() }
-        pane.restorePreferences(defaults: nil, draft: AgentComposerPreferences(provider: .claude, providerID: nil, model: "opus", effort: .medium, access: nil)) { _ in }
+        pane.restorePreferences(defaults: nil, draft: AgentComposerPreferences(provider: .claude, providerID: nil, model: "opus", effort: .medium, permission: nil)) { _ in }
         pane.refresh()
         try await wait { pane.snapshot != nil && pane.surface.model.labelText == "Opus 5.5" }
         XCTAssertEqual(pane.selection.providerKey, "claude-personal")

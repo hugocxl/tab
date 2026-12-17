@@ -99,7 +99,7 @@ final class AgentPaneTests: XCTestCase {
         var approvalGate: CheckedContinuation<Void, Never>?
         var gateNextApproval = false
         var failApproval = false
-        lazy var snapshot = AgentChatSnapshot(session: session, repository: repository, provider: .claude, accessMode: .fullAccess)
+        lazy var snapshot = AgentChatSnapshot(session: session, repository: repository, provider: .claude, accessMode: .standard)
 
         func request(_ request: AgentChatRequest) async throws -> AgentChatSnapshot {
             // Keep existing lifecycle fixtures shared by legacy send and durable submission.
@@ -892,7 +892,7 @@ final class AgentPaneTests: XCTestCase {
         let backend = Backend()
         let pane = backend.controller()
         defer { pane.dispose() }
-        let prefs = AgentComposerPreferences(provider: .codex, model: "gpt-6.1-sol", effort: .high, access: .fullAccess)
+        let prefs = AgentComposerPreferences(provider: .codex, model: "gpt-6.1-sol", effort: .high, permission: .fullAccess)
         var saved: AgentComposerPreferences?
         pane.restorePreferences(defaults: prefs, draft: prefs) { saved = $0 }
         pane.didShow()
@@ -937,7 +937,9 @@ final class AgentPaneTests: XCTestCase {
         pane.surface.effort.selectItem(withTitle: "High")
         _ = (pane.surface.effort.target as? NSObject)?.perform(try XCTUnwrap(pane.surface.effort.action), with: pane.surface.effort)
         pane.connectionChanged()
-        try await wait { backend.requests.count == 2 && pane.surface.model.isEnabled }
+        // Codex starts at Ask, its read-only sandbox, which goes to the server at once.
+        try await wait { backend.requests.count == 3 && pane.surface.model.isEnabled }
+        XCTAssertTrue(backend.requests.contains(.setAccess(session: backend.session, mode: .ask)))
         XCTAssertEqual(pane.selection.provider, .codex)
         XCTAssertEqual(pane.reasoningEffort, .high)
         pane.surface.composer.string = "Review the code"
@@ -1872,7 +1874,7 @@ extension AgentPaneTests {
         backend.snapshot.revision = 3
         let pane = backend.controller()
         defer { pane.dispose() }
-        pane.restorePreferences(defaults: nil, draft: .init(provider: .claude, providerID: "claude-work", model: nil, effort: nil, access: nil),
+        pane.restorePreferences(defaults: nil, draft: .init(provider: .claude, providerID: "claude-work", model: nil, effort: nil, permission: nil),
                                 save: { _ in })
         pane.refresh()
         try await wait { pane.snapshot != nil && !pane.surface.retryTurn.isHidden }

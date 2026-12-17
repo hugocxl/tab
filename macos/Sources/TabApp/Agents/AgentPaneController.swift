@@ -40,9 +40,9 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
     private var questionDrafts: [String: [String: [String]]] = [:]
     private var initialPreferences: AgentComposerPreferences?
     private var savePreferences: ((AgentComposerPreferences?) -> Void)?
-    private func persistSelection(access: AgentAccessMode? = nil) {
+    func persistSelection() {
         savePreferences?(.init(provider: selection.provider, providerID: selection.providerID, model: selection.model,
-                               effort: reasoningEffort, access: access ?? snapshot?.accessMode))
+                               effort: reasoningEffort, permission: permissionLevel))
     }
     var confirmClose: (() async -> Bool)?
     var onNewConversation: (() -> Void)?
@@ -177,6 +177,8 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
     var stopTaskUnsupported = false
     /// A native permission mode being sent.
     var nativeModeTask: Task<Void, Never>?
+    /// The permission level the person chose that the server doesn't have yet; see `syncPermission`.
+    var chosenPermission: AgentPermissionLevel?
     /// Why the backend would refuse a native permission mode now; see `AgentConnection`.
     var nativePermissionModeUnavailable: (@Sendable (AgentNativePermissionMode) -> String?)?
     /// The unavailable provider and reason the composer last warned about, so it warns once.
@@ -483,6 +485,7 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
         surface.model.action = #selector(modelSelected(_:))
         surface.effort.target = self
         surface.effort.action = #selector(effortSelected)
+        surface.modelPicker.permissionsItem = { [weak self] theme in self?.permissionMenuItem(theme: theme) }
         surface.subagents.onReveal = { [weak self] id in self?.surface.reveal(.item(id)) }
         surface.subagents.onOpen = { [weak self] agent in self?.openSubagentSteps(agent) }
         surface.onOpenSubagent = { [weak self] toolUseID in
@@ -1384,18 +1387,21 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
                     }
                     guard !Task.isCancelled, !self.disposed, generation == self.connectionGeneration else { return }
                     let firstSnapshot = !self.created
-                    if firstSnapshot, result.items.isEmpty, result.providerSession == nil, result.revision <= 1,
-                       let defaults = self.initialPreferences {
-                        if !self.selectionEdited {
-                            self.selection = AgentModelSelection(provider: defaults.provider, providerID: defaults.providerID,
-                                                                 model: defaults.model)
-                            self.reasoningEffort = defaults.effort
-                            self.selectionEdited = true
-                            self.persistSelection(access: defaults.access)
-                        }
+                    let fresh = firstSnapshot && result.items.isEmpty && result.providerSession == nil && result.revision <= 1
+                    if fresh, let defaults = self.initialPreferences, !self.selectionEdited {
+                        self.selection = AgentModelSelection(provider: defaults.provider, providerID: defaults.providerID,
+                                                             model: defaults.model)
+                        self.reasoningEffort = defaults.effort
+                        self.selectionEdited = true
+                    }
+                    if fresh, self.chosenPermission == nil {
+                        // A new conversation starts at the last level chosen for its provider, else at Ask.
+                        let defaults = self.initialPreferences
+                        self.chosenPermission = defaults?.provider == self.selection.provider ? defaults?.permission ?? .default : .default
                     }
                     self.created = true
                     self.accept(result, generation: generation, authoritative: true, itemsUnchanged: itemsUnchanged)
+                    if fresh { self.persistSelection() }
 
                 } catch is CancellationError { return }
                 catch {
@@ -1812,7 +1818,7 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
         switch action {
         case "skills": composerCoordinator.browseSkills(); return
         case "status":
-            showNotice("\(selection.provider.name) · \(effectiveModel ?? "Provider default") · \(reasoningEffort?.title ?? "Auto") · \((snapshot?.accessMode ?? .standard).title) · Plan \(snapshot?.planMode == true ? "on" : "off") · \(snapshot?.status.rawValue ?? "connecting") · \(snapshot?.queuedPrompts?.count ?? 0) queued · \(snapshot?.contextUsage?.usedTokens.description ?? "Unknown") context tokens. Model and effort apply to the next message.", kind: .info)
+            showNotice("\(selection.provider.name) · \(effectiveModel ?? "Provider default") · \(reasoningEffort?.title ?? "Auto") · Permissions \(permissionLevel.title) · Plan \(snapshot?.planMode == true ? "on" : "off") · \(snapshot?.status.rawValue ?? "connecting") · \(snapshot?.queuedPrompts?.count ?? 0) queued · \(snapshot?.contextUsage?.usedTokens.description ?? "Unknown") context tokens. Model and effort apply to the next message.", kind: .info)
             return
         case "new": onNewConversation?(); return
         case "clear-conversation": if let command = AgentSlashCommand(text: "/clear") { executeLocalCommand(command) }; return
@@ -2162,6 +2168,7 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
             surface.actions.repository?.refreshRepositoryMetadata()
         }
         composerWorkAccepted(result)
+        if chosenPermission != nil, nativeModeTask == nil { syncPermission() }
         updateControls()
         if stopRequested && (result.status == .working || result.status == .waiting || hasActiveQueue) { stop() }
         resumeRetryAfterCompact(result)
@@ -2305,7 +2312,7 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
             + (keyDisplay?(.toggleAgentPlan).map { " · \($0) to toggle" } ?? "")
         surface.composer.planning = snapshot?.planMode == true
         surface.composer.isEditable = !disposed && !restoringDraft
-        surface.modelPicker.permissionsTitle = nativePermissionModes.isEmpty ? nil : snapshot?.nativePermissionMode?.title
+        surface.modelPicker.permissionsTitle = permissionLevels.isEmpty ? nil : permissionLevel.title
         surface.attach.isEnabled = !disposed && !restoringDraft
         surface.microphone.isEnabled = !disposed && !restoringDraft && snapshot?.status != .closed
         surface.microphone.toolTip = voice.state == .idle ? "Dictate a message on this Mac" : "Finish dictation"
@@ -2795,7 +2802,13 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
         // Another model starts at its own default effort; choosing the current one keeps the effort.
         let changed = chosen.providerKey != selection.providerKey
             || (descriptor(for: chosen)?.id ?? chosen.model) != (selectedModelDescriptor?.id ?? effectiveModel)
+        // Levels mean different things to each kind of provider, so another kind starts at Ask.
+        let otherKind = chosen.provider != selection.provider
         selection = chosen
+        if otherKind {
+            chosenPermission = .default
+            syncPermission()
+        }
         lastSubmission = nil; saveDraft()
         composerCoordinator.invalidate()
         if changed { reasoningEffort = defaultEffort(for: chosen) }

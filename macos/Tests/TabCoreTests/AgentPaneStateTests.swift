@@ -5,7 +5,7 @@ final class AgentPaneStateTests: XCTestCase {
     func testUnsentComposerChoicesSurviveStateRoundTrip() throws {
         var state = try AppState.bootstrap()
         let pane = try state.openAgent(state.home.id)
-        let prefs = AgentComposerPreferences(provider: .codex, model: "chosen-model", effort: .high, access: .fullAccess)
+        let prefs = AgentComposerPreferences(provider: .codex, model: "chosen-model", effort: .high, permission: .fullAccess)
         state.setAgentComposerDraft(prefs, for: pane)
         let restored = try JSONDecoder().decode(AppState.self, from: JSONEncoder().encode(state))
         XCTAssertEqual(restored.agentComposerDrafts[pane], prefs)

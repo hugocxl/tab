@@ -1147,7 +1147,8 @@ enum CLICommands {
         the new agent's model and reasoning effort (low, medium, high, xhigh, max
         or ultra, as its provider offers). --access is ask (ask every time), auto
         or full; an agent started from an agent pane gets that agent's access, and
-        never more. Started by the user, a new agent has full access.
+        never more. Started by the user, a new agent has auto, which asks before
+        edits and commands, unless --access says otherwise.
 
         SIMULATOR is an ID or a name from tab simulator list; without it, the pane shows
         the only running simulator, else the simulator picker. FILE is absolute or

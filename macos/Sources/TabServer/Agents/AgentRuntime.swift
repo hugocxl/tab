@@ -1149,6 +1149,22 @@ internal final class AgentRuntime: @unchecked Sendable {
     /// The paths whose edits always ask.
     private var protectedPaths: AgentProtectedPaths { .standard }
 
+    /// The access mode approvals are answered by. Answering every Claude request is bypassing
+    /// its permissions, so where Claude's settings, an organization's managed ones above all,
+    /// turn bypassing off, Full access answers as the standard mode does.
+    private var effectiveAccessMode: AgentAccessMode {
+        accessMode == .fullAccess && provider == .claude && claudeLockouts.bypassPermissionsDisabled ? .standard : accessMode
+    }
+
+    /// Says once per conversation that Claude's settings hold Full access back.
+    private func noteBypassLockout() {
+        guard accessMode == .fullAccess, provider == .claude, claudeLockouts.bypassPermissionsDisabled, !notedBypassLockout else { return }
+        notedBypassLockout = true
+        onEvent(.item(AgentChatItem(kind: .notice,
+            text: "Claude Code's settings turn off bypassing permissions, so Full access asks as Ask does.")))
+    }
+    private var notedBypassLockout = false
+
     /// Whether an edit of `path`, relative to the working folder or absolute, touches a protected path.
     private func editsProtectedPath(_ path: String?) -> Bool {
         path.map { AgentPermissionRequests.editsProtectedPath($0, in: directory, protecting: protectedPaths) } ?? false
@@ -1166,6 +1182,7 @@ internal final class AgentRuntime: @unchecked Sendable {
     func setAccess(_ mode: AgentAccessMode) async throws {
         try await perform {
             self.accessMode = mode
+            self.noteBypassLockout()
             try self.allowPendingAutomatically()
         }
     }
@@ -1178,6 +1195,8 @@ internal final class AgentRuntime: @unchecked Sendable {
             let input = approval["input"] as? [String: Any] ?? [:]
             // Running unsandboxed is the user's call every time, whatever was allowed before.
             if Self.disablesSandbox(input) { return false }
+            // A shell command writes where no edit request shows: one naming a protected path asks.
+            if tool == "Bash", let command = input["command"] as? String, protectedPaths.named(inCommand: command) { return false }
             if let tool {
                 let subject = Self.grantSubject(tool: tool, input: input)
                 // Settings of agents, git and the shell are the user's to change, whatever
@@ -1188,11 +1207,12 @@ internal final class AgentRuntime: @unchecked Sendable {
         } else if let method = approval["method"] as? String {
             let request = AgentPermissionRequests.codex(method: method, params: approval, directory: directory)
             if AgentPermissionRequests.editsProtectedPath(request, protecting: protectedPaths) { return false }
+            if request.kind == .command, let command = request.command, protectedPaths.named(inCommand: command) { return false }
             // A standing approval kept here rather than in Codex (see `holdStandingDecisions`).
             if request.kind == .command, let command = request.command,
                approvalGrants.contains(where: { $0.covers(tool: Self.codexCommandTool, subject: command) }) { return true }
         }
-        switch accessMode {
+        switch effectiveAccessMode {
         case .ask: return false
         case .fullAccess: return true
         case .standard:
@@ -2779,6 +2799,7 @@ extension AgentRuntime {
         if forking { pendingClaudeTitle = launch.title.flatMap { $0.isEmpty ? nil : String($0.prefix(256)) } }
         claudeEnvironment = environment
         claudeLockouts = ClaudeSettingsLayers.lockouts(configDirectory: configDirectory, directory: directory, arguments: userArguments)
+        noteBypassLockout()
         emittedClaudeMessages.removeAll(); emittedClaudeOrder.removeAll()
         attachmentBudget.reset()
         claude.onForegroundShell = { [weak self] task, toolUseID in self?.startOutputTail(task: task, toolUseID: toolUseID) }

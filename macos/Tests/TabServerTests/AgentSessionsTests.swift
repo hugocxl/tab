@@ -1305,7 +1305,7 @@ final class AgentSessionsTests: XCTestCase {
         })
         let session = SessionId(), repository = RepositoryId()
         let initial = try await sessions.handle(.create(session: session, repository: repository, provider: .claude))
-        XCTAssertEqual(initial.accessMode, .fullAccess)
+        XCTAssertEqual(initial.accessMode, .standard, "Nobody chose access, so it asks before edits and commands")
         let ask = try await sessions.handle(.setAccess(session: session, mode: .ask))
         XCTAssertEqual(ask.accessMode, .ask)
         XCTAssertNil(box.runtime, "Changing access before the first send must not launch a provider")

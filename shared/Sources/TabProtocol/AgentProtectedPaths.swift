@@ -62,4 +62,17 @@ public struct AgentProtectedPaths: Sendable, Hashable {
         let folders = Set(self.folders.map { $0.lowercased() }), files = Set(self.files.map { $0.lowercased() })
         return files.contains(leaf) || components.contains { folders.contains($0) }
     }
+
+    /// Whether shell `command` names a protected path in any word, such as `~/.zshrc` in
+    /// `echo … >> ~/.zshrc`. A shell command writes where no edit request shows, so one that
+    /// names a protected path asks even where commands otherwise run without asking. It reads
+    /// words, not what the shell would do: a command can still build a path this doesn't see,
+    /// so it narrows Full access rather than making it safe.
+    public func named(inCommand command: String) -> Bool {
+        let separators = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"'`;|&<>()=,{}$"))
+        return command.components(separatedBy: separators).contains { word in
+            guard !word.isEmpty else { return false }
+            return protects(word)
+        }
+    }
 }

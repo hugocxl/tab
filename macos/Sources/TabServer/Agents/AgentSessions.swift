@@ -1194,11 +1194,11 @@ final class AgentSessions: @unchecked Sendable {
             let ceiling = try admitChild(of: caller)
             let directory = try repositoryDirectory(repository)
             try checkDirectory(directory)
-            // The user's conversations start with Full access, as they always have; an agent's
-            // start with its own access unless it asks for less.
+            // A conversation nobody chose access for asks before edits and commands: anything it
+            // reads could steer it. An agent's start with its own access unless it asks for less.
             var snapshot = AgentChatSnapshot(session: id, repository: repository, provider: provider, model: options?.model,
                                              reasoningEffort: options?.reasoningEffort,
-                                             accessMode: options?.accessMode ?? ceiling ?? .fullAccess)
+                                             accessMode: options?.accessMode ?? ceiling ?? .standard)
             snapshot.parent = caller
             if let caller { parents.insert(caller) }
             let entry = Entry(snapshot, directory: directory)

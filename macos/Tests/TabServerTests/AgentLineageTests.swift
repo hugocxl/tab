@@ -84,8 +84,9 @@ final class AgentLineageTests: XCTestCase {
         let read1 = try await sessions.handle(.read(session: parent))
         XCTAssertNil(read1.parent)
         let read2 = try await sessions.handle(.read(session: parent))
-        XCTAssertEqual(read2.accessMode, .fullAccess,
-                       "Conversations the user starts keep their Full access default")
+        XCTAssertEqual(read2.accessMode, .standard,
+                       "A conversation nobody chose access for asks before edits and commands")
+        _ = try await sessions.handle(.setAccess(session: parent, mode: .fullAccess))
         _ = try await sessions.handle(.setAccess(session: parent, mode: .standard))
 
         let child = try await create(sessions, caller: parent)
@@ -127,7 +128,7 @@ final class AgentLineageTests: XCTestCase {
 
     func testAgentsCantDriveApproveOrManageWhatIsntTheirs() async throws {
         let (sessions, _) = try make()
-        let strong = try await create(sessions)  // Full access.
+        let strong = try await create(sessions, options: AgentStartOptions(accessMode: .fullAccess))
         let weak = try await create(sessions)
         _ = try await sessions.handle(.setAccess(session: weak, mode: .standard))
         let stranger = try await create(sessions)
@@ -356,7 +357,7 @@ final class AgentLineageTests: XCTestCase {
 
     func testAgentsShortOfFullAccessTypeOnlyIntoTheirOwnTerminals() async throws {
         let (sessions, _) = try make()
-        let full = try await create(sessions)
+        let full = try await create(sessions, options: AgentStartOptions(accessMode: .fullAccess))
         let auto = try await create(sessions)
         _ = try await sessions.handle(.setAccess(session: auto, mode: .standard))
         let child = try await create(sessions, caller: auto)

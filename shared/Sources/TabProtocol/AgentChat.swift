@@ -209,8 +209,8 @@ extension AgentChatItem {
 public struct AgentStartOptions: Codable, Hashable, Sendable {
     public var model: String?
     public var reasoningEffort: AgentReasoningEffort?
-    /// Nil gives the conversation the access of the agent that starts it, or Full access
-    /// when the user starts it.
+    /// Nil gives the conversation the access of the agent that starts it, or the standard
+    /// mode, which asks before edits and commands, when the user starts it.
     public var accessMode: AgentAccessMode?
 
     public init(model: String? = nil, reasoningEffort: AgentReasoningEffort? = nil, accessMode: AgentAccessMode? = nil) {
