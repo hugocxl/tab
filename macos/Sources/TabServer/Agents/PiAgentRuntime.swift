@@ -396,7 +396,7 @@ final class PiAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
     private var tools: [String: AgentChatItem] = [:]
     private var toolArguments: [String: Any] = [:]
     /// Questions and approvals waiting on the user, by item ID: Pi's request ID and its method.
-    private var requests: [String: (nativeID: String, method: String, key: String)] = [:]
+    private var requests: [String: (nativeID: String, method: String, key: String, protected: Bool)] = [:]
     /// Confirm titles and inputs the user allowed for the rest of the conversation.
     private var sessionApprovals: Set<String> = []
     private var subagents: [String: AgentSubagent] = [:]
@@ -1057,20 +1057,23 @@ final class PiAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         let key = "\(title)\n\(message ?? "")"
         let itemID = "pi-request:\(nativeID)"
         if method == "confirm" {
-            if accessMode == .fullAccess || sessionApprovals.contains(key) {
+            let tool = Self.confirmedTool(title)
+            // Settings of agents, git and the shell are the user's to change, every time.
+            let protected = Self.confirmTouchesProtectedPath(title: title, message: message, directory: directory)
+            if !protected, accessMode == .fullAccess || sessionApprovals.contains(key) {
                 write(["type": "extension_ui_response", "id": nativeID, "confirmed": true])
                 return
             }
-            requests[itemID] = (nativeID, method, key)
-            let tool = title.hasPrefix("Allow ") ? String(title.dropFirst("Allow ".count).dropLast(title.hasSuffix("?") ? 1 : 0)) : title
+            requests[itemID] = (nativeID, method, key, protected)
             var requested = [AgentApprovalRequest.Field(label: "Tool", value: tool)]
             if let message, !message.isEmpty { requested.append(.init(label: "Input", value: String(message.prefix(4000)))) }
-            let decisions = [
+            var decisions = [
                 AgentApprovalDecision(id: "allow", kind: .allowOnce, title: "Allow once", consequence: "Pi runs this tool this time."),
                 AgentApprovalDecision(id: "session", kind: .allowForSession, title: "Allow in this conversation",
                                       consequence: "Pi runs the same request without asking until the conversation ends."),
                 AgentApprovalDecision(id: "decline", kind: .decline, title: "Decline", consequence: "Pi skips this tool and carries on."),
             ]
+            if protected { decisions.removeAll { $0.kind == .allowForSession } }
             let approval = AgentApprovalRequest(kind: tool == "bash" ? "command" : "tool", summary: title, requested: requested,
                                                 decisions: decisions, origin: .init(providerRequestID: nativeID))
             onEvent(.item(AgentChatItem(id: itemID, kind: .approval, text: title, detail: message, isComplete: false,
@@ -1078,7 +1081,7 @@ final class PiAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
             onEvent(.status(.waiting))
             return
         }
-        requests[itemID] = (nativeID, method, key)
+        requests[itemID] = (nativeID, method, key, false)
         let options = (record["options"] as? [Any] ?? []).compactMap { option -> AgentQuestionnaire.Option? in
             if let text = option as? String { return .init(label: text) }
             if let row = option as? [String: Any], let label = (row["label"] as? String) ?? (row["value"] as? String) {
@@ -1098,6 +1101,45 @@ final class PiAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         onEvent(.status(.waiting))
     }
 
+    /// The tool a confirm titled `Allow <tool>?` asks about.
+    static func confirmedTool(_ title: String) -> String {
+        guard title.hasPrefix("Allow ") else { return title }
+        let rest = title.dropFirst("Allow ".count)
+        let name = rest.prefix { $0 != "?" && $0 != " " }
+        return name.isEmpty ? title : String(name)
+    }
+
+    /// Whether a confirm from Tab's extension asks to edit a protected path, or run a command
+    /// that names one: as the extension marks it, or as its input reads here. An edit or
+    /// command whose input can't be read whole counts as one.
+    static func confirmTouchesProtectedPath(title: String, message: String?, directory: String) -> Bool {
+        if title.contains(PiExtensionSource.protectedMarker) { return true }
+        let tool = confirmedTool(title)
+        let input = message.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
+        switch tool {
+        case "edit", "write":
+            // A long write's input is cut short, but its path comes first.
+            guard let path = input?["path"] as? String ?? message.flatMap({ leadingString("path", in: $0) }) else { return true }
+            let place = path.hasPrefix("@") ? String(path.dropFirst()) : path
+            let absolute = place.hasPrefix("~/") ? NSString(string: place).expandingTildeInPath : place
+            return AgentPermissionRequests.editsProtectedPath(absolute, in: directory, protecting: .standard)
+        case "bash":
+            guard let command = input?["command"] as? String else { return true }
+            return AgentProtectedPaths.standard.named(inCommand: command)
+        default:
+            return message.map { AgentProtectedPaths.standard.named(inCommand: $0) } ?? false
+        }
+    }
+
+    /// The string value of `key` in JSON `text` that may be cut short after it, when it is
+    /// the first key.
+    static func leadingString(_ key: String, in text: String) -> String? {
+        let pattern = #"^\s*\{\s*"\#(key)"\s*:\s*("(?:[^"\\]|\\.)*")"#
+        guard let match = text.range(of: pattern, options: .regularExpression),
+              let quoted = text[match].range(of: #""(?:[^"\\]|\\.)*"$"#, options: .regularExpression) else { return nil }
+        return try? JSONSerialization.jsonObject(with: Data(text[match][quoted].utf8), options: .fragmentsAllowed) as? String
+    }
+
     func approve(request: String, allow: Bool) async throws {
         try await decide(request: request, decision: allow ? "allow" : "decline", answers: nil)
     }
@@ -1112,9 +1154,13 @@ final class PiAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
 
     func decide(request id: String, decision: String, answers: [String: [String]]?) async throws {
         try await perform {
-            guard let pending = self.requests.removeValue(forKey: id) else {
+            guard let pending = self.requests[id] else {
                 throw AgentRuntimeError("This request is no longer pending.")
             }
+            if pending.method == "confirm", pending.protected, decision == "session" {
+                throw AgentRuntimeError("This request can only be allowed once.")
+            }
+            self.requests[id] = nil
             var response: [String: Any] = ["type": "extension_ui_response", "id": pending.nativeID]
             let outcome: AgentApprovalRequest.Outcome
             switch (pending.method, decision) {
@@ -1180,10 +1226,13 @@ final class PiAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
 
     func setAccess(_ mode: AgentAccessMode) async throws {
         try await perform {
+            // Less access ends what was allowed for the rest of the conversation.
+            if self.accessMode.exceeds(mode) { self.sessionApprovals.removeAll() }
             self.accessMode = mode
-            // Full access answers waiting confirms at once; a stricter mode restarts Pi before the next message.
+            // Full access answers waiting confirms at once, short of protected paths'; a stricter
+            // mode restarts Pi before the next message.
             guard mode == .fullAccess else { return }
-            for (id, pending) in self.requests where pending.method == "confirm" {
+            for (id, pending) in self.requests where pending.method == "confirm" && !pending.protected {
                 self.requests[id] = nil
                 self.write(["type": "extension_ui_response", "id": pending.nativeID, "confirmed": true])
                 self.settle(id, outcome: .init(decision: "allow", kind: .allowOnce, title: "Allowed", source: .automatic))

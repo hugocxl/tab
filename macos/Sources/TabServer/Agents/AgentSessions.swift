@@ -860,7 +860,13 @@ final class AgentSessions: @unchecked Sendable {
                     if let mode, !Self.takesNativeMode(entry.snapshot.provider, mode) {
                         throw ServiceError(.unsupported, "\(entry.snapshot.provider.name) has no \(mode.title) mode.")
                     }
+                    let before = Self.level(entry.snapshot)
                     entry.snapshot.nativePermissionMode = mode
+                    // Lowered to the provider's Ask, as from Claude's Auto: what was allowed earlier asks again.
+                    if before != .ask, Self.level(entry.snapshot) == .ask {
+                        entry.alwaysAllowedTools.removeAll()
+                        entry.approvalGrants.removeAll()
+                    }
                     touch(entry)
                     persist(entry)
                     if let runtime = entry.runtime {
@@ -1198,7 +1204,9 @@ final class AgentSessions: @unchecked Sendable {
             // reads could steer it. An agent's start with its own access unless it asks for less.
             var snapshot = AgentChatSnapshot(session: id, repository: repository, provider: provider, model: options?.model,
                                              reasoningEffort: options?.reasoningEffort,
-                                             accessMode: options?.accessMode ?? ceiling ?? .standard)
+                                             accessMode: options?.accessMode ?? caller.map { access(of: $0) } ?? .standard)
+            // At most the level of the agent that starts it, as this provider reads its settings.
+            if let ceiling { Self.cap(&snapshot, at: ceiling) }
             snapshot.parent = caller
             if let caller { parents.insert(caller) }
             let entry = Entry(snapshot, directory: directory)
@@ -1323,8 +1331,9 @@ final class AgentSessions: @unchecked Sendable {
         }
         if case .setAccess(_, let mode) = request {
             entry.snapshot.accessMode = mode
-            // Ask means asking for everything, including tools allowed earlier.
-            if mode == .ask { entry.alwaysAllowedTools.removeAll(); entry.approvalGrants.removeAll() }
+            // Ask means asking for everything, including tools allowed earlier: Tab's `.ask`, or
+            // whatever is the provider's Ask, as `.standard` is for Claude Code, OpenCode or Pi.
+            if mode == .ask || Self.level(entry.snapshot) == .ask { entry.alwaysAllowedTools.removeAll(); entry.approvalGrants.removeAll() }
             touch(entry)
             persist(entry)
             if let runtime = entry.runtime {

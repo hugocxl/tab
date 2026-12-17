@@ -82,15 +82,34 @@ enum AgentPermissionRequests {
                                       workingDirectory: directory)
     }
 
-    /// Whether an edit of `path`, relative to `repository` or absolute, touches a path
-    /// `protected` protects: as named, as standardized, or with its folder's links resolved.
+    /// Whether an edit of `path`, relative to `repository` or absolute, may touch a path
+    /// `protected` protects: as named, as standardized, with its folder's links resolved, or
+    /// with the file's own link followed. It fails closed: a path with a `.` or `..` component,
+    /// one whose place can't be read, a symbolic link (dangling or not) and a file with another
+    /// hard link all count as protected, since the write may land anywhere, so the user is asked.
     static func editsProtectedPath(_ path: String, in repository: String, protecting protected: AgentProtectedPaths) -> Bool {
         guard !path.isEmpty else { return false }
+        guard !path.utf8.contains(0) else { return true }
         let absolute = path.hasPrefix("/") ? path : repository + "/" + path
         let standard = URL(fileURLWithPath: absolute).standardizedFileURL.path
         if protected.protects(absolute, in: repository) || protected.protects(standard, in: repository) { return true }
-        guard !AgentApprovalGrant.hasDotComponent(absolute), let placed = AgentApprovalGrant.placed(absolute) else { return false }
-        return protected.protects(placed, in: URL(fileURLWithPath: repository).resolvingSymlinksInPath().path)
+        if AgentApprovalGrant.hasDotComponent(absolute) { return true }
+        if isLinkOrSharedFile(standard) { return true }
+        guard let placed = AgentApprovalGrant.placed(absolute) else { return true }
+        let root = URL(fileURLWithPath: repository).resolvingSymlinksInPath().path
+        if protected.protects(placed, in: root) { return true }
+        // The file's own link, should one appear between the checks above and this one.
+        let target = URL(fileURLWithPath: standard).resolvingSymlinksInPath().path
+        return target != placed && protected.protects(target, in: root)
+    }
+
+    /// Whether `path` is a symbolic link, or a file with more than one hard link: where a
+    /// write to either lands isn't where its name says.
+    private static func isLinkOrSharedFile(_ path: String) -> Bool {
+        var status = stat()
+        guard lstat(path, &status) == 0 else { return errno != ENOENT && errno != ENOTDIR }
+        let type = status.st_mode & S_IFMT
+        return type == S_IFLNK || (type != S_IFDIR && status.st_nlink > 1)
     }
 
     /// Whether `request` edits a protected path, so that only the user may allow it.

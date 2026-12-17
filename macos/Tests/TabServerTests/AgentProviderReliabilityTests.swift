@@ -550,3 +550,34 @@ final class AgentProviderReliabilityTests: XCTestCase {
         XCTAssertFalse(plain.contains("extracted text"), "the note appears only with a document")
     }
 }
+
+// MARK: Secrets at rest
+
+extension AgentProviderReliabilityTests {
+    func testTheStatusCacheKeepsNoVariableValuesAndBothFilesAreTheOwners() async throws {
+        let directory = try root()
+        let cli = try grok(in: directory, failing: false)
+        let settingsURL = directory.appendingPathComponent("agent-providers.json")
+        let cacheURL = directory.appendingPathComponent("provider-status-cache.json")
+        // A cache an older build left readable by others is narrowed on the next start.
+        try file(cacheURL, "{}", mode: 0o644)
+        func store() -> AgentProviderStore {
+            AgentProviderStore(url: settingsURL, environment: { ["PATH": "/usr/bin:/bin"] },
+                               latestVersions: AgentProviderLatestVersions(lookup: { _ in nil }))
+        }
+        let first = store()
+        var config = AgentProviderConfig.builtIn(.grok)
+        config.executable = cli.path
+        config.environment = [AgentProviderVariable(name: "XAI_API_KEY", value: "xai-PLAINTEXTSECRET0123456789")]
+        _ = try first.write(AgentProviderSettings(providers: [config]))
+        _ = await first.check()
+        let cache = try String(contentsOf: cacheURL, encoding: .utf8)
+        XCTAssertFalse(cache.contains("PLAINTEXTSECRET"), "the cache names the CLI by a digest, not its variables")
+        XCTAssertFalse(cache.contains("XAI_API_KEY"))
+        for url in [settingsURL, cacheURL] {
+            let mode = try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int
+            XCTAssertEqual(mode, 0o600, url.lastPathComponent)
+        }
+        XCTAssertEqual(store().state().health(config.id)?.status, .ready, "a restarted server still finds its checks")
+    }
+}

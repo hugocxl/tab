@@ -17,6 +17,10 @@ internal final class AgentProcess: @unchecked Sendable {
         var executable: URL
         var arguments: [String]
         var environment: [String: String]
+        /// A provider server several conversations share, such as `opencode serve`: it has no
+        /// `TAB_AGENT_ID`, and is registered as `AgentCallers.sharedAgentServer` instead, so
+        /// what it runs calls Tab as an agent with the least access, never as the user.
+        var sharedAgentServer = false
     }
 
     private let ioQueue = DispatchQueue(label: "tab.agent-process.io", qos: .userInitiated)
@@ -160,10 +164,11 @@ internal final class AgentProcess: @unchecked Sendable {
         ledger?.launched(group)
 
         // A conversation's provider: what it runs calls Tab as that conversation.
-        let agent = launch.environment["TAB_AGENT_ID"].flatMap(SessionId.init(string:))
+        let conversation = launch.environment["TAB_AGENT_ID"].flatMap(SessionId.init(string:))
+        let agent = launch.sharedAgentServer ? AgentCallers.sharedAgentServer : conversation
         if let agent { AgentCallers.shared.register(childPID, agent: agent) }
         // A conversation's frames go to its wire log.
-        let protocolLog = agent.flatMap { agent in AgentProtocolLogger.shared.map { ($0, agent.description) } }
+        let protocolLog = conversation.flatMap { agent in AgentProtocolLogger.shared.map { ($0, agent.description) } }
         self.protocolLog = protocolLog
 
         let stderr = AgentProcessStderr()

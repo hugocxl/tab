@@ -539,3 +539,87 @@ final class AgentLineageTests: XCTestCase {
         return root
     }
 }
+
+// MARK: Levels across providers
+
+extension AgentLineageTests {
+    private func create(_ sessions: AgentSessions, provider: AgentChatProvider, caller: SessionId? = nil,
+                        access: AgentAccessMode? = nil) async throws -> SessionId {
+        let id = SessionId()
+        _ = try await sessions.handle(.create(session: id, repository: RepositoryId(), provider: provider,
+                                              options: access.map { AgentStartOptions(accessMode: $0) }), caller: caller)
+        return id
+    }
+
+    private func level(_ sessions: AgentSessions, _ id: SessionId) async throws -> AgentPermissionLevel {
+        let snapshot = try await sessions.handle(.read(session: id))
+        return AgentPermissionLevel(provider: snapshot.provider, access: snapshot.accessMode, native: snapshot.nativePermissionMode)
+    }
+
+    func testClaudeAskCantDriveOrForkClaudesAutoOrAcceptEdits() async throws {
+        let (sessions, _) = try make()
+        let asking = try await create(sessions, provider: .claude)  // Claude's Ask: standard, no native mode.
+        let askingLevel = try await level(sessions, asking)
+        XCTAssertEqual(askingLevel, .ask)
+        for native in [AgentNativePermissionMode.auto, .acceptEdits] {
+            let strong = try await create(sessions, provider: .claude)
+            _ = try await sessions.conversation(.setNativePermissionMode(session: strong, mode: native))
+            let strongLevel = try await level(sessions, strong)
+            XCTAssertNotEqual(strongLevel, .ask)
+            await assertRefused("driving Claude's \(native)") {
+                _ = try await sessions.handle(.send(session: strong, text: "Run it", model: nil), caller: asking)
+            }
+            let fork = try await sessions.handle(.fork(session: SessionId(), from: strong), caller: asking)
+            XCTAssertEqual(AgentPermissionLevel(provider: fork.provider, access: fork.accessMode, native: fork.nativePermissionMode), .ask,
+                           "a fork by Claude's Ask is capped at Ask, in its native mode too")
+            XCTAssertNil(fork.nativePermissionMode)
+        }
+    }
+
+    func testClaudeAskCantStartCodexAcceptEditsOrAntigravityAuto() async throws {
+        let (sessions, _) = try make()
+        let asking = try await create(sessions, provider: .claude)
+        await assertRefused("Codex's Accept edits, which .standard is for Codex") {
+            _ = try await self.create(sessions, provider: .codex, caller: asking, access: .standard)
+        }
+        await assertRefused("Antigravity's Auto, which .standard is for Antigravity") {
+            _ = try await self.create(sessions, provider: .antigravity, caller: asking, access: .standard)
+        }
+        // Started with the caller's own access mode, each is capped at its provider's Ask.
+        for provider in [AgentChatProvider.codex, .antigravity] {
+            let child = try await create(sessions, provider: provider, caller: asking)
+            let childLevel = try await level(sessions, child)
+            XCTAssertEqual(childLevel, .ask, "\(provider) started by Claude's Ask")
+        }
+        // And Claude's Ask may raise neither above Ask.
+        let codex = try await create(sessions, provider: .codex, caller: asking)
+        await assertRefused("raising Codex to Accept edits") {
+            _ = try await sessions.handle(.setAccess(session: codex, mode: .standard), caller: asking)
+        }
+        // Codex's Accept edits may start Claude's Ask, which is less.
+        let editing = try await create(sessions, provider: .codex, access: .standard)
+        let claude = try await create(sessions, provider: .claude, caller: editing)
+        let claudeLevel = try await level(sessions, claude)
+        XCTAssertEqual(claudeLevel, .ask)
+    }
+
+    func testChoosingTheProvidersAskRevokesStandingGrants() async throws {
+        let (sessions, _) = try make()
+        let id = try await create(sessions, provider: .claude, access: .fullAccess)
+        let grant = AgentApprovalGrant.command("npm test", tool: "Bash")
+        sessions.queue.sync {
+            sessions.entries[id]?.approvalGrants = [grant]
+            sessions.entries[id]?.alwaysAllowedTools = ["mcp__x__y"]
+        }
+        // Claude's Ask is `.standard` with no native mode, not `.ask`.
+        _ = try await sessions.handle(.setAccess(session: id, mode: .standard))
+        XCTAssertEqual(sessions.queue.sync { sessions.entries[id]?.approvalGrants.count }, 0)
+        XCTAssertEqual(sessions.queue.sync { sessions.entries[id]?.alwaysAllowedTools.count }, 0)
+
+        // From Claude's Auto, Ask is a change of native mode alone.
+        _ = try await sessions.conversation(.setNativePermissionMode(session: id, mode: .auto))
+        sessions.queue.sync { sessions.entries[id]?.approvalGrants = [grant] }
+        _ = try await sessions.conversation(.setNativePermissionMode(session: id, mode: nil))
+        XCTAssertEqual(sessions.queue.sync { sessions.entries[id]?.approvalGrants.count }, 0)
+    }
+}

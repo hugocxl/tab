@@ -303,9 +303,10 @@ enum OpenCodeServerProcess {
         // A conversation's marker would tie the shared server to whichever opened it first.
         environment["TAB_AGENT_ID"] = nil
         let port = try freePort()
+        // Shared, so registered as no conversation's: what it runs is never taken for the user.
         let launch = AgentProcess.Launch(executable: URL(fileURLWithPath: key.executable),
                                          arguments: ["serve", "--hostname=127.0.0.1", "--port=\(port)"] + arguments,
-                                         environment: environment)
+                                         environment: environment, sharedAgentServer: true)
         let state = StartupState()
         let process: AgentProcess
         do {

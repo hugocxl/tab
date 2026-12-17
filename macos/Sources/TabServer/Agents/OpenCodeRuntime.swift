@@ -523,7 +523,15 @@ internal final class OpenCodeRuntime: AgentSessionRuntime, @unchecked Sendable {
     }
 
     func setAccess(_ mode: AgentAccessMode) async throws {
-        let acp: (any AgentSessionRuntime)? = queue.sync { accessMode = mode; return self.acp }
+        let acp: (any AgentSessionRuntime)? = queue.sync {
+            // Less access ends what was allowed for the rest of the conversation.
+            if accessMode.exceeds(mode) {
+                sessionGrants.removeAll()
+                alwaysAllowed.removeAll()
+            }
+            accessMode = mode
+            return self.acp
+        }
         if let acp { try await acp.setAccess(mode) }
     }
 
@@ -553,8 +561,9 @@ internal final class OpenCodeRuntime: AgentSessionRuntime, @unchecked Sendable {
 
     // MARK: Approvals and questions
 
-    /// The approval decisions offered. 1.x's own `always` allows the request for the whole
-    /// project from every client, so "for this conversation" is Tab's own grant answered `once`.
+    /// The approval decisions offered. OpenCode's own `always` would allow the request beyond
+    /// Tab's reach (1.x for the whole project), so "for this conversation" is Tab's own grant
+    /// answered `once`.
     static func decisions(_ generation: OpenCodeGeneration, name: String) -> [AgentApprovalDecision] {
         [.init(id: "once", kind: .allowOnce, title: "Allow once"),
          .init(id: "session", kind: .allowForSession, title: "Allow for this conversation",
@@ -562,13 +571,37 @@ internal final class OpenCodeRuntime: AgentSessionRuntime, @unchecked Sendable {
          .init(id: "reject", kind: .decline, title: "Decline", consequence: "\(name) skips this request and carries on.")]
     }
 
-    /// What a decision sends: 1.x answers "for this conversation" with `once`, Tab keeping
-    /// the grant; 2.x scopes `always` to the session.
+    /// What a decision sends: "for this conversation" is answered `once` in every generation,
+    /// Tab keeping the grant, so that lowering the conversation's access can end it; OpenCode's
+    /// own `always` would stay out of Tab's reach.
     static func reply(for decision: String, generation: OpenCodeGeneration) -> String {
         switch decision {
-        case "session": generation == .v1 ? "once" : "always"
-        case "once", "always": decision
+        case "session", "once", "always": "once"
         default: "reject"
+        }
+    }
+
+    /// Whether an OpenCode permission edits a protected path or runs a command naming one:
+    /// see `AgentProtectedPaths`. An edit or command that names nothing counts as one.
+    static func touchesProtectedPath(permission: String, patterns: [String], metadata: [String: Any], directory: String) -> Bool {
+        let protected = AgentProtectedPaths.standard
+        switch permission {
+        case "edit", "write", "patch", "multiedit", "apply_patch":
+            var paths = patterns
+            for key in ["filepath", "filePath", "path", "file"] { if let path = metadata[key] as? String { paths.append(path) } }
+            if let files = metadata["files"] as? [String] { paths += files }
+            guard !paths.isEmpty else { return true }
+            return paths.contains { path in
+                // A glob such as `src/**` still names its folders.
+                protected.named(inCommand: path)
+                    || AgentPermissionRequests.editsProtectedPath(path, in: directory, protecting: protected)
+            }
+        case "bash", "shell":
+            let commands = patterns + [metadata["command"] as? String].compactMap { $0 }
+            guard !commands.isEmpty else { return true }
+            return commands.contains { protected.named(inCommand: $0) }
+        default:
+            return false
         }
     }
 
@@ -1111,7 +1144,11 @@ internal final class OpenCodeRuntime: AgentSessionRuntime, @unchecked Sendable {
         let callID = ((request["tool"] as? [String: Any])?["callID"] as? String) ?? request["callID"] as? String
         let grantKey = permission + "\u{0}" + patterns.sorted().joined(separator: "\u{0}")
         let generation = self.generation
-        let automatic = accessMode == .fullAccess || sessionGrants.contains(grantKey) || alwaysAllowed.contains(permission)
+        // Settings of agents, git and the shell are the user's to change, every time.
+        let protected = Self.touchesProtectedPath(permission: permission, patterns: patterns, metadata: metadata,
+                                                  directory: directory)
+        let automatic = !protected
+            && (accessMode == .fullAccess || sessionGrants.contains(grantKey) || alwaysAllowed.contains(permission))
         var requested: [AgentApprovalRequest.Field] = [.init(label: "Permission", value: permission)]
         if let command = metadata["command"] as? String { requested.append(.init(label: "Command", value: command)) }
         for pattern in patterns.prefix(16) { requested.append(.init(label: "Pattern", value: pattern)) }

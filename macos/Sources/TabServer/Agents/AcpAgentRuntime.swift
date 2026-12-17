@@ -347,6 +347,13 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
     /// Mistral Vibe said it retries, so its next word clears the wait.
     private var vibeRetrying = false
 
+    /// One allowed command or edit the agent may then carry out through Tab: the command, or
+    /// the files, it named (none when it named nothing, which then allows one), in one turn.
+    struct ClientApproval: Equatable {
+        var turn: String?
+        var command: String?
+        var paths: [String] = []
+    }
     private struct Permission {
         var wireID: Any
         var toolKind: String?
@@ -359,6 +366,8 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         /// What its “always allow”, offered while the host has a policy, has Tab keep in
         /// place of the agent; see `heldGrant(for:options:policy:)`.
         var heldGrant: AgentApprovalGrant?
+        /// The files an edit names, resolved inside the conversation's folder.
+        var paths: [String] = []
     }
     private struct Elicitation {
         var wireID: Any
@@ -399,10 +408,12 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
     private var terminals: AcpClientTerminals?
     /// Folders of the files attached to prompts, which the agent may read.
     private var attachmentRoots: Set<String> = []
-    /// Command approvals that let the agent run commands through Tab: for the turn they were
-    /// given in, or the rest of the conversation.
-    private var executeApprovedTurn: String?
-    private var executeApprovedForSession = false
+    /// Commands the person or Tab allowed this turn, each of which lets the agent start that
+    /// command once in Tab's terminals; see `allowsClientCommand(_:)`.
+    private var executeApprovals: [ClientApproval] = []
+    /// Edits the person or Tab allowed this turn, which let the agent write those files through
+    /// Tab short of Full access; see `allowsClientWrite(_:)`.
+    private var editApprovals: [ClientApproval] = []
     /// Antigravity's reads Tab served for its subagents, which it never closes itself.
     private var readRepair = AntigravityReadRepair()
     /// Command grants Tab keeps in place of the agent's “always allow”.
@@ -1260,6 +1271,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         let logFile = antigravityLogFileOverride == nil ? mcpLogFile : nil
         terminals?.disposeAll()
         terminals = AcpClientTerminals(directory: directory, environment: environment,
+                                       agent: environment["TAB_AGENT_ID"].flatMap(SessionId.init(string:)),
                                        shellCommands: AcpClientTerminals.sendsShellSource(config) || quirks.shellCommands,
                                        callbackQueue: queue)
         terminals?.onOutput = { [weak self] session, id in
@@ -1618,6 +1630,11 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
 
     func setAccess(_ mode: AgentAccessMode) async throws {
         try await perform {
+            // Less access ends what the agent was allowed to run and write before.
+            if self.accessMode.exceeds(mode) {
+                self.executeApprovals = []
+                self.editApprovals = []
+            }
             self.accessMode = mode
             for id in self.permissions.keys.sorted() {
                 guard let permission = self.permissions[id], self.allowsByGrantOrAccess(permission),
@@ -1741,8 +1758,10 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
                                 approval: request)
         // Settings of agents, git and the shell are the user's to change: see `AgentProtectedPaths`.
         let protectedEdit = AgentPermissionRequests.editsProtectedPath(asked, protecting: .standard)
+        let editPaths = asked.kind == .edit
+            ? asked.paths.compactMap { try? AcpClientFiles.resolve($0, cwd: directory, roots: [directory]) } : []
         permissions[key] = Permission(wireID: wireID, toolKind: toolKind, row: row, request: request, protectedEdit: protectedEdit,
-                                      command: toolKind == "execute" ? asked.command : nil, heldGrant: held)
+                                      command: toolKind == "execute" ? asked.command : nil, heldGrant: held, paths: editPaths)
         if let permission = permissions[key], allowsByGrantOrAccess(permission), let choice = Self.automaticAllow(request) {
             try resolve(key, decision: choice.id, automatic: true)
             return
@@ -1758,6 +1777,8 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         guard !permission.protectedEdit else { return false }
         // After a tool call Tab couldn't read, it can't know what a request covers.
         guard !updates.undecodableToolCall else { return false }
+        // A command writes where no edit request shows: one naming a protected path asks.
+        if let command = permission.command, AgentProtectedPaths.standard.named(inCommand: command) { return false }
         if let command = permission.command,
            approvalGrants.contains(where: { $0.covers(tool: AgentRuntime.codexCommandTool, subject: command) }) {
             return true
@@ -1960,11 +1981,16 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         }
         permissions.removeValue(forKey: id)
         try write(["jsonrpc": "2.0", "id": permission.wireID, "result": ["outcome": ["outcome": "selected", "optionId": sent]]])
-        if permission.toolKind == "execute", choice.kind.allows {
-            // A command the person or Tab allowed may run in Tab's terminals: this turn, or
-            // the rest of the conversation for a standing allow.
-            if choice.kind == .allowForSession || choice.kind == .allowAlways { executeApprovedForSession = true }
-            executeApprovedTurn = updates.turnID
+        if choice.kind.allows {
+            // A command the person or Tab allowed may then run once in Tab's terminals, and an
+            // edit write its files, this turn; a standing allow is Tab's grant, kept apart.
+            if permission.toolKind == "execute" {
+                if executeApprovals.count >= 64 { executeApprovals.removeFirst() }
+                executeApprovals.append(ClientApproval(turn: updates.turnID, command: permission.command))
+            } else if ["edit", "delete", "move"].contains(permission.toolKind ?? "") {
+                if editApprovals.count >= 64 { editApprovals.removeFirst() }
+                editApprovals.append(ClientApproval(turn: updates.turnID, paths: permission.paths))
+            }
         }
         lastHeard = Self.uptime
         answered()
@@ -2077,7 +2103,8 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
 
     // MARK: Files and commands the agent asks Tab for
 
-    /// The folders the agent may read and write in: the conversation's, and its attachments'.
+    /// The folders the agent may read in: the conversation's, and its attachments'. It writes
+    /// only in the conversation's.
     private var fileRoots: [String] { [directory] + attachmentRoots.sorted() }
 
     private func serveFile(wireID: Any, method: String, params: [String: Any]) throws {
@@ -2098,15 +2125,17 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
                     receiveRepaired(callID)
                 }
             } else {
-                guard accessMode != .ask else {
-                    throw AcpClientFiles.Failure.invalid("\(name) can't write files while the conversation asks before each change.")
-                }
-                let real = try AcpClientFiles.resolve(path, cwd: directory, roots: fileRoots)
-                guard !AgentPermissionRequests.editsProtectedPath(real, in: directory, protecting: .standard) else {
+                // Attachments' folders are read, never written.
+                let real = try AcpClientFiles.resolve(path, cwd: directory, roots: [directory])
+                guard !AgentPermissionRequests.editsProtectedPath(real, in: directory, protecting: .standard),
+                      !AgentPermissionRequests.editsProtectedPath(path, in: directory, protecting: .standard) else {
                     throw AcpClientFiles.Failure.invalid("'\(path)' is a protected file only you can change.")
                 }
+                guard allowsClientWrite(real) else {
+                    throw AcpClientFiles.Failure.invalid("\(name) can write '\(path)' only once you allow that edit, or in Full access.")
+                }
                 guard let content = params["content"] as? String else { throw AcpClientFiles.Failure.invalid("The write has no content.") }
-                try AcpClientFiles.write(path: path, content: content, cwd: directory, roots: fileRoots)
+                try AcpClientFiles.write(path: path, content: content, cwd: directory, roots: [directory])
                 try write(["jsonrpc": "2.0", "id": wireID, "result": [String: Any]()])
             }
         } catch let failure as AcpClientFiles.Failure {
@@ -2120,10 +2149,50 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         updates.receive(["sessionUpdate": "tool_call_update", "toolCallId": callID, "status": "completed"])
     }
 
-    /// Whether the agent may start a command in Tab's terminals: in full access, or once the
-    /// person or a grant allowed a command this turn or for the conversation.
-    var allowsClientCommands: Bool {
-        accessMode == .fullAccess || executeApprovedForSession || (busy && executeApprovedTurn == updates.turnID)
+    /// Whether the agent may write file `real`, resolved inside the conversation's folder,
+    /// without asking: in Full access, or once an edit of it was allowed this turn. An allowed
+    /// edit that named no file allows one write.
+    func allowsClientWrite(_ real: String) -> Bool {
+        if accessMode == .fullAccess { return true }
+        guard busy else { return false }
+        if editApprovals.contains(where: { $0.turn == updates.turnID && $0.paths.contains(real) }) { return true }
+        if let index = editApprovals.firstIndex(where: { $0.turn == updates.turnID && $0.paths.isEmpty }) {
+            editApprovals.remove(at: index)
+            return true
+        }
+        return false
+    }
+
+    /// The ways `command` with `args` may read as the command an approval named: the whole
+    /// line, shell source as sent, or the script a shell's `-c` runs.
+    static func commandForms(_ command: String, args: [String]) -> [String] {
+        var forms = [([command] + args).joined(separator: " "), command]
+        if args.count == 2, ["-c", "-lc", "-ic"].contains(args[0]),
+           ["sh", "bash", "zsh", "dash"].contains((command as NSString).lastPathComponent) {
+            forms.append(args[1])
+        }
+        return forms.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+    }
+
+    /// Whether the agent may start `command` with `args` in Tab's terminals: one the person or
+    /// Tab allowed this turn, each allowance used once (one that named no command allows one
+    /// command), or one a grant of the person's covers, or any in Full access. One naming a
+    /// protected path runs only as a command the person allowed.
+    func allowsClientCommand(_ command: String, args: [String]) -> Bool {
+        let forms = Self.commandForms(command, args: args)
+        let protected = forms.contains { AgentProtectedPaths.standard.named(inCommand: $0) }
+        if busy, let index = executeApprovals.firstIndex(where: { approval in
+            approval.turn == updates.turnID
+                && approval.command.map { approved in
+                    forms.contains(approved.trimmingCharacters(in: .whitespacesAndNewlines))
+                } ?? !protected
+        }) {
+            executeApprovals.remove(at: index)
+            return true
+        }
+        guard !protected else { return false }
+        if accessMode == .fullAccess { return true }
+        return forms.contains { form in approvalGrants.contains { $0.covers(tool: AgentRuntime.codexCommandTool, subject: form) } }
     }
 
     private func serveTerminal(wireID: Any, method: String, params: [String: Any]) throws {
@@ -2133,16 +2202,16 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         do {
             switch method {
             case "terminal/create":
-                guard allowsClientCommands else {
-                    throw AcpClientFiles.Failure.internalError("Tab runs commands for \(name) only once one was allowed in this conversation.")
+                let command = params["command"] as? String ?? ""
+                let args = (params["args"] as? [Any] ?? []).compactMap { $0 as? String }
+                guard allowsClientCommand(command, args: args) else {
+                    throw AcpClientFiles.Failure.internalError("Tab runs a command for \(name) only once that command was allowed.")
                 }
                 let env = (params["env"] as? [[String: Any]] ?? []).compactMap { entry -> (String, String)? in
                     guard let name = entry["name"] as? String, let value = entry["value"] as? String else { return nil }
                     return (name, value)
                 }
-                let created = try terminals.create(session: session, command: params["command"] as? String ?? "",
-                                                   args: (params["args"] as? [Any] ?? []).compactMap { $0 as? String },
-                                                   env: env, cwd: params["cwd"] as? String,
+                let created = try terminals.create(session: session, command: command, args: args, env: env, cwd: params["cwd"] as? String,
                                                    outputByteLimit: (params["outputByteLimit"] as? NSNumber)?.intValue)
                 try write(["jsonrpc": "2.0", "id": wireID, "result": ["terminalId": created]])
             case "terminal/output":

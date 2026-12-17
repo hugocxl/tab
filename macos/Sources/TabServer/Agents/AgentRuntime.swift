@@ -1196,7 +1196,8 @@ internal final class AgentRuntime: @unchecked Sendable {
             // Running unsandboxed is the user's call every time, whatever was allowed before.
             if Self.disablesSandbox(input) { return false }
             // A shell command writes where no edit request shows: one naming a protected path asks.
-            if tool == "Bash", let command = input["command"] as? String, protectedPaths.named(inCommand: command) { return false }
+            if let tool, AgentApprovalScope.subject(of: tool) == .command, let command = input["command"] as? String,
+               protectedPaths.named(inCommand: command) { return false }
             if let tool {
                 let subject = Self.grantSubject(tool: tool, input: input)
                 // Settings of agents, git and the shell are the user's to change, whatever

@@ -27,7 +27,15 @@ final class AgentCommandDiscovery: @unchecked Sendable {
         }
     }
 
-    static func discover(provider: AgentChatProvider, directory: String, environment: [String: String]) async -> Result {
+    /// The probe's arguments. `isolated`, the default, starts Claude in safe mode with no MCP
+    /// servers, so opening a composer in a repository nobody vetted runs none of its setup; the
+    /// repository's skills are still listed, read from their files (`ClaudeSkills`).
+    static func probeArguments(provider: AgentChatProvider, isolated: Bool = true) -> [String] {
+        provider == .codex ? ["app-server"] : ClaudeProbe.arguments(isolated: isolated)
+    }
+
+    static func discover(provider: AgentChatProvider, directory: String, environment: [String: String],
+                         isolated: Bool = true) async -> Result {
         // ACP agents list their commands in the session itself, with `available_commands_update`.
         guard provider.spec.wire != .acp else { return Result() }
         let discovery = AgentCommandDiscovery()
@@ -40,8 +48,8 @@ final class AgentCommandDiscovery: @unchecked Sendable {
                     var environment = AgentLaunchEnvironment.withoutSessionMarkers(environment)
                     if provider == .claude { environment = ClaudeProbe.environment(environment) }
                     let executable = try AgentProcess.resolve(provider == .claude ? "claude" : "codex", environment: environment)
-                    // Skills and MCP prompts are commands too, so Claude keeps its project setup; hooks stay off.
-                    let arguments = provider == .codex ? ["app-server"] : ClaudeProbe.arguments(isolated: false)
+                    // Hooks stay off; so do the repository's MCP servers unless the caller trusts it.
+                    let arguments = probeArguments(provider: provider, isolated: isolated)
                     discovery.process = try AgentProcess(launch: .init(executable: executable, arguments: arguments, environment: environment),
                         directory: directory, onLine: { data in discovery.queue.async { discovery.receive(data) } },
                         onExit: { _, _ in discovery.queue.async { discovery.finish(Result()) } })

@@ -165,7 +165,7 @@ final class PiExtensionTests: XCTestCase {
     func testExtensionGatesToolsExpandsSkillsAndFixesRequests() {
         let source = PiExtensionSource.source
         for needle in ["pi.on(\"tool_call\"", "ctx.ui.confirm", "TAB_PI_ACCESS_MODE", "\"fullAccess\"", "NodeFSP.realpath",
-                       "nlink === 1", "pi.on(\"input\"", "stripFrontmatter", "image/png", "image/webp", "\"openrouter\"",
+                       "nlink > 1", "editsProtectedPath", "commandNamesProtectedPath", "\".mcp.json\"", "\".git\"", "pi.on(\"input\"", "stripFrontmatter", "image/png", "image/webp", "\"openrouter\"",
                        "32768", "max_completion_tokens", "isProjectTrusted", "block: true"] {
             XCTAssertTrue(source.contains(needle), "the extension lacks \(needle)")
         }
@@ -481,6 +481,48 @@ final class PiAgentRuntimeTests: XCTestCase {
 }
 
 // MARK: - Model manifest
+
+extension PiAgentRuntimeTests {
+    func testFullAccessStillAsksBeforeProtectedPathsAndOffersNoStandingAllow() async throws {
+        let recorder = AgentRuntimeRecorder()
+        let models = Self.models.replacingOccurrences(of: "ID", with: "tab-2")
+        let (runtime, fixture) = try runtime(#"""
+        take
+        \#(Self.state)
+        take
+        \#(Self.commands)
+        take
+        emit '\#(models)'
+        take
+        emit '{"type":"response","id":"tab-3","command":"prompt","success":true}'
+        emit '{"type":"agent_start"}'
+        emit '{"type":"extension_ui_request","id":"ui-1","method":"confirm","title":"Allow bash?","message":"{\"command\":\"ls\"}"}'
+        take
+        emit '{"type":"extension_ui_request","id":"ui-2","method":"confirm","title":"Allow bash?","message":"{\"command\":\"echo x >> .git/hooks/pre-commit\"}"}'
+        take
+        emit '{"type":"agent_end"}'
+        take
+        emit '{"type":"response","id":"tab-4","command":"get_entries","success":true,"data":{"entries":[]}}'
+        hold
+        """#, recorder: recorder)
+        try await runtime.setAccess(.fullAccess)
+        try await runtime.send(text: "Work", model: nil, reasoningEffort: nil)
+        try await wait(recorder) { recorder.transcript["pi-request:ui-2"] != nil }
+        XCTAssertNil(recorder.transcript["pi-request:ui-1"], "Full access answers an ordinary command itself")
+        let card = try XCTUnwrap(recorder.transcript["pi-request:ui-2"])
+        XCTAssertEqual(card.approval?.decisions.map(\.kind), [.allowOnce, .decline], "a protected path is allowed once at most")
+        do {
+            try await runtime.decide(request: "pi-request:ui-2", decision: "session", answers: nil)
+            XCTFail("no standing allow for a protected path")
+        } catch {}
+        try await runtime.decide(request: "pi-request:ui-2", decision: "decline", answers: nil)
+        try await wait(recorder) { recorder.statuses.last == .idle }
+        let sent = try fixture.messages()
+        XCTAssertEqual(sent.first { $0["id"] as? String == "ui-1" }?["confirmed"] as? Bool, true)
+        XCTAssertEqual(sent.first { $0["id"] as? String == "ui-2" }?["confirmed"] as? Bool, false)
+        runtime.stopAndWait(timeout: 2)
+    }
+}
 
 final class AgentModelManifestTests: XCTestCase {
     private func manifest(updatedAt: String?, piRanges: String, extra: String = "") -> Data {

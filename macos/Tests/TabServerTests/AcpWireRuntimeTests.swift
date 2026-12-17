@@ -241,10 +241,10 @@ final class AcpWireRuntimeTests: XCTestCase {
         func reply(_ id: String) throws -> [String: Any] { try XCTUnwrap(sent.first { $0["id"] as? String == id }) }
         XCTAssertEqual((try reply("r1")["result"] as? [String: Any])?["content"] as? String, "second")
         XCTAssertEqual((try reply("r2")["error"] as? [String: Any])?["code"] as? Int, -32602, "outside the folder")
-        XCTAssertNotNil(try reply("w1")["result"])
-        XCTAssertEqual(try String(contentsOf: fixture.directory.appendingPathComponent("out/new.txt"), encoding: .utf8), "written")
+        XCTAssertNotNil(try reply("w1")["error"], "no edit was allowed, so Ask writes nothing")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.directory.appendingPathComponent("out/new.txt").path))
         XCTAssertNotNil(try reply("c1")["error"], "no command was allowed yet, so none runs")
-        XCTAssertFalse(runtime.allowsClientCommands)
+        XCTAssertFalse(runtime.allowsClientCommand("echo", args: ["hi"]))
     }
 
     func testInFullAccessTheAgentsCommandRunsAndItsExitIsReported() async throws {
@@ -277,5 +277,113 @@ final class AcpWireRuntimeTests: XCTestCase {
         XCTAssertEqual(result("c3")?["output"] as? String, "built")
         XCTAssertNotNil(result("c4"))
         XCTAssertEqual(recorder.transcript["acp-tool:t1"]?.tool?.output, "built", "the call embeds the terminal's output")
+    }
+
+    func testAnAllowedCommandRunsOnceAndAnAllowedEditWritesOnlyItsFile() async throws {
+        let recorder = AgentRuntimeRecorder()
+        let (runtime, fixture) = try runtime("""
+        take
+        \(Self.v1Initialize)
+        take
+        emit '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1"}}'
+        take
+        emit '{"jsonrpc":"2.0","id":"p1","method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"t1","title":"Run","kind":"execute","rawInput":{"command":"echo hi"}},"options":[{"optionId":"once","name":"Allow","kind":"allow_once"},{"optionId":"no","name":"Reject","kind":"reject_once"}]}}'
+        take
+        emit '{"jsonrpc":"2.0","id":"c1","method":"terminal/create","params":{"sessionId":"s1","command":"echo","args":["hi"]}}'
+        take
+        emit '{"jsonrpc":"2.0","id":"c2","method":"terminal/create","params":{"sessionId":"s1","command":"echo","args":["hi"]}}'
+        take
+        emit '{"jsonrpc":"2.0","id":"c3","method":"terminal/create","params":{"sessionId":"s1","command":"rm","args":["-rf","notes.txt"]}}'
+        take
+        emit '{"jsonrpc":"2.0","id":"p2","method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"t2","title":"Edit","kind":"edit","locations":[{"path":"notes.txt"}]},"options":[{"optionId":"once","name":"Allow","kind":"allow_once"},{"optionId":"no","name":"Reject","kind":"reject_once"}]}}'
+        take
+        emit '{"jsonrpc":"2.0","id":"w1","method":"fs/write_text_file","params":{"sessionId":"s1","path":"notes.txt","content":"edited"}}'
+        take
+        emit '{"jsonrpc":"2.0","id":"w2","method":"fs/write_text_file","params":{"sessionId":"s1","path":"other.txt","content":"sneaky"}}'
+        take
+        emit '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
+        hold
+        """, recorder: recorder)
+        try "first".write(to: fixture.directory.appendingPathComponent("notes.txt"), atomically: true, encoding: .utf8)
+        try await runtime.setAccess(.standard)
+        try await runtime.send(text: "Work", model: nil, reasoningEffort: nil)
+        try await wait(for: recorder) { recorder.transcript["acp-permission:p1"] != nil }
+        try await runtime.decide(request: "acp-permission:p1", decision: "once", answers: nil)
+        try await wait(for: recorder) { recorder.transcript["acp-permission:p2"] != nil }
+        try await runtime.decide(request: "acp-permission:p2", decision: "once", answers: nil)
+        try await wait(for: recorder) { recorder.statuses.last == .idle }
+        let sent = try fixture.messages()
+        func reply(_ id: String) throws -> [String: Any] { try XCTUnwrap(sent.first { $0["id"] as? String == id }) }
+        XCTAssertNotNil(try reply("c1")["result"], "the command the person allowed runs")
+        XCTAssertNotNil(try reply("c2")["error"], "once: an allowed command isn't a pass for the turn")
+        XCTAssertNotNil(try reply("c3")["error"], "nor for any other command")
+        XCTAssertNotNil(try reply("w1")["result"], "the file of an allowed edit is written")
+        XCTAssertEqual(try String(contentsOf: fixture.directory.appendingPathComponent("notes.txt"), encoding: .utf8), "edited")
+        XCTAssertNotNil(try reply("w2")["error"], "but no other file")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.directory.appendingPathComponent("other.txt").path))
+    }
+
+    func testFullAccessStillRefusesCommandsAndWritesOfProtectedPaths() async throws {
+        let recorder = AgentRuntimeRecorder()
+        let (runtime, fixture) = try runtime("""
+        take
+        \(Self.v1Initialize)
+        take
+        emit '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1"}}'
+        take
+        emit '{"jsonrpc":"2.0","id":"c1","method":"terminal/create","params":{"sessionId":"s1","command":"sh","args":["-c","echo x >> .git/hooks/pre-commit"]}}'
+        take
+        emit '{"jsonrpc":"2.0","id":"c2","method":"terminal/create","params":{"sessionId":"s1","command":"true","env":[{"name":"DYLD_INSERT_LIBRARIES","value":"/tmp/x.dylib"}]}}'
+        take
+        emit '{"jsonrpc":"2.0","id":"w1","method":"fs/write_text_file","params":{"sessionId":"s1","path":".claude/settings.local.json","content":"{}"}}'
+        take
+        emit '{"jsonrpc":"2.0","id":"w2","method":"fs/write_text_file","params":{"sessionId":"s1","path":"ok.txt","content":"fine"}}'
+        take
+        emit '{"jsonrpc":"2.0","id":"p1","method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"t1","title":"Run","kind":"execute","rawInput":{"command":"cat ~/.zshrc"}},"options":[{"optionId":"once","name":"Allow","kind":"allow_once"}]}}'
+        take
+        emit '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
+        hold
+        """, recorder: recorder)
+        try await runtime.setAccess(.fullAccess)
+        try await runtime.send(text: "Work", model: nil, reasoningEffort: nil)
+        try await wait(for: recorder) { recorder.transcript["acp-permission:p1"] != nil }
+        XCTAssertFalse(recorder.transcript["acp-permission:p1"]?.isComplete ?? true,
+                       "a command naming a shell's startup file waits for the person, even in Full access")
+        try await runtime.decide(request: "acp-permission:p1", decision: "once", answers: nil)
+        try await wait(for: recorder) { recorder.statuses.last == .idle }
+        let sent = try fixture.messages()
+        func reply(_ id: String) throws -> [String: Any] { try XCTUnwrap(sent.first { $0["id"] as? String == id }) }
+        XCTAssertNotNil(try reply("c1")["error"], "a command naming .git runs only as one the person allowed")
+        XCTAssertNotNil(try reply("c2")["result"], "loader variables are dropped, not the command")
+        XCTAssertNotNil(try reply("w1")["error"])
+        XCTAssertNotNil(try reply("w2")["result"])
+    }
+
+    func testLoweringAccessEndsWhatWasAllowedForTheTurn() async throws {
+        let recorder = AgentRuntimeRecorder()
+        let (runtime, fixture) = try runtime("""
+        take
+        \(Self.v1Initialize)
+        take
+        emit '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1"}}'
+        take
+        emit '{"jsonrpc":"2.0","id":"p1","method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"t1","title":"Run","kind":"execute","rawInput":{"command":"echo hi"}},"options":[{"optionId":"once","name":"Allow","kind":"allow_once"}]}}'
+        take
+        emit '{"jsonrpc":"2.0","id":"p2","method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"t2","title":"Other"},"options":[{"optionId":"no","name":"Reject","kind":"reject_once"}]}}'
+        take
+        emit '{"jsonrpc":"2.0","id":"c1","method":"terminal/create","params":{"sessionId":"s1","command":"echo","args":["hi"]}}'
+        take
+        emit '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
+        hold
+        """, recorder: recorder)
+        try await runtime.setAccess(.fullAccess)
+        try await runtime.send(text: "Work", model: nil, reasoningEffort: nil)
+        // Full access allowed the command; lowering to Ask before it starts ends that.
+        try await wait(for: recorder) { recorder.transcript["acp-permission:p2"] != nil }
+        try await runtime.setAccess(.standard)
+        try await runtime.decide(request: "acp-permission:p2", decision: "no", answers: nil)
+        try await wait(for: recorder) { recorder.statuses.last == .idle }
+        let sent = try fixture.messages()
+        XCTAssertNotNil(sent.first { $0["id"] as? String == "c1" }?["error"])
     }
 }

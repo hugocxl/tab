@@ -50,19 +50,25 @@ extension AgentSessions {
     /// Starts a conversation in a project, idle until its first message.
     func start(_ start: AgentProjectStart) async throws -> AgentChatSnapshot {
         let access = try queue.sync { () throws -> AgentAccessMode in
+            var ceiling: AgentPermissionLevel?
             var access = start.accessMode
             if let caller = start.caller {
                 guard let entry = entries[caller],
                       entry.projectId == start.project || entry.snapshot.repository == start.project else {
                     throw ServiceError(.unauthorized, "Only the project's own agents can start its threads.")
                 }
-                access = Self.lower(access, self.access(of: caller))
+                ceiling = level(of: caller)
+                if access.exceeds(self.access(of: caller)) { access = self.access(of: caller) }
             }
             if let parent = start.parent, entries[parent].map({ $0.snapshot.status != .closed }) == true {
                 // Checks concurrent active threads and depth under the parent, and caps access.
-                if let ceiling = try admitChild(of: parent, projectThread: true) { access = Self.lower(access, ceiling) }
+                if let limit = try admitChild(of: parent, projectThread: true) {
+                    ceiling = ceiling.map { $0.exceeds(limit) ? limit : $0 } ?? limit
+                }
             }
-            return access
+            // Compared as levels, as the thread's provider reads its access.
+            guard let ceiling else { return access }
+            return Self.capped(access: access, native: nil, provider: start.provider, at: ceiling).access ?? .standard
         }
         let targetRepository = start.lanes.first?.worktree ?? start.project
         let options = AgentStartOptions(model: start.model, reasoningEffort: start.effort, accessMode: access)
@@ -396,9 +402,5 @@ extension AgentSessions {
             return millions.rounded() == millions ? "\(Int(millions))M" : String(format: "%.1fM", millions)
         }
         return "\(max(1, (tokens + 500) / 1_000))k"
-    }
-
-    private static func lower(_ a: AgentAccessMode, _ b: AgentAccessMode) -> AgentAccessMode {
-        a.exceeds(b) ? b : a
     }
 }

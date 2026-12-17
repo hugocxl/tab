@@ -12,6 +12,11 @@ import TabProtocol
 /// Each registration holds its process's start time, so a PID the kernel reused for an
 /// unrelated process never inherits it.
 ///
+/// A provider server several conversations share, as `opencode serve`, belongs to none of
+/// them, yet everything it runs is an agent's doing. It registers as `sharedAgentServer`, a
+/// conversation that never exists, so its descendants are an agent with the least access
+/// (`AgentSessions.access(of:)` gives an unknown conversation Ask) and never the user.
+///
 /// What it can't see: a process that left the tree, such as a daemon whose parent exited
 /// so launchd adopted it. It connects as the user. In Ask and Auto, the user approves the
 /// commands that could do that, as they approve any command; the ceiling `AgentLineage`
@@ -44,6 +49,21 @@ final class AgentCallers: @unchecked Sendable {
 
     init(describe: @escaping (pid_t) -> Process? = AgentCallers.process) {
         self.describe = describe
+    }
+
+    /// The caller every process below a shared provider server runs as: no conversation's,
+    /// so it may do only what the least trusted agent may.
+    static let sharedAgentServer = SessionId(uuid: UUID(uuidString: "7AB0A6E5-0000-4000-8000-5E2A3D5E2F00")!)
+
+    /// Registers a provider server several conversations share, so that no process it runs
+    /// is taken for the user.
+    func registerSharedAgentServer(_ pid: pid_t) {
+        register(pid, agent: Self.sharedAgentServer)
+    }
+
+    /// Forgets a shared provider server registered with `registerSharedAgentServer`.
+    func unregisterSharedAgentServer(_ pid: pid_t) {
+        unregister(pid, agent: Self.sharedAgentServer)
     }
 
     func register(_ pid: pid_t, agent: SessionId) {

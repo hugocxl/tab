@@ -9,7 +9,9 @@ import TabProtocol
 ///
 /// - **Access only narrows.** A conversation an agent starts gets at most that agent's
 ///   access, and an agent can't drive or raise a conversation with more access than it
-///   has, nor approve anything. It manages (stops, closes, answers, sets the access of) only
+///   has, nor approve anything. Access compares as `AgentPermissionLevel`, from both Tab's
+///   access mode and the provider's own mode, since `.standard` is Ask for Claude Code but
+///   Accept edits for Codex and Auto for Antigravity, and Claude's Auto is `.standard` too. It manages (stops, closes, answers, sets the access of) only
 ///   itself and the conversations below it. The user, calling with no agent, may do all.
 /// - **Stop reaches the whole tree.** `stop` with `descendants` interrupts every open
 ///   conversation below the one stopped.
@@ -58,8 +60,11 @@ extension AgentSessions {
     /// may grow there; nil when the user starts it. Call on `queue`.
     /// For project threads (`projectThread: true`), caps *actively running* threads
     /// rather than historical finished threads that stay readable in the Threads panel.
-    func admitChild(of caller: SessionId?, projectThread: Bool = false) throws -> AgentAccessMode? {
+    func admitChild(of caller: SessionId?, projectThread: Bool = false) throws -> AgentPermissionLevel? {
         guard let caller else { return nil }
+        guard caller != AgentCallers.sharedAgentServer else {
+            throw ServiceError(.unauthorized, "Commands a shared agent server runs can't start agents. Ask the user to start it.")
+        }
         guard let parent = entries[caller], parent.snapshot.status != .closed else {
             throw ServiceError(.unauthorized, "The agent asking for this is closed.")
         }
@@ -80,15 +85,19 @@ extension AgentSessions {
                 throw ServiceError(.badRequest, "You have \(open) agents open, the most Tab allows. Close finished ones with tab pane close, or wait for them.")
             }
         }
-        return access(of: caller)
+        return level(of: caller)
     }
 
     /// Makes a fork the child of whoever forked it, whatever its source's parent was: the
-    /// caller, or no one for the user. A caller's fork gets at most `ceiling`, its access.
-    func adopt(_ snapshot: inout AgentChatSnapshot, by caller: SessionId?, ceiling: AgentAccessMode?) {
+    /// caller, or no one for the user. A caller's fork gets at most `ceiling`, its level,
+    /// in both its access mode and its provider's own mode.
+    func adopt(_ snapshot: inout AgentChatSnapshot, by caller: SessionId?, ceiling: AgentPermissionLevel?) {
         snapshot.parent = caller
         if let caller { parents.insert(caller) }
-        if let ceiling, (snapshot.accessMode ?? .standard).exceeds(ceiling) { snapshot.accessMode = ceiling }
+        guard let ceiling else { return }
+        // Never more than the caller's own access mode, nor its level.
+        if let caller, (snapshot.accessMode ?? .standard).exceeds(access(of: caller)) { snapshot.accessMode = access(of: caller) }
+        Self.cap(&snapshot, at: ceiling)
     }
 
     // MARK: Access
@@ -99,10 +108,37 @@ extension AgentSessions {
         entries[caller].map { $0.snapshot.accessMode ?? .standard } ?? .ask
     }
 
+    /// What `caller` may do without asking, across providers; a conversation that is gone,
+    /// or a shared agent server, may do the least. Call on `queue`.
+    func level(of caller: SessionId) -> AgentPermissionLevel {
+        entries[caller].map { Self.level($0.snapshot) } ?? .ask
+    }
+
+    /// The level a conversation's access mode and provider mode amount to.
+    static func level(_ snapshot: AgentChatSnapshot) -> AgentPermissionLevel {
+        AgentPermissionLevel(provider: snapshot.provider, access: snapshot.accessMode, native: snapshot.nativePermissionMode)
+    }
+
+    /// `access` and `native` for `provider`, lowered to at most `ceiling`: unchanged when they
+    /// don't exceed it, else the settings of `provider`'s highest level that doesn't.
+    static func capped(access: AgentAccessMode?, native: AgentNativePermissionMode?, provider: AgentChatProvider,
+                       at ceiling: AgentPermissionLevel) -> (access: AgentAccessMode?, native: AgentNativePermissionMode?) {
+        guard AgentPermissionLevel(provider: provider, access: access, native: native).exceeds(ceiling) else { return (access, native) }
+        let settings = ceiling.highest(for: provider).settings(for: provider)
+        return (settings.access, settings.native)
+    }
+
+    /// Lowers `snapshot`'s access mode and provider mode to at most `ceiling`.
+    static func cap(_ snapshot: inout AgentChatSnapshot, at ceiling: AgentPermissionLevel) {
+        let capped = capped(access: snapshot.accessMode, native: snapshot.nativePermissionMode, provider: snapshot.provider, at: ceiling)
+        snapshot.accessMode = capped.access
+        snapshot.nativePermissionMode = capped.native
+    }
+
     /// Whether `caller` may type into a terminal `starter` asked for (nil: the user's).
     func mayType(_ caller: SessionId, into starter: SessionId?) -> Bool {
         queue.sync {
-            if access(of: caller) == .fullAccess { return true }
+            if level(of: caller) == .fullAccess { return true }
             guard let starter else { return false }
             return starter == caller || ancestors(of: starter).contains(caller)
         }
@@ -113,15 +149,18 @@ extension AgentSessions {
     /// Call on `queue`.
     func authorize(_ request: AgentChatRequest, caller: SessionId?) throws {
         guard let caller else { return }
-        let mine = access(of: caller)
+        let mine = level(of: caller)
+        let myAccess = access(of: caller)
         func target(_ id: SessionId) throws -> Entry {
             guard let entry = entries[id] else { throw ServiceError.unknownSession(id) }
             return entry
         }
         func drivable(_ id: SessionId) throws {
-            let access = try target(id).snapshot.accessMode ?? .standard
-            guard !access.exceeds(mine) else {
-                throw ServiceError(.unauthorized, "That agent has \(access.title) and you have \(mine.title), so you can't give it work. Ask the user to do it in its pane, or lower its access first.")
+            let snapshot = try target(id).snapshot
+            let level = Self.level(snapshot)
+            guard !level.exceeds(mine), !(snapshot.accessMode ?? .standard).exceeds(myAccess) else {
+                let (theirs, yours) = level.exceeds(mine) ? (level.title, mine.title) : ((snapshot.accessMode ?? .standard).title, myAccess.title)
+                throw ServiceError(.unauthorized, "That agent has \(theirs) and you have \(yours), so you can't give it work. Ask the user to do it in its pane, or lower its access first.")
             }
         }
         func mineToManage(_ id: SessionId) throws {
@@ -130,9 +169,13 @@ extension AgentSessions {
             }
         }
         switch request {
-        case .create(_, _, _, let options):
-            if let access = options?.accessMode, access.exceeds(mine) {
-                throw ServiceError(.unauthorized, "You have \(mine.title), so the agents you start can't have \(access.title). Ask the user to raise it in the new agent's pane.")
+        case .create(_, _, let provider, let options):
+            if let access = options?.accessMode {
+                let level = AgentPermissionLevel(provider: provider, access: access, native: nil)
+                if level.exceeds(mine) || access.exceeds(myAccess) {
+                    let (yours, theirs) = level.exceeds(mine) ? (mine.title, level.title) : (myAccess.title, access.title)
+                    throw ServiceError(.unauthorized, "You have \(yours), so the agents you start can't have \(theirs). Ask the user to raise it in the new agent's pane.")
+                }
             }
         case .send(let id, _, _, _, _, _, _), .submit(let id, _), .schedule(let id, _, _), .deliverQueued(let id, _, _),
              .resumeQueue(let id), .editQueued(let id, _, _, _, _), .editQueuedPrompt(let id, _, _, _), .moveQueued(let id, _, _, _),
@@ -140,8 +183,11 @@ extension AgentSessions {
             try drivable(id)
         case .setAccess(let id, let access):
             try mineToManage(id)
-            if access.exceeds(mine) {
-                throw ServiceError(.unauthorized, "You have \(mine.title), so you can't give an agent \(access.title). Ask the user to change it in that agent's pane.")
+            let snapshot = try target(id).snapshot
+            let level = AgentPermissionLevel(provider: snapshot.provider, access: access, native: snapshot.nativePermissionMode)
+            if level.exceeds(mine) || access.exceeds(myAccess) {
+                let (yours, theirs) = level.exceeds(mine) ? (mine.title, level.title) : (myAccess.title, access.title)
+                throw ServiceError(.unauthorized, "You have \(yours), so you can't give an agent \(theirs). Ask the user to change it in that agent's pane.")
             }
         case .approve, .decide:
             throw ServiceError(.unauthorized, "Only the user can approve an agent's requests, in that agent's pane.")
@@ -544,5 +590,18 @@ extension AgentSessions {
         guard let caller, entry.snapshot.parent == caller, entry.snapshot.status != .working,
               let parent = entries[caller], parent.inbox.records.contains(where: { $0.report == entry.snapshot.session }) else { return }
         try? mutateInbox(parent) { _ = $0.withdrawReport(on: entry.snapshot.session) }
+    }
+}
+
+extension AgentPermissionLevel {
+    /// Its place from Ask, the least, to Full access, the most.
+    var rank: Int { Self.allCases.firstIndex(of: self) ?? 0 }
+
+    /// Whether this lets a conversation do more without asking than `other` does.
+    func exceeds(_ other: AgentPermissionLevel) -> Bool { rank > other.rank }
+
+    /// The most of `provider`'s levels that doesn't exceed this one.
+    func highest(for provider: AgentChatProvider) -> AgentPermissionLevel {
+        Self.levels(for: provider).last { !$0.exceeds(self) } ?? .ask
     }
 }

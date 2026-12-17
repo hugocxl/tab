@@ -57,6 +57,9 @@ final class AcpClientTerminals: @unchecked Sendable {
     private var order: [String] = []
     private var next = 1
     private let directory: String
+    /// The conversation the commands run for, registered with `AgentCallers` while each runs
+    /// so a `tab` it starts is that agent, never the user.
+    private let agent: SessionId
     private let shellCommands: Bool
     private let environment: [String: String]
     /// Where `wait_for_exit` answers and output notifications are delivered.
@@ -66,8 +69,12 @@ final class AcpClientTerminals: @unchecked Sendable {
 
     /// `shellCommands`: the agent sends shell source as the command, as Devin does, rather than
     /// a program and its arguments.
-    init(directory: String, environment: [String: String], shellCommands: Bool = false, callbackQueue: DispatchQueue) {
+    /// `agent`: the conversation, or nil for none known, in which case the commands run as
+    /// `AgentCallers.sharedAgentServer`, an agent with the least access.
+    init(directory: String, environment: [String: String], agent: SessionId? = nil, shellCommands: Bool = false,
+         callbackQueue: DispatchQueue) {
         self.directory = directory
+        self.agent = agent ?? AgentCallers.sharedAgentServer
         self.environment = environment
         self.shellCommands = shellCommands
         self.callbackQueue = callbackQueue
@@ -98,7 +105,9 @@ final class AcpClientTerminals: @unchecked Sendable {
         guard unreleased.filter({ $0.exitStatus == nil }).count < Self.maxLive else {
             throw Failure.internalError("Tab runs at most \(Self.maxLive) terminals at once for an agent.")
         }
-        guard !command.isEmpty, !command.contains("\0") else { throw Failure.invalid("The terminal has no command.") }
+        guard !command.isEmpty, !command.contains("\0"), !args.contains(where: { $0.contains("\0") }) else {
+            throw Failure.invalid("The terminal has no command.")
+        }
         let process = Process()
         if shellCommands, args.isEmpty {
             process.executableURL = URL(fileURLWithPath: "/bin/sh")
@@ -107,15 +116,14 @@ final class AcpClientTerminals: @unchecked Sendable {
             process.executableURL = URL(fileURLWithPath: command)
             process.arguments = args
         } else {
+            // `env` would read `NAME=value` as a variable to set, and a leading `-` as its own option.
+            guard !command.contains("=") else { throw Failure.invalid("The terminal's command can't contain '='.") }
             // `env` finds the program on the terminal's PATH.
             process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-            process.arguments = [command] + args
+            process.arguments = ["--", command] + args
         }
-        var environment = self.environment
-        for (name, value) in env where !name.isEmpty && !name.contains("=") { environment[name] = value }
-        process.environment = environment
-        let workingDirectory = cwd.flatMap { $0.isEmpty ? nil : $0 } ?? directory
-        process.currentDirectoryURL = URL(fileURLWithPath: workingDirectory, isDirectory: true)
+        process.environment = Self.environment(self.environment, adding: env)
+        process.currentDirectoryURL = URL(fileURLWithPath: try workingDirectory(cwd), isDirectory: true)
         process.standardInput = FileHandle.nullDevice
         let stdout = Pipe(), stderr = Pipe()
         process.standardOutput = stdout
@@ -136,7 +144,9 @@ final class AcpClientTerminals: @unchecked Sendable {
                 }
             }
         }
+        let agent = self.agent
         process.terminationHandler = { [weak self, weak terminal] process in
+            AgentCallers.shared.unregister(process.processIdentifier, agent: agent)
             guard let self, let terminal else { return }
             let status = process.terminationReason == .uncaughtSignal
                 ? ExitStatus(exitCode: nil, signal: Self.signalName(process.terminationStatus))
@@ -149,12 +159,47 @@ final class AcpClientTerminals: @unchecked Sendable {
             for pipe in [stdout, stderr] { pipe.fileHandleForReading.readabilityHandler = nil }
             throw Failure.internalError("Couldn't start '\(command)'.")
         }
+        // Registered as soon as it runs, so what it runs calls Tab as this agent; a `tab` that
+        // says hello first is looked up again on its next request (`ClientConnection.agent`).
+        // One that has already exited is forgotten again, as its termination handler may have run.
+        AgentCallers.shared.register(process.processIdentifier, agent: agent)
+        if !process.isRunning { AgentCallers.shared.unregister(process.processIdentifier, agent: agent) }
         try? stdout.fileHandleForWriting.close()
         try? stderr.fileHandleForWriting.close()
         next += 1
         terminals[id] = terminal
         order.append(id)
         return id
+    }
+
+    /// Variable names an agent may not set on a command: the loaders' and shells' own, which
+    /// run code before the command does, and Tab's, which say who the command is.
+    static func refusesVariable(_ name: String) -> Bool {
+        let upper = name.uppercased()
+        return name.isEmpty || name.contains("=") || name.contains("\0")
+            || upper.hasPrefix("DYLD_") || upper.hasPrefix("LD_") || upper.hasPrefix("TAB_")
+            || ["BASH_ENV", "ENV", "ZDOTDIR", "PS4", "PROMPT_COMMAND", "SHELLOPTS", "BASHOPTS"].contains(upper)
+    }
+
+    /// The command's environment: the agent's, with the variables `added` that it may set.
+    static func environment(_ base: [String: String], adding added: [(String, String)]) -> [String: String] {
+        var environment = base
+        for (name, value) in added where !refusesVariable(name) && !value.contains("\0") { environment[name] = value }
+        return environment
+    }
+
+    /// Where the command runs: `cwd`, relative to the agent's folder or absolute, which must
+    /// lie inside that folder once every link is resolved; the folder itself by default.
+    func workingDirectory(_ cwd: String?) throws -> String {
+        guard let cwd, !cwd.isEmpty else { return directory }
+        guard !cwd.contains("\0") else { throw Failure.invalid("The terminal's folder isn't valid.") }
+        let root = URL(fileURLWithPath: directory).resolvingSymlinksInPath().standardizedFileURL.path
+        let named = cwd.hasPrefix("/") ? cwd : directory + "/" + cwd
+        let resolved = URL(fileURLWithPath: named).standardizedFileURL.resolvingSymlinksInPath().standardizedFileURL.path
+        guard resolved == root || resolved.hasPrefix(root == "/" ? "/" : root + "/") else {
+            throw Failure.invalid("The terminal's folder, \(cwd), is outside the agent's working folder.")
+        }
+        return resolved
     }
 
     func output(session: String, terminal id: String) throws -> Snapshot {
@@ -214,6 +259,13 @@ final class AcpClientTerminals: @unchecked Sendable {
         defer { lock.unlock() }
         guard let terminal = terminals[id], terminal.session == session else { return nil }
         return snapshot(terminal)
+    }
+
+    /// The process of terminal `id`, while Tab keeps it.
+    func processIdentifier(_ id: String) -> pid_t? {
+        lock.lock()
+        defer { lock.unlock() }
+        return terminals[id]?.process.processIdentifier
     }
 
     func commandLine(_ id: String) -> String? {

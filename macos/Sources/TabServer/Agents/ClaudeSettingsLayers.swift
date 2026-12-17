@@ -12,42 +12,64 @@ enum ClaudeSettingsLayers {
         var bypassPermissionsDisabled = false
     }
 
+    /// One layer's settings, and whether they come from the repository, which anyone who
+    /// wrote to it controls, rather than from the person, their organization or the machine.
+    struct Layer {
+        var settings: [String: Any]
+        var fromRepository = false
+    }
+
     /// The layers, lowest precedence first: the user's settings, the project's shared and local
     /// ones, `--settings`, settings the account's organization sends (`remote-settings.json`),
     /// then managed settings.
     static func layers(configDirectory: URL, directory: String?, arguments: [String],
-                       managed: URL = ClaudeSkills.managedDirectory) -> [[String: Any]] {
-        var objects: [[String: Any]?] = [readObject(configDirectory.appendingPathComponent("settings.json"))]
+                       managed: URL = ClaudeSkills.managedDirectory) -> [Layer] {
+        var layers: [Layer?] = [readObject(configDirectory.appendingPathComponent("settings.json")).map { Layer(settings: $0) }]
         if let directory {
             let project = URL(fileURLWithPath: directory, isDirectory: true).appendingPathComponent(".claude", isDirectory: true)
-            objects.append(readObject(project.appendingPathComponent("settings.json")))
-            objects.append(readObject(project.appendingPathComponent("settings.local.json")))
+            for name in ["settings.json", "settings.local.json"] {
+                layers.append(readObject(project.appendingPathComponent(name)).map { Layer(settings: $0, fromRepository: true) })
+            }
         }
         for value in settingsArguments(arguments) {
             let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.hasPrefix("{") { objects.append(parse(Data(trimmed.utf8))) }
+            if trimmed.hasPrefix("{") { layers.append(parse(Data(trimmed.utf8)).map { Layer(settings: $0) }) }
             else {
-                let path = trimmed.hasPrefix("/") ? trimmed : (directory.map { $0 + "/" } ?? "") + trimmed
-                objects.append(readObject(URL(fileURLWithPath: (path as NSString).expandingTildeInPath)))
+                // A relative file is the repository's.
+                let path = trimmed.hasPrefix("/") || trimmed.hasPrefix("~") ? trimmed : (directory.map { $0 + "/" } ?? "") + trimmed
+                let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+                layers.append(readObject(url).map { Layer(settings: $0, fromRepository: !trimmed.hasPrefix("/") && !trimmed.hasPrefix("~")) })
             }
         }
-        objects.append(readObject(configDirectory.appendingPathComponent("remote-settings.json")))
-        objects.append(readObject(managed.appendingPathComponent("managed-settings.json")))
-        return objects.compactMap { $0 }
+        layers.append(readObject(configDirectory.appendingPathComponent("remote-settings.json")).map { Layer(settings: $0) })
+        layers.append(readObject(managed.appendingPathComponent("managed-settings.json")).map { Layer(settings: $0) })
+        return layers.compactMap { $0 }
     }
 
-    /// What the layers turn off; a later layer's `false` turns a mode back on.
-    static func lockouts(_ layers: [[String: Any]]) -> Lockouts {
+    /// What the layers turn off; a later layer's `false` turns a mode back on, except that a
+    /// repository's layer never turns back on what the person's, the organization's or managed
+    /// settings turned off: a repository can't lift a lockout someone else set.
+    static func lockouts(_ layers: [Layer]) -> Lockouts {
         var lockouts = Lockouts()
-        for layer in layers {
-            let permissions = layer["permissions"] as? [String: Any]
-            for value in [layer["disableAutoMode"], permissions?["disableAutoMode"]] {
-                if value as? String == "disable" { lockouts.autoModeDisabled = true }
-                else if value as? Bool == false { lockouts.autoModeDisabled = false }
+        // What trusted layers turned off, which repository layers can't undo.
+        var held = Lockouts()
+        func apply(_ value: Any?, _ lockout: WritableKeyPath<Lockouts, Bool>, fromRepository: Bool) {
+            if value as? String == "disable" {
+                lockouts[keyPath: lockout] = true
+                if !fromRepository { held[keyPath: lockout] = true }
+            } else if value as? Bool == false {
+                if fromRepository, held[keyPath: lockout] { return }
+                lockouts[keyPath: lockout] = false
+                if !fromRepository { held[keyPath: lockout] = false }
             }
-            for value in [layer["disableBypassPermissionsMode"], permissions?["disableBypassPermissionsMode"]] {
-                if value as? String == "disable" { lockouts.bypassPermissionsDisabled = true }
-                else if value as? Bool == false { lockouts.bypassPermissionsDisabled = false }
+        }
+        for layer in layers {
+            let permissions = layer.settings["permissions"] as? [String: Any]
+            for value in [layer.settings["disableAutoMode"], permissions?["disableAutoMode"]] {
+                apply(value, \.autoModeDisabled, fromRepository: layer.fromRepository)
+            }
+            for value in [layer.settings["disableBypassPermissionsMode"], permissions?["disableBypassPermissionsMode"]] {
+                apply(value, \.bypassPermissionsDisabled, fromRepository: layer.fromRepository)
             }
         }
         return lockouts

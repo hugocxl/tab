@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import TabCore
 import TabProtocol
@@ -71,6 +72,9 @@ final class AgentProviderStore: @unchecked Sendable {
         self.gate = gate
         self.updateLockDirectory = updateLockDirectory
         current = AgentProviderSettings()
+        // The settings may hold API keys; the cache, the person's CLIs and accounts.
+        Self.restrictPermissions(url)
+        Self.restrictPermissions(self.statusCacheURL)
         DispatchQueue.global(qos: .utility).async { AgentProviderLaunch.sweepScratch() }
         defer { hydrate() }
         guard let data = try? Data(contentsOf: url) else { return }
@@ -91,8 +95,10 @@ final class AgentProviderStore: @unchecked Sendable {
         var health: AgentProviderHealth
     }
 
-    /// What decides which CLI a provider runs, so a cached check of another one is ignored.
-    private static func cliIdentity(_ provider: AgentProviderConfig) -> String {
+    /// What decides which CLI a provider runs, so a cached check of another one is ignored:
+    /// a SHA-256 digest of it, since its variables may hold API keys that the cache, unlike
+    /// the settings, has no business keeping.
+    static func cliIdentity(_ provider: AgentProviderConfig) -> String {
         struct Identity: Encodable {
             var kind: String, executable: String?, home: String?, shadowHome: String?, arguments: [String], environment: [AgentProviderVariable]
         }
@@ -101,7 +107,16 @@ final class AgentProviderStore: @unchecked Sendable {
                                 environment: provider.environment)
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
-        return (try? encoder.encode(identity)).map { String(decoding: $0, as: UTF8.self) } ?? provider.id
+        let data = (try? encoder.encode(identity)) ?? Data(provider.id.utf8)
+        return "sha256:" + SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Makes an existing file readable by its owner alone, as one an older build wrote may not be.
+    private static func restrictPermissions(_ url: URL?) {
+        guard let url else { return }
+        var status = stat()
+        guard lstat(url.path, &status) == 0, status.st_mode & S_IFMT == S_IFREG, status.st_mode & 0o077 != 0 else { return }
+        chmod(url.path, 0o600)
     }
 
     /// Shows the checks the last server kept until this one's own finish. Call from `init`.
@@ -1118,5 +1133,54 @@ private final class MaintenanceProgress: @unchecked Sendable {
             return String(decoding: buffer, as: UTF8.self)
         }
         if let due { show(due) }
+    }
+}
+
+extension AgentProviderSettings {
+    /// The settings as an agent may see them: every variable's value and every argument that
+    /// may carry a secret replaced with `AgentRedaction.placeholder`, so an agent asking which
+    /// providers exist never reads the person's API keys.
+    func redactedForAgent() -> AgentProviderSettings {
+        var settings = self
+        settings.providers = providers.map { $0.redactedForAgent() }
+        return settings
+    }
+}
+
+extension AgentProviderConfig {
+    /// This provider as an agent may see it; see `AgentProviderSettings.redactedForAgent()`.
+    func redactedForAgent() -> AgentProviderConfig {
+        var provider = self
+        provider.environment = environment.map { AgentProviderVariable(name: $0.name, value: AgentRedaction.placeholder) }
+        provider.arguments = Self.redactedArguments(arguments)
+        return provider
+    }
+
+    /// `arguments` with the value of every option whose name says it holds a secret, as in
+    /// `--api-key x` or `--token=x`, and anything that looks like one, redacted.
+    static func redactedArguments(_ arguments: [String]) -> [String] {
+        let secret = try? NSRegularExpression(pattern: #"(?i)(key|token|secret|password|passwd|credential|auth|header|cookie)"#)
+        func namesSecret(_ option: String) -> Bool {
+            secret?.firstMatch(in: option, range: NSRange(option.startIndex..., in: option)) != nil
+        }
+        var result: [String] = []
+        var redactNext = false
+        for argument in arguments {
+            if redactNext {
+                result.append(AgentRedaction.placeholder)
+                redactNext = false
+                continue
+            }
+            if argument.hasPrefix("-"), let equals = argument.firstIndex(of: "=") {
+                let option = String(argument[..<equals])
+                result.append(namesSecret(option) ? option + "=" + AgentRedaction.placeholder : AgentRedaction.redact(argument))
+            } else if argument.hasPrefix("-") {
+                result.append(argument)
+                redactNext = namesSecret(argument)
+            } else {
+                result.append(AgentRedaction.redact(argument))
+            }
+        }
+        return result
     }
 }

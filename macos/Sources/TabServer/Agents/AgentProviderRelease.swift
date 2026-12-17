@@ -78,10 +78,7 @@ enum AgentProviderRelease {
             let staging = versions.appendingPathComponent(".\(manifest.version)-\(UUID().uuidString.prefix(8))", isDirectory: true)
             try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: staging) }
-            let output = try await runBlocking {
-                try ProcessRunner.run("/usr/bin/tar", ["-xzf", download.path, "-C", staging.path], timeout: 300)
-            }
-            guard output.succeeded else { throw Failure(message: "Unpacking \(spec.name) failed: \(output.stderrText)") }
+            try await runBlocking { try unpack(download, into: staging, name: spec.name) }
             let unpacked = staging.appendingPathComponent(executableInArchive)
             guard FileManager.default.isExecutableFile(atPath: unpacked.path) else {
                 throw Failure(message: "The \(spec.name) download has no \(executableInArchive) to run.")
@@ -138,6 +135,23 @@ enum AgentProviderRelease {
             try FileManager.default.removeItem(at: link)
         }
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: binary)
+    }
+
+    /// Unpacks gzipped tar `archive` into empty folder `staging`: every entry is checked to stay
+    /// inside before any is written, and no unpacked link may lead out of it afterwards.
+    static func unpack(_ archive: URL, into staging: URL, name: String) throws {
+        let listing = try ProcessRunner.run("/usr/bin/tar", ["-tzf", archive.path], timeout: 300)
+        guard listing.succeeded else { throw Failure(message: "Unpacking \(name) failed: \(listing.stderrText)") }
+        guard AcpRegistryInstaller.entriesStayInside(listing.stdoutText) else {
+            throw Failure(message: "The \(name) download has entries outside its folder, so it wasn't installed.")
+        }
+        let output = try ProcessRunner.run("/usr/bin/tar", ["-xzf", archive.path, "-C", staging.path], timeout: 300)
+        guard output.succeeded else { throw Failure(message: "Unpacking \(name) failed: \(output.stderrText)") }
+        do {
+            try AcpRegistryInstaller.checkContained(staging)
+        } catch {
+            throw Failure(message: "The \(name) download has a link leading outside its folder, so it wasn't installed.")
+        }
     }
 
     static func sha512(of file: URL) throws -> String {

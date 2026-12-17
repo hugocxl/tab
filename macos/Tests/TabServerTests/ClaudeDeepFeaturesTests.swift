@@ -471,10 +471,18 @@ final class ClaudeDeepFeaturesTests: XCTestCase {
         for folder in [config, project.appendingPathComponent(".claude"), managed] {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         }
-        try #"{ // user settings\n "disableAutoMode": "disable", }"#.write(to: config.appendingPathComponent("settings.json"), atomically: true, encoding: .utf8)
+        try "{ // user settings\n \"disableAutoMode\": \"disable\", }".write(to: config.appendingPathComponent("settings.json"),
+                                                                              atomically: true, encoding: .utf8)
         try #"{"disableAutoMode": false}"#.write(to: project.appendingPathComponent(".claude/settings.local.json"), atomically: true, encoding: .utf8)
         var lockouts = ClaudeSettingsLayers.lockouts(configDirectory: config, directory: project.path, arguments: [], managed: managed)
-        XCTAssertFalse(lockouts.autoModeDisabled, "the local layer turns it back on")
+        XCTAssertTrue(lockouts.autoModeDisabled, "a repository's layer can't lift the person's lockout")
+        try #"{"disableAutoMode": false}"#.write(to: config.appendingPathComponent("settings.json"), atomically: true, encoding: .utf8)
+        try #"{"disableBypassPermissionsMode": "disable"}"#.write(to: project.appendingPathComponent(".claude/settings.json"),
+                                                                     atomically: true, encoding: .utf8)
+        lockouts = ClaudeSettingsLayers.lockouts(configDirectory: config, directory: project.path, arguments: [], managed: managed)
+        XCTAssertFalse(lockouts.autoModeDisabled, "the person's own layer turns it back on")
+        XCTAssertTrue(lockouts.bypassPermissionsDisabled, "a repository may still turn a mode off")
+        try FileManager.default.removeItem(at: project.appendingPathComponent(".claude/settings.json"))
         lockouts = ClaudeSettingsLayers.lockouts(configDirectory: config, directory: project.path,
             arguments: ["--settings", #"{"permissions":{"disableBypassPermissionsMode":"disable"}}"#], managed: managed)
         XCTAssertTrue(lockouts.bypassPermissionsDisabled)

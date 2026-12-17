@@ -390,7 +390,7 @@ final class OpenCodeRuntimeTests: XCTestCase {
         try await wait("automatic outcome") { recorder.transcript["opencode-request:per_2"]?.approval?.outcome?.source == .automatic }
 
         XCTAssertEqual(OpenCodeRuntime.reply(for: "session", generation: .v1), "once")
-        XCTAssertEqual(OpenCodeRuntime.reply(for: "session", generation: .v2), "always")
+        XCTAssertEqual(OpenCodeRuntime.reply(for: "session", generation: .v2), "once", "Tab keeps the grant, so Ask can end it")
         XCTAssertEqual(OpenCodeRuntime.reply(for: "reject", generation: .v1), "reject")
         runtime.stopAndWait(timeout: 1)
     }
@@ -602,7 +602,8 @@ final class OpenCodeRuntimeTests: XCTestCase {
         let card = try XCTUnwrap(approvals(recorder).first)
         XCTAssertEqual(card.approval?.kind, "file-change")
         try await runtime.approve(request: card.id, allow: true, always: true, reason: nil)
-        XCTAssertEqual(mock.requests.first { $0.path == "/api/session/ses_2/permission/per_9/reply" }?.json["decision"] as? String, "always")
+        XCTAssertEqual(mock.requests.first { $0.path == "/api/session/ses_2/permission/per_9/reply" }?.json["decision"] as? String, "once",
+                       "Tab keeps the conversation's grant itself, so lowering access can end it")
         try await wait("failure") { recorder.statuses.last == .idle && !recorder.turnFailures.isEmpty }
         XCTAssertTrue(recorder.turnFailures.first?.message.isEmpty == false)
         runtime.stopAndWait(timeout: 1)
@@ -967,5 +968,62 @@ final class MockOpenCodeServer: @unchecked Sendable {
         let head = "HTTP/1.1 \(response.status) Status\r\nContent-Type: \(response.contentType)\r\n"
             + "Content-Length: \(response.body.count)\r\nConnection: close\r\n\r\n"
         connection.send(content: Data(head.utf8) + response.body, completion: .contentProcessed { _ in connection.cancel() })
+    }
+}
+
+// MARK: Protected paths and revoking grants
+
+extension OpenCodeRuntimeTests {
+    func testProtectedEditsAndCommandsAskEvenInFullAccess() async throws {
+        let mock = try server(.v1)
+        mock.route("POST", "/session") { _ in .json(["id": "ses_1"]) }
+        func ask(_ id: String, _ permission: String, _ patterns: [String], _ metadata: [String: Any]) -> [String: Any] {
+            ["type": "permission.asked", "properties": ["id": id, "sessionID": "ses_1", "permission": permission,
+                                                         "patterns": patterns, "metadata": metadata]]
+        }
+        let events = [
+            ask("per_1", "edit", [".git/config"], ["filepath": "/tmp/project/.git/config"]),
+            ask("per_2", "bash", ["echo x >> ~/.zshrc"], ["command": "echo x >> ~/.zshrc"]),
+            ask("per_3", "bash", ["ls"], ["command": "ls"]),
+        ]
+        mock.route("POST", "/session/ses_1/prompt_async") { _ in mock.later(events); return .noContent }
+        for id in ["per_1", "per_2", "per_3"] { mock.route("POST", "/permission/\(id)/reply") { _ in .json(true) } }
+        let recorder = AgentRuntimeRecorder()
+        let runtime = runtime(mock, recorder: recorder)
+        try await runtime.setAccess(.fullAccess)
+        try await runtime.send(text: "Work", model: nil, reasoningEffort: nil)
+        try await wait("the ordinary command, answered by Full access") {
+            mock.requests.contains { $0.path == "/permission/per_3/reply" }
+        }
+        try await wait("the protected requests, shown") { approvals(recorder).filter { !$0.isComplete }.count == 2 }
+        XCTAssertEqual(Set(approvals(recorder).filter { !$0.isComplete }.map(\.id)), ["opencode-request:per_1", "opencode-request:per_2"])
+        XCTAssertFalse(mock.requests.contains { $0.path == "/permission/per_1/reply" })
+        XCTAssertFalse(mock.requests.contains { $0.path == "/permission/per_2/reply" })
+        runtime.stopAndWait(timeout: 1)
+    }
+
+    func testLoweringAccessEndsTheConversationsGrants() async throws {
+        let mock = try server(.v1)
+        mock.route("POST", "/session") { _ in .json(["id": "ses_1"]) }
+        func ask(_ id: String) -> [String: Any] {
+            ["type": "permission.asked", "properties": ["id": id, "sessionID": "ses_1", "permission": "bash",
+                                                         "patterns": ["git status"], "metadata": ["command": "git status"]]]
+        }
+        mock.route("POST", "/session/ses_1/prompt_async") { _ in mock.later([ask("per_1")]); return .noContent }
+        for id in ["per_1", "per_2", "per_3"] { mock.route("POST", "/permission/\(id)/reply") { _ in .json(true) } }
+        let recorder = AgentRuntimeRecorder()
+        let runtime = runtime(mock, recorder: recorder)
+        try await runtime.send(text: "Check", model: nil, reasoningEffort: nil)
+        try await wait("approval") { !approvals(recorder).isEmpty }
+        try await runtime.decide(request: "opencode-request:per_1", decision: "session", answers: nil)
+        mock.emit(ask("per_2"))
+        try await wait("the grant answers it") { mock.requests.contains { $0.path == "/permission/per_2/reply" } }
+
+        try await runtime.setAccess(.fullAccess)
+        try await runtime.setAccess(.standard)
+        mock.emit(ask("per_3"))
+        try await wait("asked again") { recorder.transcript["opencode-request:per_3"]?.isComplete == false }
+        XCTAssertFalse(mock.requests.contains { $0.path == "/permission/per_3/reply" }, "lowering access ended the grant")
+        runtime.stopAndWait(timeout: 1)
     }
 }

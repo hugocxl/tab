@@ -89,6 +89,12 @@ enum AgentDocumentText {
         return AgentSessions.utf8Prefix(trimmed, bytes: maxOutputBytes - 64) + "\n[The rest of the document was cut.]"
     }
 
+    /// `text`'s first `limit` UTF-8 bytes at most, cut at a character boundary.
+    static func bounded(_ text: String, limit: Int) -> String {
+        guard limit > 0 else { return "" }
+        return text.utf8.count <= limit ? text : AgentSessions.utf8Prefix(text, bytes: limit)
+    }
+
     private static func number(in name: String) -> Int {
         Int(name.filter(\.isNumber)) ?? 0
     }
@@ -193,45 +199,86 @@ enum XMLText {
         let parser = XMLParser(data: data)
         parser.delegate = reader
         parser.shouldResolveExternalEntities = false
-        if parser.parse() { return reader.finished }
+        // A reader that reached `maxOutputBytes` aborts the parse, which is no malformed XML.
+        if parser.parse() || reader.full { return reader.finished }
         // XHTML that isn't well-formed XML, such as one using HTML's named entities.
         return stripped(String(decoding: data, as: UTF8.self))
     }
 
+    /// The most spaces one OpenDocument `text:s` element stands for.
+    static let maxSpaceRun = 1024
+
+    /// The spaces of an OpenDocument `<text:s text:c="…"/>`: one by default, at most `maxSpaceRun`.
+    static func spaces(_ count: String?) -> Int {
+        guard let count else { return 1 }
+        return min(max(Int(count) ?? 1, 0), maxSpaceRun)
+    }
+
     private final class Reader: NSObject, XMLParserDelegate {
         let style: Style
-        var text = ""
+        private(set) var text = ""
+        /// Whether the text reached `AgentDocumentText.maxOutputBytes`, after which the rest is left out.
+        private(set) var full = false
+        private var bytes = 0
         private var capturing = 0
         private var skipping = 0
+        private weak var parser: XMLParser?
 
         init(style: Style) { self.style = style }
 
+        /// Adds `string`, as far as `maxOutputBytes` allows; past it, the parse stops.
+        private func append(_ string: String) {
+            guard !full, !string.isEmpty else { return }
+            let size = string.utf8.count
+            if bytes + size > AgentDocumentText.maxOutputBytes {
+                text += AgentDocumentText.bounded(string, limit: AgentDocumentText.maxOutputBytes - bytes)
+                bytes = AgentDocumentText.maxOutputBytes
+                full = true
+                parser?.abortParsing()
+                return
+            }
+            text += string
+            bytes += size
+        }
+
+        /// The text with each line's trailing spaces and tabs dropped and at most one blank line
+        /// in a row, in one pass: a pattern for trailing spaces would retry every space of a long run.
         var finished: String {
-            text.replacingOccurrences(of: #"[ \t]+\n"#, with: "\n", options: .regularExpression)
-                .replacingOccurrences(of: #"\n{3,}"#, with: "\n\n", options: .regularExpression)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+            var lines: [Substring] = []
+            var blank = false
+            for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+                var end = line.endIndex
+                while end > line.startIndex, [" ", "\t"].contains(line[line.index(before: end)]) { end = line.index(before: end) }
+                let trimmed = line[..<end]
+                if trimmed.isEmpty, blank { continue }
+                blank = trimmed.isEmpty
+                lines.append(trimmed)
+            }
+            return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
         private func local(_ name: String) -> String { name.split(separator: ":").last.map(String.init)?.lowercased() ?? name }
 
-        private func newline() { if !text.isEmpty, !text.hasSuffix("\n") { text += "\n" } }
+        private func newline() { if !text.isEmpty, !text.hasSuffix("\n") { append("\n") } }
 
         func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?, qualifiedName: String?,
                     attributes: [String: String] = [:]) {
+            self.parser = parser
+            guard !full else { return }
             let element = local(name)
             switch style {
             case .word:
                 if element == "t" { capturing += 1 }
-                if element == "tab" { text += "\t" }
-                if element == "br" || element == "cr" { text += "\n" }
+                if element == "tab" { append("\t") }
+                if element == "br" || element == "cr" { append("\n") }
             case .presentation:
                 if element == "t" { capturing += 1 }
-                if element == "br" { text += "\n" }
+                if element == "br" { append("\n") }
             case .openDocument:
-                if element == "tab" { text += "\t" }
-                if element == "s" { text += String(repeating: " ", count: Int(attributes["text:c"] ?? "1") ?? 1) }
-                if element == "line-break" { text += "\n" }
-                if element == "table-cell", !text.isEmpty, !text.hasSuffix("\n") { text += "\t" }
+                if element == "tab" { append("\t") }
+                if element == "s" { append(String(repeating: " ", count: XMLText.spaces(attributes["text:c"]))) }
+                if element == "line-break" { append("\n") }
+                if element == "table-cell", !text.isEmpty, !text.hasSuffix("\n") { append("\t") }
             case .html:
                 if ["script", "style", "head"].contains(element) { skipping += 1 }
                 if ["p", "div", "br", "li", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "section", "blockquote", "pre"].contains(element) {
@@ -241,14 +288,15 @@ enum XMLText {
         }
 
         func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName: String?) {
+            guard !full else { return }
             let element = local(name)
             switch style {
             case .word, .presentation:
                 if element == "t" { capturing = max(0, capturing - 1) }
-                if element == "p" { text += "\n" }
+                if element == "p" { append("\n") }
             case .openDocument:
                 if element == "p" || element == "h" { newline() }
-                if element == "table-row" { text += "\n" }
+                if element == "table-row" { append("\n") }
             case .html:
                 if ["script", "style", "head"].contains(element) { skipping = max(0, skipping - 1) }
                 if ["p", "div", "li", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "section", "blockquote", "pre"].contains(element) {
@@ -258,14 +306,16 @@ enum XMLText {
         }
 
         func parser(_ parser: XMLParser, foundCharacters string: String) {
+            self.parser = parser
+            guard !full else { return }
             switch style {
-            case .word, .presentation: if capturing > 0 { text += string }
-            case .openDocument: text += string
+            case .word, .presentation: if capturing > 0 { append(string) }
+            case .openDocument: append(string)
             case .html:
                 guard skipping == 0 else { return }
                 let collapsed = string.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
                 if collapsed == " ", text.isEmpty || text.hasSuffix("\n") || text.hasSuffix(" ") { return }
-                text += collapsed
+                append(collapsed)
             }
         }
     }
@@ -299,6 +349,7 @@ enum XMLText {
             var value = ""
             var type = ""
             var capturing = false
+            var bytes = 0
             init(shared: [String]) { self.shared = shared }
             func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?, qualifiedName: String?,
                         attributes: [String: String] = [:]) {
@@ -316,15 +367,23 @@ enum XMLText {
                     if type == "s", let index = Int(value), shared.indices.contains(index) { cells.append(shared[index]) } else { cells.append(value) }
                 case "row":
                     while cells.last?.isEmpty == true { cells.removeLast() }
-                    if !cells.isEmpty { rows.append(cells.joined(separator: "\t")) }
+                    guard !cells.isEmpty else { break }
+                    let row = cells.joined(separator: "\t")
+                    rows.append(row)
+                    bytes += row.utf8.count + 1
+                    // Past `maxOutputBytes` the rest would be cut anyway.
+                    if bytes > AgentDocumentText.maxOutputBytes { parser.abortParsing() }
                 default: break
                 }
             }
-            func parser(_ parser: XMLParser, foundCharacters string: String) { if capturing { value += string } }
+            func parser(_ parser: XMLParser, foundCharacters string: String) {
+                if capturing, value.utf8.count < AgentDocumentText.maxOutputBytes { value += string }
+            }
         }
         let reader = Sheet(shared: shared)
         let parser = XMLParser(data: data)
         parser.delegate = reader
+        parser.shouldResolveExternalEntities = false
         parser.parse()
         return reader.rows.joined(separator: "\n")
     }

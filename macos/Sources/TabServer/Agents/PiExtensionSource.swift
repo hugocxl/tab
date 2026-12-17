@@ -50,7 +50,22 @@ enum PiExtensionSource {
         return caches.appendingPathComponent("Tab", isDirectory: true).appendingPathComponent("pi", isDirectory: true)
     }
 
-    static let source = #"""
+    /// Words a confirm's title carries when it edits a protected path or runs a command naming
+    /// one, which `PiAgentRuntime` never answers by itself.
+    static let protectedMarker = "It changes agent, Git or shell settings."
+
+    /// The extension's source, with `AgentProtectedPaths.standard` and `protectedMarker` filled in.
+    static let source: String = {
+        func list(_ names: Set<String>) -> String {
+            "[" + names.map { $0.lowercased() }.sorted().map { "\"\($0)\"" }.joined(separator: ", ") + "]"
+        }
+        return template
+            .replacingOccurrences(of: "__TAB_PROTECTED_FOLDERS__", with: list(AgentProtectedPaths.standard.folders))
+            .replacingOccurrences(of: "__TAB_PROTECTED_FILES__", with: list(AgentProtectedPaths.standard.files))
+            .replacingOccurrences(of: "__TAB_PROTECTED_MARKER__", with: protectedMarker)
+    }()
+
+    private static let template = #"""
 // Written by Tab. Pi loads it with --extension; edits are replaced on the next start.
 import { stripFrontmatter, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import * as NodeFSP from "node:fs/promises";
@@ -61,6 +76,9 @@ import * as NodeURL from "node:url";
 const ACCESS_MODE_ENV = "TAB_PI_ACCESS_MODE";
 const READ_ONLY_TOOLS = new Set(["read", "grep", "find", "ls"]);
 const FILE_CHANGE_TOOLS = new Set(["edit", "write"]);
+const PROTECTED_FOLDERS = new Set<string>(__TAB_PROTECTED_FOLDERS__);
+const PROTECTED_FILES = new Set<string>(__TAB_PROTECTED_FILES__);
+const PROTECTED_MARKER = "__TAB_PROTECTED_MARKER__";
 const OPENROUTER_MAX_TOKENS = 32768;
 
 type AccessMode = "ask" | "auto" | "fullAccess";
@@ -68,10 +86,6 @@ type AccessMode = "ask" | "auto" | "fullAccess";
 function accessMode(): AccessMode {
   const value = process.env[ACCESS_MODE_ENV];
   return value === "ask" || value === "auto" || value === "fullAccess" ? value : "ask";
-}
-
-function isInside(root: string, target: string): boolean {
-  return target !== root && target.startsWith(root.endsWith(NodePath.sep) ? root : root + NodePath.sep);
 }
 
 function resolveEditPath(input: string, cwd: string): string | undefined {
@@ -84,42 +98,55 @@ function resolveEditPath(input: string, cwd: string): string | undefined {
   return NodePath.resolve(cwd, path);
 }
 
-// An edit counts as inside the workspace only when its real path, after every symlink, is.
-// A hard-linked file could change a file outside, so it asks too.
-async function isWorkspaceEdit(toolName: string, input: unknown, cwd: string): Promise<boolean> {
-  if (typeof input !== "object" || input === null || !("path" in input)) return false;
+// Agents', Git's and the shell's settings: Tab's AgentProtectedPaths.
+function protectsPath(path: string, folder?: string): boolean {
+  let relative = path;
+  if (folder) {
+    const root = folder.endsWith("/") ? folder : folder + "/";
+    if (path.toLowerCase().startsWith(root.toLowerCase())) relative = path.slice(root.length);
+  }
+  const parts = relative.split("/").filter((part) => part.length > 0).map((part) => part.toLowerCase());
+  const leaf = parts[parts.length - 1];
+  if (leaf === undefined) return false;
+  return PROTECTED_FILES.has(leaf) || parts.some((part) => PROTECTED_FOLDERS.has(part));
+}
+
+// Whether a shell command names a protected path in any word.
+function commandNamesProtectedPath(input: unknown): boolean {
+  if (typeof input !== "object" || input === null) return false;
+  const command = (input as { command?: unknown }).command;
+  if (typeof command !== "string") return true;
+  return command.split(/[\s"'`;|&<>()=,{}$]+/).some((word) => word.length > 0 && protectsPath(word));
+}
+
+// Whether an edit may land on a protected path: as named, with its folder's links resolved, or
+// anywhere at all, as through a symlink or a hard-linked file, or a path that can't be read.
+async function editsProtectedPath(input: unknown, cwd: string): Promise<boolean> {
+  if (typeof input !== "object" || input === null) return true;
   const raw = (input as { path?: unknown }).path;
-  if (typeof raw !== "string" || !NodePath.isAbsolute(cwd)) return false;
+  if (typeof raw !== "string") return true;
+  if (raw.split(/[\\/]/).some((part) => part === "." || part === "..")) return true;
+  const target = resolveEditPath(raw, cwd);
+  if (target === undefined) return true;
+  const root = await NodeFSP.realpath(cwd).catch(() => cwd);
+  if (protectsPath(target, cwd) || protectsPath(target, root)) return true;
   try {
-    const root = await NodeFSP.realpath(process.cwd());
-    if (cwd !== process.cwd() && (await NodeFSP.realpath(cwd)) !== root) return false;
-    const target = resolveEditPath(raw, cwd);
-    if (target === undefined || (!isInside(cwd, target) && !isInside(root, target))) return false;
-    let candidate = target;
-    for (;;) {
-      const real = await NodeFSP.realpath(candidate).catch((error: NodeJS.ErrnoException) => {
-        if (toolName === "write" && error.code === "ENOENT") return undefined;
-        throw error;
-      });
-      if (real !== undefined) {
-        if (candidate === target) {
-          if (!isInside(root, real)) return false;
-          const file = await NodeFSP.stat(real);
-          return file.isFile() && file.nlink === 1;
-        }
-        return (real === root || isInside(root, real)) && (await NodeFSP.stat(real)).isDirectory();
-      }
-      // A dangling symlink exists even though realpath can't follow it.
-      const exists = await NodeFSP.lstat(candidate).then(() => true, (error: NodeJS.ErrnoException) => {
-        if (error.code === "ENOENT") return false;
-        throw error;
-      });
-      const parent = NodePath.dirname(candidate);
-      if (exists || parent === candidate) return false;
-      candidate = parent;
+    const status = await NodeFSP.lstat(target);
+    if (status.isSymbolicLink() || (!status.isDirectory() && status.nlink > 1)) return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return true;
+  }
+  let folder = NodePath.dirname(target);
+  for (;;) {
+    try {
+      const real = await NodeFSP.realpath(folder);
+      return protectsPath(NodePath.join(real, NodePath.relative(folder, target)), root);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") return true;
+      const parent = NodePath.dirname(folder);
+      if (parent === folder) return true;
+      folder = parent;
     }
-  } catch {
-    return false;
   }
 }
 
@@ -219,15 +246,18 @@ export default function tabExtension(pi: ExtensionAPI) {
     (pi.getAllTools?.() ?? []).some((tool) => tool.name === name && tool.sourceInfo?.source === "builtin");
 
   // Pi leaves permissions to extensions. Tab asks through Pi's own confirm dialog, which
-  // reaches Tab as an extension UI request.
+  // reaches Tab as an extension UI request. Ask and Tab's standard access, which is Pi's Ask,
+  // ask before every edit and command; Full access asks only before an edit of agent, Git or
+  // shell settings, or a command naming them.
   pi.on("tool_call", async (event, ctx) => {
     const mode = accessMode();
-    if (mode === "fullAccess") return;
     const { toolName, input } = event;
     if (READ_ONLY_TOOLS.has(toolName) && isBuiltinTool(toolName)) return;
-    if (mode === "auto" && FILE_CHANGE_TOOLS.has(toolName) && isBuiltinTool(toolName) &&
-      (await isWorkspaceEdit(toolName, input, ctx.cwd))) return;
-    const approved = await ctx.ui.confirm(`Allow ${toolName}?`, summary(input), { signal: ctx.signal });
+    const touchesProtected = (FILE_CHANGE_TOOLS.has(toolName) && (await editsProtectedPath(input, ctx.cwd))) ||
+      (toolName === "bash" && commandNamesProtectedPath(input));
+    if (mode === "fullAccess" && !touchesProtected) return;
+    const title = touchesProtected ? `Allow ${toolName}? ${PROTECTED_MARKER}` : `Allow ${toolName}?`;
+    const approved = await ctx.ui.confirm(title, summary(input), { signal: ctx.signal });
     if (!approved) return { block: true, reason: `${toolName} was declined in Tab.` };
   });
 }
