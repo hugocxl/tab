@@ -122,6 +122,9 @@ final class AcpRegistryInstaller: @unchecked Sendable {
             throw Failure("The ACP registry entry for \(agent.name) isn't valid.")
         }
         let available = AcpRegistry.distributions(agent, platform: platform)
+        if (kind ?? available.first ?? .binary) == .binary, let target = agent.binary[platform], target.sha256 == nil {
+            throw Self.unchecked(agent)
+        }
         guard let kind = kind ?? available.first else {
             throw Failure("\(agent.name) has no build for Apple silicon Macs in the ACP registry.")
         }
@@ -133,8 +136,13 @@ final class AcpRegistryInstaller: @unchecked Sendable {
         }
     }
 
+    static func unchecked(_ agent: AcpRegistryAgent) -> Failure {
+        Failure("The ACP registry gives no SHA-256 for \(agent.name)'s download, so Tab can't check it and won't install it.")
+    }
+
     private func installBinary(_ agent: AcpRegistryAgent) async throws -> AcpRegistryReceipt {
         guard let target = agent.binary[platform] else { throw Failure("\(agent.name) has no build for this Mac.") }
+        guard let expected = target.sha256 else { throw Self.unchecked(agent) }
         guard let segments = AcpRegistry.commandSegments(target.cmd) else {
             throw Failure("The ACP registry names a command for \(agent.name) outside its folder.")
         }
@@ -148,7 +156,7 @@ final class AcpRegistryInstaller: @unchecked Sendable {
         let size = ((try? fm.attributesOfItem(atPath: archive.path))?[.size] as? NSNumber)?.int64Value ?? 0
         guard size > 0, size <= Self.maxArchiveBytes else { throw Failure("The download of \(agent.name) is empty or too large.") }
         let digest = try Self.sha256(of: archive)
-        if let expected = target.sha256, expected != digest {
+        guard expected == digest else {
             throw Failure("The download of \(agent.name) doesn't match its SHA-256 in the ACP registry, so it wasn't installed.")
         }
         let payload = unpack.appendingPathComponent("payload", isDirectory: true)

@@ -12,7 +12,8 @@ struct AcpRegistryAgent: Equatable, Sendable {
         var archive: URL
         /// The command inside the archive, relative to where it unpacks.
         var cmd: String
-        /// The archive's SHA-256, lowercase hex, when the registry gives one.
+        /// The archive's SHA-256, lowercase hex, when the registry gives one. Tab installs
+        /// no binary without it.
         var sha256: String?
         var args: [String]
         var env: [String: String]
@@ -228,7 +229,8 @@ enum AcpRegistry {
     /// install on this Mac unless `installableOnly` is off.
     static func search(_ index: Index, query: String, limit: Int = defaultSearchLimit, installableOnly: Bool = true) -> [AcpRegistryAgent] {
         index.agents
-            .filter { !installableOnly || !distributions($0).isEmpty }
+            // A binary without a SHA-256 still shows, so installing it can say why it won't.
+            .filter { !installableOnly || !distributions($0).isEmpty || $0.binary[platform] != nil }
             .compactMap { agent in searchRank(agent, query: query).map { (agent, $0) } }
             .sorted { ($0.1, $0.0.name.lowercased(), $0.0.id) < ($1.1, $1.0.name.lowercased(), $1.0.id) }
             .prefix(max(0, limit)).map(\.0)
@@ -239,7 +241,8 @@ enum AcpRegistry {
     /// The ways the agent installs on this Mac, in the order Tab prefers them.
     static func distributions(_ agent: AcpRegistryAgent, platform: String = platform) -> [AcpRegistryDistributionKind] {
         var kinds: [AcpRegistryDistributionKind] = []
-        if agent.binary[platform] != nil { kinds.append(.binary) }
+        // An unchecked download would run whatever the archive's host serves.
+        if agent.binary[platform]?.sha256 != nil { kinds.append(.binary) }
         if agent.npx != nil { kinds.append(.npx) }
         if agent.uvx != nil { kinds.append(.uvx) }
         return kinds

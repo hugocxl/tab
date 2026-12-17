@@ -194,7 +194,7 @@ final class AcpRegistryAndQuirksTests: XCTestCase {
         let root = try folder()
         let installer = AcpRegistryInstaller(root: root, download: { _, destination, _ in try data.write(to: destination) })
         let target = AcpRegistryAgent.BinaryTarget(archive: URL(string: "https://example.com/agent.tgz")!, cmd: "evil",
-                                                   sha256: nil, args: [], env: [:])
+                                                   sha256: Self.sha(data), args: [], env: [:])
         do {
             try await installer.install(agent(binary: target))
             XCTFail("unpacked an entry outside its folder")
@@ -214,7 +214,7 @@ final class AcpRegistryAndQuirksTests: XCTestCase {
         let root = try folder()
         let installer = AcpRegistryInstaller(root: root, download: { _, destination, _ in try data.write(to: destination) })
         let target = AcpRegistryAgent.BinaryTarget(archive: URL(string: "https://example.com/agent.tar.gz")!, cmd: "agent",
-                                                   sha256: nil, args: [], env: [:])
+                                                   sha256: Self.sha(data), args: [], env: [:])
         do {
             try await installer.install(agent(binary: target))
             XCTFail("installed a link out of its folder")
@@ -326,7 +326,8 @@ final class AcpRegistryAndQuirksTests: XCTestCase {
             overlap.lock.withLock { overlap.running -= 1 }
             try payload.write(to: destination)
         })
-        let target = AcpRegistryAgent.BinaryTarget(archive: URL(string: "https://example.com/demo")!, cmd: "demo", sha256: nil, args: [], env: [:])
+        let target = AcpRegistryAgent.BinaryTarget(archive: URL(string: "https://example.com/demo")!, cmd: "demo", sha256: Self.sha(payload),
+                                                   args: [], env: [:])
         async let first = installer.install(agent(binary: target))
         async let second = installer.install(agent(binary: target))
         _ = try await (first, second)
@@ -338,6 +339,33 @@ final class AcpRegistryAndQuirksTests: XCTestCase {
         installer.cleanupLeftovers()
         XCTAssertFalse(FileManager.default.fileExists(atPath: leftover.path))
         XCTAssertNotNil(installer.inspect("demo"))
+    }
+
+    func testABinaryWithoutASHA256IsNeverDownloaded() async throws {
+        final class Downloads: @unchecked Sendable {
+            let lock = NSLock(); var count = 0
+        }
+        let downloads = Downloads()
+        let installer = AcpRegistryInstaller(root: try folder(), download: { _, destination, _ in
+            downloads.lock.withLock { downloads.count += 1 }
+            try Data("#!/bin/sh\n".utf8).write(to: destination)
+        })
+        let target = AcpRegistryAgent.BinaryTarget(archive: URL(string: "https://example.com/demo")!, cmd: "demo",
+                                                   sha256: nil, args: [], env: [:])
+        let unchecked = agent(binary: target)
+        XCTAssertEqual(AcpRegistry.distributions(unchecked), [])
+        XCTAssertEqual(AcpRegistry.search(AcpRegistry.Index(version: "1.0.0", agents: [unchecked]), query: "demo").map(\.id),
+                       ["demo"], "it still shows, so installing it can say why it won't")
+        for kind: AcpRegistryDistributionKind? in [nil, .binary] {
+            do {
+                try await installer.install(unchecked, kind: kind)
+                XCTFail("installed a binary it couldn't check")
+            } catch {
+                XCTAssertTrue(error.localizedDescription.contains("SHA-256"), error.localizedDescription)
+            }
+        }
+        XCTAssertEqual(downloads.lock.withLock { downloads.count }, 0)
+        XCTAssertNil(installer.inspect("demo"))
     }
 
     func testAnAgentWithoutABuildForThisMacSaysSo() async throws {

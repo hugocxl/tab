@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.234.4 - 2026-12-17
+
+### Fixed
+
+- Agents from the ACP registry install only when their download comes with a checksum that matches.
+
 ## 0.234.3 - 2026-12-17
 
 ### Fixed
