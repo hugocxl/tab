@@ -494,10 +494,11 @@ final class AgentModelPicker: AgentComposerButton {
         return "\(model.labelText) · \(effortTitle)"
     }
 
-    /// The effort shown after the model, lowercased and quieter, such as "Opus 5.5 medium".
+    /// The effort shown after the model and quieter, such as "Opus 5.5 Medium"; nil when the
+    /// model has none or none is known.
     private var effortText: String? {
-        let title = effort.labelText
-        return effort.isEnabled && title != "Off" ? title : nil
+        guard effort.isEnabled, let title = effort.selectedItem?.title, title != "Off" else { return nil }
+        return title
     }
 
     private static let logoSide: CGFloat = 16
@@ -542,7 +543,7 @@ final class AgentModelPicker: AgentComposerButton {
         let text = NSMutableAttributedString(string: name ?? model.labelText, attributes: [
             .font: Self.modelFont, .foregroundColor: color, .paragraphStyle: paragraph])
         if showsEffort, let effortText {
-            text.append(NSAttributedString(string: "  " + effortText.lowercased(), attributes: [
+            text.append(NSAttributedString(string: "  " + effortText, attributes: [
                 .font: AgentComposerMetrics.font, .foregroundColor: chatTheme.fgDim, .paragraphStyle: paragraph]))
         }
         return text

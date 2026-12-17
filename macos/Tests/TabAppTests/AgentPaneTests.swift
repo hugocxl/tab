@@ -675,7 +675,7 @@ final class AgentPaneTests: XCTestCase {
         XCTAssertFalse(modelItems(pane).map(\.title).contains("GPT-6 Astra"), "Only provider-discovered models belong in the menu")
         pane.selectModel(provider: .codex, model: "future-codex-model")
         XCTAssertEqual(pane.surface.model.labelText, "Future Codex Model")
-        XCTAssertEqual(pane.surface.effort.itemTitles, ["Auto", "Low", "High", AgentReasoningEffort(rawValue: "next-generation").title])
+        XCTAssertEqual(pane.surface.effort.itemTitles, ["Low", "High", AgentReasoningEffort(rawValue: "next-generation").title])
         XCTAssertEqual(pane.surface.effort.defaultValueTitle, "Low")
         pane.selectEffort(.init(rawValue: "next-generation"))
         XCTAssertEqual(pane.reasoningEffort?.rawValue, "next-generation")

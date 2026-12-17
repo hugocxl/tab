@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.234.0 - 2026-12-17
+
+### Changed
+
+- The effort menu offers only the levels a model takes, and the chip shows the effort capitalized.
+
 ## 0.233.0 - 2026-12-17
 
 ### Added

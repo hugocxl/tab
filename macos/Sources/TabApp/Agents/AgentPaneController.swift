@@ -1797,9 +1797,9 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
             selectModel(provider: selection.provider, model: arguments == "default" ? nil : arguments)
         case "effort" where !arguments.isEmpty:
             guard surface.effort.isEnabled else { showComposerError("Reasoning effort is unavailable for this model."); return }
-            let effort = arguments == "auto" ? nil : AgentReasoningEffort(rawValue: arguments)
-            guard arguments == "auto" || effort.map({ supportedEfforts.contains($0) }) == true else {
-                showComposerError("Choose a supported effort: auto" + supportedEfforts.map { ", " + $0.rawValue }.joined()); return
+            let effort = AgentReasoningEffort(rawValue: arguments)
+            guard supportedEfforts.contains(effort) else {
+                showComposerError("Choose a supported effort: " + supportedEfforts.map(\.rawValue).joined(separator: ", ")); return
             }
             selectEffort(effort)
         case "stop":
@@ -1818,7 +1818,7 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
         switch action {
         case "skills": composerCoordinator.browseSkills(); return
         case "status":
-            showNotice("\(selection.provider.name) · \(effectiveModel ?? "Provider default") · \(reasoningEffort?.title ?? "Auto") · Permissions \(permissionLevel.title) · Plan \(snapshot?.planMode == true ? "on" : "off") · \(snapshot?.status.rawValue ?? "connecting") · \(snapshot?.queuedPrompts?.count ?? 0) queued · \(snapshot?.contextUsage?.usedTokens.description ?? "Unknown") context tokens. Model and effort apply to the next message.", kind: .info)
+            showNotice("\(selection.provider.name) · \(effectiveModel ?? "Provider default") · \((reasoningEffort ?? selectedModelDescriptor?.defaultReasoningEffort)?.title ?? "Default effort") · Permissions \(permissionLevel.title) · Plan \(snapshot?.planMode == true ? "on" : "off") · \(snapshot?.status.rawValue ?? "connecting") · \(snapshot?.queuedPrompts?.count ?? 0) queued · \(snapshot?.contextUsage?.usedTokens.description ?? "Unknown") context tokens. Model and effort apply to the next message.", kind: .info)
             return
         case "new": onNewConversation?(); return
         case "clear-conversation": if let command = AgentSlashCommand(text: "/clear") { executeLocalCommand(command) }; return
@@ -2987,18 +2987,22 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
             ? (providers.isEmpty ? "Add a provider in Settings › Agents to choose a model." : "Turn a provider on in Settings › Agents to choose a model.")
             : "Model · \(providerConfig(selection.providerKey, kind: selection.provider).title). Changes apply to the next message."
 
+        // Only the levels the model takes: no effort sent means the model's default, which the
+        // menu checks and badges, rather than a separate "Auto" no provider has.
         surface.effort.removeAllItems()
-        surface.effort.addItem(withTitle: selectedModelDescriptor?.reasoningEfforts.isEmpty == true ? "Off" : "Auto")
-        surface.effort.item(at: 0)?.toolTip = "Use the provider's configured reasoning level"
         for value in supportedEfforts {
             surface.effort.addItem(withTitle: value.title)
             surface.effort.lastItem?.representedObject = value
         }
-        if let reasoningEffort {
+        if supportedEfforts.isEmpty {
+            surface.effort.addItem(withTitle: "Off")
+            surface.effort.selectItem(at: 0)
+        } else {
+            let shown = reasoningEffort ?? selectedModelDescriptor?.defaultReasoningEffort
             surface.effort.select(surface.effort.itemArray.first {
-                ($0.representedObject as? AgentReasoningEffort) == reasoningEffort
+                shown != nil && ($0.representedObject as? AgentReasoningEffort) == shown
             })
-        } else { surface.effort.selectItem(at: 0) }
+        }
         surface.effort.icon = .brain
         surface.effort.defaultValueTitle = selectedModelDescriptor?.defaultReasoningEffort?.title
         surface.effort.toolTip = "Reasoning effort for the next message"
