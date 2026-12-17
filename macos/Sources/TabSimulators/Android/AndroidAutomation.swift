@@ -21,20 +21,22 @@ extension AndroidSession: SimulatorAutomation {
     }
 
     public func launch(_ app: String) async throws {
-        _ = try await AndroidEmulators.adb(try running(), ["shell", "monkey", "-p", AndroidEmulators.shellQuoted(app),
+        _ = try await AndroidEmulators.adb(try running(), ["shell", "monkey", "-p",
+                                                           AndroidEmulators.shellQuoted(try SimulatorArguments.androidPackage(app)),
                                                            "-c", "android.intent.category.LAUNCHER", "1"])
     }
 
     public func terminate(_ app: String) async throws {
-        _ = try await AndroidEmulators.adb(try running(), ["shell", "am", "force-stop", AndroidEmulators.shellQuoted(app)])
+        _ = try await AndroidEmulators.adb(try running(), ["shell", "am", "force-stop",
+                                                           AndroidEmulators.shellQuoted(try SimulatorArguments.androidPackage(app))])
     }
 
     public func install(_ path: String) async throws {
-        _ = try await AndroidEmulators.adb(try running(), ["install", "-r", (path as NSString).expandingTildeInPath])
+        _ = try await AndroidEmulators.adb(try running(), ["install", "-r", try SimulatorArguments.path(path)])
     }
 
     public func uninstall(_ app: String) async throws {
-        _ = try await AndroidEmulators.adb(try running(), ["uninstall", app])
+        _ = try await AndroidEmulators.adb(try running(), ["uninstall", try SimulatorArguments.androidPackage(app)])
     }
 
     public func apps() async throws -> [SimulatorApp] {
@@ -48,7 +50,7 @@ extension AndroidSession: SimulatorAutomation {
     public func logs(_ options: SimulatorLogOptions) async throws -> String {
         let emulator = try running()
         var arguments = ["logcat", "-d", "-v", "time", "-T", AndroidUIAutomator.logcatSince(seconds: options.seconds)]
-        if let app = options.app {
+        if let app = try options.app.map(SimulatorArguments.androidPackage) {
             let pid = try await AndroidEmulators.adb(emulator, ["shell", "pidof", AndroidEmulators.shellQuoted(app)])
                 .trimmingCharacters(in: .whitespacesAndNewlines).split(separator: " ").first
             guard let pid else { return "" }

@@ -32,7 +32,8 @@ struct RepositorySearch: Sendable {
 
     private func gitFiles(in directory: String) -> (paths: [String], truncated: Bool)? {
         guard let git = lookup("git") else { return nil }
-        return listed(git, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], directory: directory,
+        return listed(git, ["-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never",
+                            "ls-files", "-z", "--cached", "--others", "--exclude-standard"], directory: directory,
                       environment: GitCommand.environment())
     }
 

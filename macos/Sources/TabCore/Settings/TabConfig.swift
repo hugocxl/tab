@@ -154,13 +154,25 @@ public struct TabConfig: Equatable, Sendable {
         )
     }
 
+    /// `settings` for a repository the person hasn't trusted with its file:
+    /// where worktrees go and what they clone come only from `user`, the
+    /// user's own file, since a cloned repository could otherwise place a
+    /// worktree anywhere or clone its secrets into one.
+    public static func untrusted(_ settings: BranchSettings, user: TabConfig) -> BranchSettings {
+        var settings = settings
+        settings.worktreeLocation = user.worktrees.location
+        settings.worktreeClones = user.worktrees.clone
+        return settings
+    }
+
     /// A clone entry as a clean path inside the repository, or nil when it
-    /// is empty, absolute, or climbs out with `..`.
+    /// is empty, absolute, climbs out with `..`, or reaches into `.git`.
     public static func clonePath(_ entry: String) -> String? {
         let trimmed = entry.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty, !trimmed.hasPrefix("/"), !trimmed.hasPrefix("~") else { return nil }
+        guard !trimmed.isEmpty, !trimmed.hasPrefix("/"), !trimmed.hasPrefix("~"), !trimmed.contains("\0") else { return nil }
         let parts = trimmed.split(separator: "/").filter { $0 != "." }
-        guard !parts.isEmpty, !parts.contains("..") else { return nil }
+        guard !parts.isEmpty, !parts.contains(".."),
+              !parts.contains(where: { $0.lowercased() == ".git" }) else { return nil }
         return parts.joined(separator: "/")
     }
 

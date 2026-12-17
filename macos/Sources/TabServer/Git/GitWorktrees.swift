@@ -58,18 +58,25 @@ extension GitService {
         }
     }
 
-    /// The commands a worktree action runs: the worktree's `open` or `close`
-    /// commands from `settings.json` when the client asks for them, else
-    /// those the client sent.
+    /// The commands a worktree action runs, always from the server's own reading of
+    /// `settings.json` (the repository's commands only once it is trusted with them):
+    /// all the worktree's `open` or `close` commands when the client asks for them,
+    /// else those of them the client names. A client can pick among them, never add one.
     private func commandsToRun(_ intent: WorktreeIntent, root: RepositoryDescriptor, removing: Bool) throws -> [BranchCommand] {
         if case .register = intent.action { return [] }
         if intent.options?.runCommands == true {
             let settings = try commands.settings(of: root).worktreeCommands
             return removing ? settings.close : settings.open
         }
-        let hooks = (intent.options?.hooks ?? []).map { BranchCommand(command: $0.command, name: $0.name, repository: $0.repository) }
-        // A client sends back what it read; the repository's commands still need the repository's say-so.
-        return root.runsSettingsCommands == true ? hooks : hooks.filter { !$0.repository }
+        guard let hooks = intent.options?.hooks, !hooks.isEmpty,
+              let settings = try? commands.settings(of: root).worktreeCommands else { return [] }
+        return Self.allowed(hooks, among: removing ? settings.close : settings.open)
+    }
+
+    /// The commands of `runnable` that `hooks` name by command and name, in the
+    /// server's order and with its own `repository` flag; any other hook is dropped.
+    static func allowed(_ hooks: [WorktreeHook], among runnable: [BranchCommand]) -> [BranchCommand] {
+        runnable.filter { command in hooks.contains { $0.command == command.command && $0.name == command.name } }
     }
 
     // MARK: - Create and register
@@ -102,7 +109,7 @@ extension GitService {
         let descriptor = RepositoryDescriptor(id: repository, directory: ServerPath(target), name: name ?? branch,
                                               kind: .worktree, parentId: parent.id)
         var setupFailure: String?
-        if let clones = try? commands.settings(repositoryDirectory: parent.directory.rawValue).worktreeClones, !clones.isEmpty {
+        if let clones = try? branchSettings(of: parent).worktreeClones, !clones.isEmpty {
             let failed = Self.clone(clones, from: parent.directory.rawValue, into: target)
             if !failed.isEmpty { setupFailure = "Couldn't clone \(failed.joined(separator: ", ")) into the worktree" }
         }
@@ -314,7 +321,8 @@ extension GitService {
             || current.branch != expected.branch {
             throw gitError("Worktree identity changed while its close commands ran; files were preserved")
         }
-        let discarded = try Self.moveContentsAside(target)
+        let discarded = try Self.moveContentsAside(target, expected: FileIdentity(
+            device: Int32(bitPattern: UInt32(truncatingIfNeeded: expected.device)), inode: expected.inode))
         do {
             try git.run(repo, ["worktree", "remove", "--force", "--", target])
         } catch {
@@ -332,34 +340,87 @@ extension GitService {
     /// Moves everything but the `.git` file out of the worktree into a
     /// hidden folder beside it, so `git worktree remove` has almost nothing
     /// to delete: a build folder of many files takes longer than Git's timeout.
-    static func moveContentsAside(_ target: String) throws -> String {
-        let manager = FileManager.default
+    /// Works on open folders, never following a link, and only when the worktree
+    /// folder is still `expected`, so one swapped for a link moves nothing.
+    static func moveContentsAside(_ target: String, expected: FileIdentity? = nil) throws -> String {
+        let parentPath = (target as NSString).deletingLastPathComponent
         let name = (target as NSString).lastPathComponent
-        let discarded = ((target as NSString).deletingLastPathComponent as NSString)
-            .appendingPathComponent(".\(name).tab-removing-\(UUID().uuidString)")
+        let asideName = ".\(name).tab-removing-\(UUID().uuidString)"
+        let discarded = (parentPath as NSString).appendingPathComponent(asideName)
+        func failure(_ message: String) -> ServiceError {
+            gitError("Couldn't clear the worktree's folder: \(message)")
+        }
+        let parent = open(parentPath, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard parent >= 0 else { throw failure(String(cString: strerror(errno))) }
+        defer { close(parent) }
+        let folder = openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard folder >= 0 else { throw failure(String(cString: strerror(errno))) }
+        defer { close(folder) }
+        var info = stat()
+        guard fstat(folder, &info) == 0 else { throw failure(String(cString: strerror(errno))) }
+        if let expected, FileIdentity(device: info.st_dev, inode: info.st_ino) != expected {
+            throw gitError("Worktree directory was replaced")
+        }
+        guard mkdirat(parent, asideName, 0o700) == 0 else { throw failure(String(cString: strerror(errno))) }
+        let aside = openat(parent, asideName, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard aside >= 0 else {
+            let message = String(cString: strerror(errno))
+            unlinkat(parent, asideName, AT_REMOVEDIR)
+            throw failure(message)
+        }
+        defer { close(aside) }
+        var moved: [String] = []
         do {
-            try manager.createDirectory(atPath: discarded, withIntermediateDirectories: false)
-            for entry in try manager.contentsOfDirectory(atPath: target) where entry != ".git" {
-                try manager.moveItem(atPath: (target as NSString).appendingPathComponent(entry),
-                                     toPath: (discarded as NSString).appendingPathComponent(entry))
+            for entry in try entries(of: folder) where entry != ".git" {
+                guard renameat(folder, entry, aside, entry) == 0 else {
+                    throw failure("\(entry): \(String(cString: strerror(errno)))")
+                }
+                moved.append(entry)
             }
         } catch {
-            restoreContents(from: discarded, to: target)
-            throw gitError("Couldn't clear the worktree's folder: \(error.localizedDescription)")
+            for entry in moved where renameat(aside, entry, folder, entry) != 0 {
+                ServerLog.error("couldn't restore \(entry) to \(target): \(String(cString: strerror(errno)))")
+            }
+            unlinkat(parent, asideName, AT_REMOVEDIR)
+            throw error
         }
         return discarded
     }
 
-    /// Puts back what `moveContentsAside` moved, when the removal fails.
-    static func restoreContents(from discarded: String, to target: String) {
-        let manager = FileManager.default
-        for entry in (try? manager.contentsOfDirectory(atPath: discarded)) ?? [] {
-            do {
-                try manager.moveItem(atPath: (discarded as NSString).appendingPathComponent(entry),
-                                     toPath: (target as NSString).appendingPathComponent(entry))
-            } catch {
-                ServerLog.error("couldn't restore \(entry) to \(target): \(error)")
+    /// The names in the open folder `fd`, without `.` and `..`.
+    private static func entries(of fd: Int32) throws -> [String] {
+        let copy = dup(fd)
+        guard copy >= 0, let stream = fdopendir(copy) else {
+            if copy >= 0 { close(copy) }
+            throw gitError("Couldn't list the worktree's folder: \(String(cString: strerror(errno)))")
+        }
+        defer { closedir(stream) }
+        rewinddir(stream)
+        var names: [String] = []
+        while let entry = readdir(stream) {
+            let name = withUnsafeBytes(of: entry.pointee.d_name) { raw in
+                String(decoding: raw.prefix(Int(entry.pointee.d_namlen)), as: UTF8.self)
             }
+            if name != "." && name != ".." { names.append(name) }
+        }
+        return names
+    }
+
+    /// Puts back what `moveContentsAside` moved, when the removal fails,
+    /// without following a link at either end.
+    static func restoreContents(from discarded: String, to target: String) {
+        let from = open(discarded, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        let to = open(target, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        defer {
+            if from >= 0 { close(from) }
+            if to >= 0 { close(to) }
+        }
+        guard from >= 0, to >= 0 else {
+            ServerLog.error("couldn't restore \(discarded) to \(target): \(String(cString: strerror(errno)))")
+            return
+        }
+        for entry in (try? entries(of: from)) ?? [] where renameat(from, entry, to, entry) != 0 {
+            ServerLog.error("couldn't restore \(entry) to \(target): \(String(cString: strerror(errno)))")
         }
         rmdir(discarded)
     }

@@ -15,10 +15,13 @@ extension Server {
             try userOnly(caller, "create projects")
             return try createProject(create)
         case .list:
+            // An agent sees only the project it works in; the user sees them all.
             let projects = catalog.repositories().filter(\.isProject).map(\.id)
+                .filter { (try? checkProjectAgent(caller, project: $0, "read it")) != nil }
             return .list(projects.compactMap { try? projectStore.snapshot($0) })
         case .read(let project):
             try projectDescriptor(project)
+            try checkProjectAgent(caller, project: project, "read it")
             return .snapshot(try projectStore.snapshot(project))
         case .update(let update):
             try userOnly(caller, "change a project's settings")
@@ -39,6 +42,7 @@ extension Server {
             return .deleted(project)
         case .listThreads(let project):
             try projectDescriptor(project)
+            try checkProjectAgent(caller, project: project, "list its threads")
             return .threads(projectThreads(project))
         case .createThread(let thread):
             return .thread(try createProjectThread(thread, caller: caller))
@@ -88,25 +92,31 @@ extension Server {
             return .snapshot(try resetProjectCoordinator(project, carrySummary: carrySummary))
         case .readFile(let project, let kind, let name):
             try projectDescriptor(project)
+            try checkProjectAgent(caller, project: project, "read its files")
             return .fileContent(name: name, data: try projectStore.read(project, kind: kind, name: name))
         case .writeMemory(let project, let name, let content):
             try projectDescriptor(project)
+            try checkProjectAgent(caller, project: project, "change its memory")
             try projectStore.writeMemory(project, name: name, content: content)
             return .snapshot(try memoryWritten(project, name: name, caller: caller))
         case .appendMemory(let project, let name, let content):
             try projectDescriptor(project)
+            try checkProjectAgent(caller, project: project, "change its memory")
             try projectStore.appendMemory(project, name: name, content: content)
             return .snapshot(try memoryWritten(project, name: name, caller: caller))
         case .deleteFile(let project, let kind, let name):
             try projectDescriptor(project)
+            try checkProjectAgent(caller, project: project, "delete its files")
             try projectStore.delete(project, kind: kind, name: name)
             return .snapshot(try projectStore.snapshot(project))
         case .uploadContextFile(let project, let name, let data):
             try projectDescriptor(project)
+            try checkProjectAgent(caller, project: project, "add files to it")
             try projectStore.addContextFile(project, name: name, data: data)
             return .snapshot(try projectStore.snapshot(project))
         case .importContextUpload(let project, let uploadPath, let name):
             try projectDescriptor(project)
+            try checkProjectAgent(caller, project: project, "add files to it")
             try projectStore.importContextFile(project, from: try uploadedFile(uploadPath), name: name)
             return .snapshot(try projectStore.snapshot(project))
         }
@@ -525,6 +535,7 @@ extension Server {
 
     private func createProjectThread(_ thread: ProjectThreadCreate, caller: SessionId?) throws -> AgentChatSnapshot {
         try projectDescriptor(thread.project)
+        try checkProjectAgent(caller, project: thread.project, "start its threads")
         let config = try projectStore.config(thread.project)
         let plan = try planThread(thread, config: config, caller: caller)
         let start = try startThread(plan, caller: caller)
@@ -619,6 +630,7 @@ extension Server {
                                        group: String?, notify: ProjectThreadNotify?, repositories: [RepositoryId],
                                        worktree: String?, caller: SessionId?) throws -> [ProjectThread] {
         try projectDescriptor(project)
+        try checkProjectAgent(caller, project: project, "start its threads")
         let config = try projectStore.config(project)
         let groupName = group?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
             ?? "compare-\(String(UUID().uuidString.prefix(6)).lowercased())"

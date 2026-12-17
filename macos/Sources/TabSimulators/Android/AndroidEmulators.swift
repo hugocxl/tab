@@ -122,6 +122,10 @@ public enum AndroidEmulators {
     /// behind a token. Returns once the emulator has launched, not booted.
     public static func start(_ avd: String) async throws {
         guard let sdk else { throw AndroidError.noSDK }
+        let avd = try SimulatorArguments.avdName(avd)
+        guard virtualDevices().contains(where: { $0.name == avd }) else {
+            throw AndroidError.failed("No virtual device is named \(avd)")
+        }
         let port = try freePort()
         try await Task.detached(priority: .userInitiated) {
             let process = Process()
@@ -155,7 +159,7 @@ public enum AndroidEmulators {
 
     /// Opens `url` in the app that handles it.
     public static func openURL(_ emulator: RunningEmulator, _ url: String) async throws {
-        _ = try await adb(emulator, ["shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", shellQuoted(url)])
+        _ = try await adb(emulator, ["shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", shellQuoted(try SimulatorArguments.url(url))])
     }
 
     /// `adb shell` runs its arguments through the simulator's shell.

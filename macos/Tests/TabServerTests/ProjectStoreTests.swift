@@ -54,6 +54,72 @@ final class ProjectStoreTests: XCTestCase {
         XCTAssertEqual(updated.instructions.utf8.count, ProjectConfig.maxInstructions)
     }
 
+    func testALinkedMemoryOrFilesFolderNeverLeadsOutsideTheProject() throws {
+        for folderName in [ProjectStore.memoryFolder, ProjectStore.filesFolder] {
+            let store = try makeStore()
+            let project = RepositoryId()
+            let folder = try store.create(ProjectConfig(project: project, name: "Linked"))
+            let outside = store.root.deletingLastPathComponent().appendingPathComponent("outside-" + folderName)
+            try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+            let secret = outside.appendingPathComponent("note.md")
+            try Data("secret".utf8).write(to: secret)
+            // An agent swaps the folder for a link to a folder outside the project.
+            let linked = folder.appendingPathComponent(folderName, isDirectory: true)
+            try FileManager.default.removeItem(at: linked)
+            try FileManager.default.createSymbolicLink(at: linked, withDestinationURL: outside)
+
+            let kind: ProjectFile.Kind = folderName == ProjectStore.memoryFolder ? .memory : .contextFile
+            XCTAssertThrowsError(try store.read(project, kind: kind, name: "note.md"), folderName)
+            XCTAssertThrowsError(try store.delete(project, kind: kind, name: "note.md"), folderName)
+            if kind == .memory {
+                XCTAssertThrowsError(try store.writeMemory(project, name: "note.md", content: "x"))
+                XCTAssertThrowsError(try store.appendMemory(project, name: "note.md", content: "x"))
+                XCTAssertThrowsError(try store.writeMemory(project, name: "new.md", content: "x"))
+            } else {
+                XCTAssertThrowsError(try store.addContextFile(project, name: "note.md", data: Data("x".utf8)))
+                XCTAssertThrowsError(try store.addContextFile(project, name: "new.md", data: Data("x".utf8)))
+                let upload = store.root.deletingLastPathComponent().appendingPathComponent("upload-" + UUID().uuidString)
+                try Data("u".utf8).write(to: upload)
+                XCTAssertThrowsError(try store.importContextFile(project, from: upload, name: "new.md"))
+            }
+            XCTAssertEqual(try String(contentsOf: secret, encoding: .utf8), "secret", folderName)
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: outside.path), ["note.md"], folderName)
+            let snapshot = try store.snapshot(project)
+            XCTAssertEqual(snapshot.memoryFiles + snapshot.contextFiles, [], "files behind a link aren't listed")
+        }
+    }
+
+    func testALinkedMainMemoryIsNeitherReadNorWrittenThrough() throws {
+        let store = try makeStore()
+        let project = RepositoryId()
+        let folder = try store.create(ProjectConfig(project: project, name: "Main"))
+        let secret = store.root.deletingLastPathComponent().appendingPathComponent("secret.md")
+        try Data("secret".utf8).write(to: secret)
+        let memory = folder.appendingPathComponent(ProjectFile.mainMemory)
+        try FileManager.default.removeItem(at: memory)
+        try FileManager.default.createSymbolicLink(at: memory, withDestinationURL: secret)
+
+        XCTAssertThrowsError(try store.read(project, kind: .memory, name: ProjectFile.mainMemory))
+        XCTAssertThrowsError(try store.writeMemory(project, name: ProjectFile.mainMemory, content: "x"))
+        XCTAssertThrowsError(try store.appendMemory(project, name: ProjectFile.mainMemory, content: "x"))
+        XCTAssertThrowsError(try store.delete(project, kind: .memory, name: ProjectFile.mainMemory))
+        XCTAssertEqual(try store.snapshot(project).memory, "", "the link isn't read into the snapshot")
+        XCTAssertEqual(try String(contentsOf: secret, encoding: .utf8), "secret")
+    }
+
+    func testMemoryWritesAppendsAndDeletesStayDurableAndInPlace() throws {
+        let store = try makeStore()
+        let project = RepositoryId()
+        let folder = try store.create(ProjectConfig(project: project, name: "Plain"))
+        try store.writeMemory(project, name: "a.md", content: "one")
+        try store.appendMemory(project, name: "a.md", content: "two")
+        XCTAssertEqual(try store.read(project, kind: .memory, name: "a.md"), Data("one\ntwo".utf8))
+        XCTAssertEqual(try store.snapshot(project).memoryFiles.map(\.name), ["a.md"])
+        try store.delete(project, kind: .memory, name: "a.md")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.appendingPathComponent("memory").path), [],
+                       "no temporary files are left behind")
+    }
+
     private func makeStore() throws -> ProjectStore {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("pstore-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

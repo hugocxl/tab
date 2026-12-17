@@ -28,16 +28,33 @@ public struct IOSSimulator: Hashable, Sendable {
 public enum IOSSimulatorControl {
     /// The selected Xcode's Developer folder.
     public static func developerDirectory() throws -> String {
-        if let path = ProcessInfo.processInfo.environment["DEVELOPER_DIR"], !path.isEmpty { return path }
+        if let path = ProcessInfo.processInfo.environment["DEVELOPER_DIR"], !path.isEmpty {
+            guard let developer = canonicalDeveloperDirectory(path) else {
+                throw IOSSimulatorError.unavailable("DEVELOPER_DIR must be the absolute path of an Xcode Developer folder")
+            }
+            return developer
+        }
         let output = try runSync("/usr/bin/xcode-select", ["-p"], timeout: 10)
         let path = output.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !path.isEmpty, FileManager.default.fileExists(atPath: path) else {
             throw IOSSimulatorError.unavailable("Xcode is not installed")
         }
-        guard FileManager.default.fileExists(atPath: path + "/usr/bin/simctl") else {
+        guard let developer = canonicalDeveloperDirectory(path) else {
             throw IOSSimulatorError.unavailable("Simulators need Xcode, not only the Command Line Tools")
         }
-        return path
+        return developer
+    }
+
+    /// `path` with its links resolved, when it is absolute and holds
+    /// `usr/bin/simctl`; the frameworks Tab loads come from it.
+    static func canonicalDeveloperDirectory(_ path: String) -> String? {
+        guard path.hasPrefix("/"), let resolved = realpath(path, nil) else { return nil }
+        defer { free(resolved) }
+        let canonical = String(cString: resolved)
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: canonical, isDirectory: &isDirectory), isDirectory.boolValue,
+              FileManager.default.isExecutableFile(atPath: canonical + "/usr/bin/simctl") else { return nil }
+        return canonical
     }
 
     /// The available simulators, booted first, then the most recently used.
@@ -48,66 +65,67 @@ public enum IOSSimulatorControl {
 
     public static func boot(_ udid: String) async throws {
         do {
-            _ = try await simctl(["boot", udid], timeout: slowToolTimeout)
+            _ = try await simctl(["boot", try SimulatorArguments.udid(udid)], timeout: slowToolTimeout)
         } catch IOSSimulatorError.unavailable(let message) where message.contains("current state: Booted") {
             return
         }
     }
 
     public static func shutdown(_ udid: String) async throws {
-        _ = try await simctl(["shutdown", udid])
+        _ = try await simctl(["shutdown", try SimulatorArguments.udid(udid)])
     }
 
     /// Whether the simulator shows its dark appearance.
     public static func isDark(_ udid: String) async throws -> Bool {
-        try await simctl(["ui", udid, "appearance"]).trimmingCharacters(in: .whitespacesAndNewlines) == "dark"
+        try await simctl(["ui", try SimulatorArguments.udid(udid), "appearance"]).trimmingCharacters(in: .whitespacesAndNewlines) == "dark"
     }
 
     public static func setDark(_ udid: String, _ dark: Bool) async throws {
-        _ = try await simctl(["ui", udid, "appearance", dark ? "dark" : "light"])
+        _ = try await simctl(["ui", try SimulatorArguments.udid(udid), "appearance", dark ? "dark" : "light"])
     }
 
     public static func openURL(_ udid: String, _ url: String) async throws {
-        _ = try await simctl(["openurl", udid, url])
+        _ = try await simctl(["openurl", try SimulatorArguments.udid(udid), try SimulatorArguments.url(url)])
     }
 
     /// The way the simulator is held; lying flat reads as the last upright
     /// orientation.
     public static func orientation(_ udid: String) async throws -> SimulatorOrientation {
-        try parseOrientation(Data(try await devicectl(["device", "orientation", "get", "--device", udid]).utf8))
+        try parseOrientation(Data(try await devicectl(["device", "orientation", "get", "--device", try SimulatorArguments.udid(udid)]).utf8))
     }
 
     /// Turns the simulator, returning how it is held now.
     public static func setOrientation(_ udid: String, _ orientation: SimulatorOrientation) async throws -> SimulatorOrientation {
-        let output = try await devicectl(["device", "orientation", "set", "--device", udid, orientation.rawValue])
+        let output = try await devicectl(["device", "orientation", "set", "--device", try SimulatorArguments.udid(udid), orientation.rawValue])
         return try parseOrientation(Data(output.utf8))
     }
 
     // MARK: Apps
 
     public static func launch(_ udid: String, _ app: String) async throws {
-        _ = try await simctl(["launch", "--terminate-running-process", udid, app])
+        _ = try await simctl(["launch", "--terminate-running-process", try SimulatorArguments.udid(udid),
+                                     try SimulatorArguments.bundleID(app)])
     }
 
     public static func terminate(_ udid: String, _ app: String) async throws {
         do {
-            _ = try await simctl(["terminate", udid, app])
+            _ = try await simctl(["terminate", try SimulatorArguments.udid(udid), try SimulatorArguments.bundleID(app)])
         } catch IOSSimulatorError.unavailable(let message) where message.contains("found nothing to terminate") {
             return
         }
     }
 
     public static func install(_ udid: String, _ path: String) async throws {
-        _ = try await simctl(["install", udid, (path as NSString).expandingTildeInPath], timeout: slowToolTimeout)
+        _ = try await simctl(["install", try SimulatorArguments.udid(udid), try SimulatorArguments.path(path)], timeout: slowToolTimeout)
     }
 
     public static func uninstall(_ udid: String, _ app: String) async throws {
-        _ = try await simctl(["uninstall", udid, app])
+        _ = try await simctl(["uninstall", try SimulatorArguments.udid(udid), try SimulatorArguments.bundleID(app)])
     }
 
     /// The installed apps, user apps first.
     public static func apps(_ udid: String) async throws -> [SimulatorApp] {
-        let output = try await simctl(["listapps", udid])
+        let output = try await simctl(["listapps", try SimulatorArguments.udid(udid)])
         return parseApps(Data(output.utf8))
     }
 
@@ -126,8 +144,8 @@ public enum IOSSimulatorControl {
 
     /// Recent log lines, of one app when `options.app` names its bundle.
     public static func logs(_ udid: String, _ options: SimulatorLogOptions) async throws -> String {
-        var arguments = ["spawn", udid, "log", "show", "--style", "compact", "--last", "\(max(1, Int(options.seconds.rounded(.up))))s"]
-        if let app = options.app {
+        var arguments = ["spawn", try SimulatorArguments.udid(udid), "log", "show", "--style", "compact", "--last", "\(max(1, Int(options.seconds.rounded(.up))))s"]
+        if let app = try options.app.map(SimulatorArguments.bundleID) {
             var predicate = "subsystem == \"\(app.predicateEscaped)\""
             if let executable = try? await executable(udid, app) {
                 predicate += " OR process == \"\(executable.predicateEscaped)\""
@@ -141,7 +159,8 @@ public enum IOSSimulatorControl {
 
     /// The executable an app's bundle runs.
     private static func executable(_ udid: String, _ app: String) async throws -> String? {
-        let path = try await simctl(["get_app_container", udid, app, "app"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let path = try await simctl(["get_app_container", try SimulatorArguments.udid(udid),
+                                         try SimulatorArguments.bundleID(app), "app"]).trimmingCharacters(in: .whitespacesAndNewlines)
         let info = NSDictionary(contentsOfFile: path + "/Info.plist")
         return info?["CFBundleExecutable"] as? String
     }
@@ -153,10 +172,11 @@ public enum IOSSimulatorControl {
     }
 
     public static func setLocation(_ udid: String, latitude: Double, longitude: Double) async throws {
-        _ = try await simctl(["location", udid, "set", "\(latitude),\(longitude)"])
+        _ = try await simctl(["location", try SimulatorArguments.udid(udid), "set", "\(latitude),\(longitude)"])
     }
 
     public static func setPasteboard(_ udid: String, _ text: String) async throws {
+        let udid = try SimulatorArguments.udid(udid)
         try await runBlocking {
             _ = try developerDirectory()
             // pbcopy reads stdin in the user's text encoding, which isn't always UTF-8.

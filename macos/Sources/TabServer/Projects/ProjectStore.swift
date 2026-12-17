@@ -115,7 +115,7 @@ final class ProjectStore: @unchecked Sendable {
     }
 
     func exists(_ project: ProjectId) -> Bool {
-        FileManager.default.fileExists(atPath: folder(project).appendingPathComponent(Self.configName).path)
+        (try? withFolder(project, nil) { Self.regularSize($0, Self.configName) != nil }) ?? false
     }
 
     /// The projects with a folder here, whether or not the catalog still has them.
@@ -129,7 +129,8 @@ final class ProjectStore: @unchecked Sendable {
     func create(_ config: ProjectConfig) throws -> URL {
         let created = try mutate {
             let folder = folder(config.project)
-            guard !FileManager.default.fileExists(atPath: folder.path) else {
+            var info = stat()
+            guard lstat(folder.path, &info) != 0 else {
                 throw ServiceError(.badRequest, "The project's folder already exists")
             }
             do {
@@ -141,8 +142,10 @@ final class ProjectStore: @unchecked Sendable {
                     try FileManager.default.createDirectory(at: folder.appendingPathComponent(name, isDirectory: true),
                                                             withIntermediateDirectories: false)
                 }
-                try write(Data(), to: folder.appendingPathComponent(ProjectFile.mainMemory))
-                try save(config, in: folder)
+                try withFolder(config.project, nil) { fd in
+                    try Self.write(Data(), in: fd, name: ProjectFile.mainMemory)
+                }
+                try save(config)
             } catch {
                 try? FileManager.default.removeItem(at: folder)
                 throw failed(error)
@@ -169,7 +172,7 @@ final class ProjectStore: @unchecked Sendable {
             config.project = project
             guard config != before else { return config }
             config.updatedAt = Date()
-            try save(config, in: folder(project))
+            try save(config)
             return config
         }
     }
@@ -179,7 +182,8 @@ final class ProjectStore: @unchecked Sendable {
         stopWatching(project)
         try mutate {
             let folder = folder(project)
-            guard FileManager.default.fileExists(atPath: folder.path) else { return }
+            var info = stat()
+            guard lstat(folder.path, &info) == 0 else { return }
             do { try FileManager.default.removeItem(at: folder) } catch { throw failed(error) }
         }
     }
@@ -188,17 +192,17 @@ final class ProjectStore: @unchecked Sendable {
     func snapshot(_ project: ProjectId) throws -> ProjectSnapshot {
         try lock.withLock {
             let config = try readConfig(project)
-            let folder = folder(project)
-            let memoryURL = folder.appendingPathComponent(ProjectFile.mainMemory)
-            let memoryData = (try? readRegular(memoryURL, limit: ProjectConfig.maxMemory)) ?? Data()
-            let memoryFiles = list(folder.appendingPathComponent(Self.memoryFolder, isDirectory: true), kind: .memory)
-            let contextFiles = list(folder.appendingPathComponent(Self.filesFolder, isDirectory: true), kind: .contextFile)
-            let loose = [memoryURL, folder.appendingPathComponent(Self.instructionsName),
-                         folder.appendingPathComponent(Self.configName)].compactMap(regularSize).reduce(0, +)
-            let total = (memoryFiles + contextFiles).reduce(loose) { $0 + $1.size }
-            return ProjectSnapshot(revision: currentRevision, config: config,
-                                   memory: String(decoding: memoryData, as: UTF8.self),
-                                   memoryFiles: memoryFiles, contextFiles: contextFiles, totalBytes: total)
+            return try withFolder(project, nil) { fd in
+                let memoryData = (try? Self.read(fd, ProjectFile.mainMemory, limit: ProjectConfig.maxMemory)) ?? Data()
+                let memoryFiles = (try? withFolder(project, Self.memoryFolder) { Self.list($0, kind: .memory) }) ?? []
+                let contextFiles = (try? withFolder(project, Self.filesFolder) { Self.list($0, kind: .contextFile) }) ?? []
+                let loose = [ProjectFile.mainMemory, Self.instructionsName, Self.configName]
+                    .compactMap { Self.regularSize(fd, $0) }.reduce(0, +)
+                let total = (memoryFiles + contextFiles).reduce(loose) { $0 + $1.size }
+                return ProjectSnapshot(revision: currentRevision, config: config,
+                                       memory: String(decoding: memoryData, as: UTF8.self),
+                                       memoryFiles: memoryFiles, contextFiles: contextFiles, totalBytes: total)
+            }
         }
     }
 
@@ -206,9 +210,10 @@ final class ProjectStore: @unchecked Sendable {
 
     /// A memory or context file's bytes, at most `Limits.maxFileBytes`.
     func read(_ project: ProjectId, kind: ProjectFile.Kind, name: String) throws -> Data {
-        try lock.withLock {
+        let place = try location(kind: kind, name: name)
+        return try lock.withLock {
             _ = try readConfig(project)
-            return try readRegular(try fileURL(project, kind: kind, name: name), limit: Limits.maxFileBytes)
+            return try withFolder(project, place.folder) { try Self.read($0, name, limit: Limits.maxFileBytes) }
         }
     }
 
@@ -218,28 +223,34 @@ final class ProjectStore: @unchecked Sendable {
             throw ServiceError(.badRequest, "Memory files hold at most \(ProjectConfig.maxMemory) bytes")
         }
         let url = try fileURL(project, kind: .memory, name: name)
+        let place = try location(kind: .memory, name: name)
         try mutate(writing: watchedTargets(url)) {
             _ = try readConfig(project)
-            try refuseLink(url)
-            try write(Data(content.utf8), to: url)
+            try withFolder(project, place.folder) { fd in
+                try Self.refuseLink(fd, name)
+                try Self.write(Data(content.utf8), in: fd, name: name)
+            }
         }
     }
 
     /// Atomically appends `content` to `MEMORY.md` or a file in `memory/` under the store lock.
     func appendMemory(_ project: ProjectId, name: String, content: String) throws {
         let url = try fileURL(project, kind: .memory, name: name)
+        let place = try location(kind: .memory, name: name)
         try mutate(writing: watchedTargets(url)) {
             _ = try readConfig(project)
-            try refuseLink(url)
-            let existing = (try? readRegular(url, limit: ProjectConfig.maxMemory)).map {
-                String(decoding: $0, as: UTF8.self)
-            } ?? ""
-            let separator = existing.isEmpty || existing.hasSuffix("\n") ? "" : "\n"
-            let combined = existing + separator + content
-            guard combined.utf8.count <= ProjectConfig.maxMemory else {
-                throw ServiceError(.badRequest, "Memory files hold at most \(ProjectConfig.maxMemory) bytes")
+            try withFolder(project, place.folder) { fd in
+                try Self.refuseLink(fd, name)
+                let existing = (try? Self.read(fd, name, limit: ProjectConfig.maxMemory)).map {
+                    String(decoding: $0, as: UTF8.self)
+                } ?? ""
+                let separator = existing.isEmpty || existing.hasSuffix("\n") ? "" : "\n"
+                let combined = existing + separator + content
+                guard combined.utf8.count <= ProjectConfig.maxMemory else {
+                    throw ServiceError(.badRequest, "Memory files hold at most \(ProjectConfig.maxMemory) bytes")
+                }
+                try Self.write(Data(combined.utf8), in: fd, name: name)
             }
-            try write(Data(combined.utf8), to: url)
         }
     }
 
@@ -251,8 +262,10 @@ final class ProjectStore: @unchecked Sendable {
         let url = try fileURL(project, kind: .contextFile, name: name)
         try mutate(writing: watchedTargets(url)) {
             _ = try readConfig(project)
-            try refuseLink(url)
-            try write(data, to: url)
+            try withFolder(project, Self.filesFolder) { fd in
+                try Self.refuseLink(fd, name)
+                try Self.write(data, in: fd, name: name)
+            }
         }
     }
 
@@ -261,13 +274,30 @@ final class ProjectStore: @unchecked Sendable {
         let url = try fileURL(project, kind: .contextFile, name: name)
         try mutate(writing: watchedTargets(url)) {
             _ = try readConfig(project)
-            try refuseLink(url)
-            guard regularSize(source) != nil else { throw ServiceError(.badPath, "The upload is not a file") }
-            do {
-                if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
-                try FileManager.default.moveItem(at: source, to: url)
-            } catch {
-                throw failed(error)
+            try withFolder(project, Self.filesFolder) { fd in
+                try Self.refuseLink(fd, name)
+                let input = open(source.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+                guard input >= 0 else { throw ServiceError(.badPath, "The upload is not a file") }
+                defer { close(input) }
+                var info = stat()
+                guard fstat(input, &info) == 0, info.st_mode & S_IFMT == S_IFREG else {
+                    throw ServiceError(.badPath, "The upload is not a file")
+                }
+                if renameat(AT_FDCWD, source.path, fd, name) == 0 {
+                    // Make sure the file that moved is the one checked, not one swapped in meanwhile.
+                    var moved = stat()
+                    if fstatat(fd, name, &moved, AT_SYMLINK_NOFOLLOW) != 0
+                        || moved.st_dev != info.st_dev || moved.st_ino != info.st_ino {
+                        unlinkat(fd, name, 0)
+                        throw ServiceError(.badPath, "The upload changed while it was added")
+                    }
+                    _ = fsync(fd)
+                    return
+                }
+                guard errno == EXDEV else { throw Self.posixFailure("add the upload") }
+                // Another volume: copy the checked file's bytes, then drop the upload.
+                try Self.write(in: fd, name: name) { output in try Self.copy(from: input, to: output) }
+                unlink(source.path)
             }
         }
     }
@@ -275,38 +305,31 @@ final class ProjectStore: @unchecked Sendable {
     /// Deletes a context file or a file in `memory/`; for `MEMORY.md`, empties it.
     func delete(_ project: ProjectId, kind: ProjectFile.Kind, name: String) throws {
         let url = try fileURL(project, kind: kind, name: name)
+        let place = try location(kind: kind, name: name)
         try mutate(writing: watchedTargets(url)) {
             _ = try readConfig(project)
-            try refuseLink(url)
-            if kind == .memory, name == ProjectFile.mainMemory {
-                try write(Data(), to: url)
-                return
+            try withFolder(project, place.folder) { fd in
+                try Self.refuseLink(fd, name)
+                if kind == .memory, name == ProjectFile.mainMemory {
+                    try Self.write(Data(), in: fd, name: name)
+                    return
+                }
+                guard Self.regularSize(fd, name) != nil else {
+                    throw ServiceError(.badPath, "There is no file \(name)")
+                }
+                guard unlinkat(fd, name, 0) == 0 else { throw Self.posixFailure("delete \(name)") }
+                _ = fsync(fd)
             }
-            guard FileManager.default.fileExists(atPath: url.path) else {
-                throw ServiceError(.badPath, "There is no file \(name)")
-            }
-            do { try FileManager.default.removeItem(at: url) } catch { throw failed(error) }
         }
     }
 
     /// Where a file of the project is. Names are checked again here, whatever the request
     /// checked, so no name reaches outside the project's folder.
     func fileURL(_ project: ProjectId, kind: ProjectFile.Kind, name: String) throws -> URL {
-        do {
-            try ProjectFile.validateName(name)
-        } catch {
-            throw ServiceError(.badPath, "\(name) is not a plain file name")
-        }
+        let place = try location(kind: kind, name: name)
         let folder = folder(project)
-        let url: URL = switch kind {
-        case .memory where name == ProjectFile.mainMemory: folder.appendingPathComponent(name)
-        case .memory: folder.appendingPathComponent(Self.memoryFolder, isDirectory: true).appendingPathComponent(name)
-        case .contextFile: folder.appendingPathComponent(Self.filesFolder, isDirectory: true).appendingPathComponent(name)
-        }
-        guard url.standardizedFileURL.path.hasPrefix(folder.standardizedFileURL.path + "/") else {
-            throw ServiceError(.badPath, "\(name) is outside the project")
-        }
-        return url
+        let parent = place.folder.map { folder.appendingPathComponent($0, isDirectory: true) } ?? folder
+        return parent.appendingPathComponent(name)
     }
 
     /// Raises the revision for a change made elsewhere, such as a new thread, so clients read
@@ -336,10 +359,12 @@ final class ProjectStore: @unchecked Sendable {
 
     /// Call under `lock`.
     private func readConfig(_ project: ProjectId) throws -> ProjectConfig {
-        let folder = folder(project)
-        let data: Data
+        let (data, instructions): (Data, Data?)
         do {
-            data = try readRegular(folder.appendingPathComponent(Self.configName), limit: 1024 * 1024)
+            (data, instructions) = try withFolder(project, nil) { fd in
+                (try Self.read(fd, Self.configName, limit: 1024 * 1024),
+                 try? Self.read(fd, Self.instructionsName, limit: ProjectConfig.maxInstructions * 4, prefix: true))
+            }
         } catch {
             throw ServiceError.unknownRepository(project)
         }
@@ -350,8 +375,7 @@ final class ProjectStore: @unchecked Sendable {
             throw ServiceError(.persistenceFailed, "The project's settings can't be read")
         }
         config.project = project
-        if let instructions = try? readPrefix(folder.appendingPathComponent(Self.instructionsName),
-                                              limit: ProjectConfig.maxInstructions * 4) {
+        if let instructions {
             config.instructions = Self.boundedInstructions(String(decoding: instructions, as: UTF8.self))
         }
         return config
@@ -365,10 +389,13 @@ final class ProjectStore: @unchecked Sendable {
         return AgentSessions.utf8Prefix(text, bytes: ProjectConfig.maxInstructions)
     }
 
-    private func save(_ config: ProjectConfig, in folder: URL) throws {
+    private func save(_ config: ProjectConfig) throws {
         do {
-            try write(try WireJSON.encode(config), to: folder.appendingPathComponent(Self.configName))
-            try write(Data(config.instructions.utf8), to: folder.appendingPathComponent(Self.instructionsName))
+            let encoded = try WireJSON.encode(config)
+            try withFolder(config.project, nil) { fd in
+                try Self.write(encoded, in: fd, name: Self.configName)
+                try Self.write(Data(config.instructions.utf8), in: fd, name: Self.instructionsName)
+            }
         } catch let error as ServiceError {
             throw error
         } catch {
@@ -376,54 +403,166 @@ final class ProjectStore: @unchecked Sendable {
         }
     }
 
-    private func write(_ data: Data, to url: URL) throws {
-        do { try AtomicFile.write(data, to: url, permissions: 0o644) } catch { throw failed(error) }
-    }
-
-    /// The plain files in `folder`, by name; links, folders and hidden files are left out.
-    private func list(_ folder: URL, kind: ProjectFile.Kind) -> [ProjectFile] {
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
-        return names.sorted().compactMap { name in
-            guard (try? ProjectFile.validateName(name)) != nil else { return nil }
-            let url = folder.appendingPathComponent(name)
-            guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey,
-                                                                 .contentModificationDateKey]),
-                  values.isRegularFile == true, values.isSymbolicLink != true else { return nil }
-            return ProjectFile(name: name, size: UInt64(max(0, values.fileSize ?? 0)),
-                               modifiedAt: values.contentModificationDate, kind: kind)
+    /// The folder inside the project (`nil` for the project's own folder) and the checked name.
+    private func location(kind: ProjectFile.Kind, name: String) throws -> (folder: String?, name: String) {
+        do {
+            try ProjectFile.validateName(name)
+        } catch {
+            throw ServiceError(.badPath, "\(name) is not a plain file name")
+        }
+        return switch kind {
+        case .memory where name == ProjectFile.mainMemory: (nil, name)
+        case .memory: (Self.memoryFolder, name)
+        case .contextFile: (Self.filesFolder, name)
         }
     }
 
-    /// The size of a plain file that isn't a link, or nil.
-    private func regularSize(_ url: URL) -> UInt64? {
+    /// Runs `body` with the project's folder, or its `sub` folder, open. Each step is opened
+    /// with `O_NOFOLLOW` from the one before, so a link an agent leaves in place of the
+    /// project's folder, `memory/` or `files/` (even one swapped in meanwhile) never leads
+    /// outside the project.
+    private func withFolder<T>(_ project: ProjectId, _ sub: String?, _ body: (Int32) throws -> T) throws -> T {
+        let base = open(root.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard base >= 0 else { throw ServiceError.unknownRepository(project) }
+        defer { close(base) }
+        let folder = openat(base, project.description, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard folder >= 0 else { throw ServiceError.unknownRepository(project) }
+        defer { close(folder) }
+        guard let sub else { return try body(folder) }
+        let inner = openat(folder, sub, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard inner >= 0 else { throw ServiceError(.badPath, "\(sub)/ is not a folder of the project") }
+        defer { close(inner) }
+        return try body(inner)
+    }
+
+    /// The plain files in the open folder `fd`, by name; links, folders and hidden files are left out.
+    private static func list(_ fd: Int32, kind: ProjectFile.Kind) -> [ProjectFile] {
+        let copy = dup(fd)
+        guard copy >= 0 else { return [] }
+        guard let dir = fdopendir(copy) else {
+            close(copy)
+            return []
+        }
+        defer { closedir(dir) }
+        var files: [ProjectFile] = []
+        while let entry = readdir(dir) {
+            let name = withUnsafeBytes(of: entry.pointee.d_name) { raw in
+                String(decoding: raw.prefix(Int(entry.pointee.d_namlen)), as: UTF8.self)
+            }
+            guard (try? ProjectFile.validateName(name)) != nil else { continue }
+            var info = stat()
+            guard fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW) == 0, info.st_mode & S_IFMT == S_IFREG else { continue }
+            let modified = Date(timeIntervalSince1970: TimeInterval(info.st_mtimespec.tv_sec)
+                + TimeInterval(info.st_mtimespec.tv_nsec) / 1_000_000_000)
+            files.append(ProjectFile(name: name, size: UInt64(max(0, info.st_size)), modifiedAt: modified, kind: kind))
+        }
+        return files.sorted { $0.name < $1.name }
+    }
+
+    /// The size of a plain file `name` in the open folder `fd` that isn't a link, or nil.
+    private static func regularSize(_ fd: Int32, _ name: String) -> UInt64? {
         var info = stat()
-        guard lstat(url.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { return nil }
+        guard fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
         return UInt64(max(0, info.st_size))
     }
 
-    private func refuseLink(_ url: URL) throws {
+    private static func refuseLink(_ fd: Int32, _ name: String) throws {
         var info = stat()
-        if lstat(url.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFLNK {
-            throw ServiceError(.badPath, "\(url.lastPathComponent) is a link")
+        guard fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else { return }
+        if info.st_mode & S_IFMT == S_IFLNK { throw ServiceError(.badPath, "\(name) is a link") }
+        if info.st_mode & S_IFMT != S_IFREG { throw ServiceError(.badPath, "\(name) is not a plain file") }
+    }
+
+    /// The bytes of the plain file `name` in the open folder `fd`, never through a link. Past
+    /// `limit` bytes it fails, or with `prefix` returns only the first `limit`.
+    private static func read(_ fd: Int32, _ name: String, limit: Int, prefix: Bool = false) throws -> Data {
+        let file = openat(fd, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard file >= 0 else { throw ServiceError(.badPath, "There is no file \(name)") }
+        defer { close(file) }
+        var info = stat()
+        guard fstat(file, &info) == 0, info.st_mode & S_IFMT == S_IFREG else {
+            throw ServiceError(.badPath, "There is no file \(name)")
+        }
+        if !prefix, info.st_size > limit {
+            throw ServiceError(.badRequest, "\(name) is too large to read here")
+        }
+        // One byte past the limit tells a file that grew since `fstat` apart.
+        let cap = prefix ? limit : limit + 1
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+        while data.count < cap {
+            let want = min(buffer.count, cap - data.count)
+            let count = buffer.withUnsafeMutableBytes { Darwin.read(file, $0.baseAddress, want) }
+            if count < 0 {
+                if errno == EINTR { continue }
+                throw posixFailure("read \(name)")
+            }
+            if count == 0 { break }
+            data.append(buffer, count: count)
+        }
+        if !prefix, data.count > limit { throw ServiceError(.badRequest, "\(name) is too large to read here") }
+        return data
+    }
+
+    /// Replaces `name` in the open folder `fd` with `data`, durably.
+    private static func write(_ data: Data, in fd: Int32, name: String) throws {
+        try write(in: fd, name: name) { output in
+            try data.withUnsafeBytes { raw in
+                var offset = 0
+                while offset < raw.count {
+                    let count = Darwin.write(output, raw.baseAddress! + offset, raw.count - offset)
+                    if count < 0 {
+                        if errno == EINTR { continue }
+                        throw posixFailure("write \(name)")
+                    }
+                    offset += count
+                }
+            }
         }
     }
 
-    /// At most the first `limit` bytes of a plain file that isn't a link.
-    private func readPrefix(_ url: URL, limit: Int) throws -> Data {
-        guard regularSize(url) != nil else { throw ServiceError(.badPath, "There is no file \(url.lastPathComponent)") }
+    /// Writes a new file with `fill` beside `name` in the open folder `fd`, then renames it over
+    /// `name`: a link at `name` is replaced, never followed.
+    private static func write(in fd: Int32, name: String, _ fill: (Int32) throws -> Void) throws {
+        let temporary = ".tab-\(UUID().uuidString).tmp"
+        let output = openat(fd, temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o644)
+        guard output >= 0 else { throw posixFailure("write \(name)") }
         do {
-            let handle = try FileHandle(forReadingFrom: url)
-            defer { try? handle.close() }
-            return try handle.read(upToCount: limit) ?? Data()
+            try fill(output)
+            guard fsync(output) == 0 else { throw posixFailure("write \(name)") }
+            close(output)
+            guard renameat(fd, temporary, fd, name) == 0 else { throw posixFailure("write \(name)") }
         } catch {
-            throw failed(error)
+            close(output)
+            unlinkat(fd, temporary, 0)
+            throw error
+        }
+        _ = fsync(fd)
+    }
+
+    private static func copy(from input: Int32, to output: Int32) throws {
+        var buffer = [UInt8](repeating: 0, count: 256 * 1024)
+        while true {
+            let count = buffer.withUnsafeMutableBytes { Darwin.read(input, $0.baseAddress, $0.count) }
+            if count < 0 {
+                if errno == EINTR { continue }
+                throw posixFailure("read the upload")
+            }
+            if count == 0 { return }
+            var offset = 0
+            while offset < count {
+                let written = buffer.withUnsafeBytes { Darwin.write(output, $0.baseAddress! + offset, count - offset) }
+                if written < 0 {
+                    if errno == EINTR { continue }
+                    throw posixFailure("copy the upload")
+                }
+                offset += written
+            }
         }
     }
 
-    private func readRegular(_ url: URL, limit: Int) throws -> Data {
-        guard let size = regularSize(url) else { throw ServiceError(.badPath, "There is no file \(url.lastPathComponent)") }
-        guard size <= UInt64(limit) else { throw ServiceError(.badRequest, "\(url.lastPathComponent) is too large to read here") }
-        do { return try Data(contentsOf: url) } catch { throw failed(error) }
+    private static func posixFailure(_ action: String) -> ServiceError {
+        ServiceError(.persistenceFailed, "The project's files can't \(action): \(String(cString: strerror(errno)))")
     }
 
     private func failed(_ error: Error) -> ServiceError {

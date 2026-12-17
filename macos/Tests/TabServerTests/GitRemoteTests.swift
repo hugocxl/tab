@@ -30,8 +30,12 @@ final class GitRemoteTests: XCTestCase {
         XCTAssertEqual(try repo.git(.remoteBranches), .remoteBranches(["main"]))
     }
 
-    func testStatusPrefersTheRemoteDefaultBranchAndCachesIt() throws {
+    /// A local status names the default branch from what the repository already
+    /// knows and never reaches the remote; and no status may use the `ext::`
+    /// transport a cloned `.git/config` could name to run a program.
+    func testLocalStatusNeverReachesTheRemoteAndExtTransportIsRefused() throws {
         let repo = try GitTestRepo(commit: true)
+        repo.service.github.executable = repo.path + "/missing-gh"
         let remote = try repo.addRemote()
         try repo.run("push", "origin", "HEAD:refs/heads/main")
         try GitTestRepo.git(remote, "update-ref", "refs/heads/develop", "refs/heads/main")
@@ -44,10 +48,28 @@ final class GitRemoteTests: XCTestCase {
         try repo.run("remote", "set-url", "origin", "ext::/bin/sh .git/remote-probe")
         for _ in 0 ..< 3 {
             guard case .status(let status) = try repo.git(.status(local: true)) else { return XCTFail("status") }
+            XCTAssertEqual(status.defaultBranch, "main")
+        }
+        XCTAssertFalse(repo.exists(".git/remote-calls"))
+        guard case .status(let status) = try repo.git(.status(local: false)) else { return XCTFail("status") }
+        XCTAssertEqual(status.defaultBranch, "main", "the refused remote leaves the local origin/HEAD")
+        XCTAssertFalse(repo.exists(".git/remote-calls"), "protocol.ext.allow=never wins over the repository's config")
+    }
+
+    func testRemoteStatusPrefersTheRemoteDefaultBranch() throws {
+        let repo = try GitTestRepo(commit: true)
+        repo.service.github.executable = repo.path + "/missing-gh"
+        let remote = try repo.addRemote()
+        try repo.run("push", "origin", "HEAD:refs/heads/main")
+        try GitTestRepo.git(remote, "update-ref", "refs/heads/develop", "refs/heads/main")
+        try GitTestRepo.git(remote, "symbolic-ref", "HEAD", "refs/heads/develop")
+        try repo.run("update-ref", "refs/remotes/origin/main", "HEAD")
+        try repo.run("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+        for _ in 0 ..< 3 {
+            guard case .status(let status) = try repo.git(.status(local: false)) else { return XCTFail("status") }
             XCTAssertEqual(status.defaultBranch, "develop")
             XCTAssertFalse(status.branches.contains { $0.name == "develop" })
         }
-        XCTAssertEqual(try repo.read(".git/remote-calls"), "x")
     }
 
     func testDefaultBranchCacheAnswersStaleAtOnceAndRefreshesInTheBackground() {

@@ -12,7 +12,10 @@ final class GitHubTests: XCTestCase {
     esac
     if test -f .git/gh-error; then cat .git/gh-error >&2; exit 1; fi
     if test "$1 $2 $3" = 'pr view --repo'; then
-      printf '%s\n' 'argument required when using the --repo flag' >&2; exit 1
+      case " $* " in
+        *" -- "*) ;;
+        *) printf '%s\n' 'argument required when using the --repo flag' >&2; exit 1;;
+      esac
     fi
     if test "$1 $2" = 'pr view' && test -f .git/gh-view-error; then
       cat .git/gh-view-error >&2; exit 1
@@ -171,7 +174,8 @@ final class GitHubTests: XCTestCase {
         try repo.commit("new local work")
         guard case .pullRequest(let info?) = try pr(repo, .info) else { return XCTFail("info") }
         XCTAssertEqual(info.number, 42)
-        XCTAssertTrue(try calls(repo).contains("pr\nview\nfeature\n"))
+        XCTAssertTrue(try calls(repo).contains("pr\nview\n--repo\nhttps://github.com/example/repository\n--json\n"))
+        XCTAssertTrue(try calls(repo).contains("\n--\nfeature\n"))
     }
 
     func testDistinguishesAbsentPullRequestsAuthenticationMissingToolsAndInvalidData() throws {
@@ -338,7 +342,10 @@ final class GitHubTests: XCTestCase {
         _ = try repo.git(.createBranch("feature"))
         try repo.run("push", "origin", "HEAD:refs/heads/develop")
         try GitTestRepo.git(remote, "symbolic-ref", "HEAD", "refs/heads/develop")
-        guard case .status(let status) = try repo.git(.status(local: true)) else { return XCTFail("status") }
+        // A local status knows only the local origin/HEAD, which isn't set yet.
+        guard case .status(let local) = try repo.git(.status(local: true)) else { return XCTFail("status") }
+        XCTAssertNil(local.defaultBranch)
+        guard case .status(let status) = try repo.git(.status(local: false)) else { return XCTFail("status") }
         XCTAssertEqual(status.defaultBranch, "develop")
         _ = try pr(repo, .create(title: "Feature", body: "", baseBranch: nil, draft: false))
         XCTAssertTrue(try calls(repo).contains("--base\ndevelop\n"))

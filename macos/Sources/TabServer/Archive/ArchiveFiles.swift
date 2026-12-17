@@ -209,8 +209,9 @@ enum ArchiveFiles {
             else { return nil }
             let count = Self.u64(header, 8)
             let generation = Self.u64(header, 16)
+            guard generation == expected, count < UInt64(Int32.max) else { return nil }
             let dataStart = 24 + (count + 1) * 8
-            guard generation == expected, count < UInt64(Int32.max), dataStart <= size else { return nil }
+            guard dataStart <= size else { return nil }
             self.count = Int(count)
             self.generation = generation
             self.dataStart = dataStart
@@ -227,8 +228,11 @@ enum ArchiveFiles {
             guard let table = try handle.read(upToCount: (range.count + 1) * 8), table.count == (range.count + 1) * 8
             else { throw corrupt() }
             let offsets = (0...range.count).map { Self.u64(table, $0 * 8) }
-            guard let first = offsets.first, let last = offsets.last, first <= last,
-                  dataStart + last <= fileSize else { throw corrupt() }
+            guard let first = offsets.first, let last = offsets.last,
+                  zip(offsets, offsets.dropFirst()).allSatisfy({ $0 <= $1 }),
+                  last - first <= Self.maxReadBytes else { throw corrupt() }
+            let (end, overflow) = dataStart.addingReportingOverflow(last)
+            guard !overflow, end <= fileSize else { throw corrupt() }
             try handle.seek(toOffset: dataStart + first)
             guard let bytes = try handle.read(upToCount: Int(last - first)), bytes.count == Int(last - first)
             else { throw corrupt() }
@@ -242,6 +246,9 @@ enum ArchiveFiles {
             }
             return rows
         }
+
+        /// The most one read of rows takes from the file.
+        static let maxReadBytes: UInt64 = 32 * 1024 * 1024
 
         private static func u64(_ data: Data, _ offset: Int) -> UInt64 {
             (0..<8).reduce(UInt64(0)) { $0 | UInt64(data[data.startIndex + offset + $1]) << (8 * UInt64($1)) }

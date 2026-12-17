@@ -25,6 +25,9 @@ public final class SimulatorService: @unchecked Sendable {
     /// Streams by connection and channel. Behind `lock`.
     private var streams: [StreamKey: Streamer] = [:]
 
+    /// Streams one connection may hold at once.
+    static let maxStreamsPerClient = 8
+
     struct StreamKey: Hashable {
         let connection: Int
         let channel: ChannelId
@@ -70,7 +73,8 @@ public final class SimulatorService: @unchecked Sendable {
         case .type(let text):
             try await send(SimulatorKeyboard.input(typing: text), to: simulator)
         case .openURL(let url):
-            try await LocalSimulators.openURL(url, on: simulator)
+            // Through the simulator's session, so only one that exists is reached.
+            try await control(simulator) { _ in try await LocalSimulators.openURL(url, on: simulator) }
         case .readSettings:
             break
         case .unknown:
@@ -95,7 +99,16 @@ public final class SimulatorService: @unchecked Sendable {
         }
         let streamer = Streamer(channel: channel, connection: connection, codec: codec,
                                 maxPixels: Int(request.maxPixels))
-        lock.withLock { streams[StreamKey(connection: connection.number, channel: channel)] = streamer }
+        let key = StreamKey(connection: connection.number, channel: channel)
+        let added = lock.withLock { () -> Bool in
+            let held = streams.keys.filter { $0.connection == connection.number && $0 != key }.count
+            guard held < Self.maxStreamsPerClient else { return false }
+            streams[key] = streamer
+            return true
+        }
+        guard added else {
+            throw ServiceError(.badRequest, "Too many simulator streams are open; close one first")
+        }
         do {
             let surface = try await withScreen(request.simulator, keep: streamer) { _, surface in surface }
             let size = streamer.prepare(surface)

@@ -320,11 +320,11 @@ struct ProjectLaneGit: Sendable {
               verify(branch, in: lane.directory) else {
             return ProjectLaneStatus(lane: lane, exists: true, uncommitted: uncommitted)
         }
-        let ahead = count("\(base)..\(branch)", in: lane.directory)
-        let behind = count("\(branch)..\(base)", in: lane.directory)
-        let files = git.optionalText(lane.directory, ["diff", "--name-only", "\(base)...\(branch)", "--"])
+        let ahead = count("\(Self.ref(base))..\(Self.ref(branch))", in: lane.directory)
+        let behind = count("\(Self.ref(branch))..\(Self.ref(base))", in: lane.directory)
+        let files = git.optionalText(lane.directory, Self.diff + ["--name-only", "\(Self.ref(base))...\(Self.ref(branch))", "--"])
             .map { $0.split(separator: "\n").count } ?? 0
-        let onBase = git.optionalText(lane.directory, ["merge-base", "--is-ancestor", branch, base]) != nil
+        let onBase = isAncestor(branch, of: base, in: lane.directory)
         return ProjectLaneStatus(lane: lane, exists: true, ahead: ahead, behind: behind, changedFiles: files,
                                  uncommitted: uncommitted, merged: onBase && uncommitted == 0)
     }
@@ -366,7 +366,7 @@ struct ProjectLaneGit: Sendable {
         var before: [Int: String] = [:]
         for (index, lane) in mergeable.enumerated() {
             let branch = lane.branch!, base = lane.base!
-            if count("\(base)..\(branch)", in: lane.directory) == 0 { continue }
+            if count("\(Self.ref(base))..\(Self.ref(branch))", in: lane.directory) == 0 { continue }
             pending.append(index)
             guard let head = git.optionalText(lane.directory, ["rev-parse", "--verify", "HEAD"]), !head.isEmpty else {
                 failures[index] = "\(lane.directory) has no commit to merge."
@@ -374,9 +374,9 @@ struct ProjectLaneGit: Sendable {
             }
             before[index] = head
             do {
-                try git.run(lane.directory, ["merge", "--no-edit", base])
+                try git.run(lane.directory, ["merge", "--no-edit", Self.ref(base)])
             } catch {
-                let files = git.optionalText(lane.directory, ["diff", "--name-only", "--diff-filter=U"])
+                let files = git.optionalText(lane.directory, Self.diff + ["--name-only", "--diff-filter=U"])
                     .map { $0.split(separator: "\n").map(String.init) } ?? []
                 _ = git.optionalText(lane.directory, ["merge", "--abort"])
                 if files.isEmpty { failures[index] = "\(error)" } else { conflicts[index] = files }
@@ -404,7 +404,7 @@ struct ProjectLaneGit: Sendable {
             let branch = lane.branch!, base = lane.base!
             do {
                 if let checkout = baseCheckouts[index] {
-                    try git.run(checkout, ["merge", "--ff-only", branch])
+                    try git.run(checkout, ["merge", "--ff-only", Self.ref(branch)])
                 } else {
                     let old = try git.text(lane.directory, ["rev-parse", "--verify", "refs/heads/\(base)"])
                     let new = try git.text(lane.directory, ["rev-parse", "--verify", "refs/heads/\(branch)"])
@@ -437,23 +437,23 @@ struct ProjectLaneGit: Sendable {
         let hasHead = git.optionalText(directory, ["rev-parse", "--verify", "--quiet", "HEAD"]) != nil
         if let branch = lane.branch, let base = lane.base, branch != base,
            verify(base, in: directory), verify(branch, in: directory) {
-            let range = "\(base)...\(branch)"
-            stat.append(git.optionalText(directory, ["diff", "--stat", range, "--"]) ?? "")
-            patch = unified(["diff", range, "--"])
+            let range = "\(Self.ref(base))...\(Self.ref(branch))"
+            stat.append(git.optionalText(directory, Self.diff + ["--stat", range, "--"]) ?? "")
+            patch = unified(Self.diff + [range, "--"])
             let status = git.porcelain(directory, tracked: false)
             if !status.isEmpty {
                 let short = git.optionalText(directory, ["status", "--short"]) ?? status
                 stat.append("Uncommitted changes:\n" + short)
                 if hasHead {
-                    let uncommitted = unified(["diff", "HEAD", "--"])
+                    let uncommitted = unified(Self.diff + ["HEAD", "--"])
                     if !uncommitted.isEmpty {
                         patch += (patch.isEmpty || patch.hasSuffix("\n") ? "" : "\n") + "Uncommitted changes:\n" + uncommitted
                     }
                 }
             }
         } else if hasHead {
-            stat.append(git.optionalText(directory, ["diff", "--stat", "HEAD", "--"]) ?? "")
-            patch = unified(["diff", "HEAD", "--"])
+            stat.append(git.optionalText(directory, Self.diff + ["--stat", "HEAD", "--"]) ?? "")
+            patch = unified(Self.diff + ["HEAD", "--"])
             let untracked = git.optionalText(directory, ["ls-files", "--others", "--exclude-standard"]) ?? ""
             if !untracked.isEmpty { stat.append("Untracked files:\n" + untracked) }
         } else {
@@ -467,8 +467,8 @@ struct ProjectLaneGit: Sendable {
     }
 
     func deleteBranchIfMerged(_ branch: String, base: String?, in directory: String) {
-        guard let base, verify(branch, in: directory),
-              git.optionalText(directory, ["merge-base", "--is-ancestor", branch, base]) != nil else { return }
+        guard let base, verify(branch, in: directory), verify(base, in: directory),
+              isAncestor(branch, of: base, in: directory) else { return }
         _ = git.optionalText(directory, ["branch", "-d", "--", branch])
     }
 
@@ -479,6 +479,7 @@ struct ProjectLaneGit: Sendable {
             return "\(lane.directory) is gone."
         }
         guard let branch = lane.branch, let base = lane.base else { return "The lane has no branch and base." }
+        guard Self.isSafeBranch(branch), Self.isSafeBranch(base) else { return "The lane's branch or base isn't a valid branch name." }
         guard currentBranch(lane.directory) == branch else { return "\(lane.directory) isn't on \(branch) any more." }
         guard verify(base, in: lane.directory) else { return "There is no branch \(base) to merge into." }
         let uncommitted = changes(lane.directory)
@@ -499,12 +500,29 @@ struct ProjectLaneGit: Sendable {
         return nil
     }
 
+    /// `git diff` that never runs a program the repository's config names:
+    /// no external diff driver and no textconv filter.
+    static let diff = ["diff", "--no-ext-diff", "--no-textconv"]
+
+    /// A branch name a lane may use: never read by Git as an option.
+    static func isSafeBranch(_ name: String) -> Bool {
+        !name.isEmpty && !name.hasPrefix("-") && !name.contains("\0")
+    }
+
+    /// The full ref of the branch `name`, so Git never reads it as an option or another kind of ref.
+    static func ref(_ name: String) -> String { "refs/heads/\(name)" }
+
     private func verify(_ branch: String, in directory: String) -> Bool {
-        git.optionalText(directory, ["rev-parse", "--verify", "--quiet", "refs/heads/\(branch)"]) != nil
+        Self.isSafeBranch(branch)
+            && git.optionalText(directory, ["rev-parse", "--verify", "--quiet", Self.ref(branch)]) != nil
+    }
+
+    private func isAncestor(_ branch: String, of base: String, in directory: String) -> Bool {
+        git.optionalText(directory, ["merge-base", "--is-ancestor", Self.ref(branch), Self.ref(base)]) != nil
     }
 
     private func count(_ range: String, in directory: String) -> Int {
-        git.optionalText(directory, ["rev-list", "--count", range]).flatMap { Int($0) } ?? 0
+        git.optionalText(directory, ["rev-list", "--count", range, "--"]).flatMap { Int($0) } ?? 0
     }
 
     /// Changed and untracked files Git doesn't ignore.

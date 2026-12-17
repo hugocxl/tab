@@ -170,7 +170,7 @@ struct GitRepository: Sendable {
         for index in files.indices {
             let key = files[index].path.rawValue
             if files[index].isUntracked {
-                if let lines = Self.untrackedLines(absolute(of: files[index].path)) {
+                if let lines = Self.untrackedLines(files[index].path, in: path) {
                     files[index].added = lines
                     files[index].removed = 0
                 }
@@ -199,7 +199,7 @@ struct GitRepository: Sendable {
         return changes(files, staged: staged, unstaged: unstaged).map { file in
             let unstagedStat = file.isUntracked
                 ? GitLineStat(additions: file.added, deletions: file.removed,
-                              binary: Self.untrackedBinary(absolute(of: file.path)))
+                              binary: Self.untrackedBinary(file.path, in: path))
                 : stat(unstaged[file.path.rawValue])
             return GitFileStatus(file: file, staged: stat(staged[file.path.rawValue]), unstaged: unstagedStat)
         }
@@ -207,10 +207,6 @@ struct GitRepository: Sendable {
 
     func worktrees() throws -> [GitWorktree] {
         GitParsing.worktrees(try git.run(path, ["worktree", "list", "--porcelain", "-z"]))
-    }
-
-    func absolute(of relative: ServerPath) -> String {
-        (path as NSString).appendingPathComponent(relative.rawValue)
     }
 
     private static func sum(_ first: UInt64?, _ second: UInt64?) -> UInt64? {
@@ -221,24 +217,18 @@ struct GitRepository: Sendable {
 
     static let untrackedLineLimit = 1024 * 1024
 
-    /// Lines in a small text file; `nil` for folders, binaries and big files.
-    static func untrackedLines(_ path: String) -> UInt64? {
-        var info = stat()
-        guard lstat(path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, info.st_size <= untrackedLineLimit,
-              let data = FileManager.default.contents(atPath: path), data.count <= untrackedLineLimit,
+    /// Lines in a small text file inside `root`; `nil` for folders, links,
+    /// binaries and big files. Read without following links on the way.
+    static func untrackedLines(_ relative: ServerPath, in root: String) -> UInt64? {
+        guard let data = NoFollowFiles.read(relative.rawValue, in: root, limit: untrackedLineLimit, whole: true),
               !data.contains(0) else { return nil }
         var lines = UInt64(data.reduce(0) { $1 == 0x0a ? $0 + 1 : $0 })
         if let last = data.last, last != 0x0a { lines += 1 }
         return lines
     }
 
-    static func untrackedBinary(_ path: String) -> Bool {
-        var info = stat()
-        guard lstat(path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
-              let handle = FileHandle(forReadingAtPath: path) else { return false }
-        defer { try? handle.close() }
-        let prefix = (try? handle.read(upToCount: 8000)) ?? Data()
-        return prefix.contains(0)
+    static func untrackedBinary(_ relative: ServerPath, in root: String) -> Bool {
+        NoFollowFiles.read(relative.rawValue, in: root, limit: 8000, whole: false)?.contains(0) ?? false
     }
 
     // MARK: - Details
@@ -286,9 +276,15 @@ struct GitRepository: Sendable {
                 if rest.hasSuffix("\tHEAD") { return String(rest.dropLast(5)) }
             }
         }
+        return localDefaultBranch()
+    }
+
+    /// The default branch the local `origin/HEAD` names, without asking the remote.
+    func localDefaultBranch() -> String? {
         guard let local = git.optionalText(path, ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]),
               local.hasPrefix("origin/") else { return nil }
-        return String(local.dropFirst(7))
+        let branch = String(local.dropFirst(7))
+        return branch.isEmpty || branch.hasPrefix("-") ? nil : branch
     }
 
     /// HEAD's history, or with `everyBranch` the history of every local

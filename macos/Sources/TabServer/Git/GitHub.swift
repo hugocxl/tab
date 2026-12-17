@@ -200,7 +200,8 @@ final class GitHub: @unchecked Sendable {
 
     private func lookupCurrent(_ repository: GitRepository, identity: String, fields: String) throws -> [String: Any]? {
         let summary = try repository.summary()
-        guard let branch = summary.branch, let head = summary.head else { return nil }
+        // A branch `gh` could read as an option never reaches it.
+        guard let branch = summary.branch, let head = summary.head, !branch.hasPrefix("-") else { return nil }
         let configured = repository.config(GitRepository.pullRequestKey(branch)).flatMap(UInt64.init).flatMap { $0 > 0 ? $0 : nil }
         let current = CurrentBranch(branch: branch, head: head, configuredNumber: configured)
         var firstError: ServiceError?
@@ -229,13 +230,13 @@ final class GitHub: @unchecked Sendable {
             return value
         }
         if UInt64(current.branch) == nil,
-           let value = try view(["pr", "view", current.branch, "--repo", identity, "--json", fields],
+           let value = try view(["pr", "view", "--repo", identity, "--json", fields, "--", current.branch],
                                 accept: current.matchesView) {
             return value
         }
         let listed: Any
         do {
-            listed = try json(repository, ["pr", "list", "--repo", identity, "--head", current.branch, "--state", "open",
+            listed = try json(repository, ["pr", "list", "--repo", identity, "--head=\(current.branch)", "--state", "open",
                                            "--limit", "100", "--json", fields])
         } catch let error as ServiceError where Self.noPullRequest(error) {
             if let firstError { throw firstError }

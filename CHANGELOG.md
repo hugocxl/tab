@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.234.9 - 2026-12-17
+
+### Fixed
+
+- Server Git, file, project, simulator and archive handlers now block command injection and path escapes.
+
 ## 0.234.8 - 2026-12-17
 
 ### Fixed

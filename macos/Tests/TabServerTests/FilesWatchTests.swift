@@ -53,8 +53,10 @@ final class FilesWatchTests: XCTestCase {
         try FileManager.default.createDirectory(at: workspace.url("sub"), withIntermediateDirectories: true)
         try "x".write(to: workspace.url("sub/listed.txt"), atomically: false, encoding: .utf8)
         let root = ServerPath(workspace.url("sub").path)
-        let list = try await workspace.service.handle(FilesRequest(repository: workspace.repository, root: root, action: .list("")),
-                                                      client: workspace.client)
+        let home = workspace.repositories.homeRepository
+        workspace.repositories.paths[home] = workspace.path
+        let list = try await workspace.service.handle(FilesRequest(repository: home, root: root, action: .list("")),
+                                                      client: workspace.client, allowCustomRoot: true)
         guard case .entries(let entries) = list else { return XCTFail("\(list)") }
         XCTAssertEqual(entries.map(\.name), ["listed.txt"])
 
@@ -68,8 +70,8 @@ final class FilesWatchTests: XCTestCase {
             if changes.root == nil, changes.paths.contains("sub/created.txt") { inRepository.fulfill() }
         }
         _ = try await workspace.files(.watch)
-        _ = try await workspace.service.handle(FilesRequest(repository: workspace.repository, root: root, action: .watch),
-                                               client: workspace.client)
+        _ = try await workspace.service.handle(FilesRequest(repository: home, root: root, action: .watch),
+                                               client: workspace.client, allowCustomRoot: true)
         try await Task.sleep(nanoseconds: 300_000_000)
         try "hello".write(to: workspace.url("sub/created.txt"), atomically: false, encoding: .utf8)
         await fulfillment(of: [inRoot, inRepository], timeout: 10)

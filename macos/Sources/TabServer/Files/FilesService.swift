@@ -29,9 +29,26 @@ public final class FilesService: FilesServiceProtocol, @unchecked Sendable {
         for watcher in watches.values.flatMap(\.values) { watcher.stop() }
     }
 
+    /// Without a say from the connection, a request may not stand a root in for its repository.
     public func handle(_ request: FilesRequest, client: ClientId) async throws -> FilesReply {
+        try await handle(request, client: client, allowCustomRoot: false)
+    }
+
+    /// `allowCustomRoot` is the connection's say that the client may browse any
+    /// folder: only the desktop app on this Mac, never an agent or a remote client.
+    /// A root then stands in only for Home, whose files are the person's anyway.
+    public func handle(_ request: FilesRequest, client: ClientId, allowCustomRoot: Bool) async throws -> FilesReply {
         try request.validate()
-        let directory = try request.root?.rawValue ?? repositories.repositoryPath(request.repository)
+        let repositoryDirectory = try repositories.repositoryPath(request.repository)
+        let directory: String
+        if let root = request.root {
+            guard allowCustomRoot, request.repository == repositories.homeRepository else {
+                throw ServiceError(.unauthorized, "Only Home's Files panel on this Mac may open another folder")
+            }
+            directory = root.rawValue
+        } else {
+            directory = repositoryDirectory
+        }
         let reply: FilesReply = try await runBlocking { [self] in
             try perform(request, directory: directory, client: client)
         }

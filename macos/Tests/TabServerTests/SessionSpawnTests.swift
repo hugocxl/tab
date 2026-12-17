@@ -45,4 +45,11 @@ final class SessionSpawnTests: XCTestCase {
         let missing = spawn(["no-such-program-for-tab"])
         XCTAssertEqual(missing.program, "/bin/zsh", "a startup command that no longer resolves falls back to the login shell")
     }
+
+    func testRelativePathFoldersAreSkipped() {
+        // Enough `..` to reach `/` from any working directory: a relative folder would find /bin/sh.
+        let relative = String(repeating: "../", count: 64) + "bin"
+        XCTAssertNil(SessionSpawn.resolve("sh", environment: ["PATH": "\(relative)::."]))
+        XCTAssertEqual(SessionSpawn.resolve("sh", environment: ["PATH": "\(relative):/bin"]), "/bin/sh")
+    }
 }

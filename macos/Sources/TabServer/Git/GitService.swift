@@ -74,7 +74,7 @@ public final class GitService: GitServiceProtocol, @unchecked Sendable {
         case .worktree(let intent):
             return try worktree(owner: request.repository, intent: intent)
         case .branchSettings:
-            return .branchSettings(try commands.settings(of: try root(of: request.repository)))
+            return .branchSettings(try branchSettings(of: try root(of: request.repository)))
         case .unwatch:
             clientDisconnected(client)
             return .done
@@ -185,8 +185,10 @@ public final class GitService: GitServiceProtocol, @unchecked Sendable {
             // One `git status` serves both the summary and the files.
             let status = try repo.status()
             let configured = configuredDefaultBranch(repository)
+            // A local status never reaches a remote or `gh`: only what the repository already knows.
+            let defaultBranch = configured ?? (local ? repo.localDefaultBranch() : github.defaultBranch(repo, common: common))
             return .status(GitStatus(summary: try repo.summary(of: status),
-                                     defaultBranch: configured ?? github.defaultBranch(repo, common: common),
+                                     defaultBranch: defaultBranch,
                                      branches: try repo.branches(defaultBranch: configured),
                                      files: try repo.fileStatus(of: status.files), pullRequest: pullRequest))
         case .repoInfo: return .repoInfo(try repo.repoInfo())
@@ -275,6 +277,21 @@ public final class GitService: GitServiceProtocol, @unchecked Sendable {
     func root(of repository: RepositoryId) throws -> RepositoryDescriptor {
         let descriptor = try catalog.repository(repository)
         return try descriptor.parentId.map { try catalog.repository($0) } ?? descriptor
+    }
+
+    /// The settings of `root` the server acts on: until the person trusts the
+    /// repository with its settings, neither its commands nor where its
+    /// worktrees go and what they clone come from its own file, only from the user's.
+    func branchSettings(of root: RepositoryDescriptor) throws -> BranchSettings {
+        let settings = try commands.settings(of: root)
+        guard root.runsSettingsCommands != true else { return settings }
+        let user: TabConfig
+        do {
+            user = try TabConfig.load(commands.userFile.path, repository: false)
+        } catch let error as SettingsError {
+            throw gitError("Invalid \(error.description)")
+        }
+        return TabConfig.untrusted(settings, user: user)
     }
 
     /// The default branch the repository's settings name; nil when they name

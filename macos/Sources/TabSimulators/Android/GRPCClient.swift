@@ -158,6 +158,10 @@ final class GRPCClient: @unchecked Sendable {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 1 << 20) { [weak self] data, _, complete, error in
             guard let self else { return }
             if let data { buffer.append(data) }
+            guard buffer.count <= Self.maxBuffered else {
+                close(.connection("the emulator sent too much at once"))
+                return
+            }
             readFrames()
             if let error {
                 close(.connection(error.localizedDescription))
@@ -168,6 +172,10 @@ final class GRPCClient: @unchecked Sendable {
             }
         }
     }
+
+    /// The most read and not yet handled, across frames or within one
+    /// stream's messages; past it the connection closes.
+    static let maxBuffered = 64 * 1024 * 1024
 
     private func readFrames() {
         while buffer.count >= 9 {
@@ -197,6 +205,10 @@ final class GRPCClient: @unchecked Sendable {
                     + (flags & Flags.endStream == 0 ? Self.windowUpdate(stream: stream, increment: UInt32(payload.count)) : Data()))
             }
             messages[stream, default: Data()].append(body)
+            guard (messages[stream]?.count ?? 0) <= Self.maxBuffered else {
+                close(.connection("the emulator sent a message too large"))
+                return
+            }
             deliverMessages(stream)
             if flags & Flags.endStream != 0 { end(stream, nil) }
         case .headers:

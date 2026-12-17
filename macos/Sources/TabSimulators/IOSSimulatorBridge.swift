@@ -33,15 +33,17 @@ final class IOSSimulatorBridge: @unchecked Sendable {
     }
 
     private static func loadFrameworks() throws -> Loaded {
+        // Canonical, absolute and holding simctl: the frameworks load from it.
         let developer = try IOSSimulatorControl.developerDirectory()
+        let contents = (developer as NSString).deletingLastPathComponent
         let coreSimulator = [
             "/Library/Developer/PrivateFrameworks/CoreSimulator.framework/CoreSimulator",
             "\(developer)/Library/PrivateFrameworks/CoreSimulator.framework/CoreSimulator",
-        ]
+        ].compactMap { Self.framework($0, within: ["/Library/Developer/", developer + "/"]) }
         let simulatorKit = [
-            "\(developer)/../SharedFrameworks/SimulatorKit.framework/SimulatorKit",
+            "\(contents)/SharedFrameworks/SimulatorKit.framework/SimulatorKit",
             "\(developer)/Library/PrivateFrameworks/SimulatorKit.framework/SimulatorKit",
-        ]
+        ].compactMap { Self.framework($0, within: [contents + "/"]) }
         guard coreSimulator.contains(where: { dlopen($0, RTLD_NOW) != nil }) else {
             throw IOSSimulatorError.unavailable("CoreSimulator could not be loaded")
         }
@@ -68,6 +70,14 @@ final class IOSSimulatorBridge: @unchecked Sendable {
             throw IOSSimulatorError.unavailable(error?.localizedDescription ?? "no simulator device set")
         }
         return Loaded(deviceSet: deviceSet, simulatorKit: kit)
+    }
+
+    /// `path` with its links resolved, when it is a file inside one of `folders`.
+    static func framework(_ path: String, within folders: [String]) -> String? {
+        guard let resolved = realpath(path, nil) else { return nil }
+        defer { free(resolved) }
+        let canonical = String(cString: resolved)
+        return folders.contains(where: { canonical.hasPrefix($0) }) ? canonical : nil
     }
 
     /// The `SimDevice` with `udid`.

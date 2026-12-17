@@ -78,10 +78,16 @@ struct GitCommand: Sendable {
         return (output.stdout, false)
     }
 
+    /// Put before every command: a repository's own `.git/config` comes with whatever
+    /// was cloned or unpacked, so it may not start programs through an fsmonitor
+    /// hook or reach a remote through the `ext::` transport.
+    static let safetyArguments = ["--no-pager", "--literal-pathspecs",
+                                  "-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never"]
+
     private func launch(_ directory: String, _ arguments: [String], extra: [String: String], input: Data?,
                         timeout: TimeInterval, truncate: Int?) throws -> ProcessOutput {
         do {
-            return try ProcessRunner.run(git, ["--no-pager", "--literal-pathspecs"] + arguments, directory: directory,
+            return try ProcessRunner.run(git, Self.safetyArguments + arguments, directory: directory,
                                          environment: Self.environment(extra: extra), input: input,
                                          timeout: timeout, truncateStdout: truncate)
         } catch let failure as ProcessFailure {

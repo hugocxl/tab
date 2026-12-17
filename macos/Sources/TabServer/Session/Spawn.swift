@@ -21,7 +21,8 @@ enum SessionSpawn {
         if program.hasPrefix("/") { return Executable.isExecutableFile(URL(fileURLWithPath: program)) ? program : nil }
         guard !program.contains("/") else { return nil }
         let path = environment["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
-        return path.split(separator: ":").map { "\($0)/\(program)" }
+        // Only absolute folders: a relative one would resolve against tabd's own directory.
+        return path.split(separator: ":").filter { $0.hasPrefix("/") }.map { "\($0)/\(program)" }
             .first { Executable.isExecutableFile(URL(fileURLWithPath: $0)) }
     }
 

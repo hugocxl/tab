@@ -203,7 +203,10 @@ private final class Child {
         var pipes: [[Int32]] = []
         for _ in 0..<3 {
             var fds: [Int32] = [0, 0]
-            guard pipe(&fds) == 0 else { throw ServiceError(.spawnFailed, "Could not create a pipe") }
+            guard pipe(&fds) == 0 else {
+                for made in pipes { made.forEach { close($0) } }
+                throw ServiceError(.spawnFailed, "Could not create a pipe")
+            }
             pipes.append(fds)
         }
         defer {

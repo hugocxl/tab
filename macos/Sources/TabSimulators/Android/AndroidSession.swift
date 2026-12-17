@@ -314,13 +314,20 @@ struct AndroidFrame {
     var turns: Int
     var pixels: Data
 
+    /// The widest or tallest frame read.
+    static let maxSide: UInt64 = 16_384
+
     /// Reads an `Image` message.
     init?(_ message: Data) {
         let image = ProtobufReader(message)
         let format = image.message(1)
         let width = format?.uint(3) ?? image.uint(2) ?? 0
         let height = format?.uint(4) ?? image.uint(3) ?? 0
-        guard width > 0, height > 0, let pixels = image.bytes(4), pixels.count >= Int(width * height * 4) else { return nil }
+        // The emulator's word bounds the size, and the size the pixels read.
+        guard (1...Self.maxSide).contains(width), (1...Self.maxSide).contains(height) else { return nil }
+        let (area, overflow) = Int(width).multipliedReportingOverflow(by: Int(height))
+        let (byteCount, overflow4) = area.multipliedReportingOverflow(by: 4)
+        guard !overflow, !overflow4, let pixels = image.bytes(4), pixels.count >= byteCount else { return nil }
         self.width = Int(width)
         self.height = Int(height)
         turns = Int(format?.message(2)?.uint(1) ?? 0)

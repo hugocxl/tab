@@ -62,7 +62,7 @@ extension GitRepository {
         var tracked: [String] = []
         var untracked: [String] = []
         for relative in paths {
-            let absolute = try safePath(relative)
+            _ = try safePath(relative)
             guard let file = current.first(where: { $0.path == relative }) else {
                 throw gitError("File status changed; refresh and try again")
             }
@@ -71,14 +71,11 @@ extension GitRepository {
                     throw gitError("Unstage or resolve the file before discarding")
                 }
                 if file.isUntracked {
-                    var info = stat()
-                    guard lstat(absolute, &info) == 0 else {
-                        throw gitError("Couldn't read \(relative.rawValue): \(String(cString: strerror(errno)))")
-                    }
+                    let info = try NoFollowFiles.info(relative.rawValue, in: path)
                     if (info.st_mode & S_IFMT) == S_IFDIR {
                         throw gitError("Refusing to recursively discard a directory")
                     }
-                    untracked.append(absolute)
+                    untracked.append(relative.rawValue)
                     continue
                 }
             }
@@ -99,8 +96,10 @@ extension GitRepository {
             }
             try git.run(path, command + tracked)
         }
-        for absolute in untracked where unlink(absolute) != 0 {
-            throw gitError("Couldn't delete \(absolute): \(String(cString: strerror(errno)))")
+        // Each delete walks the folders again without following links, so one
+        // swapped for a link since the check above can't lead outside the repository.
+        for relative in untracked {
+            try NoFollowFiles.unlinkFile(relative, in: path)
         }
     }
 
