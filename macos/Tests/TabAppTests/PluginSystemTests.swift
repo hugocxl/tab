@@ -137,11 +137,11 @@ final class PluginSystemTests: XCTestCase {
         let plistData = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
         try plistData.write(to: fakeBundle.appendingPathComponent("Contents/Info.plist"))
 
-        let installer = PluginInstaller(dirs: dirs, isDebugBuild: true, localSearchDirectories: [sourceDir])
+        let installer = PluginInstaller(dirs: dirs, isDebugBuild: true, localSearchDirectories: [sourceDir], verifySignature: { _, _ in })
         XCTAssertFalse(installer.isBundlePresent(.explorer))
 
         let installedURL = try await installer.install(PluginCatalog.explorer)
-        XCTAssertEqual(installedURL.standardizedFileURL, dirs.pluginBundle(.explorer).standardizedFileURL)
+        XCTAssertEqual(installedURL.standardizedFileURL, try XCTUnwrap(dirs.pluginBundle(.explorer)).standardizedFileURL)
         XCTAssertTrue(installer.isBundlePresent(.explorer))
 
         try installer.remove(.explorer)
@@ -156,7 +156,8 @@ final class PluginSystemTests: XCTestCase {
         try writeFakeBundle(id: "explorer", executable: "TabExplorerPlugin", principal: "TabExplorerPluginFactory",
                             version: "0.122.0", into: sourceDir)
 
-        let staleInstaller = PluginInstaller(dirs: dirs, version: "0.129.0", isDebugBuild: true, localSearchDirectories: [sourceDir])
+        let staleInstaller = PluginInstaller(dirs: dirs, version: "0.129.0", isDebugBuild: true, localSearchDirectories: [sourceDir],
+                                             verifySignature: { _, _ in })
         do {
             _ = try await staleInstaller.install(PluginCatalog.explorer)
             XCTFail("Expected version mismatch error")
@@ -169,7 +170,8 @@ final class PluginSystemTests: XCTestCase {
         }
 
         // Installing under the matching version succeeds, and becomes incompatible once Tab updates.
-        let matchingInstaller = PluginInstaller(dirs: dirs, version: "0.122.0", isDebugBuild: true, localSearchDirectories: [sourceDir])
+        let matchingInstaller = PluginInstaller(dirs: dirs, version: "0.122.0", isDebugBuild: true, localSearchDirectories: [sourceDir],
+                                                verifySignature: { _, _ in })
         _ = try await matchingInstaller.install(PluginCatalog.explorer)
         XCTAssertTrue(matchingInstaller.isBundleCompatible(.explorer))
         XCTAssertEqual(matchingInstaller.installedBundleVersion(.explorer), "0.122.0")

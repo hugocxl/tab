@@ -54,6 +54,14 @@ public struct Installation: Equatable, Sendable {
 
     var directory: URL { bundle.deletingLastPathComponent() }
     static let stagingPrefix = ".tab-update-"
+    /// Downloads, staging and mount folders are the owner's alone.
+    static let privateFolderPermissions = 0o700
+
+    /// Creates `url` readable and writable by this user only.
+    static func makePrivateFolder(_ url: URL, intermediates: Bool) throws {
+        try FileManager.default.createDirectory(
+            at: url, withIntermediateDirectories: intermediates, attributes: [.posixPermissions: privateFolderPermissions])
+    }
     /// How long another profile's staged download is kept when nothing
     /// claims it anymore.
     static let abandonedStagingAge: TimeInterval = 14 * 24 * 60 * 60
@@ -71,7 +79,7 @@ public struct Installation: Equatable, Sendable {
         }
         let staging = directory.appendingPathComponent(Self.stagingPrefix + UUID().uuidString, isDirectory: true)
         do {
-            try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false)
+            try Self.makePrivateFolder(staging, intermediates: false)
         } catch {
             throw UpdateError.install("Can't write next to \(bundle.lastPathComponent): \(error.localizedDescription)")
         }
@@ -96,7 +104,7 @@ public struct Installation: Equatable, Sendable {
         defer { try? FileManager.default.removeItem(at: unpacked) }
         if archive.pathExtension.lowercased() == "dmg" {
             let mount = FileManager.default.temporaryDirectory.appendingPathComponent("tab-update-\(UUID().uuidString)")
-            try FileManager.default.createDirectory(at: mount, withIntermediateDirectories: true)
+            try makePrivateFolder(mount, intermediates: true)
             defer { try? FileManager.default.removeItem(at: mount) }
             try DiskImage.attach(archive, at: mount)
             defer { DiskImage.detach(mount) }
@@ -149,6 +157,11 @@ public struct Installation: Equatable, Sendable {
     /// Whether the bundle at the installed path is still this app, so an
     /// install never swaps out something else put there meanwhile.
     func checkInstalledApp() throws {
+        // A link put in the app's place could point the swap at anything.
+        var status = stat()
+        guard lstat(bundle.path, &status) == 0, status.st_mode & S_IFMT == S_IFDIR else {
+            throw UpdateError.install("\(bundle.path) is no longer \(Release.appName). Check for updates again.")
+        }
         let info = NSDictionary(contentsOf: bundle.appendingPathComponent("Contents/Info.plist")) as? [String: Any]
         guard info?["CFBundleIdentifier"] as? String == Release.bundleIdentifier else {
             throw UpdateError.install("\(bundle.path) is no longer \(Release.appName). Check for updates again.")

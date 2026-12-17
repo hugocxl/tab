@@ -223,6 +223,102 @@ public enum UpdateFeed {
     }
 }
 
+/// The plugin zips a release's `update.json` lists under `"plugins"`, as
+/// `scripts/release-metadata.swift` writes them, with `"pluginsSignature"`
+/// signing every entry with the release key.
+public struct PluginReleaseManifest: Equatable, Sendable {
+    /// One plugin zip in the release's own assets.
+    public struct Entry: Equatable, Sendable, Decodable {
+        public var url: URL
+        public var sha256: String
+        public var size: Int64
+
+        public init(url: URL, sha256: String, size: Int64) {
+            self.url = url
+            self.sha256 = sha256
+            self.size = size
+        }
+    }
+
+    public var version: String
+    public var plugins: [String: Entry]
+    /// The release key's Ed25519 signature of `signedMessage`, base64.
+    public var signature: String?
+
+    public init(version: String, plugins: [String: Entry], signature: String? = nil) {
+        self.version = version
+        self.plugins = plugins
+        self.signature = signature
+    }
+
+    /// The largest plugin zip a release lists.
+    public static let maximumSize: Int64 = 512 * 1024 * 1024
+
+    /// What `pluginsSignature` covers: `tab-plugins-1`, the version, then one
+    /// `id<TAB>url<TAB>sha256<TAB>size` line per plugin, sorted.
+    public var signedMessage: Data {
+        let lines = plugins.map { id, entry in
+            [id, entry.url.absoluteString, entry.sha256, String(entry.size)].joined(separator: "\t")
+        }
+        return Data(("tab-plugins-1\n\(version)\n" + lines.sorted().joined(separator: "\n")).utf8)
+    }
+
+    /// The download location `id`'s zip must have in `version`'s release.
+    public static func expectedURL(for id: PluginId, version: String) -> URL? {
+        URL(string: "\(UpdateFeed.releases)/v\(version)/TabPlugin-\(id.rawValue)-\(version)-arm64.zip")
+    }
+
+    /// Where `version`'s own `update.json` is published.
+    public static func feedURL(version: String) -> URL? {
+        URL(string: "\(UpdateFeed.releases)/v\(version)/update.json")
+    }
+
+    private struct Document: Decodable {
+        var version: String
+        var plugins: [String: Entry]?
+        var pluginsSignature: String?
+    }
+
+    /// The plugin entries of `version`'s `update.json`. Throws unless the
+    /// feed is for exactly `version`, its plugin list is signed by
+    /// `signingKey`, and every entry points at that release's own assets.
+    public static func parse(_ data: Data, version: String, signedBy signingKey: Data) throws -> PluginReleaseManifest {
+        guard data.count <= UpdateFeed.maximumFeedSize else { throw UpdateError.invalidFeed("The update feed is too large") }
+        guard let document = try? JSONDecoder().decode(Document.self, from: data) else {
+            throw UpdateError.invalidFeed("The update feed can't be read")
+        }
+        guard document.version == version else {
+            throw UpdateError.invalidFeed("The update feed is for \(document.version), not \(version)")
+        }
+        guard let plugins = document.plugins, !plugins.isEmpty else {
+            throw UpdateError.invalidFeed("The release lists no plugins")
+        }
+        let manifest = PluginReleaseManifest(version: version, plugins: plugins, signature: document.pluginsSignature)
+        guard let key = try? Curve25519.Signing.PublicKey(rawRepresentation: signingKey),
+              let text = manifest.signature, let signature = Data(base64Encoded: text),
+              key.isValidSignature(signature, for: manifest.signedMessage)
+        else {
+            throw UpdateError.invalidFeed("The release's plugin list isn't signed with \(Release.appName)'s release key")
+        }
+        for (id, entry) in plugins {
+            guard PluginId.isSafe(id),
+                  entry.url.scheme == "https",
+                  entry.url == expectedURL(for: PluginId(id), version: version)
+            else {
+                throw UpdateError.invalidFeed("Unexpected plugin download location")
+            }
+            guard UpdateFeed.isChecksum(entry.sha256) else { throw UpdateError.invalidFeed("Invalid plugin checksum") }
+            guard entry.size > 0, entry.size <= maximumSize else { throw UpdateError.invalidFeed("Invalid plugin download size") }
+        }
+        return manifest
+    }
+
+    /// The signed entry for `id`.
+    public func entry(for id: PluginId) -> Entry? {
+        plugins[id.rawValue]
+    }
+}
+
 /// Why checking for, downloading or installing an update failed.
 public enum UpdateError: Error, Equatable, Sendable, CustomStringConvertible {
     case notARelease

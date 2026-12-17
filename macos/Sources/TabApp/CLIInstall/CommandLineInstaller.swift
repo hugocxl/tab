@@ -136,7 +136,7 @@ public enum CommandLineInstaller {
             throw InstallError(String(cString: strerror(errno)))
         }
         let staging = folder.appendingPathComponent(".tab-link-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false)
+        try Installation.makePrivateFolder(staging, intermediates: false)
         defer { try? FileManager.default.removeItem(at: staging) }
         let link = staging.appendingPathComponent("tab")
         try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: target.path)

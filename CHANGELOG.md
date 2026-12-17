@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.234.11 - 2026-12-17
+
+### Fixed
+
+- Plugins, updater staging and backup restores now verify signatures, paths and execution settings.
+
 ## 0.234.10 - 2026-12-17
 
 ### Fixed

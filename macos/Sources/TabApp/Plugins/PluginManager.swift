@@ -111,6 +111,11 @@ public final class PluginManager {
     public func loadInstalled() {
         for id in model.settings.plugins.installed {
             guard activePlugins[id] == nil else { continue }
+            guard id.isKnown else {
+                Log.app.warning("Ignoring unknown plugin in settings")
+                states[id] = .failed(PluginError.unknownPlugin(id).localizedDescription)
+                continue
+            }
             guard installer.isBundlePresent(id) else {
                 Log.app.warning("Installed plugin bundle missing on disk: \(id.rawValue)")
                 states[id] = .notInstalled
@@ -270,6 +275,9 @@ public final class PluginManager {
     // MARK: Dynamic Bundle Loading
 
     private func loadAndActivateBundle(for id: PluginId) throws {
+        guard id.isKnown, let descriptor = PluginCatalog.descriptor(for: id) else {
+            throw PluginError.unknownPlugin(id)
+        }
         let factoryType: TabPluginFactory.Type
         if let cached = loadedFactories[id] {
             factoryType = cached
@@ -280,8 +288,12 @@ public final class PluginManager {
                     "Plugin “\(id.rawValue)” (\(found)) does not match Tab \(installer.version)."
                 )
             }
-            let bundleURL = model.dirs.pluginBundle(id)
-            guard let bundle = Bundle(url: bundleURL) else {
+            // Checked again right before loading: a bundle changed in
+            // Plugins/ since it was installed never runs.
+            let bundleURL = try installer.verifyInstalledBundle(id)
+            guard let bundle = Bundle(url: bundleURL),
+                  bundle.bundleIdentifier == descriptor.bundleIdentifier
+            else {
                 throw PluginError.invalidBundle("Could not open bundle at \(bundleURL.path).")
             }
             do {

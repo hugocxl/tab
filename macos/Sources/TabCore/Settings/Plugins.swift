@@ -18,9 +18,30 @@ public struct PluginId: RawRepresentable, Hashable, Codable, Sendable, CustomStr
 
     public var description: String { rawValue }
 
+    /// Refuses anything but a safe identifier, so a crafted `settings.json`
+    /// can never name a path such as `../../tmp/evil`.
     public init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
-        rawValue = try container.decode(String.self)
+        let raw = try container.decode(String.self)
+        guard Self.isSafe(raw) else {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Invalid plugin identifier")
+        }
+        rawValue = raw
+    }
+
+    /// Whether `raw` is a plugin identifier safe to use in a file name:
+    /// `[a-z0-9][a-z0-9-]*`, at most 64 characters. Never `..` or a `/`.
+    public static func isSafe(_ raw: String) -> Bool {
+        guard let first = raw.utf8.first, raw.utf8.count <= 64,
+              (48...57).contains(first) || (97...122).contains(first)
+        else { return false }
+        return raw.utf8.allSatisfy { (48...57).contains($0) || (97...122).contains($0) || $0 == 45 }
+    }
+
+    /// Whether this identifier is safe and names a plugin in `PluginCatalog`:
+    /// the only plugins Tab resolves on disk or loads.
+    public var isKnown: Bool {
+        Self.isSafe(rawValue) && PluginCatalog.descriptor(for: self) != nil
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -55,6 +76,9 @@ public struct PluginDescriptor: Equatable, Identifiable, Sendable {
     public let panelIds: [String]
     /// Release asset filename prefix: `TabPlugin-<id>-<version>-arm64.zip`.
     public var releaseAssetPrefix: String { "TabPlugin-\(id.rawValue)" }
+    /// The `CFBundleIdentifier` (and code signing identifier) the plugin's
+    /// bundle must carry, as `scripts/build-plugins.sh` writes it.
+    public var bundleIdentifier: String { "com.hugocorta.tab.plugin.\(id.rawValue)" }
 
     public init(
         id: PluginId,
@@ -137,7 +161,8 @@ public enum PluginCatalog {
     ]
 
     public static func descriptor(for id: PluginId) -> PluginDescriptor? {
-        all.first { $0.id == id }
+        guard PluginId.isSafe(id.rawValue) else { return nil }
+        return all.first { $0.id == id }
     }
 }
 
@@ -199,9 +224,11 @@ public struct PluginSettings: Codable, Equatable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        let raw = try container.value(.installed, [PluginId]())
+        // Only catalog plugins: an unknown or unsafe identifier (such as
+        // `../../tmp/evil`) is dropped rather than failing the whole file.
+        let raw = try container.value(.installed, [String]())
         var seen: Set<PluginId> = []
-        installed = raw.filter { seen.insert($0).inserted }
+        installed = raw.map(PluginId.init(rawValue:)).filter { $0.isKnown && seen.insert($0).inserted }
         config = try container.value(.config, [String: PluginConfigValue]())
     }
 

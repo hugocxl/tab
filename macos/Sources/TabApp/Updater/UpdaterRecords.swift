@@ -142,7 +142,7 @@ struct UpdaterOperations {
     ) async throws -> PreparedUpdate = { downloader, manifest, installation, onProgress, onPreparing in
         try UpdateDownloader.checkSpace(for: manifest, in: [FileManager.default.temporaryDirectory, installation.directory])
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("tab-update-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Installation.makePrivateFolder(folder, intermediates: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let archive = try await downloader.download(manifest, into: folder, progress: onProgress)
         try Task.checkCancellation()

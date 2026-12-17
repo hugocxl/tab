@@ -145,6 +145,7 @@ public struct BackupArchive: Equatable, Sendable {
         guard let settings = files["settings.json"] else {
             throw Failure.invalid("The backup does not contain settings.json.")
         }
+        try Self.checkPluginIds(settings)
         do {
             try Settings.decode(settings).validate()
             if let terminal = files["terminal.json"] { _ = try TerminalSettings.decode(terminal) }
@@ -169,6 +170,93 @@ public struct BackupArchive: Equatable, Sendable {
         }
     }
 
+    /// Refuses a backup whose `plugins.installed` names anything but a safe
+    /// plugin identifier, such as `../../tmp/evil`.
+    static func checkPluginIds(_ settings: Data) throws {
+        guard let root = try? JSONSerialization.jsonObject(with: settings) as? [String: Any],
+              let plugins = root["plugins"]
+        else { return }
+        guard let object = plugins as? [String: Any] else {
+            throw Failure.invalid("The backup's plugin settings are damaged.")
+        }
+        guard let installed = object["installed"] else { return }
+        guard let names = installed as? [Any] else {
+            throw Failure.invalid("The backup's plugin settings are damaged.")
+        }
+        for name in names {
+            guard let text = name as? String, PluginId.isSafe(text) else {
+                throw Failure.invalid("The backup names an invalid plugin: \(String(describing: name)).")
+            }
+        }
+    }
+
+    /// Settings in a backup that run programs on this Mac once restored.
+    public struct CodeExecutionSettings: Equatable, Sendable {
+        /// `server.json`'s `startupCommand`: what every new terminal runs
+        /// instead of the login shell.
+        public var startupCommand: [String]
+        /// Servers that connect with a custom command instead of `ssh`, by name.
+        public var sshCommands: [(server: String, command: String)]
+        /// Where terminal file paths open, when not Tab's own editor.
+        public var fileOpener: String?
+        /// Plugins that would be downloaded and loaded into the app.
+        public var plugins: [PluginId]
+
+        public var isEmpty: Bool {
+            startupCommand.isEmpty && sshCommands.isEmpty && fileOpener == nil && plugins.isEmpty
+        }
+
+        /// One line per setting, quoting exactly what would run.
+        public var descriptions: [String] {
+            var lines: [String] = []
+            if !startupCommand.isEmpty {
+                lines.append("New terminals run: \(startupCommand.joined(separator: " "))")
+            }
+            for entry in sshCommands {
+                lines.append("Server “\(entry.server)” connects with: \(entry.command)")
+            }
+            if let fileOpener {
+                lines.append("Files open with: \(fileOpener)")
+            }
+            if !plugins.isEmpty {
+                lines.append("Plugins installed: \(plugins.map(\.rawValue).joined(separator: ", "))")
+            }
+            return lines
+        }
+
+        public static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.startupCommand == rhs.startupCommand
+                && lhs.sshCommands.map(\.server) == rhs.sshCommands.map(\.server)
+                && lhs.sshCommands.map(\.command) == rhs.sshCommands.map(\.command)
+                && lhs.fileOpener == rhs.fileOpener && lhs.plugins == rhs.plugins
+        }
+    }
+
+    /// The settings this backup would restore that run programs: a custom
+    /// shell or startup command, custom SSH commands, a file opener other
+    /// than Tab's editor, and plugins. Restoring shows each of them, so an
+    /// untrusted `.tab` file can't bring them in unnoticed.
+    public var codeExecutionSettings: CodeExecutionSettings {
+        var found = CodeExecutionSettings(startupCommand: [], sshCommands: [], fileOpener: nil, plugins: [])
+        if let data = files["server.json"],
+           let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let command = root["startupCommand"] as? [String] {
+            found.startupCommand = command
+        }
+        if let data = files["settings.json"], let settings = try? Settings.decode(data) {
+            found.sshCommands = settings.servers.compactMap { server in
+                guard let command = server.sshCommand?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !command.isEmpty else { return nil }
+                return (server.name, command)
+            }
+            if settings.openers.file != OpenerSettings.tabEditor {
+                found.fileOpener = settings.openers.file
+            }
+            found.plugins = settings.plugins.installed
+        }
+        return found
+    }
+
     /// The number of repositories the backup's state holds, for the summary.
     public var repositoryCount: Int {
         guard let data = files["state.json"],
@@ -179,7 +267,11 @@ public struct BackupArchive: Equatable, Sendable {
     }
 
     public var summary: String {
-        "Restore settings and \(repositoryCount) saved repositories with their layouts on the next launch. Existing repositories are kept; matching repositories receive the saved layouts. A recovery copy is saved in the profile’s Backups folder. Restart the server from Settings to apply restored server settings."
+        let restore = "Restore settings and \(repositoryCount) saved repositories with their layouts on the next launch. Existing repositories are kept; matching repositories receive the saved layouts. A recovery copy is saved in the profile’s Backups folder. Restart the server from Settings to apply restored server settings."
+        let execution = codeExecutionSettings
+        guard !execution.isEmpty else { return restore }
+        let lines = execution.descriptions.map { "• " + $0 }.joined(separator: "\n")
+        return restore + "\n\nThis backup runs programs on this Mac. Restore it only if you trust where it came from:\n" + lines
     }
 
     // MARK: Restoring

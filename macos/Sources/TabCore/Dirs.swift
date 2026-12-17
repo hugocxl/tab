@@ -83,9 +83,12 @@ public struct TabDirs: Sendable, Equatable {
     public var backups: URL { folder("Backups") }
     /// Installed plugin bundles loaded on demand.
     public var plugins: URL { folder("Plugins") }
-    /// The `.bundle` directory for an installed plugin.
-    public func pluginBundle(_ id: PluginId) -> URL {
-        plugins.appendingPathComponent("\(id.rawValue).bundle", isDirectory: true)
+    /// The `.bundle` directory for an installed plugin; `nil` unless `id` is
+    /// a safe identifier of a plugin in `PluginCatalog`, so no identifier
+    /// resolves outside `Plugins/`.
+    public func pluginBundle(_ id: PluginId) -> URL? {
+        guard id.isKnown else { return nil }
+        return plugins.appendingPathComponent("\(id.rawValue).bundle", isDirectory: true)
     }
     /// The app's socket for `tab browser` and `tab <folder>`.
     public var appSocket: URL { file("app.sock") }
