@@ -22,21 +22,32 @@ public enum MarkdownBlock: Hashable, Sendable {
     case rule
     case details(summary: String, body: String, open: Bool)
 
+    /// How deep quotes and folds nest as views of their own; deeper ones
+    /// stay text, so a message can't nest views without end.
+    public static let maxDepth = 4
+
     /// Splits `markdown` into blocks. Unclosed fences and folds run to the
-    /// end, so a reply that is still streaming already looks right.
-    public static func parse(_ markdown: String) -> [MarkdownBlock] {
+    /// end, so a reply that is still streaming already looks right. At
+    /// `depth`, the nesting of the quote or fold `markdown` is inside, from
+    /// `maxDepth` on quotes and folds are left as text.
+    public static func parse(_ markdown: String, depth: Int = 0) -> [MarkdownBlock] {
         var parser = Parser(lines: markdown.replacingOccurrences(of: "\r\n", with: "\n")
-            .split(separator: "\n", omittingEmptySubsequences: false).map(String.init))
+            .split(separator: "\n", omittingEmptySubsequences: false).map(String.init), nests: depth < maxDepth)
         return parser.run()
     }
 
     private struct Parser {
         let lines: [String]
+        /// Whether quotes and folds become blocks of their own.
+        let nests: Bool
         var index = 0
         var text: [String] = []
         var blocks: [MarkdownBlock] = []
 
-        init(lines: [String]) { self.lines = lines }
+        init(lines: [String], nests: Bool) {
+            self.lines = lines
+            self.nests = nests
+        }
 
         mutating func run() -> [MarkdownBlock] {
             while index < lines.count {
@@ -53,10 +64,10 @@ public enum MarkdownBlock: Hashable, Sendable {
                 } else if let table = table() {
                     flush()
                     blocks.append(.table(table))
-                } else if Self.quoteBody(line) != nil {
+                } else if nests, Self.quoteBody(line) != nil {
                     flush()
                     quote()
-                } else if line.trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("<details") {
+                } else if nests, line.trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("<details") {
                     flush()
                     details()
                 } else {

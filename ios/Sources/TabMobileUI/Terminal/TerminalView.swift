@@ -78,7 +78,11 @@ final class TerminalView: UIView, UIKeyInput, TerminalDisplay {
             addSubview(handle)
         }
         controller.display = self
-        controller.onClipboardWrite = { text in UIPasteboard.general.string = text }
+        controller.onClipboardWrite = { text in
+            MainActor.assumeIsolated {
+                _ = TerminalClipboard.write(text, allowed: Preferences.shared.terminalClipboardWrite, to: .general)
+            }
+        }
         isAccessibilityElement = true
         accessibilityLabel = "Terminal"
         accessibilityHint = "Double-tap to type. Read line by line with the rotor."
@@ -411,7 +415,7 @@ final class TerminalView: UIView, UIKeyInput, TerminalDisplay {
             return
         }
         if let url = link(at: point) {
-            UIApplication.shared.open(url)
+            confirmOpening(url)
             return
         }
         if !isFirstResponder { becomeFirstResponder() }
@@ -642,7 +646,22 @@ final class TerminalView: UIView, UIKeyInput, TerminalDisplay {
     private func link(at location: CGPoint) -> URL? {
         guard let grid = controller.grid, grid.scrollOffset == 0, let cell = cell(at: location) else { return nil }
         let span = grid.links.row(cell.row, size: grid.size).first { cell.col >= $0.start && cell.col < $0.end }
-        return span.flatMap { URL(string: $0.uri) }
+        return span.flatMap { LinkPolicy.terminalLink($0.uri) }
+    }
+
+    /// Opens a terminal's link only once the person saw where it goes: an
+    /// OSC 8 link's text need not match its target.
+    private func confirmOpening(_ url: URL) {
+        var responder: UIResponder? = self
+        while let current = responder, !(current is UIViewController) { responder = current.next }
+        guard let presenter = responder as? UIViewController else { return }
+        let alert = UIAlertController(title: "Open Link?", message: url.absoluteString, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Open", style: .default) { _ in
+            guard LinkPolicy.isWeb(url) else { return }
+            UIApplication.shared.open(url)
+        })
+        presenter.present(alert, animated: true)
     }
 
     // MARK: VoiceOver

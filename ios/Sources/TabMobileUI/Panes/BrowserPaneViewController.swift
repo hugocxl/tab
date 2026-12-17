@@ -85,6 +85,7 @@ final class BrowserPaneViewController: UIViewController {
                 open.title = "Open in Safari"
                 configuration.button = open
                 configuration.buttonProperties.primaryAction = UIAction(title: "Open in Safari") { _ in
+                    guard LinkPolicy.isWeb(reachable) else { return }
                     UIApplication.shared.open(reachable)
                 }
             } else {
@@ -97,6 +98,7 @@ final class BrowserPaneViewController: UIViewController {
             open.title = "Open in Safari"
             configuration.button = open
             configuration.buttonProperties.primaryAction = UIAction(title: "Open in Safari") { _ in
+                guard LinkPolicy.isWeb(address.url) else { return }
                 UIApplication.shared.open(address.url)
             }
         }

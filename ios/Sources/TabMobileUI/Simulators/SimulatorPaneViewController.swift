@@ -287,7 +287,7 @@ final class SimulatorPaneViewController: UIViewController {
         Task {
             do {
                 let png = try await controller.screenshot()
-                guard let image = UIImage(data: png) else { return }
+                guard SafeImage.isAcceptable(png), let image = UIImage(data: png) else { return }
                 let share = UIActivityViewController(activityItems: [image], applicationActivities: nil)
                 share.popoverPresentationController?.sourceView = moreButton
                 present(share, animated: true)

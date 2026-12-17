@@ -46,11 +46,12 @@ public struct BrowserAddress: Hashable, Sendable {
     public var url: URL
 
     /// An address as a browser pane keeps it; one typed without a scheme
-    /// is a web page's.
+    /// is a web page's. Only `http` and `https` pages are addresses, so a
+    /// pane can't make the phone open another app's link.
     public init?(_ text: String?) {
         guard let text = text?.trimmingCharacters(in: .whitespaces), !text.isEmpty else { return nil }
         let withScheme = text.contains("://") ? text : "http://" + text
-        guard let url = URL(string: withScheme), url.host() != nil else { return nil }
+        guard let url = URL(string: withScheme), LinkPolicy.isWeb(url) else { return nil }
         self.url = url
     }
 

@@ -256,20 +256,16 @@ public final class RootViewController: UIViewController {
         split.preferredDisplayMode = hidden ? .oneBesideSecondary : .secondaryOnly
     }
 
-    /// Pairs from a `tab://pair` link the system opened.
+    /// Pairs from a `tab://pair` link the system opened, once the person
+    /// confirmed the Mac it names; a malformed link is refused up front.
     public func open(_ url: URL) {
         guard url.scheme == "tab", url.host() == "pair" else { return }
         let link = url.absoluteString
+        // A link that isn't a valid invite leaves whatever is on screen alone.
+        guard (try? PairingPreview(link: link)) != nil else { return }
         let presentAlert = { [weak self] in
             guard let self else { return }
-            let alert = UIAlertController(title: "Pair with this Mac?",
-                                          message: "This \(UIDevice.current.model) will see its tabs, terminals and agents.",
-                                          preferredStyle: .alert)
-            alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
-            let pair = UIAlertAction(title: "Pair", style: .default) { [weak self] _ in self?.pairing.pair(link: link) }
-            alert.addAction(pair)
-            alert.preferredAction = pair
-            topPresenter.present(alert, animated: true)
+            pairing.confirm(link: link, over: topPresenter)
         }
         if presentedViewController != nil { dismiss(animated: true, completion: presentAlert) } else { presentAlert() }
     }

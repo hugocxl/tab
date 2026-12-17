@@ -26,6 +26,8 @@ public final class TabApplication: NSObject {
 
     private override init() {
         super.init()
+        // Files a share sheet left behind when the app last quit.
+        SharedFiles.sweep()
         UNUserNotificationCenter.current().delegate = self
         UNUserNotificationCenter.current().setNotificationCategories(Self.notificationCategories)
         path.pathUpdateHandler = { [weak self] update in

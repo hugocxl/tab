@@ -110,7 +110,7 @@ final class CardMemory {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(contents).write(to: file, options: .atomic)
         } catch {
-            log.error("Could not save the card cache: \(error.localizedDescription, privacy: .public)")
+            log.error("Could not save the card cache: \(error.localizedDescription, privacy: .private)")
         }
     }
 }

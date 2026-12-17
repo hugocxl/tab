@@ -155,4 +155,5 @@ final class MemoryVault: TokenVault, @unchecked Sendable {
     func write(_ token: Data, account: String) throws { lock.withLock { tokens[account] = token } }
     func read(account: String) -> Data? { lock.withLock { tokens[account] } }
     func delete(account: String) { lock.withLock { tokens[account] = nil } }
+    var accounts: Set<String> { lock.withLock { Set(tokens.keys) } }
 }

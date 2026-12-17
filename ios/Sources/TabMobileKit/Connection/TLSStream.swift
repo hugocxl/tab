@@ -33,12 +33,25 @@ final class TLSStream: ByteStream, @unchecked Sendable {
     /// Opens a connection to `host` and finishes the TLS handshake, or throws
     /// within `timeout`.
     static func open(host: String, port: UInt16, fingerprint: Data, timeout: TimeInterval) async throws -> TLSStream {
+        let (port, fingerprint) = try validated(port: port, fingerprint: fingerprint)
         let queue = DispatchQueue(label: "tabios.tls.\(host)")
-        let connection = NWConnection(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port) ?? 7419,
+        let connection = NWConnection(host: NWEndpoint.Host(host), port: port,
                                       using: parameters(fingerprint: fingerprint, queue: queue))
         let stream = TLSStream(connection: connection, queue: queue)
         try await stream.start(timeout: timeout)
         return stream
+    }
+
+    /// The port to connect to and the SHA-256 fingerprint to pin: a port of
+    /// 0 or a fingerprint that isn't 32 bytes is refused, never defaulted.
+    static func validated(port: UInt16, fingerprint: Data) throws -> (NWEndpoint.Port, Data) {
+        guard port != 0, let endpoint = NWEndpoint.Port(rawValue: port) else {
+            throw ConnectError.failed("The pairing names no port to connect to.")
+        }
+        guard fingerprint.count == 32 else {
+            throw ConnectError.failed("The pairing's certificate fingerprint isn't valid.")
+        }
+        return (endpoint, fingerprint)
     }
 
     private static func parameters(fingerprint: Data, queue: DispatchQueue) -> NWParameters {

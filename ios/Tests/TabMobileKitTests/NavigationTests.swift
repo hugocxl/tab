@@ -137,6 +137,37 @@ final class NavigationTests: XCTestCase {
         XCTAssertNil(ServerModel.pendingApproval(in: snapshot([question])))
     }
 
+    func testNotificationAnswersOnlyTheRequestItNames() throws {
+        func snapshot(_ items: [AgentChatItem]) -> AgentChatSnapshot {
+            AgentChatSnapshot(session: SessionId(), repository: RepositoryId(), provider: .claude, status: .waiting, revision: 1,
+                              items: items)
+        }
+        let stale = AgentChatItem(id: "seen", kind: .approval, text: "ls", isComplete: true)
+        let newer = AgentChatItem(id: "newer", kind: .approval, text: "rm -rf ~", isComplete: false)
+        let question = AgentChatItem(id: "q", kind: .approval, text: "Which?", isComplete: false,
+                                     questionnaire: AgentQuestionnaire(questions: [.init(id: "a", title: "Which?")]))
+        // The request the notification showed was answered; a newer one waits: nothing is allowed.
+        for allow in [true, false] {
+            XCTAssertThrowsError(try ServerModel.approvalToAnswer(in: snapshot([stale, newer]), requestId: "seen", allow: allow))
+            XCTAssertThrowsError(try ServerModel.approvalToAnswer(in: snapshot([newer]), requestId: "unknown", allow: allow))
+            XCTAssertThrowsError(try ServerModel.approvalToAnswer(in: snapshot([question]), requestId: "q", allow: allow))
+        }
+        // Allow without a request id never picks the latest approval.
+        XCTAssertThrowsError(try ServerModel.approvalToAnswer(in: snapshot([newer]), requestId: nil, allow: true))
+        // The request it names, still waiting, is the one answered.
+        XCTAssertEqual(try ServerModel.approvalToAnswer(in: snapshot([stale, newer]), requestId: "newer", allow: true).id, "newer")
+        // A denial without one may still stop the waiting agent.
+        XCTAssertEqual(try ServerModel.approvalToAnswer(in: snapshot([stale, newer]), requestId: nil, allow: false).id, "newer")
+        XCTAssertThrowsError(try ServerModel.approvalToAnswer(in: snapshot([stale]), requestId: nil, allow: false))
+    }
+
+    func testNotificationReadsItsRequest() {
+        let server = UUID().uuidString, session = UUID().uuidString
+        XCTAssertEqual(PendingOpen(userInfo: ["server": server, "session": session, "request": "toolu_1"])?.request, "toolu_1")
+        XCTAssertNil(PendingOpen(userInfo: ["server": server, "session": session])?.request)
+        XCTAssertNil(PendingOpen(userInfo: ["server": server, "session": session, "request": ""])?.request)
+    }
+
     func testNotificationAnswers() {
         func answer(_ action: String, _ text: String? = nil) -> NotificationAnswer? {
             NotificationAnswer(action: action, text: text, defaultAction: "default", dismissAction: "dismiss")

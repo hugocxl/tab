@@ -74,13 +74,17 @@ final class TranscriptTextView: UITextView, UITextViewDelegate {
     }
 
     func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction) -> UIAction? {
-        guard case .link(let url) = textItem.content, let link = AgentThreadLink(url) else { return defaultAction }
+        guard case .link(let url) = textItem.content else { return defaultAction }
+        guard LinkPolicy.isTranscriptLink(url) else { return nil }
+        guard let link = AgentThreadLink(url) else { return defaultAction }
         return UIAction(title: "Open Conversation") { [weak self] _ in self?.open(link) }
     }
 
     func textView(_ textView: UITextView, menuConfigurationFor textItem: UITextItem,
                   defaultMenu: UIMenu) -> UITextItem.MenuConfiguration? {
-        guard case .link(let url) = textItem.content, let link = AgentThreadLink(url) else {
+        guard case .link(let url) = textItem.content else { return UITextItem.MenuConfiguration(menu: defaultMenu) }
+        guard LinkPolicy.isTranscriptLink(url) else { return nil }
+        guard let link = AgentThreadLink(url) else {
             return UITextItem.MenuConfiguration(menu: defaultMenu)
         }
         return UITextItem.MenuConfiguration(menu: UIMenu(children: [
@@ -728,7 +732,7 @@ final class ToolCell: UICollectionViewCell {
             for (index, page) in pages.prefix(10).enumerated() {
                 if index > 0 { result.append(NSAttributedString(string: "\n\n", attributes: [.font: body])) }
                 var title: [NSAttributedString.Key: Any] = [.font: body.withTraits(.traitBold), .foregroundColor: UIColor.label]
-                if let url = page.url.flatMap(URL.init(string:)) { title[.link] = url }
+                if let url = page.url.flatMap(URL.init(string:)), LinkPolicy.isTranscriptLink(url) { title[.link] = url }
                 result.append(NSAttributedString(string: page.title ?? page.url ?? "Result", attributes: title))
                 if let url = page.url {
                     result.append(NSAttributedString(string: "\n" + ToolStep.site(url), attributes: [

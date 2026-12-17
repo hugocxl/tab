@@ -1014,7 +1014,9 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate,
         Task { [weak self] in
             guard let self else { return }
             let data = try? await controller.attachment(item: item.id, id: attachment.id).data
-            let image = await Task.detached { data.flatMap { UIImage(data: $0)?.preparingThumbnail(of: CGSize(width: 720, height: 720)) } }.value
+            let image = await Task.detached {
+                data.flatMap { SafeImage.thumbnail($0, maxPixelSize: SafeImage.previewPixelSize) }.map { UIImage(cgImage: $0) }
+            }.value
             loadingImages.remove(attachment.id)
             guard let image else { return }
             images.setObject(image, forKey: attachment.id as NSString)

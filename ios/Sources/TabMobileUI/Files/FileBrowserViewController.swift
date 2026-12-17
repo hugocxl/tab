@@ -199,10 +199,7 @@ enum FileActions {
                 guard case .bytes(let file) = try await server.files(repository, .readBytes(ServerPath(path))) else {
                     throw ConnectError.failed("The Mac gave an unexpected reply.")
                 }
-                let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                let url = folder.appendingPathComponent((path as NSString).lastPathComponent)
-                try file.bytes.write(to: url)
+                let (folder, url) = try SharedFiles.write(file.bytes, path: path)
                 let activity = UIActivityViewController(activityItems: [url], applicationActivities: nil)
                 activity.completionWithItemsHandler = { _, _, _, _ in try? FileManager.default.removeItem(at: folder) }
                 activity.popoverPresentationController?.sourceView = source ?? presenter.view

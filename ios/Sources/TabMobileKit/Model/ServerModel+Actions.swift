@@ -2,17 +2,21 @@ import Foundation
 import TabConnection
 import TabProtocol
 
+extension AgentChatItem {
+    /// An approval that waits for a yes or no: unanswered, and not a question.
+    public var isPendingApproval: Bool { kind == .approval && !isComplete && questionnaire == nil }
+}
+
 /// Answering an agent from outside its pane, as a notification's actions do.
 extension ServerModel {
-    /// Allows or denies what `session`'s agent waits to be approved, the
-    /// request its pane would answer. Throws when it waits for nothing that a
-    /// yes or no answers, such as a question.
-    public func answerApproval(session: SessionId, allow: Bool, event: UInt64?) async throws {
+    /// Allows or denies the approval `requestId` names, the one the
+    /// notification showed. Throws, answering nothing, when that request no
+    /// longer waits, so a yes never lands on a newer request the person never
+    /// saw. Without a request id only a denial goes through.
+    public func answerApproval(session: SessionId, requestId: String?, allow: Bool, event: UInt64?) async throws {
         let client = try await liveClient()
         let snapshot = try await client.agentChat(.read(session: session))
-        guard let request = Self.pendingApproval(in: snapshot) else {
-            throw ConnectError.failed("The agent isn't waiting for an approval any more.")
-        }
+        let request = try Self.approvalToAnswer(in: snapshot, requestId: requestId, allow: allow)
         _ = try await client.agentChat(.approve(session: session, request: request.id, allow: allow))
         if let event { try? await client.acknowledgeActivity([event]) }
     }
@@ -30,9 +34,25 @@ extension ServerModel {
         if let event { try? await client.acknowledgeActivity([event]) }
     }
 
-    /// The approval the agent waits on: the newest unanswered one that isn't a question.
+    /// The approval the agent waits on, the one its pane's panel answers:
+    /// the first unanswered one that isn't a question.
     static func pendingApproval(in snapshot: AgentChatSnapshot) -> AgentChatItem? {
-        snapshot.items.last { $0.kind == .approval && !$0.isComplete && $0.questionnaire == nil }
+        snapshot.items.first(where: \.isPendingApproval)
+    }
+
+    /// The approval a notification's answer goes to. With `requestId`, only
+    /// that request, still waiting; without one, only a denial of the pending
+    /// approval, never an allow. Fails closed otherwise.
+    static func approvalToAnswer(in snapshot: AgentChatSnapshot, requestId: String?, allow: Bool) throws -> AgentChatItem {
+        if let requestId {
+            guard let item = snapshot.items.first(where: { $0.id == requestId && $0.isPendingApproval }) else {
+                throw ConnectError.failed("This approval is no longer waiting.")
+            }
+            return item
+        }
+        guard !allow else { throw ConnectError.failed("Open the agent to approve this request.") }
+        guard let item = pendingApproval(in: snapshot) else { throw ConnectError.failed("This approval is no longer waiting.") }
+        return item
     }
 
     private func liveClient() async throws -> ServerClient {

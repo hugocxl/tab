@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.234.8 - 2026-12-17
+
+### Fixed
+
+- The iOS app now binds approval notifications, restricts link schemes, guards clipboard writes and hardens local data.
+
 ## 0.234.7 - 2026-12-17
 
 ### Fixed

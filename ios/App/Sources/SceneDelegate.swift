@@ -29,6 +29,18 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         root?.open(url)
     }
 
+    /// Leaving the foreground, or showing the app switcher: hide what's on
+    /// screen from the snapshot iOS keeps.
+    func sceneWillResignActive(_ scene: UIScene) {
+        guard let window else { return }
+        PrivacyCurtain.cover(window)
+    }
+
+    func sceneDidBecomeActive(_ scene: UIScene) {
+        guard let window else { return }
+        PrivacyCurtain.uncover(window)
+    }
+
     func sceneWillEnterForeground(_ scene: UIScene) {
         TabApplication.shared.sceneEnteredForeground()
     }

@@ -167,7 +167,8 @@ enum MarkdownRenderer {
             if inline.contains(.emphasized) { font = font.withTraits(.traitItalic) }
             if inline.contains(.strikethrough) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
         }
-        if let link = run.link ?? run.imageURL { attributes[.link] = link }
+        // Only web, mail and conversation links are tappable; any other scheme stays plain text.
+        if let link = run.link ?? run.imageURL, LinkPolicy.isTranscriptLink(link) { attributes[.link] = link }
         attributes[.font] = font
         attributes[.foregroundColor] = color
         attributes[.paragraphStyle] = paragraph(components)

@@ -3,7 +3,8 @@ import UIKit
 import VisionKit
 
 /// Pairs with a Mac from a scanned code, a pasted link or an opened
-/// `tab://pair` link, showing progress and errors over `presenter`.
+/// `tab://pair` link, once the person confirmed where it connects, showing
+/// progress and errors over `presenter`.
 @MainActor
 final class PairingFlow: NSObject, DataScannerViewControllerDelegate {
     private let app: AppModel
@@ -56,11 +57,40 @@ final class PairingFlow: NSObject, DataScannerViewControllerDelegate {
         }
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
         let pair = UIAlertAction(title: "Pair", style: .default) { [weak self, weak alert] _ in
-            self?.pair(link: alert?.textFields?.first?.text ?? "")
+            self?.confirm(link: alert?.textFields?.first?.text ?? "")
         }
         alert.addAction(pair)
         alert.preferredAction = pair
         presenter?.present(alert, animated: true)
+    }
+
+    /// Shows where `link` would pair, its Mac's addresses, port and
+    /// fingerprint, and pairs only once the person confirms. A link that
+    /// isn't a pairing link says so instead; Pair is never the default, so a
+    /// link opened from elsewhere can't pair with a stray tap.
+    func confirm(link: String, over presenter: UIViewController? = nil) {
+        guard let presenter = presenter ?? self.presenter else { return }
+        let preview: PairingPreview
+        do {
+            preview = try PairingPreview(link: link)
+        } catch {
+            let alert = UIAlertController(title: "Couldn't Pair", message: error.localizedDescription, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "OK", style: .default))
+            presenter.present(alert, animated: true)
+            return
+        }
+        let title = preview.publicHosts.isEmpty ? "Pair with this Mac?" : "Pair with a Mac on the Internet?"
+        let alert = UIAlertController(title: title,
+                                      message: "This \(UIDevice.current.model) will see its tabs, terminals and agents.\n\n"
+                                          + preview.summary,
+                                      preferredStyle: .alert)
+        let cancel = UIAlertAction(title: "Cancel", style: .cancel)
+        alert.addAction(cancel)
+        alert.addAction(UIAlertAction(title: "Pair", style: preview.publicHosts.isEmpty ? .default : .destructive) { [weak self] _ in
+            self?.pair(link: preview.invite.link)
+        })
+        alert.preferredAction = cancel
+        presenter.present(alert, animated: true)
     }
 
     /// Pairs with the Mac `link` names.
@@ -97,7 +127,7 @@ final class PairingFlow: NSObject, DataScannerViewControllerDelegate {
                       payload.hasPrefix("tab://pair") else { continue }
                 dataScanner.stopScanning()
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                dataScanner.dismiss(animated: true) { self.pair(link: payload) }
+                dataScanner.dismiss(animated: true) { self.confirm(link: payload) }
                 return
             }
         }

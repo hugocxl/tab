@@ -589,7 +589,7 @@ private final class AttachmentChip: UIView {
         addSubview(card)
 
         let image = attachment.mimeType.hasPrefix("image/")
-            ? UIImage(data: attachment.data)?.preparingThumbnail(of: CGSize(width: 112, height: 112)) : nil
+            ? SafeImage.thumbnail(attachment.data, maxPixelSize: 336).map { UIImage(cgImage: $0, scale: 3, orientation: .up) } : nil
         if let image {
             let view = UIImageView(image: image)
             view.contentMode = .scaleAspectFill

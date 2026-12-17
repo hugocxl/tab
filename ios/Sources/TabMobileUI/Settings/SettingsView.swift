@@ -66,6 +66,12 @@ struct SettingsView: View {
                         .listRowInsets(EdgeInsets())
                 }
 
+                Section {
+                    Toggle("Allow Programs to Copy", isOn: $preferences.terminalClipboardWrite)
+                } footer: {
+                    Text("Lets a terminal program set this device's clipboard (OSC 52). What it copies stays on this device.")
+                }
+
                 Section("About") {
                     LabeledContent("Version", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "–")
                     LabeledContent("Speaks Tab", value: "Protocol \(ProtocolVersion.supported.map { String($0.rawValue) }.joined(separator: ", "))")

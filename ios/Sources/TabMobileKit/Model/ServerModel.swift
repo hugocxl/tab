@@ -107,8 +107,13 @@ public final class ServerModel: Identifiable {
     @ObservationIgnored private var simulatorsDirty = false
     // Observed, so cards that read a pane's chosen agent follow it from the moment the pane opens.
     private var agents: [SessionId: AgentChatController] = [:]
-    /// Agent panes' unsent drafts, kept beside `servers.json`.
-    @ObservationIgnored private lazy var drafts = AgentDraftStore(directory: store.directory.appendingPathComponent("Drafts"))
+    /// Agent panes' unsent drafts, kept beside `servers.json` in this Mac's own folder.
+    @ObservationIgnored private lazy var drafts = AgentDraftStore(
+        directory: draftDirectory, legacyDirectory: draftDirectory.deletingLastPathComponent())
+    @ObservationIgnored private let draftDirectory: URL
+    /// How long a draft of a pane no longer on the board is kept.
+    static let draftRetention: TimeInterval = 14 * 24 * 60 * 60
+    @ObservationIgnored private var draftsPruned = false
     @ObservationIgnored private var gitRead: [RepositoryId: Date] = [:]
     @ObservationIgnored private var watchedRepository: RepositoryId?
     /// Repositories whose icon was read from Caches, looked for on the server, and found there, since launch.
@@ -117,8 +122,8 @@ public final class ServerModel: Identifiable {
     @ObservationIgnored private var iconsAnswered: Set<RepositoryId> = []
     @ObservationIgnored private let iconDirectory: URL?
     @ObservationIgnored private let memory: CardMemory
-    /// Decides whether found icon bytes decode; set by the app.
-    @ObservationIgnored public var isImage: (Data) -> Bool = { _ in true }
+    /// Decides whether found icon bytes are an image of a size it's safe to decode.
+    @ObservationIgnored public var isImage: @Sendable (Data) -> Bool = { SafeImage.isAcceptable($0) }
     /// Called when work in flight may have finished; see `hasWorkInFlight`.
     @ObservationIgnored var onWorkSettled: (() -> Void)?
 
@@ -134,7 +139,12 @@ public final class ServerModel: Identifiable {
         self.server = server
         self.store = store
         self.clientId = clientId
-        iconDirectory = cacheDirectory?.appendingPathComponent("RepositoryIcons", isDirectory: true)
+        draftDirectory = store.directory.appendingPathComponent("Drafts", isDirectory: true)
+            .appendingPathComponent(server.id.description, isDirectory: true)
+        let icons = cacheDirectory?.appendingPathComponent("RepositoryIcons", isDirectory: true)
+        iconDirectory = icons?.appendingPathComponent(server.id.description, isDirectory: true)
+        // Icons of older versions, kept in one folder for every Mac: found again.
+        if let icons { Self.removeLooseFiles(in: icons) }
         memory = CardMemory(file: cacheDirectory?.appendingPathComponent("Cards", isDirectory: true)
             .appendingPathComponent("\(server.id.description).json"))
         gitSummaries = memory.gitSummaries
@@ -148,9 +158,20 @@ public final class ServerModel: Identifiable {
     /// Whether the server answers now; cards dim while it doesn't.
     public var isConnected: Bool { status == .connected }
 
-    /// Deletes what the cards remembered of this Mac, once it is forgotten.
+    /// Deletes what the cards remembered of this Mac, its repositories'
+    /// icons and its agent panes' drafts, once it is forgotten.
     public func forgetCache() {
         memory.erase()
+        if let iconDirectory { try? FileManager.default.removeItem(at: iconDirectory) }
+        try? FileManager.default.removeItem(at: draftDirectory)
+    }
+
+    /// Deletes `directory`'s files, leaving its folders.
+    private static func removeLooseFiles(in directory: URL) {
+        let items = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isRegularFileKey])) ?? []
+        for item in items where (try? item.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true {
+            try? FileManager.default.removeItem(at: item)
+        }
     }
 
     // MARK: Connecting
@@ -522,6 +543,7 @@ public final class ServerModel: Identifiable {
         pending.removeAll(where: included)
         snapshot = next
         materialize()
+        pruneDrafts()
         startConfirmedTerminals()
         syncReferences()
         refreshGit()
@@ -537,6 +559,16 @@ public final class ServerModel: Identifiable {
         }
         board = next
         followSimulatorPanes()
+    }
+
+    /// Once a connection, deletes old drafts of agent panes the Mac closed.
+    private func pruneDrafts() {
+        guard !draftsPruned, let board else { return }
+        draftsPruned = true
+        let open = Set(board.repositories.flatMap(\.tabs).flatMap(\.panes).compactMap(\.content.activitySession))
+        let cutoff = Date().addingTimeInterval(-Self.draftRetention)
+        let drafts = drafts
+        Task { await drafts.prune(keeping: open, savedBefore: cutoff) }
     }
 
     // MARK: Changing tabs

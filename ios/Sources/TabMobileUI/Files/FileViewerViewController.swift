@@ -81,9 +81,16 @@ final class FileViewerViewController: UIViewController {
             guard let self else { return }
             do {
                 if isImage {
-                    guard case .bytes(let file) = try await server.files(repository, .readBytes(ServerPath(path))),
-                          let image = UIImage(data: file.bytes) else {
+                    guard case .bytes(let file) = try await server.files(repository, .readBytes(ServerPath(path))) else {
                         throw ConnectError.failed("This image couldn't be read.")
+                    }
+                    let bytes = file.bytes
+                    let decoded = await Task.detached(priority: .userInitiated) {
+                        SafeImage.thumbnail(bytes, maxPixelSize: SafeImage.previewPixelSize).map { UIImage(cgImage: $0) }
+                    }.value
+                    guard let image = decoded else {
+                        throw ConnectError.failed(SafeImage.pixelSize(bytes) == nil ? "This image couldn't be read."
+                            : "This image is too large to show here.")
                     }
                     imageView.image = image
                     imageView.isHidden = false

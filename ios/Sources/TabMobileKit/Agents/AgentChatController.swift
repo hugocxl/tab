@@ -733,7 +733,7 @@ public final class AgentChatController {
             do {
                 try await drafts.write(draft, session: session, revision: revision)
             } catch {
-                Self.log.error("Couldn't save an agent draft: \(error.localizedDescription, privacy: .public)")
+                Self.log.error("Couldn't save an agent draft: \(error.localizedDescription, privacy: .private)")
             }
         }
     }
@@ -823,7 +823,7 @@ public final class AgentChatController {
 
     /// The approval the agent is waiting on, answered in its panel above the composer.
     public var pendingApproval: AgentChatItem? {
-        items.first { $0.kind == .approval && !$0.isComplete && $0.questionnaire == nil }
+        items.first(where: \.isPendingApproval)
     }
 
     /// The provider's own commands the conversation offers, by name.

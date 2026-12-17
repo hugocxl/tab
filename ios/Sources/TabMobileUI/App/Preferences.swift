@@ -2,6 +2,7 @@ import Observation
 import TabCommon
 import TabProtocol
 import UIKit
+import UniformTypeIdentifiers
 
 /// The person's terminal settings, kept in user defaults.
 @MainActor
@@ -9,7 +10,7 @@ import UIKit
 final class Preferences {
     static let shared = Preferences()
 
-    @ObservationIgnored private let defaults = UserDefaults.standard
+    @ObservationIgnored private let defaults: UserDefaults
 
     var fontSize: CGFloat {
         didSet { defaults.set(Double(fontSize), forKey: "terminal.fontSize") }
@@ -75,9 +76,19 @@ final class Preferences {
         didSet { defaults.set(collapsedRepositories.map(\.uuid.uuidString), forKey: "tabs.collapsedRepositories") }
     }
 
+    /// Whether a terminal program may set the clipboard (OSC 52). Off by
+    /// default: any output, such as a file a program prints, could replace
+    /// what the person copied.
+    var terminalClipboardWrite: Bool {
+        didSet { defaults.set(terminalClipboardWrite, forKey: Self.terminalClipboardWriteKey) }
+    }
+
+    static let terminalClipboardWriteKey = "terminal.clipboardWrite"
+
     @ObservationIgnored private var schemes: [String: ColorScheme] = [:]
 
-    private init() {
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         let stored = defaults.double(forKey: "terminal.fontSize")
         fontSize = stored > 0 ? CGFloat(stored) : (UIDevice.current.userInterfaceIdiom == .pad ? 14 : 12)
         darkTheme = defaults.string(forKey: "terminal.darkTheme") ?? ThemeCatalog.defaultDark
@@ -88,6 +99,7 @@ final class Preferences {
         groupsByRepository = defaults.bool(forKey: "tabs.groupsByRepository")
         collapsedRepositories = Set((defaults.stringArray(forKey: "tabs.collapsedRepositories") ?? [])
             .compactMap(UUID.init(uuidString:)).map(RepositoryId.init(uuid:)))
+        terminalClipboardWrite = defaults.bool(forKey: Self.terminalClipboardWriteKey)
     }
 
     /// The terminal colors for the appearance, read from the bundled theme file.
@@ -109,4 +121,17 @@ final class Preferences {
             $0.localizedCaseInsensitiveCompare($1) == .orderedAscending
         }
     }()
+}
+
+/// Text a terminal program copies with OSC 52, taken only when the person
+/// allowed it, and kept on this device rather than shared through Universal
+/// Clipboard.
+enum TerminalClipboard {
+    /// Writes `text` to `pasteboard` when `allowed`; returns whether it did.
+    @discardableResult
+    static func write(_ text: String, allowed: Bool, to pasteboard: UIPasteboard) -> Bool {
+        guard allowed else { return false }
+        pasteboard.setItems([[UTType.utf8PlainText.identifier: text]], options: [.localOnly: true])
+        return true
+    }
 }

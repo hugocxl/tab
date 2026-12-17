@@ -13,6 +13,7 @@ public final class AppModel {
     @ObservationIgnored public private(set) var pushRegistration: PushRegistration?
 
     @ObservationIgnored private let store: PairedServerStore
+    @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored public let clientId: ClientId
     @ObservationIgnored private var active = false
     @ObservationIgnored private var settleWaiter: (id: Int, continuation: CheckedContinuation<Void, Never>)?
@@ -20,6 +21,7 @@ public final class AppModel {
 
     public init(store: PairedServerStore = PairedServerStore(), defaults: UserDefaults = .standard) {
         self.store = store
+        self.defaults = defaults
         clientId = Self.clientId(defaults)
         servers = store.load().sorted { $0.pairedAt < $1.pairedAt }
             .map { ServerModel(server: $0, store: store, clientId: clientId) }
@@ -120,6 +122,7 @@ public final class AppModel {
     public func forget(_ id: ServerId) {
         server(id)?.suspend()
         server(id)?.forgetCache()
+        SetupApprovals(defaults: defaults).forget(server: id)
         servers.removeAll { $0.id == id }
         store.remove(id)
         workSettled()
@@ -130,16 +133,19 @@ public final class AppModel {
 public struct PendingOpen: Hashable, Sendable {
     public var server: ServerId
     public var session: SessionId
+    /// The approval request the notification shows, which its Allow and Deny answer.
+    public var request: String?
 
-    public init(server: ServerId, session: SessionId) {
+    public init(server: ServerId, session: SessionId, request: String? = nil) {
         self.server = server
         self.session = session
+        self.request = request
     }
 
-    /// Reads a push notification's `server` and `session`.
+    /// Reads a push notification's `server`, `session` and, for an approval, `request`.
     public init?(userInfo: [AnyHashable: Any]) {
         guard let server = (userInfo["server"] as? String).flatMap(UUID.init(uuidString:)),
               let session = (userInfo["session"] as? String).flatMap(UUID.init(uuidString:)) else { return nil }
-        self.init(server: ServerId(uuid: server), session: SessionId(uuid: session))
+        self.init(server: ServerId(uuid: server), session: SessionId(uuid: session), request: Self.request(in: userInfo))
     }
 }

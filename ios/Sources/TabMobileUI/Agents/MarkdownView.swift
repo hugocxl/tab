@@ -15,6 +15,11 @@ final class MarkdownView: UIView {
     private var textStyle: UIFont.TextStyle = .body
     /// The text size the blocks were drawn at; another one draws them again.
     private var category: UIContentSizeCategory?
+    /// How many quotes and folds this view is inside; from
+    /// `MarkdownBlock.maxDepth` on, they show as text.
+    var depth = 0 {
+        didSet { if depth != oldValue { source = nil } }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -41,7 +46,7 @@ final class MarkdownView: UIView {
         source = markdown
         self.textColor = textColor
         self.textStyle = textStyle
-        let blocks = MarkdownBlock.parse(markdown)
+        let blocks = MarkdownBlock.parse(markdown, depth: depth)
         for (index, block) in blocks.enumerated() {
             let existing = stack.arrangedSubviews
             if index < existing.count, let view = existing[index] as? MarkdownBlockView, view.accepts(block) {
@@ -51,6 +56,7 @@ final class MarkdownView: UIView {
             // From the first block of another kind on, the views are new.
             for stale in existing.dropFirst(index) { stale.removeFromSuperview() }
             let view = Self.makeView(for: block)
+            view.depth = depth
             view.onResize = { [weak self] in self?.onResize?() }
             view.update(block, textColor: textColor, textStyle: textStyle)
             stack.addArrangedSubview(view)
@@ -73,6 +79,8 @@ final class MarkdownView: UIView {
 /// One block's view; it takes new content of its own kind in place.
 class MarkdownBlockView: UIView {
     var onResize: (() -> Void)?
+    /// How many quotes and folds the block is inside.
+    var depth = 0
     func accepts(_ block: MarkdownBlock) -> Bool { false }
     func update(_ block: MarkdownBlock, textColor: UIColor, textStyle: UIFont.TextStyle) {}
 
@@ -423,7 +431,11 @@ final class TableGridView: UIView {
 // MARK: Quote, rule and fold
 
 final class QuoteBlockView: MarkdownBlockView {
-    private let body = MarkdownView()
+    let body = MarkdownView()
+
+    override var depth: Int {
+        didSet { body.depth = depth + 1 }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -472,8 +484,12 @@ final class RuleBlockView: MarkdownBlockView {
 /// `<details>`: its summary as a row that opens and closes the body.
 final class DetailsBlockView: MarkdownBlockView {
     private let toggle = UIButton(type: .system)
-    private let body = MarkdownView()
+    let body = MarkdownView()
     private var open: Bool?
+
+    override var depth: Int {
+        didSet { body.depth = depth + 1 }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)

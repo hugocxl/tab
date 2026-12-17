@@ -73,7 +73,8 @@ final class TabListViewController: UICollectionViewController {
     /// The Macs with cards in the list, as the desktop's sidebar leaves out a computer with none.
     private var listedServers: [ServerId] = []
     /// Repository icons decoded once, with the bytes they came from.
-    private var icons: [RepositoryId: (data: Data, image: UIImage)] = [:]
+    private var icons: [RepositoryId: (data: Data, image: UIImage?)] = [:]
+    private var decodingIcons: Set<RepositoryId> = []
     private var filter = ""
     private let statusView = UIContentUnavailableView(configuration: .empty())
     private let settingsButton = UIBarButtonItem()
@@ -272,9 +273,6 @@ final class TabListViewController: UICollectionViewController {
         }
         newTabButton.isEnabled = app.servers.contains { $0.board != nil }
         newTabButton.menu = newTabMenu()
-        for server in app.servers {
-            server.isImage = { UIImage(data: $0) != nil }
-        }
         apply(servers)
         // One Mac's name and status follow the title: the only one listed, or the only one paired.
         let named = listedServers.count == 1 ? servers.first { $0.id == listedServers[0] } : servers.count == 1 ? servers.first : nil
@@ -671,17 +669,28 @@ final class TabListViewController: UICollectionViewController {
         }
     }
 
-    /// The repository's icon, decoded once per icon the server finds; starts
-    /// the search on first use.
+    /// The repository's icon, decoded once per icon the server finds, off
+    /// the main thread and only as large as it is drawn; starts the search on
+    /// first use. Until it's decoded, the icon it replaces shows.
     private func icon(_ repository: RepositoryId?, on server: ServerModel) -> UIImage? {
         guard let repository, let data = server.icon(repository) else { return nil }
         if let icon = icons[repository], icon.data == data { return icon.image }
-        guard let image = UIImage(data: data) else { return nil }
-        let rendered = UIGraphicsImageRenderer(size: CGSize(width: 32, height: 32)).image { _ in
-            image.draw(in: CGRect(x: 0, y: 0, width: 32, height: 32))
+        if decodingIcons.insert(repository).inserted {
+            Task { [weak self] in
+                let image = await Task.detached(priority: .userInitiated) {
+                    SafeImage.thumbnail(data, maxPixelSize: SafeImage.iconPixelSize)
+                        .map { UIImage(cgImage: $0, scale: CGFloat(SafeImage.iconPixelSize) / 32, orientation: .up) }
+                }.value
+                guard let self else { return }
+                decodingIcons.remove(repository)
+                icons[repository] = (data, image)
+                var snapshot = dataSource.snapshot()
+                snapshot.reconfigureItems(snapshot.itemIdentifiers)
+                await dataSource.apply(snapshot, animatingDifferences: false)
+                updateHeaders()
+            }
         }
-        icons[repository] = (data, rendered)
-        return rendered
+        return icons[repository]?.image
     }
 
     private func apply(_ servers: [ServerModel]) {

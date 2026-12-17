@@ -60,16 +60,26 @@ public final class PairedServerStore: @unchecked Sendable {
     }
 
     public func load() -> [PairedServer] {
-        lock.withLock {
+        BackupExclusion.exclude(directory)
+        return lock.withLock {
             guard let data = try? Data(contentsOf: file) else { return [] }
             return (try? JSONDecoder().decode(StoredServers.self, from: data))?.servers ?? []
         }
     }
 
+    /// The Keychain account of `server`'s token: the Mac and this device as it knows it.
+    static func account(_ server: PairedServer) -> String { "\(server.id.description):\(server.device.description)" }
+
     /// Adds or replaces `server`, with the token that proves this device.
+    /// Pairing the same Mac again deletes the token it replaces.
     public func save(_ server: PairedServer, token: Data) throws {
-        try tokens.write(token, account: server.device.description)
+        try tokens.write(token, account: Self.account(server))
+        tokens.delete(account: server.device.description)
         try update { servers in
+            for replaced in servers where replaced.id == server.id && replaced.device != server.device {
+                tokens.delete(account: Self.account(replaced))
+                tokens.delete(account: replaced.device.description)
+            }
             servers.removeAll { $0.id == server.id }
             servers.append(server)
         }
@@ -88,14 +98,22 @@ public final class PairedServerStore: @unchecked Sendable {
     public func remove(_ server: ServerId) {
         try? update { servers in
             for removed in servers where removed.id == server {
+                tokens.delete(account: Self.account(removed))
                 tokens.delete(account: removed.device.description)
             }
             servers.removeAll { $0.id == server }
         }
     }
 
+    /// `server`'s token; one kept under the device alone, as older versions
+    /// did, moves to the account that names the Mac too.
     public func token(for server: PairedServer) -> Data? {
-        tokens.read(account: server.device.description)
+        if let token = tokens.read(account: Self.account(server)) { return token }
+        guard let legacy = tokens.read(account: server.device.description) else { return nil }
+        if (try? tokens.write(legacy, account: Self.account(server))) != nil {
+            tokens.delete(account: server.device.description)
+        }
+        return legacy
     }
 
     private func update(_ change: (inout [PairedServer]) -> Void) throws {
@@ -105,14 +123,35 @@ public final class PairedServerStore: @unchecked Sendable {
             change(&servers)
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
                                                     withIntermediateDirectories: true)
+            BackupExclusion.exclude(directory)
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             try encoder.encode(StoredServers(servers: servers)).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            // An atomic write replaces the file, so its own flag is set again each time.
+            BackupExclusion.exclude(file)
         }
     }
 
     private struct StoredServers: Codable {
         var servers: [PairedServer]
+    }
+}
+
+/// Keeps the app's state out of iCloud and computer backups: which Macs it
+/// paired with and what was typed to their agents stay on this device.
+public enum BackupExclusion {
+    /// Marks `url`, when it exists, as excluded from backup.
+    public static func exclude(_ url: URL) {
+        var url = url
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? url.setResourceValues(values)
+    }
+
+    /// Whether `url` is excluded from backup.
+    public static func isExcluded(_ url: URL) -> Bool {
+        (try? url.resourceValues(forKeys: [.isExcludedFromBackupKey]))?.isExcludedFromBackup == true
     }
 }
 

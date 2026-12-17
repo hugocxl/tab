@@ -391,8 +391,9 @@ final class NewTabViewController: UICollectionViewController {
     private func approve(_ hooks: [WorktreeHook]) async -> Bool {
         let commands = hooks.map(\.command)
         guard case .loaded(let repository, _, _) = form.gitState else { return false }
-        let key = "newTab.approvedSetup.\(repository)"
-        if UserDefaults.standard.stringArray(forKey: key) == commands { return true }
+        let approvals = SetupApprovals()
+        let server = form.server.id
+        if approvals.isApproved(commands, server: server, repository: repository) { return true }
         let list = hooks.map { "[\($0.repository ? "Repository" : "Per-machine")] \($0.command)" }.joined(separator: "\n")
         let run = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
             let alert = UIAlertController(
@@ -406,7 +407,7 @@ final class NewTabViewController: UICollectionViewController {
             alert.preferredAction = run
             present(alert, animated: true)
         }
-        if run { UserDefaults.standard.set(commands, forKey: key) }
+        if run { approvals.approve(commands, server: server, repository: repository) }
         return run
     }
 
