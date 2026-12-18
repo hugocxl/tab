@@ -103,8 +103,9 @@ final class AgentPaneView: ThemedView {
     var composerHidden: Bool { composerCard.isHidden }
     /// Whether the empty conversation's greeting is out of sight.
     var greetingHidden: Bool { emptyTitle.isHidden }
-    /// Errors and status notes, in a glass card just above the composer.
-    private let notice = AgentSurfaceCard(style: .agentPanel)
+    /// Errors and status notes, in a box at the end of the conversation, or above the
+    /// composer of an empty one.
+    private let notice = AgentPanelBox()
     private let emptyTitle = makeLabel("What can I help with?", font: AppFont.system(21, weight: .medium))
     private let emptyDetail = makeLabel("Ask a question or make something new.", font: AppFont.body)
     /// The host's view in place of the greeting; see `AgentConversationViewController.emptyStateView`.
@@ -150,8 +151,6 @@ final class AgentPaneView: ThemedView {
         spinner.setAccessibilityElement(false)
         return spinner
     }()
-    /// What the agent waits for; pressing it scrolls to the request.
-    private let activity = AgentPanelLine(accessibilityLabel: "Agent activity")
     private var busy = false
     private var activityStatus: AgentChatStatus = .idle
     private var submitting = false
@@ -207,13 +206,15 @@ final class AgentPaneView: ThemedView {
     var workspaceRoot: String? {
         didSet {
             transcript.workspaceRoot = workspaceRoot
+            subagents.workspaceRoot = workspaceRoot
             linkServices.workspaceRoot = workspaceRoot
         }
     }
     var onOpenToolDiff: ((String, AgentToolActivity) -> Void)?
     var onOpenCheckpoint: ((String, String?) -> Void)?
-    /// Opens the steps of the agent a transcript's Agent tool row started.
-    var onOpenSubagent: ((String) -> Void)? { didSet { transcript.onOpenSubagent = onOpenSubagent } }
+    /// The steps of the agents this conversation started, listed in place under their
+    /// rows and Agent tool calls.
+    let subagentSteps = AgentSubagentStepsStore()
     /// Puts a user message's text in the composer as a new prompt.
     var onEditPrompt: ((AgentChatItem) -> Void)? { didSet { transcript.onEditPrompt = onEditPrompt } }
     /// Opens a conversation forked from before a user message.
@@ -341,7 +342,6 @@ final class AgentPaneView: ThemedView {
         stop.onStoppingChange = { [weak self] stopping in self?.transcript.stopping = stopping }
         model.toolTip = "Choose the provider and model for the next message"
         effort.toolTip = "Choose the reasoning effort for the next message"
-        activity.onPress = { [weak self] in self?.revealPendingRequest() }
         NotificationCenter.default.addObserver(self, selector: #selector(textScaleDidChange), name: .agentTextScaleDidChange, object: nil)
         feedback.font = AppFont.body
         feedback.isSelectable = true
@@ -370,12 +370,16 @@ final class AgentPaneView: ThemedView {
         emptyDetail.cell?.wraps = true
         configureProviders.translatesAutoresizingMaskIntoConstraints = true
         configureProviders.isHidden = true
-        // The transcript scrolls under the composer and the notices over its lower edge; the
-        // suggestions popover, transient, floats over them too.
-        for child in [transcriptScroll, emptyTitle, emptyDetail, configureProviders, providerProgress, endButton, composerCard, notice, activity, suggestions] {
+        // The transcript scrolls under the composer; the suggestions popover, transient,
+        // floats over it too. Nothing else covers the conversation: the notice, agents,
+        // tasks, queue and questions are its last rows.
+        for child in [transcriptScroll, emptyTitle, emptyDetail, configureProviders, providerProgress, endButton, composerCard, notice, suggestions] {
             addSubview(child)
         }
         transcript.accessory = panelDocument
+        transcript.subagentSteps = subagentSteps
+        subagents.steps = subagentSteps
+        subagents.onResize = { [weak self] userInitiated in self?.panelsDidResize(userInitiated: userInitiated) }
         for panel in [subagents, promptQueue, questions, taskProgressLine, goalLine] as [NSView] {
             panel.translatesAutoresizingMaskIntoConstraints = true
             panelDocument.addSubview(panel)
@@ -499,49 +503,56 @@ final class AgentPaneView: ThemedView {
             }
         }
 
-        // A notice and what the agent waits for stack above the composer, each its width.
-        // Everything else the agent runs or asks shows at the end of the conversation.
+        // Everything the agent runs, asks or reports shows at the end of the conversation,
+        // the notice last, nearest the composer. Only an empty conversation, which has no
+        // rows to end, keeps its notice above the composer.
         let gap = AgentPanelMetrics.gap
         var top = composerCard.frame.minY
         let noticeText = noticeMessage
+        let laneWidth = transcript.laneWidth(viewportWidth: bounds.width)
         notice.isHidden = noticeText.isEmpty && retry.isHidden && retryTurn.isHidden && recover.isHidden && newConversation.isHidden
+        let noticeHost: NSView = empty ? self : panelDocument
+        if notice.superview !== noticeHost { noticeHost.addSubview(notice) }
+        var noticeHeight: CGFloat = 0
         if !notice.isHidden {
-            top -= gap + layoutNotice(text: noticeText, width: width)
-            notice.frame.origin = NSPoint(x: left, y: top)
+            noticeHeight = layoutNotice(text: noticeText, width: empty ? width : laneWidth)
+            if empty {
+                top -= gap + noticeHeight
+                notice.frame.origin = NSPoint(x: left, y: top)
+                noticeHeight = 0
+            }
         } else {
             feedback.isHidden = true
         }
-        let activityHeight: CGFloat = activity.isHidden ? 0 : AgentPanelMetrics.compactHeight
-        let laneWidth = transcript.laneWidth(viewportWidth: bounds.width)
         let panels: [(NSView, CGFloat)] = [
             (goalLine, goalLine.isHidden ? 0 : AgentPanelMetrics.compactHeight),
             (taskProgressLine, taskProgressLine.isHidden ? 0 : AgentPanelMetrics.compactHeight),
             (subagents, subagents.isHidden ? 0 : subagents.preferredHeight),
             (promptQueue, promptQueue.isHidden ? 0 : promptQueue.preferredHeight),
             (questions, questions.isHidden ? 0 : questions.preferredHeight(for: laneWidth)),
+            (notice, noticeHeight),
         ]
         var panelY: CGFloat = 0
         for (panel, height) in panels {
-            guard height > 0 else { panel.frame = .zero; continue }
+            guard height > 0 else {
+                if panel !== notice || !empty { panel.frame = .zero }
+                continue
+            }
             if panelY > 0 { panelY += gap }
             panel.frame = NSRect(x: 0, y: panelY, width: laneWidth, height: height)
             panelY += height
         }
         transcript.accessoryHeight = empty ? 0 : panelY
-        if activityHeight > 0 {
-            top -= gap + activityHeight
-            activity.frame = NSRect(x: left, y: top, width: width, height: activityHeight)
-        }
-        // A notice or panel over an empty conversation's composer pushes the greeting up
-        // rather than covering it.
+        // A notice over an empty conversation's composer pushes the greeting up rather than
+        // covering it.
         if empty, !showNoProviders, top < composerCard.frame.minY {
             let lift = composerCard.frame.minY - top
             emptyTitle.frame.origin.y -= lift
             emptyDetail.frame.origin.y -= lift
             if let emptyStateView, !emptyStateView.isHidden { emptyStateView.frame.size.height = max(0, top - 28) }
         }
-        // The conversation runs under the floating cards and ends where the composer does;
-        // its last row can scroll clear of the topmost card.
+        // The conversation runs under the composer and ends where it does; its last row
+        // scrolls clear of the composer.
         let transcriptHeight = empty ? bounds.height : composerCard.frame.maxY
         transcriptScroll.frame = NSRect(x: 0, y: 0, width: bounds.width, height: transcriptHeight)
         transcript.bottomInset = empty ? 0 : max(0, transcriptHeight - top + 12)
@@ -565,7 +576,6 @@ final class AgentPaneView: ThemedView {
                                    width: suggestionWidth, height: suggestionHeight)
         lastViewportWidth = bounds.width
         restorePendingPosition()
-        refreshWaitingLine()
         super.layout()
     }
 
@@ -596,11 +606,24 @@ final class AgentPaneView: ThemedView {
         }
     }
 
+    /// Lays the pane out again after the agents' list changed height. Opening or closing
+    /// one is deliberate navigation: what the reader looks at stays put rather than the
+    /// view following the end.
+    private func panelsDidResize(userInitiated: Bool) {
+        guard userInitiated else { needsLayout = true; return }
+        followingEnd = false
+        releasePromptAnchor()
+        preserveScroll {
+            needsLayout = true
+            layoutSubtreeIfNeeded()
+        }
+    }
+
     /// Lays the pane out again after the questions changed height. With a duration, only
     /// the floating cards move from their old frames to their new ones, so the transcript
     /// never animates.
     private func resizePanels(duration: TimeInterval) {
-        let cards: [NSView] = [panelDocument, subagents, promptQueue, questions, taskProgressLine, goalLine, activity, endButton]
+        let cards: [NSView] = [panelDocument, subagents, promptQueue, questions, taskProgressLine, goalLine, notice, endButton]
         let before = cards.map(\.frame)
         needsLayout = true
         layoutSubtreeIfNeeded()
@@ -816,6 +839,7 @@ final class AgentPaneView: ThemedView {
             noticeIcon.icon = .icon(.circleAlert)
             noticeIcon.color = theme.danger
         }
+        notice.tint = noticeTone == .danger ? theme.danger : nil
         renderNotice()
     }
 
@@ -945,49 +969,8 @@ final class AgentPaneView: ThemedView {
         let busy = submitting || status == .working || status == .waiting || snapshot?.hasActiveQueue == true
         self.busy = busy
         updatePrimaryAction()
-        // Only a wait on the user earns a card; sending and working show in the
-        // conversation and the stop button, so a send never flashes one.
-        let hidden = activity.isHidden
-        updateWaitingLine()
-        guard changed || hidden != activity.isHidden else { return }
+        guard changed else { return }
         needsLayout = true
-    }
-
-    /// What the agent waits for, as a line above the composer only while the request
-    /// itself is out of sight: a question's form is docked right there, and an approval
-    /// card on screen already asks, so a strip repeating it would only crowd the column.
-    private func updateWaitingLine() {
-        guard activityStatus == .waiting else {
-            activity.show(nil, icon: .icon(.hand), tone: .accent)
-            return
-        }
-        let answering = snapshot?.items.contains { $0.questionnaire != nil && !$0.isComplete } == true
-        let pending = snapshot?.items.first { $0.kind == .approval && !$0.isComplete && $0.questionnaire == nil }
-        if answering || pending.map(isRequestInView) == true {
-            activity.show(nil, icon: .icon(.hand), tone: .accent)
-            return
-        }
-        activity.show(answering ? "Waiting for your answers" : "Waiting for approval",
-                      detail: pending == nil ? nil : "Show request", icon: .icon(.hand), tone: .accent)
-    }
-
-    /// Whether most of the request's card shows between the transcript's top and the
-    /// floating cards over its lower edge.
-    private func isRequestInView(_ item: AgentChatItem) -> Bool {
-        guard let frame = transcript.frameForEntry(item.id), frame.height > 0 else { return false }
-        var visible = transcriptScroll.contentView.bounds
-        visible.size.height = max(0, visible.height - transcript.bottomInset)
-        let shown = frame.intersection(visible)
-        return !shown.isNull && shown.height >= min(frame.height, visible.height) * 0.5
-    }
-
-    /// Re-checks the waiting line after a scroll or layout moved the request, laying out
-    /// again only when it appears or goes.
-    private func refreshWaitingLine() {
-        guard activityStatus == .waiting else { return }
-        let hidden = activity.isHidden
-        updateWaitingLine()
-        if hidden != activity.isHidden { needsLayout = true }
     }
 
     /// Binds assistant link enrichments to this conversation's actions.
@@ -1430,7 +1413,6 @@ final class AgentPaneView: ThemedView {
         lastScrollOriginY = originY
         if scrollMutationDepth == 0 { navigationPromptID = nil }
         hideSelectionToolbar()
-        refreshWaitingLine()
         guard scrollMutationDepth == 0, !transcript.isUpdatingViewport else { return }
         // Scrolling lets go of a held prompt; the room below it stays until the answer fills
         // it, so letting go never moves the text under the pointer.
@@ -1509,7 +1491,6 @@ final class AgentPaneView: ThemedView {
         newConversation.setTitleColor(theme.fg)
         dismissNotice.chatTheme = theme
         notice.theme = theme
-        activity.theme = theme
         promptQueue.theme = theme
         subagents.theme = theme
         questions.theme = theme

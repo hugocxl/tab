@@ -109,7 +109,7 @@ final class AgentComposerSurfaceTests: XCTestCase {
         surface.render(snapshot)
         XCTAssertEqual(body.string, "Partial answer grows", "The same text view must continue updating")
         surface.setActivity(status: .waiting, submitting: false)
-        XCTAssertTrue(visibleLabels(surface).contains("Waiting for approval"))
+        XCTAssertFalse(visibleLabels(surface).contains("Waiting for approval"), "Nothing floats over the composer; the request is in the conversation")
         surface.setActivity(status: .idle, submitting: false)
         XCTAssertTrue(surface.stop.isHidden)
         XCTAssertTrue(surface.send.isHidden)

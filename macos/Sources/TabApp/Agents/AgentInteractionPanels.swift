@@ -2,8 +2,8 @@ import AppKit
 import TabProtocol
 import TabCore
 
-/// A glass card floating over the conversation: the composer and the panels stacked above it.
-/// The transcript scrolls behind it, blurred by the glass and dimmed by a theme fill.
+/// The composer's glass card, floating over the conversation that scrolls behind it,
+/// blurred by the glass and dimmed by a theme fill.
 @MainActor
 final class AgentSurfaceCard: ThemedView {
     let style: GlassView.Style
@@ -32,8 +32,7 @@ final class AgentSurfaceCard: ThemedView {
         layer.borderWidth = Metrics.border
         layer.borderColor = theme.fg(alpha: theme.palette.isLight ? 0.10 : 0.12).cgColor
         // Enough of the theme's composer color to keep text legible over a busy transcript,
-        // while the conversation still reads through the glass; the composer and the
-        // panels above it are one glass.
+        // while the conversation still reads through the glass.
         fill.layer?.backgroundColor = theme.agentComposer.withAlphaComponent(theme.glassEnabled ? 0.3 : 0.82).cgColor
     }
 
@@ -50,8 +49,40 @@ final class AgentSurfaceCard: ThemedView {
     }
 }
 
-/// The shared measures of the glass panels stacked above the agent composer, so the
-/// notice, activity, task progress, agents and queue line up as one column.
+/// A plain bordered box in the conversation, as its typed cards draw: a hairline border
+/// and a faint fill, never glass. The notice, agents, tasks, queue and questions at the end
+/// of the conversation each sit in one.
+@MainActor
+final class AgentPanelBox: ThemedView {
+    nonisolated static let radius: CGFloat = 12
+    /// Tints the fill and border, such as the danger color for an error; nil is neutral.
+    var tint: NSColor? { didSet { needsDisplay = true } }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        guard let layer else { return }
+        layer.cornerRadius = Self.radius
+        layer.cornerCurve = .continuous
+        layer.masksToBounds = true
+        layer.borderWidth = 1
+        if let tint {
+            layer.backgroundColor = tint.withAlphaComponent(0.06).cgColor
+            layer.borderColor = tint.withAlphaComponent(0.3).cgColor
+        } else {
+            layer.backgroundColor = theme.fg(alpha: 0.025).cgColor
+            layer.borderColor = theme.fg(alpha: 0.1).cgColor
+        }
+    }
+
+    override func themeDidChange() {
+        appearance = theme.nsAppearance
+        needsDisplay = true
+    }
+}
+
+/// The shared measures of the boxes at the end of the conversation, so the notice, task
+/// progress, agents, queue and questions line up as one column.
 enum AgentPanelMetrics {
     /// Between a card's edge and its rows.
     static let inset: CGFloat = 6
@@ -59,7 +90,7 @@ enum AgentPanelMetrics {
     /// A card of one row.
     static let compactHeight: CGFloat = rowHeight + inset * 2
     /// A row's hover fill, concentric with its card's corners.
-    static let rowRadius: CGFloat = GlassView.Style.agentPanel.cornerRadius - inset
+    static let rowRadius: CGFloat = AgentPanelBox.radius - inset
     static let iconSide: CGFloat = 16
     static let glyphSize: CGFloat = 15
     /// A row's leading icon and text, from the row's edge.
@@ -75,14 +106,14 @@ enum AgentPanelMetrics {
     static let metaFont = NSFont.monospacedDigitSystemFont(ofSize: AppFont.small.pointSize, weight: .regular)
 }
 
-/// A glass card of one row above the composer, such as what the agent waits for or
-/// its task list's progress: an icon, a title, a dimmer detail. The whole card presses.
+/// A box of one row at the end of the conversation, such as the agent's task list's
+/// progress or its goal: an icon, a title, a dimmer detail. The whole box presses.
 @MainActor
 final class AgentPanelLine: ThemedView {
     /// How the icon reads: the accent asks for the user, muted only informs.
     enum Tone { case accent, muted }
     var onPress: (() -> Void)?
-    private let card = AgentSurfaceCard(style: .agentPanel)
+    private let card = AgentPanelBox()
     private let highlight = NSView()
     private let icon = NoticeIcon()
     private let title = makeLabel("", font: AgentPanelMetrics.titleFont)
@@ -219,7 +250,7 @@ final class AgentQueueView: ThemedView {
     private static let headerHeight = AgentPanelMetrics.rowHeight
     private static let rowHeight = AgentPanelMetrics.rowHeight
     private static let visibleRows = 4
-    private let card = AgentSurfaceCard(style: .agentPanel)
+    private let card = AgentPanelBox()
     /// The paused queue's header: a pause mark in the rows' icon column, then why.
     private let pauseIcon = NSImageView()
     private let title = makeLabel("", font: AgentPanelMetrics.detailFont)

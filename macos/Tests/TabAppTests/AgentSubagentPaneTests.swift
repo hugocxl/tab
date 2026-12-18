@@ -44,25 +44,65 @@ final class AgentSubagentPaneTests: XCTestCase {
         XCTAssertEqual(view.shown.map(\.id), ["a"], "A dismissed agent stays dismissed once it leaves the list")
     }
 
-    func testRowOpensStepsAndItsMenuStillRevealsTheToolRow() throws {
-        let row = AgentSubagentRow()
-        let agent = AgentSubagent(id: "a", toolUseID: "tool", description: "Audit")
-        row.show(agent)
-        var opened: AgentSubagent?
+    func testRowOpensItsStepsInPlaceAndItsMenuStillRevealsTheToolRow() async throws {
+        let store = AgentSubagentStepsStore()
+        var reads = 0
+        store.fetch = { id in
+            reads += 1
+            return AgentSubagentSteps(toolUseID: id, items: [
+                AgentChatItem(id: "p", kind: .user, text: "Look around"),
+                AgentChatItem(id: "s1", kind: .tool, text: "WebSearch", tool: .init(name: "WebSearch", category: .web, input: #"{"query":"swift testing"}"#,
+                                                                                   status: .completed)),
+                AgentChatItem(id: "s2", kind: .tool, text: "Bash", tool: .init(name: "Bash", category: .command, input: #"{"command":"make"}"#,
+                                                                              status: .failed)),
+                AgentChatItem(id: "s3", kind: .assistant, text: "Found it.\nMore"),
+            ])
+        }
+        let view = AgentSubagentsView(frame: NSRect(x: 0, y: 0, width: 700, height: 300))
+        view.steps = store
+        var resized: [Bool] = []
+        view.onResize = { resized.append($0) }
         var revealed: String?
-        row.onOpen = { opened = $0 }
-        row.onPress = { revealed = $0 }
-        XCTAssertTrue(row.accessibilityPerformPress())
-        XCTAssertEqual(opened?.id, "a")
+        view.onReveal = { revealed = $0 }
+        view.update([AgentSubagent(id: "a", toolUseID: "tool", description: "Audit", status: .completed)])
+        let closed = view.preferredHeight
+        XCTAssertEqual(closed, AgentSubagentsView.headerHeight + 4 + AgentSubagentRow.headerHeight)
+        let row = try XCTUnwrap(all(view).compactMap { $0 as? AgentSubagentRow }.first)
+        XCTAssertTrue(row.accessibilityPerformPress(), "Pressing a row opens its steps")
+        XCTAssertTrue(row.expanded)
+        XCTAssertEqual(resized, [true], "Opening is the reader's own move")
+        try await wait { row.stepLines.count == 3 }
+        XCTAssertEqual(reads, 1)
+        XCTAssertEqual(row.stepLines.first, .init(title: "Search web", detail: "swift testing"), "\(row.stepLines)")
+        XCTAssertEqual(row.stepLines[1].status, "Failed")
+        XCTAssertTrue(row.stepLines[1].failed)
+        XCTAssertEqual(row.stepLines[2], .init(title: "", detail: "Found it."), "Prose shows its first line; the prompt is left out")
+        XCTAssertGreaterThan(view.preferredHeight, closed + 3 * AgentSubagentStepsList.lineHeight - 1)
+        XCTAssertNil(view.window, "Steps open in place, not in a window")
+
         let event = try XCTUnwrap(NSEvent.mouseEvent(with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
                                                      windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
         let menu = try XCTUnwrap(row.menu(for: event))
+        XCTAssertNotNil(menu.items.first { $0.title == "Hide Steps" })
         let item = try XCTUnwrap(menu.items.first { $0.title == "Show in Conversation" })
         XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(item.action), to: item.target, from: item))
         XCTAssertEqual(revealed, "tool")
+
+        XCTAssertTrue(row.accessibilityPerformPress())
+        XCTAssertFalse(row.expanded)
+        XCTAssertEqual(view.preferredHeight, closed)
+        XCTAssertTrue(row.accessibilityPerformPress())
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(reads, 1, "Steps already read show again without another read")
+
+        view.toggleCollapsed()
+        XCTAssertEqual(view.preferredHeight, AgentSubagentsView.headerHeight, "The summary line folds the box")
+        XCTAssertEqual(AgentSubagentsView.summary([AgentSubagent(id: "a", description: "A", status: .completed),
+                                                   AgentSubagent(id: "b", description: "B", status: .completed)]), "Ran 2 agents")
+        XCTAssertEqual(AgentSubagentsView.summary([AgentSubagent(id: "a", description: "A", agentType: "Shell")]), "Running 1 task")
     }
 
-    func testStepsWindowFollowsTheAgentThroughSnapshots() async throws {
+    func testOpenStepsFollowTheAgentThroughSnapshots() async throws {
         _ = NSApplication.shared
         let session = SessionId(), repository = RepositoryId()
         var agent = AgentSubagent(id: "a", toolUseID: "tool", description: "Audit", background: true, steps: 1)
@@ -81,133 +121,151 @@ final class AgentSubagentPaneTests: XCTestCase {
             return .subagentSteps(AgentSubagentSteps(toolUseID: id, items: steps))
         }
         pane.refresh()
-        try await wait { pane.snapshot != nil }
-        pane.openSubagentSteps(agent)
-        let window = try XCTUnwrap(pane.subagentWindows["tool"])
-        try await wait { window.items.count == 1 }
+        try await wait { pane.snapshot != nil && !pane.surface.subagents.shown.isEmpty }
+        pane.surface.subagents.toggle("a")
+        let row = try XCTUnwrap(all(pane.surface.subagents).compactMap { $0 as? AgentSubagentRow }.first)
+        try await wait { row.stepLines.count == 1 }
         XCTAssertEqual(reads, 1)
         steps.append(AgentChatItem(id: "s2", kind: .assistant, text: "Found it"))
         agent.steps = 2
         snapshot.subagents = [agent]
         snapshot.revision += 1
         pane.sessionChanged(session: session, revision: snapshot.revision)
-        try await wait { window.items.count == 2 }
+        try await wait { row.stepLines.count == 2 }
         XCTAssertEqual(reads, 2, "A step count change reads them again; nothing polls")
-        window.close()
-        XCTAssertNil(pane.subagentWindows["tool"])
+        pane.surface.subagents.toggle("a")
+        agent.steps = 3
+        snapshot.subagents = [agent]
+        snapshot.revision += 1
+        pane.sessionChanged(session: session, revision: snapshot.revision)
+        try await wait { pane.snapshot?.subagents?.first?.steps == 3 }
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(reads, 2, "Closed steps aren't read until opened again")
+        pane.surface.subagents.toggle("a")
+        try await wait { reads == 3 }
     }
 
     /// T1: a step that changes in place, and a kept window that rolls over, change the
-    /// agent's content revision but not its count; the window follows the revision and
-    /// coalesces what arrives while a read is in flight.
-    func testStepsWindowFollowsContentRevisionsAndCoalescesReadsInFlight() async throws {
-        _ = NSApplication.shared
+    /// agent's content revision but not its count; open steps follow the revision and
+    /// coalesce what arrives while a read is in flight.
+    func testStepsFollowContentRevisionsAndCoalesceReadsInFlight() async throws {
         var tool = AgentChatItem(id: "t1", kind: .tool, text: "Bash", isComplete: false,
                                  tool: .init(name: "Bash", category: .command, input: #"{"command":"swift test"}"#, status: .running))
         var steps = AgentSubagentSteps(toolUseID: "tool", items: [tool], revision: 1)
         var gate: CheckedContinuation<Void, Never>?
         var gated = false
         var agent = AgentSubagent(id: "a", toolUseID: "tool", description: "Audit", steps: 1, stepsRevision: 1)
-        let window = AgentSubagentStepsWindow(subagent: agent, toolUseID: "tool", theme: .shared) { _ in
+        let store = AgentSubagentStepsStore()
+        store.fetch = { _ in
             if gated { await withCheckedContinuation { gate = $0 } }
             return steps
         }
-        defer { window.close() }
-        try await wait { window.loadedRevision == 1 }
-        XCTAssertEqual(window.fetchCount, 1)
+        func loaded() -> AgentSubagentSteps? {
+            if case .loaded(let steps)? = store.state("tool") { return steps }
+            return nil
+        }
+        defer { store.cancel() }
+        store.update([agent])
+        store.show("tool")
+        try await wait { loaded()?.revision == 1 }
+        XCTAssertEqual(store.fetchCounts["tool"], 1)
 
         tool.isComplete = true
         tool.tool?.status = .completed
         tool.tool?.output = "Executed 12 tests"
         steps = AgentSubagentSteps(toolUseID: "tool", items: [tool], revision: 2)
         agent.stepsRevision = 2
-        window.update(agent)
-        try await wait { window.items.first?.tool?.output == "Executed 12 tests" }
-        XCTAssertEqual(window.items.count, 1, "One running tool became one completed tool")
-        XCTAssertEqual(window.fetchCount, 2)
-        window.update(agent)
+        store.update([agent])
+        try await wait { loaded()?.items.first?.tool?.output == "Executed 12 tests" }
+        XCTAssertEqual(store.fetchCounts["tool"], 2)
+        store.update([agent])
         try await Task.sleep(for: .milliseconds(30))
-        XCTAssertEqual(window.fetchCount, 2, "An unchanged revision reads nothing")
-
-        // The kept window is full and rolls over: same count, new revision each time.
-        let full = (0..<AgentSubagentSteps.maxItems).map { AgentChatItem(id: "s\($0)", kind: .assistant, text: "Step \($0)") }
-        steps = AgentSubagentSteps(toolUseID: "tool", items: full, revision: 3)
-        agent.steps = full.count
-        agent.stepsRevision = 3
-        window.update(agent)
-        try await wait { window.loadedRevision == 3 }
-        steps = AgentSubagentSteps(toolUseID: "tool", items: Array(full.dropFirst()) + [AgentChatItem(id: "next", kind: .assistant, text: "Next")],
-                                   revision: 4)
-        agent.stepsRevision = 4
-        window.update(agent)
-        try await wait { window.items.last?.id == "next" }
-        XCTAssertEqual(agent.steps, AgentSubagentSteps.maxItems)
+        XCTAssertEqual(store.fetchCounts["tool"], 2, "An unchanged revision reads nothing")
 
         // Three updates while a read is in flight become one more read.
         gated = true
         agent.stepsRevision = 5
-        window.update(agent)
+        store.update([agent])
         try await wait { gate != nil }
-        let reads = window.fetchCount
+        let reads = store.fetchCounts["tool"] ?? 0
         for revision in 6...8 {
             agent.stepsRevision = UInt64(revision)
-            window.update(agent)
+            store.update([agent])
         }
         gated = false
         steps.revision = 8
         gate?.resume()
-        try await wait { window.loadedRevision == 8 }
+        try await wait { loaded()?.revision == 8 }
         try await Task.sleep(for: .milliseconds(30))
-        XCTAssertEqual(window.fetchCount, reads + 1)
+        XCTAssertEqual(store.fetchCounts["tool"], reads + 1)
 
         // Finishing reads once more even with the same revision.
         agent.status = .completed
-        window.update(agent)
-        try await wait { window.fetchCount == reads + 2 }
+        store.update([agent])
+        try await wait { store.fetchCounts["tool"] == reads + 2 }
     }
 
-    /// T5: older steps load in pages above the newest, and steps past the retention limit
-    /// or never saved say so.
-    func testStepsWindowPagesSavedStepsAndNamesWhatWasNotKept() async throws {
-        _ = NSApplication.shared
-        let window = AgentSubagentStepsWindow(subagent: AgentSubagent(id: "a", toolUseID: "tool", description: "Audit", status: .completed),
-                                              toolUseID: "tool", theme: .shared) { _ in
-            AgentSubagentSteps(toolUseID: "tool", items: [AgentChatItem(id: "new", kind: .assistant, text: "Newest")],
-                               revision: 9, earlierSteps: 3, omittedSteps: 2)
-        } fetchEarlier: { _, before in
-            XCTAssertNil(before)
-            return AgentEarlierItems(items: (0..<3).map { AgentChatItem(id: "old\($0)", kind: .assistant, text: "Old \($0)") }, start: 0, total: 3)
-        }
-        defer { window.close() }
-        try await wait { window.loadedRevision == 9 }
-        let content = try XCTUnwrap(window.window?.contentView)
-        let labels = { self.all(content).compactMap { ($0 as? NSTextField)?.stringValue } }
-        XCTAssertTrue(labels().contains("3 earlier steps aren't shown, and 2 earlier steps weren't kept, past this agent's step limit"),
-                      "\(labels())")
-        window.loadEarlier()
-        try await wait { window.items.count == 4 }
-        XCTAssertEqual(window.items.map(\.id), ["old0", "old1", "old2", "new"])
-        XCTAssertTrue(labels().contains("2 earlier steps weren't kept, past this agent's step limit"), "\(labels())")
-
-        let old = AgentSubagentStepsWindow(subagent: AgentSubagent(id: "b", toolUseID: "old", description: "Old", status: .completed),
-                                           toolUseID: "old", theme: .shared) { _ in
-            AgentSubagentSteps(toolUseID: "old", items: [], unavailable: true)
-        }
-        defer { old.close() }
-        try await wait { (try? XCTUnwrap(old.window?.contentView)).map { self.all($0).contains { ($0 as? NSTextField)?.stringValue.contains("weren't saved") == true } } == true }
+    /// T5: steps past those shown, or never saved, say so.
+    func testStepsListNamesWhatItDoesNotShow() {
+        let list = AgentSubagentStepsList(frame: NSRect(x: 0, y: 0, width: 500, height: 200))
+        let many = (0..<(AgentSubagentStepsList.maxLines + 2)).map { AgentChatItem(id: "s\($0)", kind: .assistant, text: "Step \($0)") }
+        list.update(.loaded(AgentSubagentSteps(toolUseID: "tool", items: many, earlierSteps: 3, omittedSteps: 2)), isShell: false, theme: .shared)
+        XCTAssertEqual(list.lines.count, AgentSubagentStepsList.maxLines)
+        XCTAssertEqual(list.lines.last?.detail, "Step \(AgentSubagentStepsList.maxLines + 1)", "The newest steps show")
+        XCTAssertEqual(list.note, "7 earlier steps aren't shown")
+        list.update(.loaded(AgentSubagentSteps(toolUseID: "old", items: [], unavailable: true)), isShell: false, theme: .shared)
+        XCTAssertEqual(list.message, "This agent's steps weren't saved.")
+        list.update(.failed("Offline"), isShell: false, theme: .shared)
+        XCTAssertEqual(list.message, "Offline")
+        let shell = AgentChatItem(id: "sh", kind: .tool, text: "Bash", tool: .init(name: "Bash", category: .command,
+                                                                                  output: (1...30).map { "line \($0)" }.joined(separator: "\n")))
+        list.update(.loaded(AgentSubagentSteps(toolUseID: "sh", items: [shell])), isShell: true, theme: .shared)
+        XCTAssertEqual(list.output?.split(separator: "\n").count, AgentSubagentStepsList.outputLines)
+        XCTAssertTrue(list.output?.hasSuffix("line 30") == true)
     }
 
-    func testAgentReportRendersAsMarkdown() throws {
+    func testAgentToolCallListsItsStepsAboveItsReport() async throws {
+        let store = AgentSubagentStepsStore()
+        store.fetch = { id in
+            AgentSubagentSteps(toolUseID: id, items: [AgentChatItem(id: "r", kind: .tool, text: "Read",
+                                                                    tool: .init(name: "Read", category: .read, status: .completed))])
+        }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400), styleMask: [], backing: .buffered, defer: true)
         let view = AgentToolDisclosure(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
+        window.contentView?.addSubview(view)
         let item = AgentChatItem(id: "agent", kind: .tool, text: "Agent", tool: .init(
             name: "Agent", category: .subagent, input: #"{"description":"Audit","prompt":"Look"}"#,
             output: "## Findings\n\n- **One** issue", status: .completed, presentation: .dynamicTool))
-        view.onOpenSubagent = { _ in }
+        view.subagentSteps = store
+        let closed = view.height(for: 600)
         view.update(item, expanded: true, theme: .shared)
+        try await wait { store.fetchCounts["agent"] == 1 && { if case .loaded? = store.state("agent") { true } else { false } }() }
+        view.frame.size.height = view.height(for: 600)
         view.layoutSubtreeIfNeeded()
+        let list = try XCTUnwrap(all(view).compactMap { $0 as? AgentSubagentStepsList }.first)
+        XCTAssertFalse(list.isHidden)
+        XCTAssertEqual(list.lines.map(\.title), ["Read"])
         let text = all(view).compactMap { $0 as? NSTextView }.map(\.string)
         XCTAssertTrue(text.contains { $0.contains("Findings") && !$0.contains("##") && !$0.contains("**") }, "\(text)")
-        XCTAssertTrue(all(view).contains { ($0 as? NSButton)?.title == "Show steps" && !$0.isHidden })
+        XCTAssertFalse(all(view).contains { ($0 as? NSButton)?.title == "Show steps" }, "No window to open")
+        XCTAssertGreaterThan(view.height(for: 600), closed)
+        view.update(item, expanded: false, theme: .shared)
+        XCTAssertFalse(store.isShown("agent"), "A closed tool call stops asking for its steps")
+    }
+
+    func testNoticeIsTheConversationsLastRowNotACardOverTheComposer() {
+        let surface = AgentPaneView(frame: NSRect(x: 0, y: 0, width: 700, height: 600))
+        surface.noticeMessage = "Couldn't reach the server."
+        surface.retry.isHidden = false
+        surface.layoutSubtreeIfNeeded()
+        XCTAssertFalse(surface.feedback.isDescendant(of: surface.panelDocument), "An empty conversation keeps it above the composer")
+        surface.render(AgentChatSnapshot(session: SessionId(), repository: RepositoryId(), provider: .claude, status: .idle,
+                                         items: [AgentChatItem(id: "u", kind: .user, text: "Hi"), AgentChatItem(id: "a", kind: .assistant, text: "Hello")]))
+        surface.needsLayout = true
+        surface.layoutSubtreeIfNeeded()
+        XCTAssertTrue(surface.feedback.isDescendant(of: surface.panelDocument), "The notice ends the conversation")
+        XCTAssertFalse(surface.feedback.isHiddenOrHasHiddenAncestor)
+        XCTAssertFalse(all(surface).contains { $0 is GlassView && $0.isDescendant(of: surface.transcript) }, "No glass in the conversation")
     }
 
     func testChangingTheModelOrEffortWhileAgentsRunAppliesAtOnce() async throws {

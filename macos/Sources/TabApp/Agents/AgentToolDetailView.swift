@@ -2,7 +2,7 @@ import AppKit
 import TabProtocol
 
 @MainActor
-final class AgentToolDisclosure: NSView, NSTextViewDelegate {
+final class AgentToolDisclosure: NSView, NSTextViewDelegate, AgentSubagentStepsObserver {
     override var isFlipped: Bool { true }
     var fetchAttachment: AgentAttachmentCache.Fetch?
     var onPreviewAttachments: ((String, [AgentChatAttachmentDescriptor], Int) -> Void)?
@@ -28,15 +28,29 @@ final class AgentToolDisclosure: NSView, NSTextViewDelegate {
     var workspaceRoot: String?
     var onOpenToolDiff: ((String, AgentToolActivity) -> Void)?
     var onDisclosure: (() -> Void)?
-    /// Opens the steps of the agent this tool call started.
-    var onOpenSubagent: ((String) -> Void)? { didSet { needsLayout = true } }
+    /// Reads the steps of the agent this tool call started, which list under it when open.
+    var subagentSteps: AgentSubagentStepsStore? {
+        didSet {
+            guard subagentSteps !== oldValue else { return }
+            if let shownSteps { oldValue?.hide(shownSteps); self.shownSteps = nil }
+            subagentSteps?.addObserver(self)
+            updateStepsInterest()
+            refreshSteps()
+        }
+    }
     /// Shows the tool's whole output, which the server keeps when the transcript can't.
     var onShowFullOutput: ((String) -> Void)?
     var onRunShellCommand: ((String) -> Void)?
     private let fullOutput = PillButton("Show full output", style: .plain)
     private let header = AgentToolHeader(frame: .zero)
-    private let stepsButton = PillButton("Show steps", style: .plain)
-    private var showsSteps: Bool { onOpenSubagent != nil && item?.tool?.category == .subagent }
+    /// The agent's steps, between the header and the result box while open.
+    private let stepsList = AgentSubagentStepsList(frame: .zero)
+    /// The agent whose steps this row told the store it shows.
+    private var shownSteps: String?
+    private var showsSteps: Bool { subagentSteps != nil && item?.tool?.category == .subagent }
+    private var showsStepsList: Bool { showsSteps && expanded && header.isEnabled }
+    /// The header and, while an agent's row is open, its steps under it.
+    private var leadHeight: CGFloat { headerHeight + (showsStepsList ? stepsList.preferredHeight + Self.boxGap : 0) }
     /// The bordered box an open tool call shows its result in.
     private let box = ThemedBackground(color: { $0.fg(alpha: 0.035) })
     private var hoverArea: NSTrackingArea?
@@ -64,7 +78,7 @@ final class AgentToolDisclosure: NSView, NSTextViewDelegate {
     /// The gap between the header and the result box, and the box's inner padding.
     private static let boxGap: CGFloat = 6
     private static let boxPadding: CGFloat = 12
-    private var contentTop: CGFloat { headerHeight + Self.boxGap + Self.boxPadding }
+    private var contentTop: CGFloat { leadHeight + Self.boxGap + Self.boxPadding }
     /// The space below a result box, before the next row.
     private static let boxTrailing: CGFloat = 6
     private var theme = AppTheme.shared
@@ -148,15 +162,9 @@ final class AgentToolDisclosure: NSView, NSTextViewDelegate {
         webSearch.onOpenURL = { NSWorkspace.shared.open($0) }
         command.isHidden = true
         exitStatus.isHidden = true
-        stepsButton.font = AppFont.small
-        stepsButton.isHidden = true
-        stepsButton.translatesAutoresizingMaskIntoConstraints = true
-        stepsButton.setAccessibilityLabel("Show the agent's steps")
-        stepsButton.onPress = { [weak self] in
-            guard let self, let id = self.item?.id else { return }
-            self.onOpenSubagent?(id)
-        }
-        addSubview(stepsButton)
+        stepsList.isHidden = true
+        stepsList.translatesAutoresizingMaskIntoConstraints = true
+        addSubview(stepsList)
         fullOutput.font = AppFont.small
         fullOutput.isHidden = true
         fullOutput.translatesAutoresizingMaskIntoConstraints = true
@@ -185,6 +193,37 @@ final class AgentToolDisclosure: NSView, NSTextViewDelegate {
         self.item = item
         self.expanded = expanded
         refresh(theme: theme)
+        updateStepsInterest()
+        refreshSteps()
+    }
+
+    /// Tells the store whether this row shows its agent's steps, so they're read while open.
+    private func updateStepsInterest() {
+        let wanted = showsStepsList && window != nil ? item?.id : nil
+        guard wanted != shownSteps else { return }
+        if let shownSteps { subagentSteps?.hide(shownSteps) }
+        shownSteps = wanted
+        if let wanted { subagentSteps?.show(wanted) }
+    }
+
+    private func refreshSteps() {
+        stepsList.isHidden = !showsStepsList
+        guard showsStepsList, let id = item?.id else { return }
+        stepsList.workspaceRoot = workspaceRoot
+        stepsList.update(subagentSteps?.state(id), isShell: false, theme: theme)
+        needsLayout = true
+    }
+
+    func subagentStepsDidChange(_ toolUseID: String) {
+        guard toolUseID == item?.id, showsStepsList else { return }
+        let previous = stepsList.preferredHeight
+        refreshSteps()
+        if stepsList.preferredHeight != previous { onHeightChanged?() }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        updateStepsInterest()
     }
 
     func refresh(theme: AppTheme) {
@@ -212,7 +251,7 @@ final class AgentToolDisclosure: NSView, NSTextViewDelegate {
         default: header.activityIcon = item.workContext?.itemType == "reasoning" ? .brain : .wrench
         }
         let hasText = [item.detail, activity?.input, activity?.output].contains { $0?.isEmpty == false }
-        header.isEnabled = hasText || activity?.exitCode != nil || !(activity?.filePaths ?? []).isEmpty
+        header.isEnabled = hasText || showsSteps || activity?.exitCode != nil || !(activity?.filePaths ?? []).isEmpty
             || !(activity?.fileChanges ?? []).isEmpty || !(activity?.urls ?? []).isEmpty
             || (usesArgumentPanel && (item.attachments ?? []).contains { $0.mimeType.hasPrefix("image/") })
         header.expanded = expanded
@@ -387,6 +426,8 @@ final class AgentToolDisclosure: NSView, NSTextViewDelegate {
 
     func height(for width: CGFloat) -> CGFloat {
         guard expanded, header.isEnabled else { return headerHeight + (htmlCard.isHidden ? 0 : AgentHtmlDocumentCard.height + 8) }
+        // An agent's steps with nothing more to show end the row.
+        if showsStepsList, item.map(Self.hasResult) == false { return leadHeight + Self.boxTrailing }
         let inner = innerWidth(width)
         if item?.tool?.presentation == .fileSearch { return boxedHeight(fileSearch.arrange(width: inner, apply: false)) }
         if item?.tool?.presentation == .fileChange {
@@ -398,6 +439,11 @@ final class AgentToolDisclosure: NSView, NSTextViewDelegate {
             return commandLayout(width: width).height
         }
         return boxedHeight(min(256, bodyHeight(for: inner)))
+    }
+
+    /// Whether the box under the header has anything to hold.
+    private static func hasResult(_ item: AgentChatItem) -> Bool {
+        [item.detail, item.tool?.input, item.tool?.output].contains { $0?.isEmpty == false }
     }
 
     private func innerWidth(_ width: CGFloat) -> CGFloat { max(1, width - 2 * Self.boxPadding) }
@@ -459,25 +505,20 @@ final class AgentToolDisclosure: NSView, NSTextViewDelegate {
 
     override func layout() {
         super.layout()
-        stepsButton.isHidden = !showsSteps
         fullOutput.isHidden = !(expanded && item?.tool?.fullOutputBytes != nil && onShowFullOutput != nil)
         let fullWidth = fullOutput.isHidden ? 0 : ceil(fullOutput.fittingSize.width)
-        let stepsWidth = stepsButton.isHidden ? 0 : ceil(stepsButton.fittingSize.width)
-        let trailing = (stepsWidth > 0 ? stepsWidth + 8 : 0) + (fullWidth > 0 ? fullWidth + 8 : 0)
+        let trailing = fullWidth > 0 ? fullWidth + 8 : 0
         let inset = AgentToolHeader.leadingInset
         header.frame = NSRect(x: -inset, y: 0, width: header.naturalWidth(maximum: max(0, bounds.width + inset - trailing)), height: headerHeight)
-        var x = header.frame.maxX + 8
-        if !stepsButton.isHidden {
-            stepsButton.setTitleColor(theme.fgDim)
-            stepsButton.frame = NSRect(x: x, y: 3, width: stepsWidth, height: 24)
-            x = stepsButton.frame.maxX + 8
-        }
         if !fullOutput.isHidden {
             fullOutput.setTitleColor(theme.fgDim)
-            fullOutput.frame = NSRect(x: x, y: 3, width: fullWidth, height: 24)
+            fullOutput.frame = NSRect(x: header.frame.maxX + 8, y: 3, width: fullWidth, height: 24)
         }
-        box.frame = NSRect(x: 0, y: headerHeight + Self.boxGap, width: bounds.width,
-                           height: max(0, bounds.height - headerHeight - Self.boxGap - Self.boxTrailing))
+        stepsList.frame = NSRect(x: 0, y: headerHeight, width: bounds.width, height: showsStepsList ? stepsList.preferredHeight : 0)
+        let lead = leadHeight
+        box.isHidden = !expanded || !header.isEnabled || (showsStepsList && item.map(Self.hasResult) == false)
+        box.frame = NSRect(x: 0, y: lead + Self.boxGap, width: bounds.width,
+                           height: max(0, bounds.height - lead - Self.boxGap - Self.boxTrailing))
         if !expanded, !htmlCard.isHidden {
             htmlCard.frame = NSRect(x: 2, y: headerHeight, width: max(1, bounds.width - 4), height: AgentHtmlDocumentCard.height)
             htmlCard.layoutSubtreeIfNeeded()

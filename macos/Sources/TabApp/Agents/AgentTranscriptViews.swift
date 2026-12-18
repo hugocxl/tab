@@ -17,8 +17,8 @@ class AgentTimelineRow: ThemedView {
     var workspaceRoot: String?
     var onOpenToolDiff: ((String, AgentToolActivity) -> Void)?
     var onOpenCheckpoint: ((String, String?) -> Void)?
-    /// Opens the steps of the agent an Agent tool row started, by its tool ID.
-    var onOpenSubagent: ((String) -> Void)? { didSet { subagentHandlerDidChange() } }
+    /// Reads the steps an Agent tool row lists when opened.
+    var subagentSteps: AgentSubagentStepsStore? { didSet { subagentHandlerDidChange() } }
     /// Puts a user message's text into the composer as a new prompt.
     var onEditPrompt: ((AgentChatItem) -> Void)? { didSet { editPromptHandlerDidChange() } }
     func editPromptHandlerDidChange() {}
@@ -978,7 +978,7 @@ final class AgentActivityRow: AgentTimelineRow {
         }
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-    override func subagentHandlerDidChange() { tool.onOpenSubagent = onOpenSubagent }
+    override func subagentHandlerDidChange() { tool.subagentSteps = subagentSteps }
     override func revealForFind() -> Bool {
         guard item?.tool != nil else { return false }
         if !expanded {

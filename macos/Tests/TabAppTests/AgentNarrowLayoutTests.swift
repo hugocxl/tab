@@ -95,7 +95,7 @@ final class AgentNarrowLayoutTests: XCTestCase {
         XCTAssertFalse(wide.plan.compact)
     }
 
-    func testWaitingLineHidesWhileTheRequestIsInView() {
+    func testWaitingAddsNoLineOverTheComposer() {
         let surface = surface(width: 300)
         let approval = AgentChatItem(id: "ap", kind: .approval, text: "Run `make`?", isComplete: false,
                                      approval: .init(decisions: [.init(id: "a", kind: .allowOnce, title: "Allow once")]))

@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.235.0 - 2026-12-18
+
+### Changed
+
+- Agent notices and agents sit at the end of the conversation in bordered boxes, with agent steps opening in place.
+
 ## 0.234.15 - 2026-12-17
 
 ### Fixed

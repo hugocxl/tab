@@ -166,7 +166,8 @@ final class AgentTranscriptDocument: ThemedView {
     var workspaceRoot: String?
     var onOpenToolDiff: ((String, AgentToolActivity) -> Void)?
     var onOpenCheckpoint: ((String, String?) -> Void)?
-    var onOpenSubagent: ((String) -> Void)?
+    /// Reads the steps an Agent tool row lists when opened.
+    var subagentSteps: AgentSubagentStepsStore?
     var onEditPrompt: ((AgentChatItem) -> Void)?
     var onForkPrompt: ((AgentChatItem) -> Void)? {
         didSet {
@@ -882,7 +883,7 @@ final class AgentTranscriptDocument: ThemedView {
             row.workspaceRoot = workspaceRoot
             row.onOpenToolDiff = { [weak self] id, activity in self?.onOpenToolDiff?(id, activity) }
             row.onOpenCheckpoint = { [weak self] id, path in self?.onOpenCheckpoint?(id, path) }
-            if onOpenSubagent != nil { row.onOpenSubagent = { [weak self] id in self?.onOpenSubagent?(id) } }
+            if row.subagentSteps !== subagentSteps { row.subagentSteps = subagentSteps }
             if onEditPrompt != nil, entry.kind == .message { row.onEditPrompt = { [weak self] item in self?.onEditPrompt?(item) } }
             if onForkPrompt != nil, entry.kind == .message { row.onForkPrompt = { [weak self] item in self?.onForkPrompt?(item) } }
             if onReplyResponse != nil, entry.kind == .message { row.onReplyResponse = { [weak self] item in self?.onReplyResponse?(item) } }

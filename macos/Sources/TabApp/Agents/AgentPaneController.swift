@@ -81,7 +81,6 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
     var archiveRevealTask: Task<Void, Never>?
     /// Speaks approvals, failures and finished turns to VoiceOver.
     let announcer = AgentConversationAnnouncer()
-    private(set) var subagentWindows: [String: AgentSubagentStepsWindow] = [:]
     /// The failure whose banner the person closed, by `failureKey`; the next failure has another key.
     var dismissedFailure: String?
     private var refreshTask: Task<Void, Never>?
@@ -487,13 +486,7 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
         surface.effort.action = #selector(effortSelected)
         surface.modelPicker.permissionsItem = { [weak self] theme in self?.permissionMenuItem(theme: theme) }
         surface.subagents.onReveal = { [weak self] id in self?.surface.reveal(.item(id)) }
-        surface.subagents.onOpen = { [weak self] agent in self?.openSubagentSteps(agent) }
-        surface.onOpenSubagent = { [weak self] toolUseID in
-            guard let self else { return }
-            let agent = self.snapshot?.subagents?.first { $0.toolUseID == toolUseID }
-                ?? AgentSubagent(id: toolUseID, toolUseID: toolUseID, description: "Agent", status: .completed)
-            self.openSubagentSteps(agent)
-        }
+        surface.subagentSteps.fetch = { [weak self] id in try await self?.readSubagentSteps(id) ?? AgentSubagentSteps(toolUseID: id, items: []) }
         surface.promptQueue.onEdit = { [weak self] prompt in self?.editQueued(prompt) }
         surface.promptQueue.onRemove = { [weak self] prompt in self?.run(.removeQueued(session: self?.session ?? SessionId(), id: prompt.id, expectedRevision: prompt.revision)) }
         surface.promptQueue.onDeliver = { [weak self] prompt in self?.deliverQueued(prompt) }
@@ -1208,30 +1201,18 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
         }
     }
 
-    /// Opens an agent's own steps in a window of their own, or brings it forward.
-    func openSubagentSteps(_ agent: AgentSubagent) {
-        guard !disposed, let toolUseID = agent.toolUseID, let request = conversationRequest else { return }
-        if let existing = subagentWindows[toolUseID] { existing.update(agent); existing.showWindow(nil); return }
-        let session = session
-        let window = AgentSubagentStepsWindow(subagent: agent, toolUseID: toolUseID, theme: surface.theme) { [weak self] id in
-            guard case .subagentSteps(let steps) = try await request(.subagentSteps(session: session, toolUseID: id)) else {
-                throw ModelError("The server sent an unexpected reply.")
-            }
-            // A shell whose output can't be read still has its tool row.
-            if steps.items.isEmpty, agent.agentType == "Shell", let item = self?.snapshot?.items.last(where: { $0.id == id }) {
-                return AgentSubagentSteps(toolUseID: id, items: [item])
-            }
-            return steps
-        } fetchEarlier: { id, before in
-            guard case .earlier(let page) = try await request(.subagentEarlier(session: session, toolUseID: id, before: before,
-                                                                                limit: AgentEarlierItems.maxItems)) else {
-                throw ModelError("The server sent an unexpected reply.")
-            }
-            return page
+    /// Reads an agent's steps, which its row or tool call lists in place.
+    func readSubagentSteps(_ toolUseID: String) async throws -> AgentSubagentSteps {
+        guard !disposed, let request = conversationRequest else { throw ModelError("The conversation was closed.") }
+        guard case .subagentSteps(let steps) = try await request(.subagentSteps(session: session, toolUseID: toolUseID)) else {
+            throw ModelError("The server sent an unexpected reply.")
         }
-        window.onClose = { [weak self] in self?.subagentWindows.removeValue(forKey: toolUseID) }
-        subagentWindows[toolUseID] = window
-        window.showWindow(nil)
+        // A shell whose output can't be read still has its tool row.
+        if steps.items.isEmpty, snapshot?.subagents?.first(where: { $0.toolUseID == toolUseID })?.agentType == "Shell",
+           let item = snapshot?.items.last(where: { $0.id == toolUseID }) {
+            return AgentSubagentSteps(toolUseID: toolUseID, items: [item])
+        }
+        return steps
     }
 
     func refreshReviewComments() {
@@ -1290,8 +1271,7 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
         checkpointWindows.removeAll()
         for entry in Array(toolDiffWindows.values) { entry.window.close() }
         toolDiffWindows.removeAll()
-        for window in Array(subagentWindows.values) { window.close() }
-        subagentWindows.removeAll()
+        surface.subagentSteps.cancel()
         disposed = true
         approvalToken = nil
         refreshTask?.cancel()
@@ -2161,9 +2141,7 @@ final class AgentPaneController: NSObject, PaneContentController, NSTextViewDele
         let shown = displayed(result)
         surface.render(shown.snapshot, itemsUnchanged: itemsUnchanged, unchangedLead: shown.unchangedLead)
         announcer.observe(result, in: surface)
-        for (toolUseID, window) in subagentWindows {
-            if let agent = result.subagents?.first(where: { $0.toolUseID == toolUseID }) { window.update(agent) }
-        }
+        surface.subagentSteps.update(result.subagents ?? [])
         if authoritative {
             surface.actions.repository?.refreshRepositoryMetadata()
         }

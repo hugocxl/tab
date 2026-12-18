@@ -28,7 +28,7 @@ final class AgentQuestionView: ThemedView, NSTextFieldDelegate {
     private static let slide: CGFloat = 36
     /// A choice in a single-choice question moves on after this pause, so the click shows.
     private static let advanceDelay: Duration = .milliseconds(240)
-    private let card = AgentSurfaceCard(style: .agentPanel)
+    private let card = AgentPanelBox()
     private let scroll = NSScrollView()
     private let content = AgentFlippedView()
     private let footerRule = NSView()
