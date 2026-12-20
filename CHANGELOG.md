@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.235.1 - 2026-12-20
+
+### Changed
+
+- The sidebars' buttons sit on Liquid Glass capsules.
+
 ## 0.235.0 - 2026-12-18
 
 ### Changed

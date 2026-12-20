@@ -689,6 +689,9 @@ final class SidebarViewController: NSViewController {
         CircleButton.layOut(rightButtons, trailingAt: bounds.width - ChromeButton.gap, y: y)
         let firstRightX = rightButtons.first?.frame.minX ?? (bounds.width - ChromeButton.gap)
         filter.frame = CGRect(x: Metrics.gutter, y: y, width: max(firstRightX - ChromeButton.gap - Metrics.gutter, side), height: side)
+        CircleButton.glassBacking([toggle], key: "toggle")
+        CircleButton.glassBacking([commandPalette, newTab], key: "top")
+        CircleButton.glassBacking(rightButtons, key: "footer")
         // An open footer card lines up with the tab cards and sits a gutter above the
         // footer's buttons; the list ends a gutter above it, so its last card stays reachable.
         var listBottom = footer.frame.minY

@@ -202,6 +202,25 @@ public class CircleButton: NSButton {
         }
     }
 
+    /// A Liquid Glass capsule behind `buttons`, which share a superview.
+    /// `key` names the capsule so later layouts move it instead of adding another.
+    static func glassBacking(_ buttons: [CircleButton], key: String, padding: CGFloat = 0) {
+        let visible = buttons.filter { !$0.isHidden }
+        guard let first = visible.first, let host = first.superview else { return }
+        let id = NSUserInterfaceItemIdentifier("glassBacking.\(key)")
+        let height = first.side + padding * 2
+        let glass: GlassView
+        if let existing = host.subviews.first(where: { $0.identifier == id }) as? GlassView {
+            glass = existing
+        } else {
+            glass = GlassView(style: GlassView.Style(cornerRadius: height / 2, regular: true))
+            glass.identifier = id
+            host.addSubview(glass, positioned: .below, relativeTo: first)
+        }
+        let union = visible.dropFirst().reduce(first.frame) { $0.union($1.frame) }
+        glass.frame = union.insetBy(dx: -padding, dy: -padding)
+    }
+
     public override var isHighlighted: Bool {
         didSet { if isHighlighted != oldValue { updateAppearance() } }
     }

@@ -101,6 +101,8 @@ final class RightSidebarView: NSView {
         let y = Metrics.gutter
         CircleButton.layOut(tabs.map(\.1), leadingAt: RightSidebarFooter.innerInset, y: y)
         toggle.frame = CGRect(x: bounds.width - RightSidebarFooter.outerInset - side, y: y, width: side, height: side)
+        CircleButton.glassBacking(tabs.map(\.1), key: "tabs")
+        CircleButton.glassBacking([toggle], key: "toggle")
         content?.frame = contentFrame
         emptyView.frame = contentFrame
         handle.frame = CGRect(x: 0, y: 0, width: 5, height: bounds.height)
@@ -232,6 +234,7 @@ public final class RightSidebarFooter: ThemedView {
         super.layout()
         let y = Metrics.gutter
         CircleButton.layOut(buttons, trailingAt: bounds.width - Self.outerInset, y: y)
+        CircleButton.glassBacking(buttons, key: "footer")
         if let spinner, let last = buttons.last {
             let size = spinner.fittingSize
             spinner.frame = CGRect(x: (last.frame.midX - size.width / 2).rounded(), y: (last.frame.midY - size.height / 2).rounded(),
