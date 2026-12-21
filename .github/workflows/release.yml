@@ -28,8 +28,9 @@ jobs:
         command -v rg > /dev/null || brew install ripgrep
         command -v zig > /dev/null || brew install zig
         zig_version="$(zig version)"
-        if [ "$zig_version" != 0.17.0 ]; then
-          echo "Error: Ghostty's pinned build needs Zig 0.17.0, found $zig_version" >&2
+        # Same rule as Ghostty's requireZig: 0.17.x with x >= 0.
+        if [[ ! "$zig_version" =~ ^0\.17\.[0-9]+$ ]]; then
+          echo "Error: Ghostty's pinned build needs Zig 0.17.x, found $zig_version" >&2
           exit 1
         fi
       artifact-paths: |

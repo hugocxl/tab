@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.235.2 - 2026-12-21
+
+### Fixed
+
+- Releases build again with any Zig 0.17 patch release, so the latest changes ship.
+
 ## 0.235.1 - 2026-12-20
 
 ### Changed

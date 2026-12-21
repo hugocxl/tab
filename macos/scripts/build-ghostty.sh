@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds libghostty-vt from the pinned Ghostty commit with Zig and packages it
-# as vendor/GhosttyVT.xcframework for SwiftPM. Needs Zig 0.17.0 and Xcode.
+# as vendor/GhosttyVT.xcframework for SwiftPM. Needs Zig 0.17.x and Xcode.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 COMMIT="0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec"
@@ -9,12 +9,13 @@ VT="$ROOT/vendor/ghostty-vt"
 OUT="$ROOT/vendor/GhosttyVT.xcframework"
 OPTIMIZE="${GHOSTTY_OPTIMIZE:-ReleaseFast}"
 
-ZIG_VERSION="0.17.0"
+# Ghostty's requireZig accepts any 0.17 patch release at or above 0.17.0.
+ZIG_VERSION="0.17"
 
-command -v zig > /dev/null || { echo "Error: Zig $ZIG_VERSION is required (brew install zig)" >&2; exit 1; }
+command -v zig > /dev/null || { echo "Error: Zig $ZIG_VERSION.x is required (brew install zig)" >&2; exit 1; }
 FOUND_ZIG="$(zig version)"
-if [ "$FOUND_ZIG" != "$ZIG_VERSION" ]; then
-    echo "Error: Ghostty's pinned commit builds with Zig $ZIG_VERSION, found $FOUND_ZIG" >&2
+if [[ ! "$FOUND_ZIG" =~ ^0\.17\.[0-9]+$ ]]; then
+    echo "Error: Ghostty's pinned commit builds with Zig $ZIG_VERSION.x, found $FOUND_ZIG" >&2
     exit 1
 fi
 
