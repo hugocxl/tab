@@ -372,16 +372,11 @@ extension RootViewController: UITabBarControllerDelegate {
     public func tabBarController(_ tabBarController: UITabBarController, didSelectTab selectedTab: UITab, previousTab: UITab?) {
         UserDefaults.standard.set(selectedTab.identifier, forKey: Self.scopeKey)
     }
-
-    /// Navigation tabs fade into each other.
-    public func tabBarController(_ tabBarController: UITabBarController, animationControllerForTransitionFrom fromVC: UIViewController,
-                                 to toVC: UIViewController) -> (any UIViewControllerAnimatedTransitioning)? {
-        Crossfade()
-    }
 }
 
-/// The system's cross-dissolve, for screens that would otherwise cut from one to the next.
-final class Crossfade: NSObject, UIViewControllerAnimatedTransitioning {
+/// The system's cross-dissolve, for screens that would otherwise cut from one to the next. Navigation
+/// tabs keep the system's own switch, which is instant from iOS 27.
+enum Crossfade {
     static let duration: TimeInterval = 0.22
 
     /// Cross-dissolves `view` from how it looked to how it looks after this run loop's changes; a
@@ -389,21 +384,6 @@ final class Crossfade: NSObject, UIViewControllerAnimatedTransitioning {
     @MainActor
     static func run(on view: UIView) {
         UIView.transition(with: view, duration: duration, options: [.transitionCrossDissolve, .allowUserInteraction], animations: nil)
-    }
-
-    func transitionDuration(using context: (any UIViewControllerContextTransitioning)?) -> TimeInterval { Self.duration }
-
-    func animateTransition(using context: any UIViewControllerContextTransitioning) {
-        guard let to = context.view(forKey: .to) else { return context.completeTransition(true) }
-        to.frame = context.finalFrame(for: context.viewController(forKey: .to)!)
-        to.alpha = 0
-        context.containerView.addSubview(to)
-        UIView.animate(withDuration: Self.duration, delay: 0, options: [.curveEaseInOut, .allowUserInteraction]) {
-            to.alpha = 1
-        } completion: { _ in
-            to.alpha = 1
-            context.completeTransition(!context.transitionWasCancelled)
-        }
     }
 }
 
