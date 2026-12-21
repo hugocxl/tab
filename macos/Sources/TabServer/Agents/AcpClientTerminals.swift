@@ -135,7 +135,12 @@ final class AcpClientTerminals: @unchecked Sendable {
         for pipe in [stdout, stderr] {
             pipe.fileHandleForReading.readabilityHandler = { [weak self, weak terminal] handle in
                 let data = handle.availableData
-                guard let self, let terminal else { return }
+                // A closed pipe stays readable: without clearing the handler at its end, or once
+                // nobody keeps its output, it would run again at once, forever, holding a thread.
+                guard let self, let terminal else {
+                    handle.readabilityHandler = nil
+                    return
+                }
                 if data.isEmpty {
                     handle.readabilityHandler = nil
                     self.pipeClosed(terminal)

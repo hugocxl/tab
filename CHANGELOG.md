@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.235.4 - 2026-12-21
+
+### Fixed
+
+- Agent commands that outlive their agent no longer keep a CPU core busy.
+
 ## 0.235.3 - 2026-12-21
 
 ### Fixed

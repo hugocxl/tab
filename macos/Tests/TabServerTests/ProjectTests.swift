@@ -528,6 +528,10 @@ final class ProjectTests: XCTestCase {
 
         _ = try await sessions.handle(.send(session: a.session, text: "Do A", model: nil), caller: coordinator.session)
         _ = try await sessions.handle(.send(session: b.session, text: "Do B", model: nil), caller: coordinator.session)
+        try await waitUntil {
+            let threads = Set(sent.get().map(\.0))
+            return threads.contains(a.session) && threads.contains(b.session)
+        }
 
         // Thread A finishes while Thread B is still working: coordinator must NOT be woken yet.
         emitters.get()[a.session]?(.textDelta(id: "a1", text: "Result A"))
@@ -539,6 +543,8 @@ final class ProjectTests: XCTestCase {
         // Now Thread B finishes: coordinator gets ONE combined digest covering both A and B.
         emitters.get()[b.session]?(.textDelta(id: "b1", text: "Result B"))
         emitters.get()[b.session]?(.status(.idle))
+        try await waitUntil { !sent.get().filter { $0.0 == coordinator.session }.isEmpty }
+        // A second, separate report would arrive just after the first.
         try await Task.sleep(for: .milliseconds(200))
         let coordinatorMessages = sent.get().filter { $0.0 == coordinator.session }.map(\.1)
         XCTAssertEqual(coordinatorMessages.count, 1)
@@ -571,6 +577,10 @@ final class ProjectTests: XCTestCase {
         _ = try await sessions.handle(.send(session: coordinator.session, text: "Coordinate", model: nil))
         _ = try await sessions.handle(.send(session: a.session, text: "Run A", model: nil), caller: coordinator.session)
         _ = try await sessions.handle(.send(session: b.session, text: "Run B", model: nil), caller: coordinator.session)
+        try await waitUntil {
+            let threads = Set(sent.get().map(\.0))
+            return threads.isSuperset(of: [coordinator.session, a.session, b.session])
+        }
 
         emitters.get()[a.session]?(.textDelta(id: "a1", text: "Alpha done"))
         emitters.get()[a.session]?(.status(.idle))
@@ -580,6 +590,8 @@ final class ProjectTests: XCTestCase {
 
         // Now coordinator finishes its own turn: both queued reports coalesce into ONE single turn!
         emitters.get()[coordinator.session]?(.status(.idle))
+        try await waitUntil { sent.get().filter { $0.0 == coordinator.session }.count >= 2 }
+        // A third, uncoalesced turn would arrive just after the digest.
         try await Task.sleep(for: .milliseconds(200))
 
         let coordinatorTurns = sent.get().filter { $0.0 == coordinator.session }.map(\.1)
