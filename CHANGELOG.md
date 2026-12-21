@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.236.0 - 2026-12-21
+
+### Changed
+
+- The website pictures show the app as it is today, on the pink gradient in light and the blue one in dark.
+
 ## 0.235.4 - 2026-12-21
 
 ### Fixed
