@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.237.2 - 2026-12-22
+
+### Fixed
+
+- Releases no longer fail when a busy build machine is slow to stop an agent during tests.
+
 ## 0.237.1 - 2026-12-21
 
 ### Fixed

@@ -975,6 +975,8 @@ final class AgentSessionsTests: XCTestCase {
         XCTAssertEqual(stopped.status, .idle)
         XCTAssertEqual(stopped.turns?.last?.outcome, .interrupted)
         XCTAssertTrue(stopped.items.contains { $0.text.contains("didn't take the stop") })
+        // The provider process is stopped off the sessions queue, after the reply.
+        for _ in 0..<500 where box.runtime?.stops != 1 { try await Task.sleep(nanoseconds: 10_000_000) }
         XCTAssertEqual(box.runtime?.stops, 1)
         XCTAssertEqual(stopped.queuePaused, true, "Stop still holds the queue")
     }
