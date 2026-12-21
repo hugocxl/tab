@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.235.3 - 2026-12-21
+
+### Fixed
+
+- The agent guide describes the manual Mac release instead of the push-triggered workflow.
+
 ## 0.235.2 - 2026-12-21
 
 ### Fixed
