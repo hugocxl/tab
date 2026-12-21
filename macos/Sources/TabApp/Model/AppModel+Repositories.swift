@@ -685,10 +685,11 @@ extension AppModel {
 
     // MARK: Theme
 
-    /// Uses `name` for the current system appearance.
+    /// Uses `name` for the appearance on screen: the system's, or the light
+    /// or dark one chosen in Settings.
     public func setTheme(_ name: String) {
         updateAppearance { appearance in
-            if theme.systemIsDark {
+            if theme.interfaceIsDark {
                 appearance.darkTheme = name
             } else {
                 appearance.lightTheme = name

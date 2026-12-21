@@ -656,6 +656,14 @@ public final class SettingsStore {
         }
     }
 
+    /// Takes Appearance the main window saved, such as a theme picked in the
+    /// command palette, so Settings shows it and builds its next change on it.
+    public func appearanceDidChange(_ appearance: Appearance) {
+        guard appearance != settings.appearance else { return }
+        settings.appearance = appearance
+        changed()
+    }
+
     public func setTheme(dark: Bool, _ name: String) {
         updateAppearance(dark ? "dark-theme" : "light-theme") { appearance in
             if dark { appearance.darkTheme = name } else { appearance.lightTheme = name }

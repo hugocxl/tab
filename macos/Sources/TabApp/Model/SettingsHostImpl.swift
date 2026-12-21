@@ -21,6 +21,7 @@ public final class SettingsHostImpl: SettingsHost {
                 self.store?.updateServerState(self.serverState)
                 self.store?.updateUpdaterSummary(self.updaterSummary)
             }
+            if changes.contains(.settings) { self.store?.appearanceDidChange(self.model.settings.appearance) }
             if !changes.isDisjoint(with: [.activity, .settings]) { self.store?.agentComputersChanged() }
             if changes.contains(.remoteAccess) { self.refreshRemoteAccess() }
             if !changes.isDisjoint(with: [.panel, .settings]) { self.store?.pluginsDidChange() }

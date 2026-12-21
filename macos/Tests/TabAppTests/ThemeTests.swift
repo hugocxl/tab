@@ -35,6 +35,40 @@ final class ThemeTests: XCTestCase {
         observation.cancel()
     }
 
+    /// The palette's theme applies to the appearance on screen, even when
+    /// Settings fixes it to the opposite of the system's.
+    func testPaletteThemeFollowsChosenAppearance() throws {
+        let dirs = try ModelFixtures.profile()
+        addTeardownBlock { try? FileManager.default.removeItem(at: dirs.root) }
+        let theme = AppTheme(catalog: catalog(), darkTheme: "Night", lightTheme: "Day", systemIsDark: false)
+        let model = AppModel(dirs: dirs, theme: theme) { _, _ in nil }
+        model.updateAppearance { $0.colorScheme = .dark; $0.darkTheme = "Night"; $0.lightTheme = "Day" }
+        model.setTheme("Day")
+        XCTAssertEqual(model.settings.appearance.darkTheme, "Day")
+        XCTAssertEqual(model.settings.appearance.lightTheme, "Day")
+        XCTAssertEqual(theme.currentThemeName, "Day")
+    }
+
+    /// Settings sees a theme picked in the palette, so choosing its previous
+    /// theme there switches back.
+    func testSettingsFollowsThemePickedInPalette() async throws {
+        let dirs = try ModelFixtures.profile()
+        addTeardownBlock { try? FileManager.default.removeItem(at: dirs.root) }
+        let theme = AppTheme(catalog: catalog(), systemIsDark: true)
+        let model = AppModel(dirs: dirs, theme: theme) { _, _ in nil }
+        model.setTheme("Night")
+        let host = SettingsHostImpl(model: model)
+        let store = SettingsStore(dirs: dirs, configFile: dirs.settings, host: host, theme: theme)
+        host.store = store
+        model.setTheme("Day")
+        for _ in 0..<200 where store.settings.appearance.darkTheme != "Day" { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(store.settings.appearance.darkTheme, "Day")
+        store.setTheme(dark: true, "Night")
+        XCTAssertEqual(theme.currentThemeName, "Night")
+        XCTAssertEqual(model.settings.appearance.darkTheme, "Night")
+        withExtendedLifetime(host) {}
+    }
+
     func testUnknownThemeFallsBackToDefaults() {
         let theme = AppTheme(catalog: ThemeCatalog(entries: []), darkTheme: "Missing", lightTheme: "Missing", systemIsDark: true)
         XCTAssertEqual(TabCore.RGBColor(theme.bg), TabCore.RGBColor(0x232721))

@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.237.1 - 2026-12-21
+
+### Fixed
+
+- Themes picked in the command palette or Settings apply again, including with a fixed Light or Dark appearance.
+
 ## 0.237.0 - 2026-12-21
 
 ### Changed
