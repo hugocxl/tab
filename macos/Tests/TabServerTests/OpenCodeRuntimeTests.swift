@@ -974,7 +974,7 @@ final class MockOpenCodeServer: @unchecked Sendable {
 // MARK: Protected paths and revoking grants
 
 extension OpenCodeRuntimeTests {
-    func testProtectedEditsAndCommandsAskEvenInFullAccess() async throws {
+    func testProtectedEditsAndCommandsOfferNoStandingGrantAndFullAccessAllowsThem() async throws {
         let mock = try server(.v1)
         mock.route("POST", "/session") { _ in .json(["id": "ses_1"]) }
         func ask(_ id: String, _ permission: String, _ patterns: [String], _ metadata: [String: Any]) -> [String: Any] {
@@ -990,15 +990,17 @@ extension OpenCodeRuntimeTests {
         for id in ["per_1", "per_2", "per_3"] { mock.route("POST", "/permission/\(id)/reply") { _ in .json(true) } }
         let recorder = AgentRuntimeRecorder()
         let runtime = runtime(mock, recorder: recorder)
-        try await runtime.setAccess(.fullAccess)
+        try await runtime.setAccess(.standard)
         try await runtime.send(text: "Work", model: nil, reasoningEffort: nil)
-        try await wait("the ordinary command, answered by Full access") {
-            mock.requests.contains { $0.path == "/permission/per_3/reply" }
+        try await wait("all three approvals shown in Ask") { approvals(recorder).filter { !$0.isComplete }.count == 3 }
+        XCTAssertEqual(recorder.transcript["opencode-request:per_1"]?.approval?.decisions.map(\.kind), [.allowOnce, .decline])
+        XCTAssertEqual(recorder.transcript["opencode-request:per_2"]?.approval?.decisions.map(\.kind), [.allowOnce, .decline])
+        XCTAssertEqual(recorder.transcript["opencode-request:per_3"]?.approval?.decisions.map(\.kind), [.allowOnce, .allowForSession, .decline])
+
+        try await runtime.setAccess(.fullAccess)
+        try await wait("Full access approves every pending request") {
+            ["per_1", "per_2", "per_3"].allSatisfy { id in mock.requests.contains { $0.path == "/permission/\(id)/reply" } }
         }
-        try await wait("the protected requests, shown") { approvals(recorder).filter { !$0.isComplete }.count == 2 }
-        XCTAssertEqual(Set(approvals(recorder).filter { !$0.isComplete }.map(\.id)), ["opencode-request:per_1", "opencode-request:per_2"])
-        XCTAssertFalse(mock.requests.contains { $0.path == "/permission/per_1/reply" })
-        XCTAssertFalse(mock.requests.contains { $0.path == "/permission/per_2/reply" })
         runtime.stopAndWait(timeout: 1)
     }
 

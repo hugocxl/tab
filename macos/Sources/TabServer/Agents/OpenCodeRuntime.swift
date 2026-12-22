@@ -523,16 +523,27 @@ internal final class OpenCodeRuntime: AgentSessionRuntime, @unchecked Sendable {
     }
 
     func setAccess(_ mode: AgentAccessMode) async throws {
-        let acp: (any AgentSessionRuntime)? = queue.sync {
+        let (acp, client, toApprove): ((any AgentSessionRuntime)?, OpenCodeHTTPClient?, [(String, Pending)]) = queue.sync {
             // Less access ends what was allowed for the rest of the conversation.
             if accessMode.exceeds(mode) {
                 sessionGrants.removeAll()
                 alwaysAllowed.removeAll()
             }
             accessMode = mode
-            return self.acp
+            let pendingApprovals = mode == .fullAccess
+                ? pending.filter { !$0.value.isQuestion }.sorted { $0.key < $1.key }.map { ($0.key, $0.value) }
+                : []
+            return (self.acp, currentClient, pendingApprovals)
         }
         if let acp { try await acp.setAccess(mode) }
+        if let client {
+            for (key, entry) in toApprove {
+                do {
+                    try await send(entry, decision: "once", answers: nil, reason: nil, client: client)
+                    queue.sync { settle(key, decision: "once", source: .automatic) }
+                } catch {}
+            }
+        }
     }
 
     func setAlwaysAllowed(_ tools: Set<String>) async throws {
@@ -1144,11 +1155,10 @@ internal final class OpenCodeRuntime: AgentSessionRuntime, @unchecked Sendable {
         let callID = ((request["tool"] as? [String: Any])?["callID"] as? String) ?? request["callID"] as? String
         let grantKey = permission + "\u{0}" + patterns.sorted().joined(separator: "\u{0}")
         let generation = self.generation
-        // Settings of agents, git and the shell are the user's to change, every time.
         let protected = Self.touchesProtectedPath(permission: permission, patterns: patterns, metadata: metadata,
                                                   directory: directory)
-        let automatic = !protected
-            && (accessMode == .fullAccess || sessionGrants.contains(grantKey) || alwaysAllowed.contains(permission))
+        let automatic = accessMode == .fullAccess
+            || (!protected && (sessionGrants.contains(grantKey) || alwaysAllowed.contains(permission)))
         var requested: [AgentApprovalRequest.Field] = [.init(label: "Permission", value: permission)]
         if let command = metadata["command"] as? String { requested.append(.init(label: "Command", value: command)) }
         for pattern in patterns.prefix(16) { requested.append(.init(label: "Pattern", value: pattern)) }
@@ -1157,9 +1167,11 @@ internal final class OpenCodeRuntime: AgentSessionRuntime, @unchecked Sendable {
                                         childToolUseID: entry?.toolItemID, childTitle: child == nil ? nil : entry?.description)
         let title = (request["title"] as? String) ?? (metadata["command"] as? String).map { "Run \($0)" }
             ?? (patterns.isEmpty ? "Allow \(permission)" : "Allow \(permission): \(patterns.prefix(3).joined(separator: ", "))")
+        var decisions = Self.decisions(generation, name: name)
+        if protected { decisions.removeAll { $0.kind == .allowForSession } }
         let approval = AgentApprovalRequest(kind: permission == "bash" ? "command" : permission == "edit" ? "file-change" : "tool",
                                             summary: String(title.prefix(2000)), requested: requested,
-                                            decisions: Self.decisions(generation, name: name), origin: origin,
+                                            decisions: decisions, origin: origin,
                                             toolItemID: callID.map(Self.toolItemID))
         let row = AgentChatItem(id: key, kind: .approval, text: String(title.prefix(2000)), detail: agentRuntimeJSON(metadata),
                                 isComplete: false,

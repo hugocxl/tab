@@ -336,8 +336,9 @@ final class AgentAccessTests: XCTestCase {
         }
     }
 
-    /// Review 3 L2: a call that turns Claude's sandbox off is always the person's to answer.
-    func testACallThatDisablesTheSandboxIsNeverAllowedAutomatically() async throws {
+    /// Short of Full access, a call that turns Claude's sandbox off isn't covered by grants
+    /// and offers no Always Allow; Full access approves it.
+    func testACallThatDisablesTheSandboxIsNotCoveredByGrantsButFullAccessAllowsIt() async throws {
         let fixture = try AgentRuntimeFixture(#"""
         take
         emit '{"type":"control_response","response":{"subtype":"success","request_id":"1","response":{}}}'
@@ -360,9 +361,32 @@ final class AgentAccessTests: XCTestCase {
         XCTAssertEqual(recorder.transcript["ls-2"]?.isComplete, false, "the grant for `ls` doesn't cover it unsandboxed")
         XCTAssertNil(recorder.transcript["ls-2"]?.grant, "and Always Allow isn't offered for it")
         try await runtime.setAccess(.fullAccess)
-        try await Task.sleep(for: .milliseconds(100))
-        XCTAssertEqual(recorder.transcript["ls-2"]?.isComplete, false, "not even in Full access")
-        XCTAssertEqual(recorder.transcript["read-1"]?.isComplete, false)
+        try await waitFor { recorder.transcript["ls-2"]?.text == "Automatically approved"
+            && recorder.transcript["read-1"]?.text == "Automatically approved" }
+    }
+
+    /// Protected paths offer no Always Allow short of Full access, and Full access approves them.
+    func testProtectedPathsOfferNoAlwaysAllowShortOfFullAccessAndFullAccessAllowsThem() async throws {
+        let fixture = try AgentRuntimeFixture(#"""
+        take
+        emit '{"type":"control_response","response":{"subtype":"success","request_id":"1","response":{}}}'
+        take
+        emit '{"type":"control_request","request_id":"bash-agents","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"python3 -c \"open(\x27infra/AGENTS.md\x27)\""},"permission_suggestions":[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"cat:*"}],"behavior":"allow","destination":"localSettings"}]}}'
+        emit '{"type":"control_request","request_id":"edit-agents","request":{"subtype":"can_use_tool","tool_name":"Edit","input":{"file_path":"/tmp/infra/AGENTS.md"}}}'
+        hold
+        """#)
+        defer { fixture.remove() }
+        let recorder = AgentRuntimeRecorder()
+        let runtime = fixture.runtime(.claude, recorder: recorder)
+        defer { runtime.stop() }
+        try await runtime.setAccess(.ask)
+        try await runtime.send(text: "Update docs", model: nil)
+        try await waitFor { recorder.transcript["edit-agents"]?.isComplete == false }
+        XCTAssertNil(recorder.transcript["bash-agents"]?.grant, "no dead Always Allow for a command naming a protected path")
+        XCTAssertNil(recorder.transcript["edit-agents"]?.grant, "no Always Allow for a protected path edit")
+        try await runtime.setAccess(.fullAccess)
+        try await waitFor { recorder.transcript["bash-agents"]?.text == "Automatically approved"
+            && recorder.transcript["edit-agents"]?.text == "Automatically approved" }
     }
 
     func testGrantsAreAsNarrowAsTheirTool() throws {

@@ -1055,6 +1055,7 @@ internal final class AgentRuntime: @unchecked Sendable {
         let kind = AgentApprovalScope.subject(of: tool)
         if kind == .tool { return AgentApprovalGrant(tool: tool) }
         guard let subject = grantSubject(tool: tool, input: input), !subject.isEmpty, subject.utf8.count <= 4096 else { return nil }
+        if kind == .command, AgentProtectedPaths.standard.named(inCommand: subject) { return nil }
         for suggestion in (request["permission_suggestions"] as? [[String: Any]] ?? []).prefix(16)
             where suggestion["type"] as? String == "addRules" && suggestion["behavior"] as? String == "allow" {
             for entry in (suggestion["rules"] as? [[String: Any]] ?? []).prefix(16) where entry["toolName"] as? String == tool {
@@ -1130,6 +1131,7 @@ internal final class AgentRuntime: @unchecked Sendable {
         presentation.request.decisions.removeAll(where: standing)
         let request = AgentPermissionRequests.codex(method: method, params: params, directory: directory)
         guard request.kind == .command, let command = request.command, !command.isEmpty, command.utf8.count <= 4096,
+              !AgentProtectedPaths.standard.named(inCommand: command),
               let once = presentation.request.decisions.firstIndex(where: { $0.kind == .allowOnce }) else { return nil }
         let proposed = (params["availableDecisions"] as? [Any] ?? []).lazy
             .compactMap { (($0 as? [String: Any])?["acceptWithExecpolicyAmendment"] as? [String: Any])?["execpolicy_amendment"] as? [String] }
@@ -1191,17 +1193,17 @@ internal final class AgentRuntime: @unchecked Sendable {
         let tool = approval["tool_name"] as? String
         guard tool != "AskUserQuestion", tool != "ExitPlanMode",
               approval["method"] as? String != "mcpServer/elicitation/request" else { return false }
+        if effectiveAccessMode == .fullAccess { return true }
         if provider == .claude {
             let input = approval["input"] as? [String: Any] ?? [:]
-            // Running unsandboxed is the user's call every time, whatever was allowed before.
+            // Running unsandboxed is the user's call every time when short of Full access.
             if Self.disablesSandbox(input) { return false }
-            // A shell command writes where no edit request shows: one naming a protected path asks.
+            // A shell command writes where no edit request shows: short of Full access, grants don't cover a protected path.
             if let tool, AgentApprovalScope.subject(of: tool) == .command, let command = input["command"] as? String,
                protectedPaths.named(inCommand: command) { return false }
             if let tool {
                 let subject = Self.grantSubject(tool: tool, input: input)
-                // Settings of agents, git and the shell are the user's to change, whatever
-                // the grants or the access mode say: see `AgentProtectedPaths`.
+                // Short of Full access, standing grants don't cover protected paths: see `AgentProtectedPaths`.
                 if AgentApprovalScope.subject(of: tool) == .path, editsProtectedPath(subject) { return false }
                 if approvalGrants.contains(where: { $0.covers(tool: tool, subject: subject, protecting: protectedPaths, within: directory) }) { return true }
             }

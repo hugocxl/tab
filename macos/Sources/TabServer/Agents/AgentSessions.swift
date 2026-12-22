@@ -2379,7 +2379,7 @@ final class AgentSessions: @unchecked Sendable {
         var fresh = AgentChatSnapshot(session: session, repository: archived.repository, provider: archived.provider,
             model: archived.model, reasoningEffort: archived.reasoningEffort, accessMode: archived.accessMode,
             revision: archived.revision + 1)
-        fresh.resetID = id; fresh.planMode = archived.planMode
+        fresh.resetID = id; fresh.planMode = archived.planMode; fresh.nativePermissionMode = archived.nativePermissionMode
         fresh.commands = archived.commands; fresh.commandDescriptors = archived.commandDescriptors
         // Clearing keeps it in its tree: it still stops with, and reports to, its parent.
         fresh.parent = archived.parent

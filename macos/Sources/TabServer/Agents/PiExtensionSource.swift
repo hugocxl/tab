@@ -246,16 +246,16 @@ export default function tabExtension(pi: ExtensionAPI) {
     (pi.getAllTools?.() ?? []).some((tool) => tool.name === name && tool.sourceInfo?.source === "builtin");
 
   // Pi leaves permissions to extensions. Tab asks through Pi's own confirm dialog, which
-  // reaches Tab as an extension UI request. Ask and Tab's standard access, which is Pi's Ask,
-  // ask before every edit and command; Full access asks only before an edit of agent, Git or
-  // shell settings, or a command naming them.
+  // reaches Tab as an extension UI request. Full access runs every tool without asking; Ask
+  // and Tab's standard access ask before every edit and command, and mark protected paths so
+  // standing grants don't cover them.
   pi.on("tool_call", async (event, ctx) => {
     const mode = accessMode();
+    if (mode === "fullAccess") return;
     const { toolName, input } = event;
     if (READ_ONLY_TOOLS.has(toolName) && isBuiltinTool(toolName)) return;
     const touchesProtected = (FILE_CHANGE_TOOLS.has(toolName) && (await editsProtectedPath(input, ctx.cwd))) ||
       (toolName === "bash" && commandNamesProtectedPath(input));
-    if (mode === "fullAccess" && !touchesProtected) return;
     const title = touchesProtected ? `Allow ${toolName}? ${PROTECTED_MARKER}` : `Allow ${toolName}?`;
     const approved = await ctx.ui.confirm(title, summary(input), { signal: ctx.signal });
     if (!approved) return { block: true, reason: `${toolName} was declined in Tab.` };

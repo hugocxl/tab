@@ -483,7 +483,7 @@ final class PiAgentRuntimeTests: XCTestCase {
 // MARK: - Model manifest
 
 extension PiAgentRuntimeTests {
-    func testFullAccessStillAsksBeforeProtectedPathsAndOffersNoStandingAllow() async throws {
+    func testProtectedPathsOfferNoStandingAllowInAskAndFullAccessAllowsEverything() async throws {
         let recorder = AgentRuntimeRecorder()
         let models = Self.models.replacingOccurrences(of: "ID", with: "tab-2")
         let (runtime, fixture) = try runtime(#"""
@@ -496,7 +496,7 @@ extension PiAgentRuntimeTests {
         take
         emit '{"type":"response","id":"tab-3","command":"prompt","success":true}'
         emit '{"type":"agent_start"}'
-        emit '{"type":"extension_ui_request","id":"ui-1","method":"confirm","title":"Allow bash?","message":"{\"command\":\"ls\"}"}'
+        emit '{"type":"extension_ui_request","id":"ui-1","method":"confirm","title":"Allow bash?","message":"{\"command\":\"echo x >> .git/hooks/pre-commit\"}"}'
         take
         emit '{"type":"extension_ui_request","id":"ui-2","method":"confirm","title":"Allow bash?","message":"{\"command\":\"echo x >> .git/hooks/pre-commit\"}"}'
         take
@@ -505,21 +505,21 @@ extension PiAgentRuntimeTests {
         emit '{"type":"response","id":"tab-4","command":"get_entries","success":true,"data":{"entries":[]}}'
         hold
         """#, recorder: recorder)
-        try await runtime.setAccess(.fullAccess)
+        try await runtime.setAccess(.standard)
         try await runtime.send(text: "Work", model: nil, reasoningEffort: nil)
-        try await wait(recorder) { recorder.transcript["pi-request:ui-2"] != nil }
-        XCTAssertNil(recorder.transcript["pi-request:ui-1"], "Full access answers an ordinary command itself")
-        let card = try XCTUnwrap(recorder.transcript["pi-request:ui-2"])
-        XCTAssertEqual(card.approval?.decisions.map(\.kind), [.allowOnce, .decline], "a protected path is allowed once at most")
+        try await wait(recorder) { recorder.transcript["pi-request:ui-1"] != nil }
+        let card = try XCTUnwrap(recorder.transcript["pi-request:ui-1"])
+        XCTAssertEqual(card.approval?.decisions.map(\.kind), [.allowOnce, .decline], "short of Full access, a protected path is allowed once at most")
         do {
-            try await runtime.decide(request: "pi-request:ui-2", decision: "session", answers: nil)
+            try await runtime.decide(request: "pi-request:ui-1", decision: "session", answers: nil)
             XCTFail("no standing allow for a protected path")
         } catch {}
-        try await runtime.decide(request: "pi-request:ui-2", decision: "decline", answers: nil)
+        try await runtime.setAccess(.fullAccess)
         try await wait(recorder) { recorder.statuses.last == .idle }
+        XCTAssertNil(recorder.transcript["pi-request:ui-2"], "Full access answers even protected-path confirms itself")
         let sent = try fixture.messages()
         XCTAssertEqual(sent.first { $0["id"] as? String == "ui-1" }?["confirmed"] as? Bool, true)
-        XCTAssertEqual(sent.first { $0["id"] as? String == "ui-2" }?["confirmed"] as? Bool, false)
+        XCTAssertEqual(sent.first { $0["id"] as? String == "ui-2" }?["confirmed"] as? Bool, true)
         runtime.stopAndWait(timeout: 2)
     }
 }

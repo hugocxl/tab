@@ -551,6 +551,33 @@ public final class AgentChatController {
         return page
     }
 
+    /// The permission levels the conversation's provider honors; none once closed.
+    public var permissionLevels: [AgentPermissionLevel] {
+        guard let snapshot, snapshot.status != .closed else { return [] }
+        return AgentPermissionLevel.levels(for: snapshot.provider)
+    }
+
+    /// What the conversation may currently do without asking.
+    public var permissionLevel: AgentPermissionLevel {
+        guard let snapshot else { return .default }
+        return AgentPermissionLevel(provider: snapshot.provider, access: snapshot.accessMode,
+                                    native: snapshot.nativePermissionMode)
+    }
+
+    /// Sets the conversation's permission level, applying access changes immediately and native
+    /// modes from the next message.
+    public func setPermissionLevel(_ level: AgentPermissionLevel) async throws {
+        guard let snapshot, snapshot.status != .closed else { return }
+        let wanted = level.settings(for: snapshot.provider)
+        let client = try connectedClient()
+        if wanted.native != snapshot.nativePermissionMode {
+            acceptReply(try await client.agentConversation(.setNativePermissionMode(session: session, mode: wanted.native)))
+        }
+        if wanted.access != (snapshot.accessMode ?? .standard) {
+            accept(try await client.agentChat(.setAccess(session: session, mode: wanted.access)))
+        }
+    }
+
     /// The provider's own permission modes, such as Claude Code's Accept edits.
     public var nativePermissionModes: [AgentNativePermissionMode] {
         guard let snapshot, snapshot.status != .closed else { return [] }

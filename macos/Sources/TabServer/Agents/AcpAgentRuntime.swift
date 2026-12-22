@@ -1771,13 +1771,14 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         touchHoldIfHeld()
     }
 
-    /// Whether Tab allows `permission` itself, after the policy: a grant the person made
-    /// covers its command, or the access mode allows its kind. Never a protected path's edit.
+    /// Whether Tab allows `permission` itself: Full access approves every tool call, else a
+    /// standing grant covers its command or the access mode allows its kind, short of protected paths.
     private func allowsByGrantOrAccess(_ permission: Permission) -> Bool {
-        guard !permission.protectedEdit else { return false }
         // After a tool call Tab couldn't read, it can't know what a request covers.
         guard !updates.undecodableToolCall else { return false }
-        // A command writes where no edit request shows: one naming a protected path asks.
+        if accessMode == .fullAccess { return true }
+        guard !permission.protectedEdit else { return false }
+        // A command writes where no edit request shows: short of Full access, grants don't cover a protected path.
         if let command = permission.command, AgentProtectedPaths.standard.named(inCommand: command) { return false }
         if let command = permission.command,
            approvalGrants.contains(where: { $0.covers(tool: AgentRuntime.codexCommandTool, subject: command) }) {
@@ -1791,6 +1792,7 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
     /// “always allow” isn't offered at all, as the agent would keep it out of Tab's reach.
     private static func heldGrant(for request: AgentPermissionRequest, options: [[String: Any]]) -> AgentApprovalGrant? {
         guard request.kind == .command, let command = request.command, !command.isEmpty, command.utf8.count <= 4096,
+              !AgentProtectedPaths.standard.named(inCommand: command),
               options.contains(where: { $0["kind"] as? String == "allow_once" }) else { return nil }
         let grant = AgentApprovalGrant.command(command, tool: AgentRuntime.codexCommandTool)
         return grant.covers(tool: AgentRuntime.codexCommandTool, subject: command) ? grant : nil
@@ -2127,9 +2129,11 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
             } else {
                 // Attachments' folders are read, never written.
                 let real = try AcpClientFiles.resolve(path, cwd: directory, roots: [directory])
-                guard !AgentPermissionRequests.editsProtectedPath(real, in: directory, protecting: .standard),
-                      !AgentPermissionRequests.editsProtectedPath(path, in: directory, protecting: .standard) else {
-                    throw AcpClientFiles.Failure.invalid("'\(path)' is a protected file only you can change.")
+                if accessMode != .fullAccess {
+                    guard !AgentPermissionRequests.editsProtectedPath(real, in: directory, protecting: .standard),
+                          !AgentPermissionRequests.editsProtectedPath(path, in: directory, protecting: .standard) else {
+                        throw AcpClientFiles.Failure.invalid("'\(path)' is a protected file only you can change.")
+                    }
                 }
                 guard allowsClientWrite(real) else {
                     throw AcpClientFiles.Failure.invalid("\(name) can write '\(path)' only once you allow that edit, or in Full access.")
@@ -2174,11 +2178,11 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         return forms.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
     }
 
-    /// Whether the agent may start `command` with `args` in Tab's terminals: one the person or
-    /// Tab allowed this turn, each allowance used once (one that named no command allows one
-    /// command), or one a grant of the person's covers, or any in Full access. One naming a
-    /// protected path runs only as a command the person allowed.
+    /// Whether the agent may start `command` with `args` in Tab's terminals: any in Full
+    /// access, else one the person allowed this turn (used once), or one a standing grant covers
+    /// short of protected paths.
     func allowsClientCommand(_ command: String, args: [String]) -> Bool {
+        if accessMode == .fullAccess { return true }
         let forms = Self.commandForms(command, args: args)
         let protected = forms.contains { AgentProtectedPaths.standard.named(inCommand: $0) }
         if busy, let index = executeApprovals.firstIndex(where: { approval in
@@ -2191,7 +2195,6 @@ internal final class AcpAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
             return true
         }
         guard !protected else { return false }
-        if accessMode == .fullAccess { return true }
         return forms.contains { form in approvalGrants.contains { $0.covers(tool: AgentRuntime.codexCommandTool, subject: form) } }
     }
 

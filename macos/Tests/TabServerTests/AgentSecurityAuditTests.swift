@@ -215,14 +215,14 @@ final class AgentSecurityAuditTests: XCTestCase {
         XCTAssertEqual(PiAgentRuntime.confirmedTool("Allow bash? \(PiExtensionSource.protectedMarker)"), "bash")
     }
 
-    func testPiExtensionAsksBeforeEditsInAskAndProtectsPathsInFullAccess() {
+    func testPiExtensionAsksBeforeEditsInAskAndRunsWithoutAskingInFullAccess() {
         let source = PiExtensionSource.source
         XCTAssertFalse(source.contains("__TAB_PROTECTED"), "every placeholder is filled in")
         XCTAssertFalse(source.contains("isWorkspaceEdit"), "standard access, Pi's Ask, no longer lets edits through unasked")
         for name in AgentProtectedPaths.standard.folders.union(AgentProtectedPaths.standard.files) {
             XCTAssertTrue(source.contains("\"\(name.lowercased())\""), "the extension protects \(name)")
         }
-        XCTAssertTrue(source.contains(#"if (mode === "fullAccess" && !touchesProtected) return;"#))
+        XCTAssertTrue(source.contains(#"if (mode === "fullAccess") return;"#))
         XCTAssertTrue(source.contains(PiExtensionSource.protectedMarker))
     }
 

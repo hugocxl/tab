@@ -1058,9 +1058,8 @@ final class PiAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
         let itemID = "pi-request:\(nativeID)"
         if method == "confirm" {
             let tool = Self.confirmedTool(title)
-            // Settings of agents, git and the shell are the user's to change, every time.
             let protected = Self.confirmTouchesProtectedPath(title: title, message: message, directory: directory)
-            if !protected, accessMode == .fullAccess || sessionApprovals.contains(key) {
+            if accessMode == .fullAccess || (!protected && sessionApprovals.contains(key)) {
                 write(["type": "extension_ui_response", "id": nativeID, "confirmed": true])
                 return
             }
@@ -1229,10 +1228,10 @@ final class PiAgentRuntime: AgentSessionRuntime, @unchecked Sendable {
             // Less access ends what was allowed for the rest of the conversation.
             if self.accessMode.exceeds(mode) { self.sessionApprovals.removeAll() }
             self.accessMode = mode
-            // Full access answers waiting confirms at once, short of protected paths'; a stricter
-            // mode restarts Pi before the next message.
+            // Full access answers waiting confirms at once; a stricter mode restarts Pi before
+            // the next message.
             guard mode == .fullAccess else { return }
-            for (id, pending) in self.requests where pending.method == "confirm" && !pending.protected {
+            for (id, pending) in self.requests where pending.method == "confirm" {
                 self.requests[id] = nil
                 self.write(["type": "extension_ui_response", "id": pending.nativeID, "confirmed": true])
                 self.settle(id, outcome: .init(decision: "allow", kind: .allowOnce, title: "Allowed", source: .automatic))

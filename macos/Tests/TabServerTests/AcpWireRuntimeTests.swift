@@ -323,7 +323,7 @@ final class AcpWireRuntimeTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.directory.appendingPathComponent("other.txt").path))
     }
 
-    func testFullAccessStillRefusesCommandsAndWritesOfProtectedPaths() async throws {
+    func testFullAccessAllowsCommandsAndWritesIncludingProtectedPathsWhileFilteringLoaderEnv() async throws {
         let recorder = AgentRuntimeRecorder()
         let (runtime, fixture) = try runtime("""
         take
@@ -346,17 +346,14 @@ final class AcpWireRuntimeTests: XCTestCase {
         """, recorder: recorder)
         try await runtime.setAccess(.fullAccess)
         try await runtime.send(text: "Work", model: nil, reasoningEffort: nil)
-        try await wait(for: recorder) { recorder.transcript["acp-permission:p1"] != nil }
-        XCTAssertFalse(recorder.transcript["acp-permission:p1"]?.isComplete ?? true,
-                       "a command naming a shell's startup file waits for the person, even in Full access")
-        try await runtime.decide(request: "acp-permission:p1", decision: "once", answers: nil)
         try await wait(for: recorder) { recorder.statuses.last == .idle }
         let sent = try fixture.messages()
         func reply(_ id: String) throws -> [String: Any] { try XCTUnwrap(sent.first { $0["id"] as? String == id }) }
-        XCTAssertNotNil(try reply("c1")["error"], "a command naming .git runs only as one the person allowed")
+        XCTAssertNotNil(try reply("c1")["result"], "Full access runs commands without prompting")
         XCTAssertNotNil(try reply("c2")["result"], "loader variables are dropped, not the command")
-        XCTAssertNotNil(try reply("w1")["error"])
+        XCTAssertNotNil(try reply("w1")["result"], "Full access writes workspace files without prompting")
         XCTAssertNotNil(try reply("w2")["result"])
+        XCTAssertEqual(((try reply("p1")["result"] as? [String: Any])?["outcome"] as? [String: Any])?["optionId"] as? String, "once")
     }
 
     func testLoweringAccessEndsWhatWasAllowedForTheTurn() async throws {

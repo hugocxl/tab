@@ -549,27 +549,28 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate,
         return UIMenu(title: "Conversation", options: .displayInline, children: children)
     }
 
-    /// The provider's own permission modes, such as Claude Code's Accept edits.
+    /// What the conversation may do without asking: Ask, Accept edits, Auto, Full access.
     private func permissionMenu() -> UIMenu? {
-        let modes = controller.nativePermissionModes
-        guard !modes.isEmpty else { return nil }
-        let current = controller.snapshot?.nativePermissionMode
-        let choices: [AgentNativePermissionMode?] = [nil] + modes
-        let actions = choices.map { mode in
-            UIAction(title: mode?.title ?? "Ask for edits", state: current == mode ? .on : .off) { [weak self] _ in
-                self?.setPermissionMode(mode)
+        let levels = controller.permissionLevels
+        guard !levels.isEmpty, let provider = controller.snapshot?.provider else { return nil }
+        let current = controller.permissionLevel
+        let actions = levels.map { level in
+            let action = UIAction(title: level.title, state: current == level ? .on : .off) { [weak self] _ in
+                self?.setPermissionLevel(level)
             }
+            action.subtitle = level.summary(for: provider)
+            return action
         }
         let menu = UIMenu(title: "Permissions", image: UIImage(systemName: "checkmark.shield"), children: actions)
-        menu.subtitle = current?.title ?? "Ask for edits"
+        menu.subtitle = current.title
         return menu
     }
 
-    private func setPermissionMode(_ mode: AgentNativePermissionMode?) {
+    private func setPermissionLevel(_ level: AgentPermissionLevel) {
         Task { [weak self] in
             guard let self else { return }
             do {
-                try await controller.setNativePermissionMode(mode)
+                try await controller.setPermissionLevel(level)
             } catch {
                 showProblem("Couldn't change permissions: \(error.localizedDescription)")
             }

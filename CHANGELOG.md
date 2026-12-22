@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.237.3 - 2026-12-22
+
+### Fixed
+
+- Full access now approves all agent tool calls without prompting for protected paths or unsandboxed commands.
+
 ## 0.237.2 - 2026-12-22
 
 ### Fixed

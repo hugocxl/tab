@@ -1,31 +1,19 @@
 import Foundation
 
-/// Files and folders that configure agents, tools or code execution, which Tab never lets
-/// an agent change without asking.
+/// Files and folders that configure agents, tools or code execution, which standing grants
+/// never cover.
 ///
 /// A write to one of them can hand out permissions outside Tab's sight: a repository's
 /// `.claude/settings.local.json` can allow every command, `.mcp.json` can start any program,
 /// `.git/config` and `.git/hooks` run commands on the next `git status` or commit, and `.envrc`
-/// or a shell's startup file runs in every later shell. So no standing grant, no Accept edits,
-/// no Full access and no `.allow` from an `AgentPermissionPolicy` answers an edit of a protected
-/// path: the person is always asked. Reading them is unaffected.
+/// or a shell's startup file runs in every later shell. Short of Full access, no standing grant
+/// answers an edit of a protected path or a command that names one: the person is asked. Full
+/// access approves all tool calls without asking, and reading these files is unaffected.
 ///
 /// A path is protected when any of its folders below the repository's, or the file itself, has a
 /// name in `folders`, or its file name is in `files`, compared without regard to case. The
-/// standard list leaves
-/// out build files such as `Makefile` and `package.json` on purpose: they are the repository's
-/// own code, which building or testing it runs anyway, and asking about each edit to them
-/// would make Accept edits useless in most repositories.
-///
-/// A host extends or trims the list through `AgentPermissionPolicy.protectedPaths`; one that
-/// trusts the agent with its editor settings, say, removes `.vscode`, after which its policy
-/// may allow those edits too.
-///
-/// ```swift
-/// var policy = AgentPermissionPolicy { _ in .ask }
-/// policy.protectedPaths.files.insert("Justfile")
-/// policy.protectedPaths.folders.remove(".vscode")
-/// ```
+/// standard list leaves out build files such as `Makefile` and `package.json` on purpose: they
+/// are the repository's own code, which building or testing it runs anyway.
 public struct AgentProtectedPaths: Sendable, Hashable {
     /// Folder names whose contents are protected, such as `.git`; a file with such a name,
     /// as a worktree's `.git` file, is protected too.

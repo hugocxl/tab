@@ -300,7 +300,7 @@ final class CodexProtocolTests: XCTestCase {
     }
 
     /// A newer Codex leaves the files off a file change's approval; the item named them, and
-    /// a protected one asks even in Full access.
+    /// Full access answers it automatically once enabled.
     func testFileChangeApprovalsGetTheirItemsFiles() async throws {
         let fixture = try AgentRuntimeFixture(#"""
         take
@@ -318,13 +318,15 @@ final class CodexProtocolTests: XCTestCase {
         let recorder = AgentRuntimeRecorder()
         let runtime = fixture.runtime(.codex, recorder: recorder)
         defer { runtime.stop() }
-        try await runtime.setAccess(.fullAccess)
+        try await runtime.setAccess(.standard)
         try await runtime.send(text: "Edit", model: "gpt-5", reasoningEffort: .medium)
         try await waitFor { recorder.statuses.last == .waiting }
         let card = try XCTUnwrap(recorder.transcript["ask"]?.approval)
         XCTAssertEqual(card.requested.map(\.label), ["Edits", "Creates"])
         XCTAssertEqual(card.requested.map(\.value), [".git/config", "Sources/new.swift"])
-        XCTAssertNil(card.outcome, "A protected path is the person's to allow, whatever the access mode")
+        XCTAssertNil(card.outcome)
+        try await runtime.setAccess(.fullAccess)
+        try await waitFor { recorder.transcript["ask"]?.approval?.outcome?.source == .automatic }
     }
 
     func testSteersCarryTheirIDAndOnesCodexNeverTookAreSaidToHaveNotReachedIt() async throws {

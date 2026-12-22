@@ -113,7 +113,7 @@ public enum AgentPermissionLevel: String, Codable, Hashable, Sendable, CaseItera
             "\(provider.name)'s own Auto mode approves routine tool calls and asks you about the rest."
         case (.fullAccess, _):
             "Tab approves every permission request, including commands and file changes, and the provider's sandbox is off. "
-                + "Questions, leaving plan mode, edits of agent, Git and shell settings, and commands that name them still ask. "
+                + "Questions and leaving plan mode still ask. "
                 + "Anything the agent reads can steer it, so use this only with content you trust."
         }
     }
