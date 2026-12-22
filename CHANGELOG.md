@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.237.4 - 2026-12-22
+
+### Fixed
+
+- Permission regression test now sends valid JSON for protected-path bash commands.
+
 ## 0.237.3 - 2026-12-22
 
 ### Fixed

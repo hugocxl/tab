@@ -371,7 +371,7 @@ final class AgentAccessTests: XCTestCase {
         take
         emit '{"type":"control_response","response":{"subtype":"success","request_id":"1","response":{}}}'
         take
-        emit '{"type":"control_request","request_id":"bash-agents","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"python3 -c \"open(\x27infra/AGENTS.md\x27)\""},"permission_suggestions":[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"cat:*"}],"behavior":"allow","destination":"localSettings"}]}}'
+        emit '{"type":"control_request","request_id":"bash-agents","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"cat infra/AGENTS.md"},"permission_suggestions":[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"cat:*"}],"behavior":"allow","destination":"localSettings"}]}}'
         emit '{"type":"control_request","request_id":"edit-agents","request":{"subtype":"can_use_tool","tool_name":"Edit","input":{"file_path":"/tmp/infra/AGENTS.md"}}}'
         hold
         """#)
