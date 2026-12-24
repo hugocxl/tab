@@ -59,4 +59,102 @@ final class ServerProxyTests: XCTestCase {
         XCTAssertNotEqual(first, BrowserProfiles.remoteIdentifier(profile: "work", server: server))
         XCTAssertNotEqual(first, BrowserProfiles.remoteIdentifier(profile: "", server: ServerId()))
     }
+
+    func testLoopbackHTTPProxyRewritesReservedHostOriginAndReferer() {
+        XCTAssertEqual(LoopbackHTTPProxy.unproxiedHostHeader("localhost.tab-remote:4321"), "localhost:4321")
+        XCTAssertEqual(LoopbackHTTPProxy.unproxiedHostHeader("LOCALHOST.TAB-REMOTE."), "localhost")
+        XCTAssertEqual(LoopbackHTTPProxy.unproxiedHostHeader("127.0.0.1.tab-remote:8080"), "127.0.0.1:8080")
+        XCTAssertEqual(LoopbackHTTPProxy.unproxiedHostHeader("ip6-localhost.tab-remote:5173"), "[::1]:5173")
+        XCTAssertEqual(LoopbackHTTPProxy.unproxiedHostHeader("ip6-localhost.tab-remote"), "[::1]")
+        XCTAssertEqual(LoopbackHTTPProxy.unproxiedHostHeader("example.com:443"), "example.com:443")
+
+        var rewriter = LoopbackHTTPProxy.RequestRewriter()
+        let raw = "GET / HTTP/1.1\r\n" +
+            "Host: localhost.tab-remote:4321\r\n" +
+            "Origin: http://localhost.tab-remote:4321\r\n" +
+            "Referer: http://localhost.tab-remote:4321/docs?x=1\r\n" +
+            "User-Agent: Tab\r\n\r\n"
+        var heads: [Bool] = []
+        // Split across arbitrary TCP boundaries to verify incremental buffering.
+        var output = Data()
+        let bytes = Array(raw.utf8)
+        for index in stride(from: 0, to: bytes.count, by: 7) {
+            let chunk = Data(bytes[index ..< min(index + 7, bytes.count)])
+            output.append(rewriter.feed(chunk) { heads.append($0) })
+        }
+        let rewritten = String(decoding: output, as: UTF8.self)
+        XCTAssertTrue(rewritten.contains("Host: localhost:4321\r\n"), rewritten)
+        XCTAssertTrue(rewritten.contains("Origin: http://localhost:4321\r\n"), rewritten)
+        XCTAssertTrue(rewritten.contains("Referer: http://localhost:4321/docs?x=1\r\n"), rewritten)
+        XCTAssertFalse(rewritten.contains("tab-remote"), rewritten)
+        XCTAssertEqual(heads, [false])
+    }
+
+    func testLoopbackHTTPProxyHandlesKeepAliveBodiesChunkedAndWebSocketUpgrade() {
+        var rewriter = LoopbackHTTPProxy.RequestRewriter()
+        var heads: [Bool] = []
+
+        // 1. POST with Content-Length
+        let post = "POST /api HTTP/1.1\r\nHost: localhost.tab-remote:3000\r\nContent-Length: 5\r\n\r\nhello"
+        // 2. Chunked POST
+        let chunked = "POST /stream HTTP/1.1\r\nHost: 127.0.0.1.tab-remote:3000\r\nTransfer-Encoding: chunked\r\n\r\n" +
+            "4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n"
+        // 3. HEAD request
+        let head = "HEAD /check HTTP/1.1\r\nHost: ip6-localhost.tab-remote:3000\r\n\r\n"
+        // 4. WebSocket upgrade followed by raw frames
+        let upgrade = "GET /ws HTTP/1.1\r\nHost: localhost.tab-remote:3000\r\nOrigin: http://localhost.tab-remote:3000\r\n" +
+            "Upgrade: websocket\r\nConnection: Upgrade\r\n\r\n"
+        let wsFrame = Data([0x81, 0x02, 0x68, 0x69])
+
+        var out = Data()
+        out.append(rewriter.feed(Data((post + chunked + head + upgrade).utf8)) { heads.append($0) })
+        out.append(rewriter.feed(wsFrame) { heads.append($0) })
+
+        XCTAssertEqual(heads, [false, false, true, false])
+        let prefix = String(decoding: out.dropLast(wsFrame.count), as: UTF8.self)
+        XCTAssertTrue(prefix.contains("Host: localhost:3000\r\nContent-Length: 5\r\n\r\nhello"))
+        XCTAssertTrue(prefix.contains("Host: 127.0.0.1:3000\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n"))
+        XCTAssertTrue(prefix.contains("Host: [::1]:3000\r\n\r\n"))
+        XCTAssertTrue(prefix.contains("Host: localhost:3000\r\nOrigin: http://localhost:3000\r\nUpgrade: websocket"))
+        XCTAssertEqual(out.suffix(wsFrame.count), wsFrame, "raw WebSocket frames pass through untouched")
+    }
+
+    func testLoopbackHTTPProxyRewritesResponseRedirectsCORSAndStreamsChunks() {
+        var rewriter = LoopbackHTTPProxy.ResponseRewriter()
+        var pendingHeads = [false, true, false, false]
+        let popHead = { pendingHeads.removeFirst() }
+
+        // 1. 302 redirect + CORS header with empty body
+        let redirect = "HTTP/1.1 302 Found\r\nLocation: http://localhost:4321/login\r\n" +
+            "Access-Control-Allow-Origin: http://localhost:4321\r\nContent-Length: 0\r\n\r\n"
+        // 2. HEAD response with non-zero Content-Length (must NOT wait for body!)
+        let headReply = "HTTP/1.1 200 OK\r\nContent-Length: 9999\r\n\r\n"
+        // 3. 100 Continue interim + chunked 200 OK
+        let interim = "HTTP/1.1 100 Continue\r\n\r\n"
+        let chunkedStart = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n"
+        let chunkedEnd = "0\r\n\r\n"
+        // 4. 101 Switching Protocols + raw WebSocket payload
+        let switched = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n"
+        let rawWS = Data([0x81, 0x03, 0x62, 0x79, 0x65])
+
+        let first = String(decoding: rewriter.feed(Data((redirect + headReply + interim + chunkedStart).utf8), popIsHead: popHead), as: UTF8.self)
+        XCTAssertTrue(first.contains("Location: http://localhost.tab-remote:4321/login\r\n"), first)
+        XCTAssertTrue(first.contains("Access-Control-Allow-Origin: http://localhost.tab-remote:4321\r\n"), first)
+        XCTAssertTrue(first.contains("5\r\nhello\r\n"), "chunked data streams immediately without waiting for final chunk")
+
+        var rest = rewriter.feed(Data((chunkedEnd + switched).utf8), popIsHead: popHead)
+        rest.append(rewriter.feed(rawWS, popIsHead: popHead))
+        XCTAssertEqual(rest.suffix(rawWS.count), rawWS)
+        XCTAssertTrue(pendingHeads.isEmpty)
+    }
+
+    func testLoopbackHTTPProxyPassesTLSThroughImmediately() {
+        let clientHello = Data([0x16, 0x03, 0x01, 0x00, 0x05, 0x01, 0x00, 0x00, 0x01, 0x00])
+        var requestRewriter = LoopbackHTTPProxy.RequestRewriter()
+        XCTAssertEqual(requestRewriter.feed(clientHello), clientHello)
+
+        let serverHello = Data([0x16, 0x03, 0x03, 0x00, 0x04, 0x02, 0x00, 0x00, 0x00])
+        var responseRewriter = LoopbackHTTPProxy.ResponseRewriter()
+        XCTAssertEqual(responseRewriter.feed(serverHello), serverHello)
+    }
 }

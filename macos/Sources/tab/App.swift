@@ -27,6 +27,16 @@ enum App {
         return environment["SSH_CONNECTION"] != nil || environment["SSH_TTY"] != nil
     }
 
+    /// Whether `infrastructure.json` marks this Mac as a remote Tab server
+    /// rather than the Mac the user sits at, so the CLI avoids launching a
+    /// local GUI window away from the user when `tabd` can sync the pane.
+    static var isRemoteServer: Bool {
+        guard let infrastructure = (try? TabDirs.profile().infrastructure).flatMap(Infrastructure.read),
+              let receiver = infrastructure.receiver,
+              let here = infrastructure.computers.first(where: { $0.id == receiver }) else { return false }
+        return here.role != .seat
+    }
+
     /// Sends `request`, starting the app first when it isn't running and
     /// `startApp` allows.
     static func call(_ request: AppRequest, timeout: TimeInterval, startApp: Bool) throws -> JSONValue {
@@ -104,7 +114,7 @@ enum BrowserCommandRunner {
 
     /// Sends `invocation` and prints its reply; in a batch, bare `ok` and
     /// `true` replies print nothing.
-    static func run(_ invocation: BrowserInvocation, quiet: Bool = false) throws {
+    static func run(_ invocation: BrowserInvocation, quiet: Bool = false, startApp: Bool? = nil) throws {
         var invocation = invocation
         if let caller {
             invocation = invocation.arg("caller", .string(caller))
@@ -124,7 +134,7 @@ enum BrowserCommandRunner {
             invocation = invocation.arg("state", state)
         }
         let reply = try App.call(invocation.request, timeout: try App.replyTime() + invocation.extraTime,
-                                 startApp: invocation.command == .open)
+                                 startApp: startApp ?? (invocation.command == .open))
         if quiet, reply == .bool(true) || invocation.output == .ok { return }
         switch invocation.output {
         case .ok:

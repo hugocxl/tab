@@ -109,6 +109,16 @@ public struct AgentContext: Hashable, Sendable {
         }
     }
 
+    /// Where the user is viewing this conversation right now.
+    public enum Viewer: Hashable, Codable, Sendable {
+        /// Sitting at this same Mac, looking at Tab on its own screen.
+        case local
+        /// Viewing from another Mac running Tab (e.g. "Hugo’s MacBook Air").
+        case remoteMac(name: String)
+        /// Viewing from Tab on iPhone or iPad (e.g. "Hugo’s iPhone").
+        case mobile(name: String)
+    }
+
     public var place: Place
     public var repository: Repository?
     /// The `tab` program, when known.
@@ -117,14 +127,32 @@ public struct AgentContext: Hashable, Sendable {
     public var infrastructure: Infrastructure?
     /// The computer the agent runs on.
     public var machine: MachineInfo?
+    /// The live client viewing this conversation, when known from the active connection.
+    public var viewer: Viewer?
 
     public init(place: Place, repository: Repository? = nil, cli: String? = nil,
-                infrastructure: Infrastructure? = nil, machine: MachineInfo? = nil) {
+                infrastructure: Infrastructure? = nil, machine: MachineInfo? = nil,
+                viewer: Viewer? = nil) {
         self.place = place
         self.repository = repository
         self.cli = cli
         self.infrastructure = infrastructure
         self.machine = machine
+        self.viewer = viewer
+    }
+
+    /// Compact note prepended to a turn when the user switched computers or devices
+    /// since the agent last heard from them.
+    public static func viewerDelta(to viewer: Viewer, here: String?) -> String {
+        let thisMac = here.map { "**\($0)**" } ?? "this Mac"
+        switch viewer {
+        case .local:
+            return "[Tab context update: The user is now sitting at \(thisMac) directly. Its display, files and `localhost` are local to them again.]"
+        case .remoteMac(let seatName):
+            return "[Tab context update: The user is now viewing you from **\(seatName)**, not \(thisMac). They cannot see this Mac's display — never run `open` or launch GUI apps expecting them to see it. Show web pages and dev servers with `tab pane new browser http://localhost:<port>` (Tab tunnels `localhost` to \(seatName)), simulators with `tab pane new simulator`, and files or diffs with `tab pane new editor|diff`.]"
+        case .mobile(let deviceName):
+            return "[Tab context update: The user is now viewing you from **\(deviceName)** (Tab on iPhone/iPad), not \(thisMac). They cannot see this Mac's display and mobile cannot load `localhost` browser panes. For web previews, bind to `0.0.0.0` and share a reachable Tailscale or LAN URL or a screenshot; simulators still stream via `tab pane new simulator`.]"
+        }
     }
 
     /// Set in an agent pane's environment when its system prompt already
@@ -440,62 +468,127 @@ public struct AgentContext: Hashable, Sendable {
     }
 
     /// Where the agent runs among the user's computers, and how to reach the
-    /// others. Left out for someone with one computer, where it says nothing.
+    /// others. Left out for someone at their only computer, where it says nothing.
     private var computers: String? {
-        guard let infrastructure, infrastructure.computers.count > 1 else { return nil }
-        let here = infrastructure.receiver.flatMap { id in infrastructure.computers.first { $0.id == id } }
-        let seat = infrastructure.seat
-        let atSeat = here.map { $0.role == .seat } ?? false
+        let multiComputer = (infrastructure?.computers.count ?? 0) > 1
+        let here = infrastructure.flatMap { infra in
+            infra.receiver.flatMap { id in infra.computers.first { $0.id == id } }
+        }
+        let seat = infrastructure?.seat
+        let effectiveViewer: Viewer? = viewer ?? {
+            guard multiComputer else { return nil }
+            if here?.role == .seat { return .local }
+            if let seat { return .remoteMac(name: seat.name) }
+            return nil
+        }()
+        let isRemoteViewer: Bool = switch effectiveViewer {
+        case .remoteMac, .mobile: true
+        case .local, nil: false
+        }
+        guard multiComputer || isRemoteViewer else { return nil }
+
+        let atSeat = effectiveViewer == .local || (effectiveViewer == nil && here?.role == .seat)
         let hereName = here?.name ?? machine?.name
         let hardware = (machine ?? here?.machine).map(\.summary).flatMap { $0.isEmpty ? nil : " (\($0))" } ?? ""
 
-        var opening: String
-        switch (hereName, atSeat) {
-        case (let name?, true):
-            opening = "You run on **\(name)**\(hardware), the Mac the user sits at, so its files, processes and " +
-                "`localhost` are the ones the user works with."
-        case (let name?, false):
-            let seatName = seat.map { "**\($0.name)**" } ?? "another Mac"
-            opening = "You run on **\(name)**\(hardware), a Tab server. The user sits at \(seatName) and sees you " +
-                "through Tab there: files, processes and `localhost` here are \(name)'s, not \(seat?.name ?? "theirs"). " +
+        let opening: String
+        var displayGuidance: String?
+        switch effectiveViewer {
+        case .mobile(let deviceName):
+            let hostLabel = hereName.map { "**\($0)**\(hardware)" } ?? "this Mac\(hardware)"
+            opening = "You run on \(hostLabel), a Tab server. The user is viewing you from **\(deviceName)** " +
+                "(Tab on iPhone/iPad): files, processes and `localhost` here are \(hereName ?? "this Mac")'s, not theirs."
+            displayGuidance = """
+            The user cannot see this Mac's display, and Tab on iPhone/iPad cannot load `localhost` browser panes. \
+            Never run `open <url>`, `open <file>`, `open -a ...`, or launch GUI apps here expecting them to see it:
+
+            - Web pages and local dev servers: bind to `0.0.0.0` (for example `--host`) and give the user a \
+            reachable Tailscale or LAN URL for \(hereName ?? "this Mac"), or take a screenshot and share it. \
+            Never tell them to open `localhost` on \(deviceName).
+            - iOS/Android simulators: open with `tab pane new simulator [name]` (streams to \(deviceName)), \
+            never `open -a Simulator`.
+            - Files and diffs: open with `tab pane new editor <file>` or `tab pane new diff <file>`.
+            - Native macOS apps and desktop previews: launching them here opens on this Mac's screen, not \
+            \(deviceName). Share screenshots or explain they need a Mac to interact with it directly.
+            """
+        case .remoteMac(let seatName):
+            let hostLabel = hereName.map { "**\($0)**\(hardware)" } ?? "this Mac\(hardware)"
+            opening = "You run on \(hostLabel), a Tab server. The user sits at **\(seatName)** and sees you " +
+                "through Tab there: files, processes and `localhost` here are \(hereName ?? "this Mac")'s, not \(seatName). " +
                 "Tab's browser panes reach this computer's `localhost` through a tunnel."
-        case (nil, _):
-            opening = "You run on one of the user's computers below."
-        }
+            displayGuidance = """
+            The user cannot see this Mac's display. Never run `open <url>`, `open <file>`, `open -a ...`, or \
+            launch GUI apps here (Safari, Preview, Simulator.app, or a native Mac app) expecting them to see it. \
+            Show results in Tab panes instead, which open on \(seatName):
 
-        let lines = infrastructure.computers.map { computer -> String in
-            let you = computer.id == here?.id ? " (you)" : ""
-            let specs = computer.machine.map(\.summary).flatMap { $0.isEmpty ? nil : " — \($0)" } ?? ""
-            let group = computer.group.map { ", group \($0)" } ?? ""
-            let what: String
-            switch computer.role {
-            case .seat: what = "where the user sits, running the Tab app"
-            case .tabServer: what = "Tab server" + reach(computer, fromSeat: atSeat)
-            case .sshHost: what = "SSH only, no Tab" + reach(computer, fromSeat: atSeat)
-            case .unknown: what = "another computer" + reach(computer, fromSeat: atSeat)
+            - Web pages and local dev servers (`localhost:<port>`): open a Tab browser pane with \
+            `tab pane new browser http://localhost:<port>` (Tab tunnels this Mac's `localhost` to \(seatName) \
+            automatically). Never just tell the user to open `localhost` in their own browser.
+            - iOS/Android simulators: open with `tab pane new simulator [name]` (streams to \(seatName)), \
+            never `open -a Simulator`.
+            - Files and diffs: open with `tab pane new editor <file>` or `tab pane new diff <file>`.
+            - Images, SVGs, HTML previews and PDFs: serve locally and open in `tab pane new browser`, or share \
+            them directly in your reply; never `open` them in Preview.
+            - Native macOS apps: launching a Mac app here opens on this Mac's screen, not \(seatName). Tell the \
+            user and offer screenshots or to build and run on \(seatName) instead.
+            """
+        case .local:
+            if let name = hereName {
+                opening = "You run on **\(name)**\(hardware), the Mac the user sits at, so its files, processes and " +
+                    "`localhost` are the ones the user works with."
+            } else {
+                opening = "You run on the Mac the user sits at."
             }
-            return "- **\(computer.name)**\(you): \(what)\(group)\(specs)"
+        case nil:
+            if let name = hereName, !atSeat {
+                let seatName = seat.map { "**\($0.name)**" } ?? "another Mac"
+                opening = "You run on **\(name)**\(hardware), a Tab server. The user sits at \(seatName) and sees you " +
+                    "through Tab there: files, processes and `localhost` here are \(name)'s, not \(seat?.name ?? "theirs"). " +
+                    "Tab's browser panes reach this computer's `localhost` through a tunnel."
+            } else {
+                opening = "You run on one of the user's computers below."
+            }
         }
 
-        let dest = atSeat ? "a Tab server's name, ID, or SSH host from `tab host list`"
-            : "a Tab server's name, ID, or the address after `ssh` from `tab host list`"
-        return """
-        ## The user's computers
-
-        \(opening) When the user names one of these computers, they mean it; don't search for it.
-
-        \(lines.joined(separator: "\n"))
-
-        Run `tab host list` for live connection state and exact `--host` names, and `tab tab list` or \
-        `tab pane list --all` to find any tab, pane or agent ID across this Mac and connected Tab servers \
-        (each row includes its `host` and session/agent ID). To work on a Tab server, run it there so it keeps \
-        running and shows in Tab: `tab --host DEST session new --repo REPO -- COMMAND` starts a terminal (follow \
-        it with `tab --host DEST session read` or `session wait`), `tab --host DEST agent list|read|send` \
-        inspects or messages its agents, `tab --host DEST exec REPO -- PROGRAM` runs a short program, and \
-        `tab --host DEST repo list` names its repositories. On an SSH-only computer, run `ssh DEST 'COMMAND'`, \
-        or open a shell the user can watch with `tab pane new terminal -- ssh DEST`. DEST is \(dest). Pick a \
-        computer that fits the work: its chip, architecture and memory are listed.
-        """
+        var sections: [String] = ["## The user's computers"]
+        if multiComputer {
+            sections.append("\(opening) When the user names one of these computers, they mean it; don't search for it.")
+        } else {
+            sections.append(opening)
+        }
+        if let displayGuidance {
+            sections.append(displayGuidance)
+        }
+        if let infrastructure, infrastructure.computers.count > 1 {
+            let lines = infrastructure.computers.map { computer -> String in
+                let you = computer.id == here?.id ? " (you)" : ""
+                let specs = computer.machine.map(\.summary).flatMap { $0.isEmpty ? nil : " — \($0)" } ?? ""
+                let group = computer.group.map { ", group \($0)" } ?? ""
+                let what: String
+                switch computer.role {
+                case .seat: what = "where the user sits, running the Tab app"
+                case .tabServer: what = "Tab server" + reach(computer, fromSeat: atSeat)
+                case .sshHost: what = "SSH only, no Tab" + reach(computer, fromSeat: atSeat)
+                case .unknown: what = "another computer" + reach(computer, fromSeat: atSeat)
+                }
+                return "- **\(computer.name)**\(you): \(what)\(group)\(specs)"
+            }
+            sections.append(lines.joined(separator: "\n"))
+            let dest = atSeat ? "a Tab server's name, ID, or SSH host from `tab host list`"
+                : "a Tab server's name, ID, or the address after `ssh` from `tab host list`"
+            sections.append("""
+            Run `tab host list` for live connection state and exact `--host` names, and `tab tab list` or \
+            `tab pane list --all` to find any tab, pane or agent ID across this Mac and connected Tab servers \
+            (each row includes its `host` and session/agent ID). To work on a Tab server, run it there so it keeps \
+            running and shows in Tab: `tab --host DEST session new --repo REPO -- COMMAND` starts a terminal (follow \
+            it with `tab --host DEST session read` or `session wait`), `tab --host DEST agent list|read|send` \
+            inspects or messages its agents, `tab --host DEST exec REPO -- PROGRAM` runs a short program, and \
+            `tab --host DEST repo list` names its repositories. On an SSH-only computer, run `ssh DEST 'COMMAND'`, \
+            or open a shell the user can watch with `tab pane new terminal -- ssh DEST`. DEST is \(dest). Pick a \
+            computer that fits the work: its chip, architecture and memory are listed.
+            """)
+        }
+        return sections.joined(separator: "\n\n")
     }
 
     /// How this agent's computer reaches `computer`: the seat's own SSH
@@ -517,8 +610,9 @@ public struct AgentContext: Hashable, Sendable {
         Panes, splits, tabs and windows always mean Tab's, never your own subagents or task tools, which Tab \
         doesn't show. Run long-lived work such as dev servers and watchers in a pane or with `tab session new`, \
         not in your own shell. Never start `claude` or `codex` in a terminal; use `tab pane new agent`. Close or \
-        stop only panes and terminals you opened, unless the user asks. If `tab pane` can't reach the app, you \
-        run on another computer: tell the user what to open. `tab pane --help` and `tab --help` list every option.
+        stop only panes and terminals you opened, unless the user asks. On a remote Tab server, `tab pane new \
+        browser|terminal|simulator|editor|diff` still works and syncs the new pane to the user's Tab window \
+        through the server. `tab pane --help` and `tab --help` list every option.
         """
         guard case .agentPane = place else { return general }
         return general + "\n\n" + """

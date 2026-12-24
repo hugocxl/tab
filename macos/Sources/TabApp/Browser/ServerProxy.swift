@@ -253,6 +253,7 @@ final class ServerProxy: @unchecked Sendable {
 
         private func open(_ target: SOCKS5.Target) {
             guard let host = ServerProxy.serverTarget(target.host) else { return finish(SOCKS5.reply(.notAllowed)) }
+            let rewriteLoopbackHTTP = RemoteLoopback.isReserved(target.host)
             Task { [self] in
                 guard let api = await proxy.server() else { return finish(SOCKS5.reply(.networkUnreachable)) }
                 do {
@@ -260,7 +261,11 @@ final class ServerProxy: @unchecked Sendable {
                     send(SOCKS5.reply(.succeeded)) { [self] in
                         let early = buffer
                         buffer = Data()
-                        TunnelPump.run(connection, tunnel, early: early)
+                        if rewriteLoopbackHTTP {
+                            LoopbackHTTPProxy.run(connection, tunnel, early: early)
+                        } else {
+                            TunnelPump.run(connection, tunnel, early: early)
+                        }
                     }
                 } catch let failure as TunnelFailure {
                     finish(SOCKS5.reply(Self.reply(for: failure)))

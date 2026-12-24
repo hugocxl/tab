@@ -50,8 +50,13 @@ extension ClientConnection {
             }
         case .agentChat(let request):
             let caller = agent
+            let viewer: (viewer: AgentContext.Viewer?, infrastructure: Infrastructure?) = caller == nil ? viewerContext() : (nil, nil)
             Task { [self] in
-                reply(id, await asyncResult { .agentChat(try await server.agents.handle(request, caller: caller)) })
+                reply(id, await asyncResult {
+                    .agentChat(try await server.agents.handle(request, caller: caller,
+                                                              viewer: viewer.viewer,
+                                                              infrastructure: viewer.infrastructure))
+                })
             }
         case .agentConversation(let request):
             let caller = agent
@@ -403,6 +408,7 @@ extension ClientConnection {
             try server.settings.write(settings)
             return .serverSettingsWritten
         case .describeInfrastructure(let infrastructure):
+            setInfrastructure(infrastructure)
             try server.infrastructure.write(infrastructure)
             return .infrastructureDescribed
         case .readAgentProviders:

@@ -23,15 +23,42 @@ enum Panes {
             return
         }
         if case .browser(let url, let profile) = pane.content {
-            guard !App.overSSH else { throw CLIError("browser panes open in the app on this Mac, not over SSH") }
-            try await refuseProjectBrowser(pane)
-            let environment = ProcessInfo.processInfo.environment
-            let caller = (environment["TAB_AGENT_ID"] ?? environment["TAB_SESSION_ID"]).flatMap(SessionId.init(string:))
-            var invocation = BrowserInvocation.open(url: url, profile: profile, repository: pane.repository,
-                                                    beside: pane.placement == .pane ? caller : nil,
-                                                    placement: pane.placement, edge: pane.edge, anchor: pane.beside)
-            if json { invocation.output = .idJSON }
-            return try BrowserCommandRunner.run(invocation)
+            if !App.overSSH {
+                try await refuseProjectBrowser(pane)
+                let environment = ProcessInfo.processInfo.environment
+                let caller = (environment["TAB_AGENT_ID"] ?? environment["TAB_SESSION_ID"]).flatMap(SessionId.init(string:))
+                var invocation = BrowserInvocation.open(url: url, profile: profile, repository: pane.repository,
+                                                        beside: pane.placement == .pane ? caller : nil,
+                                                        placement: pane.placement, edge: pane.edge, anchor: pane.beside)
+                if json { invocation.output = .idJSON }
+                do {
+                    return try BrowserCommandRunner.run(invocation, startApp: !App.isRemoteServer)
+                } catch AppSocketError.notRunning {
+                    // Fall back to tabd's TabStore so headless or remote Tab servers push
+                    // the browser pane directly to connected clients.
+                }
+            }
+            let resolvedURL: String?
+            if let url {
+                guard let resolved = BrowserSettings().resolve(url) else {
+                    throw CLIError("invalid url: \(url)")
+                }
+                resolvedURL = resolved
+            } else {
+                resolvedURL = nil
+            }
+            let target = Target(host: nil)
+            let client = try await target.connect(start: true)
+            defer { client.close() }
+            let repository = try await repository(pane, client: client, target: target)
+            let caller = pane.placement == .pane ? caller(server: client.server.server) : nil
+            let beside = pane.repository != nil && pane.beside == nil ? nil : caller
+            let paneId = try await showOnServer(.browser(BrowserPane(url: resolvedURL, profile: profile)),
+                                                in: repository, pane: pane, caller: beside, client: client)
+            if let paneId {
+                return Output.record(.object(["id": .string(paneId.description)]), columns: ["id"], json: json)
+            }
+            return Output.ok(json: json)
         }
         let target = Target(host: nil)
         let client = try await target.connect(start: true)
@@ -49,7 +76,7 @@ enum Panes {
                 let request = AppNewPane(content: resolved, repository: repository.id, beside: beside,
                                          placement: pane.placement, edge: pane.edge, anchor: pane.beside)
                 do {
-                    _ = try App.call(.add(request), timeout: try App.replyTime(), startApp: true)
+                    _ = try App.call(.add(request), timeout: try App.replyTime(), startApp: !App.isRemoteServer)
                 } catch AppSocketError.notRunning {
                     try await showOnServer(paneContent(resolved, in: repository), in: repository, pane: pane,
                                            caller: beside, client: client)
@@ -138,7 +165,7 @@ enum Panes {
             try await showOnServer(paneContent, in: repo, pane: pane, caller: beside, client: client)
         } else {
             do {
-                _ = try App.call(.show(shown), timeout: try App.replyTime(), startApp: true)
+                _ = try App.call(.show(shown), timeout: try App.replyTime(), startApp: !App.isRemoteServer)
             } catch AppSocketError.notRunning {
                 let repo = try await Repositories.resolve(shown.repository.description, client: client, target: target)
                 let paneContent: PaneContent = shown.kind == .agent
@@ -292,30 +319,34 @@ enum Panes {
 
     /// Adds a pane directly into `tabd`'s `TabStore` so connected desktop and mobile clients
     /// receive it immediately, even on a headless Tab server or over SSH.
+    @discardableResult
     static func showOnServer(_ content: PaneContent, in repository: RepositoryDescriptor, pane: CLIPane,
-                             caller: SessionId?, client: ServerClient) async throws {
+                             caller: SessionId?, client: ServerClient) async throws -> PaneId? {
         try refuseProject(repository)
         let snapshot = try await client.tabs()
         let catalog = try await client.catalog().repositories
         let projects = Set(catalog.filter(\.isProject).map(\.id))
 
         if let session = content.activitySession,
-           snapshot.repositories.contains(where: { $0.tabs.contains { $0.panes.contains { $0.content.activitySession == session } } }) {
-            return
+           let existing = snapshot.repositories.lazy.flatMap(\.tabs).flatMap(\.panes)
+               .first(where: { $0.content.activitySession == session }) {
+            return existing.id
         }
         if case .editor = content,
-           snapshot.tabs(repository.id).contains(where: { $0.panes.contains { $0.content == content } }) {
-            return
+           let existing = snapshot.tabs(repository.id).lazy.flatMap(\.panes)
+               .first(where: { $0.content == content }) {
+            return existing.id
         }
         if case .diff = content,
-           snapshot.tabs(repository.id).contains(where: { $0.panes.contains { $0.content == content } }) {
-            return
+           let existing = snapshot.tabs(repository.id).lazy.flatMap(\.panes)
+               .first(where: { $0.content == content }) {
+            return existing.id
         }
 
         let newPane = Pane(content: content)
         if pane.placement == .tab, repository.home {
             _ = try await client.mutateTabs(TabIntent(mutation: .createTab(repository: repository.id, tab: Tab(pane: newPane), after: nil)))
-            return
+            return newPane.id
         }
 
         let anchor: PaneId?
@@ -343,6 +374,7 @@ enum Panes {
             .createTab(repository: repository.id, tab: Tab(pane: newPane), after: nil)
         }
         _ = try await client.mutateTabs(TabIntent(mutation: mutation))
+        return newPane.id
     }
 
     static func findServerPane(showing session: SessionId,

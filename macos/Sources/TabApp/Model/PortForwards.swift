@@ -41,8 +41,9 @@ extension AppModel {
 
     /// Listens on this Mac's `localhost:port`, or a free port when that one is
     /// taken, and tunnels each connection to the server's `localhost:port`.
-    func forwardPort(_ port: UInt16, on server: ServerId) {
-        guard portForwards[server]?[port] == nil else { return }
+    @discardableResult
+    func forwardPort(_ port: UInt16, on server: ServerId) -> PortForwarder? {
+        if let existing = portForwards[server]?[port] { return existing }
         let open: @Sendable (UInt16) async throws -> Tunnel = { [weak self] port in
             guard let api = await self?.sideAPI(server) else {
                 throw ModelError("The server isn't connected")
@@ -55,11 +56,27 @@ extension AppModel {
                 ?? PortForwarder(remotePort: port, localPort: nil, open: open)
         } catch {
             report(error)
-            return
+            return nil
         }
         portForwards[server, default: [:]][port] = forwarder
         let name = serverName(server) ?? "the server"
         presenter?.showToast("localhost:\(forwarder.localPort) on this Mac now reaches port \(port) on \(name)", error: false)
+        return forwarder
+    }
+
+    public func externalLoopbackURL(for url: URL, on server: ServerId) -> URL? {
+        let scheme = url.scheme?.lowercased()
+        let remotePort: UInt16
+        if let explicit = url.port, let port = UInt16(exactly: explicit), port > 0 {
+            remotePort = port
+        } else {
+            remotePort = scheme == "https" ? 443 : 80
+        }
+        guard let forwarder = forwardPort(remotePort, on: server) else { return nil }
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        components.host = "localhost"
+        components.port = Int(forwarder.localPort)
+        return components.url ?? url
     }
 
     func stopForwarding(_ port: UInt16, on server: ServerId) {

@@ -295,6 +295,11 @@ final class AgentSessions: @unchecked Sendable {
         var threadLanes: [ProjectLane] = []
         /// Fingerprint of the project's instructions/memory/files last delivered to this conversation.
         var lastProjectContextFingerprint: String?
+        /// Where the user was viewing this conversation on its last delivered turn.
+        var lastViewer: AgentContext.Viewer?
+        /// Latest live viewer and infrastructure seen on incoming requests (memory only).
+        var pendingViewer: AgentContext.Viewer?
+        var pendingInfrastructure: Infrastructure?
         /// Consecutive automatic rate-limit failovers without progress on this turn.
         var failoverAttempts = 0
         /// Provider IDs that hit a usage limit on the current turn without progress.
@@ -351,6 +356,7 @@ final class AgentSessions: @unchecked Sendable {
         var threadNotify: ProjectThreadNotify?
         var threadLanes: [ProjectLane]?
         var lastProjectContextFingerprint: String?
+        var lastViewer: AgentContext.Viewer?
         var threadGroupSize: Int?
         var groupReportedEarly: Bool?
     }
@@ -565,6 +571,7 @@ final class AgentSessions: @unchecked Sendable {
                     projectIndexLock.withLock { sessionLanes[entry.snapshot.session] = entry.threadLanes }
                 }
                 entry.lastProjectContextFingerprint = saved.lastProjectContextFingerprint
+                entry.lastViewer = saved.lastViewer
                 entry.resumeAfterRestart = saved.resumeAfterRestart == true && !entry.archived
                     && entry.snapshot.status == .failed
                 bound(entry)
@@ -657,7 +664,9 @@ final class AgentSessions: @unchecked Sendable {
 
     /// `caller` is the agent conversation asking, found from the process tree; nil when the
     /// user asks. See `AgentLineage`.
-    func handle(_ request: AgentChatRequest, caller: SessionId? = nil) async throws -> AgentChatSnapshot {
+    func handle(_ request: AgentChatRequest, caller: SessionId? = nil,
+                viewer: AgentContext.Viewer? = nil,
+                infrastructure clientInfrastructure: Infrastructure? = nil) async throws -> AgentChatSnapshot {
         try request.validate()
         if let logger = AgentProtocolLogger.shared, let record = AgentProtocolLogger.orchestration(request) {
             logger.log(session: record.session, stream: .orchestration, payload: record.payload)
@@ -683,7 +692,8 @@ final class AgentSessions: @unchecked Sendable {
                         throw AgentRuntimeError("The conversation was cleared while this message was being prepared. Review the draft before sending it again.")
                     }
                     try authorize(request, caller: caller)
-                    try begin(request, continuation: Reply(continuation), caller: caller)
+                    try begin(request, continuation: Reply(continuation), caller: caller,
+                              viewer: viewer, infrastructure: clientInfrastructure)
                 } catch {
                     continuation.resume(throwing: error)
                 }
@@ -1186,7 +1196,9 @@ final class AgentSessions: @unchecked Sendable {
     /// `restartResume` carries on a turn the server stopping cut short; see `AgentRestartResume`.
     func begin(_ request: AgentChatRequest,
                        continuation: Reply, deliveryID: String? = nil, caller: SessionId? = nil,
-                       restartResume: Bool = false) throws {
+                       restartResume: Bool = false,
+                       viewer: AgentContext.Viewer? = nil,
+                       infrastructure clientInfrastructure: Infrastructure? = nil) throws {
         if case .create(let id, let repository, let provider, let options) = request {
             if let entry = entries[id] {
                 guard entry.snapshot.repository == repository else {
@@ -1210,6 +1222,13 @@ final class AgentSessions: @unchecked Sendable {
             snapshot.parent = caller
             if let caller { parents.insert(caller) }
             let entry = Entry(snapshot, directory: directory)
+            if let viewer {
+                entry.pendingViewer = viewer
+                entry.pendingInfrastructure = clientInfrastructure
+            } else if let caller, let parent = entries[caller] {
+                entry.pendingViewer = parent.pendingViewer ?? parent.lastViewer
+                entry.pendingInfrastructure = parent.pendingInfrastructure
+            }
             if let notice = setAsideNotice(id) { entry.snapshot.items.append(notice) }
             entries[id] = entry
             touch(entry)
@@ -1218,7 +1237,17 @@ final class AgentSessions: @unchecked Sendable {
             return
         }
         if case .fork(let id, let from, let repository) = request {
-            continuation.resume(returning: try fork(id, from: from, into: repository, caller: caller))
+            let forked = try fork(id, from: from, into: repository, caller: caller)
+            if let entry = entries[id] {
+                if let viewer {
+                    entry.pendingViewer = viewer
+                    entry.pendingInfrastructure = clientInfrastructure
+                } else if let source = entries[from] {
+                    entry.pendingViewer = source.pendingViewer ?? source.lastViewer
+                    entry.pendingInfrastructure = source.pendingInfrastructure
+                }
+            }
+            continuation.resume(returning: forked)
             return
         }
         let id: SessionId
@@ -1233,6 +1262,12 @@ final class AgentSessions: @unchecked Sendable {
         case .create, .fork: throw ServiceError(.badRequest, "Unexpected create")
         }
         guard let entry = entries[id] else { throw ServiceError.unknownSession(id) }
+        switch request {
+        case .submit, .send:
+            if let viewer { entry.pendingViewer = viewer }
+            if let clientInfrastructure { entry.pendingInfrastructure = clientInfrastructure }
+        default: break
+        }
         switch request {
         case .read:
             continuation.resume(returning: entry.snapshot)
@@ -1393,10 +1428,20 @@ final class AgentSessions: @unchecked Sendable {
                     receive(.failure("Follow-up delivery timed out. It may have reached the agent; review the conversation before retrying."), session: id, generation: generation)
                     settleSubmission(entry)
                 }
+                let steerInfrastructure = entry.pendingInfrastructure ?? infrastructure()
+                let steerViewer = entry.pendingViewer ?? Self.inferredViewer(from: steerInfrastructure)
+                let steerDelivered: String
+                if let steerViewer, let previous = entry.lastViewer, previous != steerViewer {
+                    entry.lastViewer = steerViewer
+                    steerDelivered = AgentContext.viewerDelta(to: steerViewer, here: Self.hereName(in: steerInfrastructure, machine: machine)) + "\n\n" + text
+                } else {
+                    if let steerViewer, entry.lastViewer == nil { entry.lastViewer = steerViewer }
+                    steerDelivered = text
+                }
                 pending.task = Task {
                     do {
                         let staged = try await AgentAttachments.stageOffQueue(followUpAttachments, root: attachmentRoot)
-                        try await runtime.steer(text: text, attachments: staged)
+                        try await runtime.steer(text: steerDelivered, attachments: staged)
                         self.queue.async {
                             guard !pending.finished else { return }
                             pending.finished = true
@@ -1632,6 +1677,10 @@ final class AgentSessions: @unchecked Sendable {
             }
         }
         var projectDelta: String?
+        var viewerDelta: String?
+        let activeInfrastructure = entry.pendingInfrastructure ?? infrastructure()
+        let activeViewer = entry.pendingViewer ?? Self.inferredViewer(from: activeInfrastructure)
+        let activeHereName = Self.hereName(in: activeInfrastructure, machine: machine)
         let runtimeWasCold = entry.runtime == nil
         if entry.runtime == nil {
             guard case .send = request else {
@@ -1654,16 +1703,23 @@ final class AgentSessions: @unchecked Sendable {
                 let context = AgentContext(place: .agentPane(agent: id.description),
                                            repository: repositoryContext(entry.snapshot.repository, id),
                                            cli: cliDirectory.map { ($0 as NSString).appendingPathComponent(Executable.cli) },
-                                           infrastructure: infrastructure(), machine: machine)
+                                           infrastructure: activeInfrastructure, machine: machine,
+                                           viewer: activeViewer)
+                // Claude and Codex apply the launch instructions on resume too; other providers
+                // only on a fresh session, so a resumed one gets what changed as a delta.
+                let instructionsDelivered = entry.snapshot.providerSession == nil
+                    || entry.snapshot.provider == .claude || entry.snapshot.provider == .codex
                 if let project = entry.projectId, let update = projectContextUpdate?(project, id) {
-                    // Claude and Codex apply the launch instructions on resume too; other providers
-                    // only on a fresh session, so a resumed one gets what changed as a delta.
-                    let instructionsDelivered = entry.snapshot.providerSession == nil
-                        || entry.snapshot.provider == .claude || entry.snapshot.provider == .codex
                     if !instructionsDelivered, update.fingerprint != entry.lastProjectContextFingerprint {
                         projectDelta = update.delta
                     }
                     entry.lastProjectContextFingerprint = update.fingerprint
+                }
+                if let activeViewer {
+                    if !instructionsDelivered, let previous = entry.lastViewer, previous != activeViewer {
+                        viewerDelta = AgentContext.viewerDelta(to: activeViewer, here: activeHereName)
+                    }
+                    entry.lastViewer = activeViewer
                 }
                 // A fork carries the conversation's title to the provider's new thread.
                 let title = entry.forkSource == nil || entry.snapshot.provider != .codex ? nil
@@ -1682,13 +1738,21 @@ final class AgentSessions: @unchecked Sendable {
                 }
             }
         }
-        // For an already-running project session (especially a long-lived coordinator), deliver
-        // a compact delta whenever project instructions, memory or files changed since the last turn.
-        if case .send = request, !runtimeWasCold, let project = entry.projectId,
-           let update = projectContextUpdate?(project, id),
-           update.fingerprint != entry.lastProjectContextFingerprint {
-            entry.lastProjectContextFingerprint = update.fingerprint
-            projectDelta = update.delta
+        // For an already-running session, deliver a compact delta whenever project context or the
+        // user's viewing computer/device changed since the last turn.
+        if case .send = request, !runtimeWasCold {
+            if let project = entry.projectId,
+               let update = projectContextUpdate?(project, id),
+               update.fingerprint != entry.lastProjectContextFingerprint {
+                entry.lastProjectContextFingerprint = update.fingerprint
+                projectDelta = update.delta
+            }
+            if let activeViewer {
+                if let previous = entry.lastViewer, previous != activeViewer {
+                    viewerDelta = AgentContext.viewerDelta(to: activeViewer, here: activeHereName)
+                }
+                entry.lastViewer = activeViewer
+            }
         }
         guard let runtime = entry.runtime else { throw ServiceError(.badRequest, "Agent unavailable") }
         let generation = entry.generation
@@ -1747,8 +1811,9 @@ final class AgentSessions: @unchecked Sendable {
                             return try handoff.prompt(for: text, archive: archive)
                         }
                     } else { baseDelivered = text }
-                    let delivered: String = if let projectDelta, nativeSkill == nil, !skillRequest {
-                        projectDelta + "\n\n" + baseDelivered
+                    let deltas = [viewerDelta, projectDelta].compactMap { $0 }
+                    let delivered: String = if !deltas.isEmpty, nativeSkill == nil, !skillRequest {
+                        deltas.joined(separator: "\n\n") + "\n\n" + baseDelivered
                     } else { baseDelivered }
                     try await runtime.send(text: delivered, model: model, reasoningEffort: effort, attachments: staged.filter { nativeSkill == nil || $0.attachment.id != "native-skill" })
                 case .setAccess: try await accessTask?.value
@@ -3733,6 +3798,21 @@ final class AgentSessions: @unchecked Sendable {
         touch(entry)
     }
 
+    private static func inferredViewer(from infrastructure: Infrastructure?) -> AgentContext.Viewer? {
+        guard let infrastructure, infrastructure.computers.count > 1 else { return nil }
+        let here = infrastructure.receiver.flatMap { id in infrastructure.computers.first { $0.id == id } }
+        if here?.role == .seat { return .local }
+        if let seat = infrastructure.seat { return .remoteMac(name: seat.name) }
+        return nil
+    }
+
+    private static func hereName(in infrastructure: Infrastructure?, machine: MachineInfo?) -> String? {
+        let here = infrastructure.flatMap { infra in
+            infra.receiver.flatMap { id in infra.computers.first { $0.id == id } }
+        }
+        return here?.name ?? machine?.name
+    }
+
     func persist(_ entry: Entry, cleanup: Bool = true) {
         guard !entry.resetting, entries[entry.snapshot.session] === entry else { return }
         let retained = Set(entry.snapshot.items.lazy.filter { $0.kind == .user }.map(\.id))
@@ -3753,6 +3833,7 @@ final class AgentSessions: @unchecked Sendable {
                           threadNotify: entry.threadNotify,
                           threadLanes: entry.threadLanes.isEmpty ? nil : entry.threadLanes,
                           lastProjectContextFingerprint: entry.lastProjectContextFingerprint,
+                          lastViewer: entry.lastViewer,
                           threadGroupSize: entry.threadGroupSize,
                           groupReportedEarly: entry.groupReportedEarly ? true : nil)
         let session = entry.snapshot.session

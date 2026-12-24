@@ -2953,4 +2953,56 @@ extension AgentSessionsTests {
             XCTAssertTrue("\(error)".contains("turned off"), "\(error)")
         }
     }
+
+    func testLiveViewerOverridesStaleInfrastructureEmitsSeatSwitchDeltasAndInheritsToChildren() async throws {
+        let root = try root()
+        let box = AgentRuntimeBox()
+        let sessions = try AgentSessions(root: root, repositoryDirectory: { _ in root.path }, factory: { _, _, _, callback in
+            let runtime = FakeAgentRuntime(callback)
+            runtime.onSend = { callback(.status(.idle)) }
+            box.install(runtime)
+            return runtime
+        })
+        defer { sessions.shutdown() }
+        // Stale server infrastructure claims the user sits at this Mac locally.
+        let staleLocal = Infrastructure(computers: [
+            .init(id: "mini", name: "Mac Mini M2 Pro", role: .seat),
+            .init(id: "air", name: "MacBook Air", role: .tabServer),
+        ], receiver: "mini")
+        sessions.infrastructure = { staleLocal }
+        sessions.machine = MachineInfo(name: "Mac Mini M2 Pro")
+
+        let parent = SessionId(), repo = RepositoryId()
+        _ = try await sessions.handle(.create(session: parent, repository: repo, provider: .claude),
+                                      viewer: .remoteMac(name: "Hugo’s MacBook Air"))
+        // First turn from MacBook Air: launch instructions use the live remote viewer, not staleLocal.
+        let first = try await sessions.handle(.send(session: parent, text: "Show the page", model: nil),
+                                              viewer: .remoteMac(name: "Hugo’s MacBook Air"))
+        let instructions = try XCTUnwrap(box.runtime?.launches.first?.instructions)
+        XCTAssertTrue(instructions.contains("Hugo’s MacBook Air"), instructions)
+        XCTAssertTrue(instructions.contains("cannot see this Mac's display"), instructions)
+        XCTAssertEqual(box.runtime?.texts.last, "Show the page")
+        XCTAssertEqual(first.items.last?.text, "Show the page")
+
+        // Second turn from the same MacBook Air: no redundant delta.
+        _ = try await sessions.handle(.send(session: parent, text: "Refresh it", model: nil),
+                                      viewer: .remoteMac(name: "Hugo’s MacBook Air"))
+        XCTAssertEqual(box.runtime?.texts.last, "Refresh it")
+
+        // Third turn from iPhone: compact viewer-switch delta is prepended to the runtime prompt,
+        // while the saved user item stays clean.
+        let third = try await sessions.handle(.send(session: parent, text: "Check on phone", model: nil),
+                                              viewer: .mobile(name: "Hugo’s iPhone"))
+        XCTAssertTrue(box.runtime?.texts.last?.contains("Hugo’s iPhone") == true)
+        XCTAssertTrue(box.runtime?.texts.last?.hasSuffix("\n\nCheck on phone") == true)
+        XCTAssertEqual(third.items.last?.text, "Check on phone")
+
+        // Child agent spawned by the parent inherits the parent's active mobile viewer.
+        let child = SessionId()
+        _ = try await sessions.handle(.create(session: child, repository: repo, provider: .claude), caller: parent)
+        _ = try await sessions.handle(.send(session: child, text: "Do child task", model: nil), caller: parent)
+        let childInstructions = try XCTUnwrap(box.runtime?.launches.first?.instructions)
+        XCTAssertTrue(childInstructions.contains("Hugo’s iPhone"), childInstructions)
+        XCTAssertTrue(childInstructions.contains("0.0.0.0"), childInstructions)
+    }
 }

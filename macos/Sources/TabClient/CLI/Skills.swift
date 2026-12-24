@@ -95,8 +95,11 @@ public enum AgentSkill {
       own subagent or task tools are not panes: Tab doesn't show them.
     - **In a tab of another computer**: `tab` uses that computer's server, so
       sessions, repositories and simulators are its own, and folders are paths there.
-      `pane`, `tab` and `browser` can't reach the app the user is looking at; tell
-      the user what to open instead.
+      The user cannot see that computer's display: never run `open` or launch GUI
+      apps expecting them to see it. Use `tab pane new browser http://localhost:<port>`
+      (Tab tunnels `localhost` to the user's Mac), `tab pane new simulator`,
+      `tab pane new editor`, and `tab pane new diff` — they add panes through the
+      server and show directly in the user's Tab window.
     - **Anywhere else**: a missing repository means Home.
 
     ## Start a terminal and capture its ID

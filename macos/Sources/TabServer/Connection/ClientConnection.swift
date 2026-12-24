@@ -1,4 +1,5 @@
 import Foundation
+import TabCore
 import TabProtocol
 
 /// One client on one byte stream. A reader thread handles input, acks and
@@ -32,6 +33,9 @@ final class ClientConnection: @unchecked Sendable {
     private var watchesActivity = false
     private var watchesTabs = false
     private var colors: TerminalColors?
+    /// The user's computers as this specific client described them, so a local
+    /// desktop app on a server never overrides a remote client's viewer identity.
+    private var clientInfrastructure: Infrastructure?
     /// The pairing code this client asked for, cancelled when it leaves, so a
     /// code shown by a closed `tab mobile pair` or app stops working.
     var pairingCode: Data?
@@ -148,6 +152,24 @@ final class ClientConnection: @unchecked Sendable {
     var device: DeviceId? {
         if case .mobile(let device) = origin { return device }
         return nil
+    }
+
+    func setInfrastructure(_ infrastructure: Infrastructure) {
+        lock.withLock { clientInfrastructure = infrastructure }
+    }
+
+    /// Where the user sending a request on this connection is viewing Tab from,
+    /// along with this client's view of the user's computers when described.
+    func viewerContext() -> (viewer: AgentContext.Viewer?, infrastructure: Infrastructure?) {
+        if case .mobile(let device) = origin {
+            let name = server.services.remote?.state().devices.first(where: { $0.id == device })?.name ?? "iPhone or iPad"
+            return (.mobile(name: name), server.infrastructure.infrastructure)
+        }
+        guard let infra = lock.withLock({ clientInfrastructure }) else { return (nil, nil) }
+        let here = infra.receiver.flatMap { id in infra.computers.first { $0.id == id } }
+        if here?.role == .seat { return (.local, infra) }
+        if let seat = infra.seat { return (.remoteMac(name: seat.name), infra) }
+        return (nil, infra)
     }
 
     // MARK: Reading

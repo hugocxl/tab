@@ -43,6 +43,10 @@ public protocol BrowserHost: AnyObject {
     func browserNetwork(forTab tabId: String) -> BrowserNetwork
     /// Whether the server is connected now.
     func browserServerConnected(_ server: ServerId) -> Bool
+    /// Returns a URL reachable from an external browser on this Mac for a
+    /// loopback URL on `server` (starting a port forward if needed), or `nil`
+    /// if forwarding failed.
+    func externalLoopbackURL(for url: URL, on server: ServerId) -> URL?
 
     // MARK: From a pane
 
@@ -99,5 +103,6 @@ extension BrowserHost {
     public func rememberedFavicon(for url: String) -> NSImage? { nil }
     public func browserPane(_ pane: BrowserPaneController, didLoadFavicon favicon: NSImage, for url: String) {}
     public func browserServerConnected(_ server: ServerId) -> Bool { true }
+    public func externalLoopbackURL(for url: URL, on server: ServerId) -> URL? { url }
     public func browserTabs(near session: SessionId) -> [String] { [] }
 }

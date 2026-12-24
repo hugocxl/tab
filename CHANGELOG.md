@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.238.1 - 2026-12-24
+
+### Fixed
+
+- Remote browser panes load local dev servers without host blocks, and agents track your active device.
+
 ## 0.238.0 - 2026-12-24
 
 ### Added

@@ -517,9 +517,39 @@ final class SettingsTests: XCTestCase {
                                 machine: MachineInfo(name: "mini", chip: "Apple M2 Pro", architecture: "arm64")).text
         XCTAssertTrue(text.contains("You run on **Mac Mini M2 Pro** (Apple M2 Pro, arm64), a Tab server."))
         XCTAssertTrue(text.contains("The user sits at **MacBook Air**"))
+        XCTAssertTrue(text.contains("cannot see this Mac's display"))
+        XCTAssertTrue(text.contains("tab pane new browser http://localhost:<port>"))
         XCTAssertTrue(text.contains("- **Mac Mini M2 Pro** (you): Tab server"))
         XCTAssertTrue(text.contains("- **Mac Mini i5**: SSH only, no Tab, `ssh alex@lab-mac.example`, group Lab"))
         XCTAssertFalse(text.contains("`ssh mac-mini-i5`"), "the seat's aliases may not exist here")
+    }
+
+    func testAgentContextLiveViewerOverridesInfrastructureAndGuidesMobile() {
+        // Explicit `.local` viewer overrides stale remote infrastructure.
+        let backLocal = AgentContext(place: .agentPane(agent: "a1"),
+                                     infrastructure: homeLab.received(by: "pro"),
+                                     machine: MachineInfo(name: "Mac Mini M2 Pro"),
+                                     viewer: .local).text
+        XCTAssertTrue(backLocal.contains("the Mac the user sits at"))
+        XCTAssertFalse(backLocal.contains("cannot see this Mac's display"))
+
+        // Explicit `.mobile` viewer guides mobile display even without multi-computer infrastructure.
+        let mobile = AgentContext(place: .agentPane(agent: "a1"),
+                                  infrastructure: nil,
+                                  machine: MachineInfo(name: "Mac Mini M2 Pro"),
+                                  viewer: .mobile(name: "Hugo’s iPhone")).text
+        XCTAssertTrue(mobile.contains("Hugo’s iPhone"))
+        XCTAssertTrue(mobile.contains("0.0.0.0"))
+        XCTAssertTrue(mobile.contains("tab pane new simulator"))
+
+        let toRemote = AgentContext.viewerDelta(to: .remoteMac(name: "MacBook Air"), here: "Mac Mini M2 Pro")
+        XCTAssertTrue(toRemote.contains("MacBook Air"))
+        XCTAssertTrue(toRemote.contains("tab pane new browser"))
+        let toMobile = AgentContext.viewerDelta(to: .mobile(name: "Hugo’s iPhone"), here: "Mac Mini M2 Pro")
+        XCTAssertTrue(toMobile.contains("Hugo’s iPhone"))
+        XCTAssertTrue(toMobile.contains("0.0.0.0"))
+        let toLocal = AgentContext.viewerDelta(to: .local, here: "Mac Mini M2 Pro")
+        XCTAssertTrue(toLocal.contains("Mac Mini M2 Pro"))
     }
 
     func testInfrastructureKeepsRolesFromNewerApps() throws {

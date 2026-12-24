@@ -598,7 +598,12 @@ public final class BrowserPaneController: NSViewController {
             }
             return
         case .open:
-            launch(url, application: application)
+            var target = url
+            if case .remote(let server, _) = network, RemoteLoopback.isLoopback(url) {
+                guard let forwarded = host?.externalLoopbackURL(for: url, on: server) else { return }
+                target = forwarded
+            }
+            launch(target, application: application)
         }
     }
 
