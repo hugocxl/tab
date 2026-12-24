@@ -70,6 +70,12 @@ extension AppModel {
             try requireSameTab(pane, anchor, doing: "move a pane beside itself")
             try apply { try $0.dockPane(pane, beside: anchor, edge: edge, level: 0) }
             focusActiveContent()
+        case .position:
+            let pane = try selector.resolve(request.pane)
+            guard let edge = request.edge else { throw ModelError("give the edge to dock the pane to") }
+            let share = PaneComposition.share(fromPercent: request.percent ?? 50)
+            try apply { try $0.positionPane(pane, edge: edge, share: share) }
+            focusActiveContent()
         case .swap:
             let pane = try selector.resolve(request.pane)
             let other = try selector.resolve(request.other)
@@ -208,7 +214,7 @@ extension AppModel {
             }
             return .object(fields)
         }
-        return .object([
+        var tabFields: [String: JSONValue] = [
             "id": .string(tab.id.description),
             "title": .string(titled),
             "repository": .string(repository.name),
@@ -222,7 +228,12 @@ extension AppModel {
             "serverId": .string(repository.serverId.description),
             "local": .bool(host.local),
             "panes": .array(panes),
-        ])
+        ]
+        if let viewport = paneViewport {
+            tabFields["viewportWidth"] = .int(Int64(viewport.width.rounded()))
+            tabFields["viewportHeight"] = .int(Int64(viewport.height.rounded()))
+        }
+        return .object(tabFields)
     }
 
     static func kindName(_ content: PaneContent) -> String {

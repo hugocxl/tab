@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.238.2 - 2026-12-24
+
+### Changed
+
+- Agents compose pane layouts by content and window size, with whole-edge docking and share controls.
+
 ## 0.238.1 - 2026-12-24
 
 ### Fixed

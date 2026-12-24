@@ -171,19 +171,26 @@ public struct AppNewPane: Hashable, Sendable, Codable {
     public var repository: RepositoryId
     public var beside: SessionId?
     public var placement: AppPane.Placement
-    /// Which side of its neighbor the pane opens on; right when missing.
+    /// Which side of its neighbor the pane opens on; chosen from content when missing.
     public var edge: Direction?
     /// The pane to open beside instead of `beside`'s, as `tab pane` names one.
     public var anchor: String?
+    /// Requested share of the tab (15 to 85 percent) along the split axis.
+    public var share: Int?
+    /// Dock along the whole tab edge rather than splitting only the anchor pane.
+    public var dock: Bool?
 
     public init(content: Content, repository: RepositoryId, beside: SessionId? = nil,
-                placement: AppPane.Placement = .pane, edge: Direction? = nil, anchor: String? = nil) {
+                placement: AppPane.Placement = .pane, edge: Direction? = nil, anchor: String? = nil,
+                share: Int? = nil, dock: Bool? = nil) {
         self.content = content
         self.repository = repository
         self.beside = beside
         self.placement = placement
         self.edge = edge
         self.anchor = anchor
+        self.share = share
+        self.dock = dock
     }
 }
 
@@ -209,14 +216,18 @@ public struct AppPane: Hashable, Sendable, Codable {
     public var provider: AgentChatProvider?
     public var beside: SessionId?
     public var placement: Placement
-    /// Which side of its neighbor the pane opens on; right when missing.
+    /// Which side of its neighbor the pane opens on; chosen from content when missing.
     public var edge: Direction?
     /// The pane to open beside instead of `beside`'s, as `tab pane` names one.
     public var anchor: String?
+    /// Requested share of the tab (15 to 85 percent) along the split axis.
+    public var share: Int?
+    /// Dock along the whole tab edge rather than splitting only the anchor pane.
+    public var dock: Bool?
 
     public init(kind: Kind, session: SessionId, repository: RepositoryId, provider: AgentChatProvider? = nil,
                 beside: SessionId? = nil, placement: Placement = .pane, edge: Direction? = nil,
-                anchor: String? = nil) {
+                anchor: String? = nil, share: Int? = nil, dock: Bool? = nil) {
         self.kind = kind
         self.session = session
         self.repository = repository
@@ -225,10 +236,12 @@ public struct AppPane: Hashable, Sendable, Codable {
         self.placement = placement
         self.edge = edge
         self.anchor = anchor
+        self.share = share
+        self.dock = dock
     }
 
     private enum Keys: String, CodingKey {
-        case kind, session, provider, beside, placement, edge, anchor, repository
+        case kind, session, provider, beside, placement, edge, anchor, repository, share, dock
     }
 
     public init(from decoder: Decoder) throws {
@@ -241,6 +254,8 @@ public struct AppPane: Hashable, Sendable, Codable {
         placement = try container.decodeIfPresent(Placement.self, forKey: .placement) ?? .pane
         edge = try container.decodeIfPresent(Direction.self, forKey: .edge)
         anchor = try container.decodeIfPresent(String.self, forKey: .anchor)
+        share = try container.decodeIfPresent(Int.self, forKey: .share)
+        dock = try container.decodeIfPresent(Bool.self, forKey: .dock)
     }
 }
 
@@ -262,6 +277,8 @@ public struct AppPaneControl: Hashable, Sendable, Codable {
         case zoom
         /// Docks the pane on `edge` of `other`, by default the caller's pane.
         case move
+        /// Docks the pane along a whole tab edge (`edge`) with `percent` share.
+        case position
         /// Exchanges the places of the pane and `other`.
         case swap
         /// Gives the pane `percent` of its tab's width or height (`axis`).

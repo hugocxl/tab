@@ -177,7 +177,7 @@ extension AppModel {
         let content: PaneContent = request.kind == .agent
             ? .agent(session: request.session, provider: provider) : .terminal(session: request.session)
         let anchor = try? newPaneAnchor(request.anchor, beside: request.beside, in: repository)
-        let edge = request.edge ?? .right
+        let caller = request.beside.flatMap(state.paneShowing)
         var opened: PaneId?
         if request.placement == .tab, repository.home {
             let pane = Pane(content: content)
@@ -185,9 +185,20 @@ extension AppModel {
             opened = pane.id
         } else if let anchor {
             let pane = Pane(content: content)
+            let plan = tab(holding: anchor).flatMap {
+                PaneComposition.plan(
+                    for: PaneKind(content),
+                    in: $0,
+                    caller: caller,
+                    explicitEdge: request.edge,
+                    explicitAnchor: request.anchor != nil ? anchor : nil,
+                    explicitSharePercent: request.share,
+                    dock: request.dock == true,
+                    viewport: paneViewport
+                )
+            } ?? PaneComposition.Plan(anchor: anchor, edge: request.edge ?? .right)
             guard edit({ state in
-                try state.insertSplitPane(after: anchor, pane, edge: edge)
-                try state.focusPane(pane.id)
+                try state.insertComposedPane(pane, plan: plan, focus: true)
                 state.revealCurrentRepository()
             }) else { return nil }
             opened = pane.id
@@ -230,12 +241,26 @@ extension AppModel {
         } else {
             let pane = Pane(content: content)
             let anchor = try? newPaneAnchor(request.anchor, beside: request.beside, in: repository)
+            let caller = request.beside.flatMap(state.paneShowing)
             if request.placement == .tab, repository.home {
                 guard edit({ _ = try $0.openTab(repository.id, pane) }) else { return nil }
             } else if let anchor {
+                let simulatorName: String? = if case .simulator(let sim) = content { sim.name } else { nil }
+                let plan = tab(holding: anchor).flatMap {
+                    PaneComposition.plan(
+                        for: PaneKind(content),
+                        simulatorName: simulatorName,
+                        in: $0,
+                        caller: caller,
+                        explicitEdge: request.edge,
+                        explicitAnchor: request.anchor != nil ? anchor : nil,
+                        explicitSharePercent: request.share,
+                        dock: request.dock == true,
+                        viewport: paneViewport
+                    )
+                } ?? PaneComposition.Plan(anchor: anchor, edge: request.edge ?? .right)
                 guard edit({ state in
-                    try state.insertSplitPane(after: anchor, pane, edge: request.edge ?? .right)
-                    try state.focusPane(pane.id)
+                    try state.insertComposedPane(pane, plan: plan, focus: true)
                     state.revealCurrentRepository()
                 }) else { return nil }
             } else {

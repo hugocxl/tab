@@ -210,9 +210,19 @@ public struct AgentContext: Hashable, Sendable {
         diff in a tab's split layout. Users say these loosely, so act on what they mean:
 
         - "open a terminal", "new tab", "split", "another shell (here)": `tab pane new terminal`, a pane beside \
-        yours in this tab. Add `-- <command>` to run something in it, such as a dev server.
-        - New panes open on the right of yours, side by side. Add `--edge down|up|left` only when the user \
-        says "below", "under", "above" or "on the left"; beside another pane: `--beside <pane>`.
+        yours in this tab. Add `-- <command>` to run something in it. For background dev servers or watchers the \
+        user didn't ask to watch, use `tab session new -- <command>` instead of opening a terminal pane so the \
+        workspace stays focused on what they asked to see.
+        - Layout composition: Tab chooses orientation and shares from pane kind and window size (`tab pane list \
+        --json` includes `viewportWidth`/`viewportHeight`). Prefer **vertical columns** for desktop workflows — \
+        agents, code editors, diffs, interactive terminals, phone simulators (narrow ~30–35% right column), and \
+        mobile web views — rather than stacking panes horizontally. Use a **wide horizontal display** \
+        (`--dock --edge up --share 62`) when showing a wide desktop website or dashboard on a laptop screen where \
+        a side column would hit mobile breakpoints (on a wide display, a 60–65% full-height right column works \
+        well). If a log/watcher terminal must stay visible alongside a preview, tuck it below the agent at \
+        ~25–30% height rather than splitting the whole tab 50/50. Override placement with `--edge left|right|up|down`, \
+        `--beside <pane>`, `--share 15..85`, `--dock` (whole tab edge), or `tab pane position <pane> <edge> \
+        --share <15..85>`.
         - "open <url>", "show me the page", "localhost:3000": `tab pane new browser <url>`.
         - "open <file> (at line N)": `tab pane new editor <file> --line N`; "show the diff of <file>": \
         `tab pane new diff <file>`.
@@ -231,7 +241,7 @@ public struct AgentContext: Hashable, Sendable {
         and `focused` the one the user last focused. To look up a tab ID or see every open tab and its panes, \
         run `tab tab list` or `tab pane list --all`.
         - "close", "focus", "zoom" or "maximize", "move", "swap", "make it bigger", "even them out": \
-        `tab pane close|focus|zoom|move|swap|resize|equalize <pane>`.
+        `tab pane close|focus|zoom|move|position|swap|resize|equalize <pane>`.
         - "close this tab", "close the card": `tab tab close <tab or pane>`, such as `self` for yours. Closing your \
         own pane or tab ends you once the command returns, so finish your reply first; a worktree's tab removes \
         the worktree. If that would lose anything, the command fails and says what: ask the user, and with their \

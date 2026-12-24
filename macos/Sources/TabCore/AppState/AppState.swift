@@ -432,6 +432,44 @@ public struct AppState: Codable, Equatable, Sendable {
         try perform(server, .insertPane(new, anchor: pane, edge: edge))
     }
 
+    /// Inserts `new` into the tab holding `plan.anchor` following a content-aware
+    /// composition plan (optional remainder pre-dock, split, whole-tab edge or share).
+    public mutating func insertComposedPane(_ new: Pane, plan: PaneComposition.Plan, focus: Bool = true) throws {
+        if let pre = plan.preDock {
+            let (p, t) = try availablePaneTab(pre.anchor)
+            let server = repositories[p].serverId
+            if repositories[p].tabs[t].layout.docked(pre.pane, beside: pre.anchor, edge: pre.edge, level: 0) != nil {
+                try perform(server, .dockPane(pre.pane, anchor: pre.anchor, edge: pre.edge, level: 0))
+                if let ratio = pre.firstRatio {
+                    let (rp, rt) = try availablePaneTab(pre.anchor)
+                    let tab = repositories[rp].tabs[rt]
+                    if let change = tab.layout.resize(pre.anchor, to: ratio, along: pre.edge.axis) {
+                        try setRatio(tab.id, path: change.path, ratio: change.ratio)
+                    }
+                }
+            }
+        }
+        try insertSplitPane(after: plan.anchor, new, edge: plan.edge)
+        if plan.wholeEdge {
+            let (p, t) = try availablePaneTab(new.id)
+            let tab = repositories[p].tabs[t]
+            let share = plan.share ?? 0.5
+            if tab.layout.positioned(new.id, edge: plan.edge, share: share) != nil {
+                try perform(repositories[p].serverId, .positionPane(new.id, edge: plan.edge, share: share))
+                setZoom(tab.id, nil)
+            }
+        } else if let share = plan.share {
+            let (p, t) = try availablePaneTab(new.id)
+            let tab = repositories[p].tabs[t]
+            if let change = tab.layout.resize(new.id, to: share, along: plan.edge.axis) {
+                try setRatio(tab.id, path: change.path, ratio: change.ratio)
+            }
+        }
+        if focus {
+            try focusPane(new.id)
+        }
+    }
+
     /// Puts a new terminal where `pane` is, with its title, and returns it.
     /// The server ends the old terminal.
     public mutating func restartTerminal(_ pane: PaneId, launch: TerminalLaunch? = nil) throws -> PaneId {

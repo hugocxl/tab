@@ -255,11 +255,15 @@ public struct CLIPane: Hashable, Sendable {
     /// `nil`: the caller's repository, else Home. Tabs always go to Home.
     public var repository: String?
     public var content: Content
-    /// Which side of its neighbor a new pane opens on; right when missing.
+    /// Which side of its neighbor a new pane opens on; chosen from content when missing.
     public var edge: Direction?
     /// The pane a new pane opens beside, as `tab pane` names one; the
     /// caller's when missing.
     public var beside: String?
+    /// Share of the tab (15 to 85 percent) along the split axis.
+    public var share: Int?
+    /// Dock along the whole tab edge rather than splitting only the anchor pane.
+    public var dock: Bool
     /// How a new or forked agent's conversation starts.
     public var start: CLIAgentStart
     /// Providers that each get the same new agent, in a worktree of its own named after
@@ -267,12 +271,15 @@ public struct CLIPane: Hashable, Sendable {
     public var compare: [String] = []
 
     public init(placement: AppPane.Placement, repository: String?, content: Content, edge: Direction? = nil,
-                beside: String? = nil, start: CLIAgentStart = CLIAgentStart()) {
+                beside: String? = nil, share: Int? = nil, dock: Bool = false,
+                start: CLIAgentStart = CLIAgentStart()) {
         self.placement = placement
         self.repository = repository
         self.content = content
         self.edge = edge
         self.beside = beside
+        self.share = share
+        self.dock = dock
         self.start = start
     }
 }

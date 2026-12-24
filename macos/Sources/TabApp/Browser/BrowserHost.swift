@@ -80,6 +80,8 @@ public protocol BrowserHost: AnyObject {
     /// Throws a message for an unknown repository or pane.
     func openBrowserPane(url: String?, profile: String?, repository: String?, beside: SessionId?, newTab: Bool,
                          edge: Direction?, anchor: String?) throws -> BrowserPaneController
+    func openBrowserPane(url: String?, profile: String?, repository: String?, beside: SessionId?, newTab: Bool,
+                         edge: Direction?, anchor: String?, share: Int?, dock: Bool) throws -> BrowserPaneController
     /// The browser panes of the named repository, or of every repository when both
     /// are `nil`.
     func browserTabs(repository: String?, worktree: String?) throws -> [BrowserTab]
@@ -97,6 +99,12 @@ extension BrowserHost {
         -> BrowserPaneController {
         try openBrowserPane(url: url, profile: profile, repository: repository, beside: beside, newTab: newTab,
                             edge: nil, anchor: nil)
+    }
+
+    public func openBrowserPane(url: String?, profile: String?, repository: String?, beside: SessionId?, newTab: Bool,
+                                edge: Direction?, anchor: String?, share: Int?, dock: Bool) throws -> BrowserPaneController {
+        try openBrowserPane(url: url, profile: profile, repository: repository, beside: beside, newTab: newTab,
+                            edge: edge, anchor: anchor)
     }
 
     public func browserNetwork(forTab tabId: String) -> BrowserNetwork { .local }

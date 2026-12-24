@@ -41,10 +41,13 @@ public struct BrowserInvocation: Hashable, Sendable {
     /// of Home.
     public static func open(url: String?, profile: String?, repository: String?, beside: SessionId?,
                             placement: AppPane.Placement, edge: Direction? = nil,
-                            anchor: String? = nil) -> BrowserInvocation {
-        BrowserInvocation(.open).optional("url", url).optional("profile", profile).optional("repository", repository)
+                            anchor: String? = nil, share: Int? = nil, dock: Bool = false) -> BrowserInvocation {
+        var invocation = BrowserInvocation(.open).optional("url", url).optional("profile", profile).optional("repository", repository)
             .optional("beside", beside?.description).arg("tab", placement == .tab)
             .optional("edge", edge?.rawValue).optional("anchor", anchor).output(.id)
+        if let share { invocation = invocation.arg("share", .int(Int64(share))) }
+        if dock { invocation = invocation.arg("dock", true) }
+        return invocation
     }
 
     public func arg(_ key: String, _ value: JSONValue) -> Self {

@@ -983,19 +983,20 @@ enum CLICommands {
     static let pane = CLIGroup(
         name: "pane", summary: "Add, list, focus, close, move and resize panes beside yours", section: .app,
         commands: [
-            CLICommandSpec("pane new terminal", ["[SESSION] [--repo REPO] [--directory DIR] [--edge EDGE] [--beside PANE] [-- COMMAND...]"],
+            CLICommandSpec("pane new terminal", ["[SESSION] [--repo REPO] [--directory DIR] [--edge EDGE] [--beside PANE] [--share PERCENT] [--dock] [-- COMMAND...]"],
                            "Show SESSION, or start a terminal, in a new pane; prints the session ID",
-                           words: 0 ... 1, values: ["--repo", "--directory"] + placementOptions, json: true,
+                           words: 0 ... 1, values: ["--repo", "--directory"] + placementOptions,
+                           flags: placementFlags, json: true,
                            literal: true, place: .app) { a in
                 .pane(try placed(a, CLIPane(placement: .pane, repository: a.value("--repo"), content: try terminal(a))),
                       json: a.json)
             },
-            CLICommandSpec("pane new agent", ["[--repo REPO] [--worktree NAME] [--provider PROVIDER] [--model MODEL] [--effort EFFORT] [--access ask|auto|full] [--edge EDGE] [--beside PANE] [-- MESSAGE...]",
+            CLICommandSpec("pane new agent", ["[--repo REPO] [--worktree NAME] [--provider PROVIDER] [--model MODEL] [--effort EFFORT] [--access ask|auto|full] [--edge EDGE] [--beside PANE] [--share PERCENT] [--dock] [-- MESSAGE...]",
                                               "--compare PROVIDER,PROVIDER... --worktree NAME [--repo REPO] [--access ask|auto|full] -- MESSAGE...",
-                                              "--fork [AGENT] [--repo REPO] [--worktree NAME] [--access ask|auto|full] [--edge EDGE] [--beside PANE] [-- MESSAGE...]"],
+                                              "--fork [AGENT] [--repo REPO] [--worktree NAME] [--access ask|auto|full] [--edge EDGE] [--beside PANE] [--share PERCENT] [--dock] [-- MESSAGE...]"],
                            "Start an agent conversation in a new pane, or copy one with --fork; prints its ID",
                            words: 0 ... 1, values: ["--repo", "--provider", "--worktree", "--compare"] + startOptions + placementOptions,
-                           flags: ["--fork"], json: true, literal: true, place: .app) { a in
+                           flags: ["--fork"] + placementFlags, json: true, literal: true, place: .app) { a in
                 let start = try agentStart(a, worktree: true)
                 if let compare = a.value("--compare") {
                     let providers = compare.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
@@ -1029,29 +1030,30 @@ enum CLICommands {
                                                    content: .fork(agent: a.optional(0), repository: a.value("--repo"),
                                                                   message: try message(a)), start: start)), json: a.json)
             },
-            CLICommandSpec("pane new browser", ["[URL] [--repo REPO] [--profile PROFILE] [--edge EDGE] [--beside PANE]"],
+            CLICommandSpec("pane new browser", ["[URL] [--repo REPO] [--profile PROFILE] [--edge EDGE] [--beside PANE] [--share PERCENT] [--dock]"],
                            "Open a page in a new pane; prints the browser's ID", words: 0 ... 1,
-                           values: ["--repo", "--profile"] + placementOptions, json: true, place: .app) { a in
+                           values: ["--repo", "--profile"] + placementOptions, flags: placementFlags,
+                           json: true, place: .app) { a in
                 .pane(try placed(a, CLIPane(placement: .pane, repository: a.value("--repo"),
                                             content: .browser(url: a.optional(0), profile: a.value("--profile")))),
                       json: a.json)
             },
-            CLICommandSpec("pane new simulator", ["[SIMULATOR] [--repo REPO] [--edge EDGE] [--beside PANE]"],
+            CLICommandSpec("pane new simulator", ["[SIMULATOR] [--repo REPO] [--edge EDGE] [--beside PANE] [--share PERCENT] [--dock]"],
                            "Show a simulator or emulator in a new pane", words: 0 ... 1,
-                           values: ["--repo"] + placementOptions, place: .app) { a in
+                           values: ["--repo"] + placementOptions, flags: placementFlags, place: .app) { a in
                 .pane(try placed(a, CLIPane(placement: .pane, repository: a.value("--repo"),
                                             content: .simulator(simulator: a.optional(0)))), json: a.json)
             },
-            CLICommandSpec("pane new editor", ["FILE [--line N] [--repo REPO] [--edge EDGE] [--beside PANE]"],
+            CLICommandSpec("pane new editor", ["FILE [--line N] [--repo REPO] [--edge EDGE] [--beside PANE] [--share PERCENT] [--dock]"],
                            "Open a file in an editor pane", words: 1 ... 1,
-                           values: ["--line", "--repo"] + placementOptions, place: .app) { a in
+                           values: ["--line", "--repo"] + placementOptions, flags: placementFlags, place: .app) { a in
                 let line: Int? = a.value("--line") == nil ? nil : try a.number("--line", default: 1, 1 ... Int(Int32.max))
                 return .pane(try placed(a, CLIPane(placement: .pane, repository: a.value("--repo"),
                                                    content: .editor(path: a.word(0), line: line))), json: a.json)
             },
-            CLICommandSpec("pane new diff", ["FILE [--staged] [--repo REPO] [--edge EDGE] [--beside PANE]"],
+            CLICommandSpec("pane new diff", ["FILE [--staged] [--repo REPO] [--edge EDGE] [--beside PANE] [--share PERCENT] [--dock]"],
                            "Show a file's uncommitted changes in a diff pane", words: 1 ... 1,
-                           values: ["--repo"] + placementOptions, flags: ["--staged"], place: .app) { a in
+                           values: ["--repo"] + placementOptions, flags: ["--staged"] + placementFlags, place: .app) { a in
                 .pane(try placed(a, CLIPane(placement: .pane, repository: a.value("--repo"),
                                             content: .diff(path: a.word(0), staged: a.flag("--staged")))), json: a.json)
             },
@@ -1078,6 +1080,13 @@ enum CLICommands {
                            values: ["--beside"], place: .app) { a in
                 .paneControl(AppPaneControl(.move, pane: a.word(0), other: a.value("--beside"),
                                             edge: try edge(a.word(1))), json: false)
+            },
+            CLICommandSpec("pane position", ["PANE EDGE [--share PERCENT]"],
+                           "Dock a pane along a whole tab edge with a percentage share (15-85)", words: 2 ... 2,
+                           values: ["--share"], place: .app) { a in
+                let percent = try a.number("--share", default: 50, 15 ... 85)
+                return .paneControl(AppPaneControl(.position, pane: a.word(0), edge: try edge(a.word(1)),
+                                                   percent: percent), json: false)
             },
             CLICommandSpec("pane swap", ["PANE OTHER"], "Exchange the places of two panes of a tab", words: 2 ... 2,
                            place: .app) { a in
@@ -1213,7 +1222,8 @@ enum CLICommands {
         """)
 
     /// The options that place a new pane.
-    private static let placementOptions = ["--edge", "--beside"]
+    private static let placementOptions = ["--edge", "--beside", "--share"]
+    private static let placementFlags = ["--dock"]
 
     /// The options that choose how a new agent's conversation starts.
     private static let startOptions = ["--model", "--effort", "--access"]
@@ -1254,11 +1264,15 @@ enum CLICommands {
         }
     }
 
-    /// `pane` with the `--edge` and `--beside` it was given.
+    /// `pane` with the `--edge`, `--beside`, `--share` and `--dock` it was given.
     private static func placed(_ a: CLIArguments, _ pane: CLIPane) throws -> CLIPane {
         var pane = pane
         pane.edge = try a.value("--edge").map(edge)
         pane.beside = a.value("--beside")
+        if a.value("--share") != nil {
+            pane.share = try a.number("--share", default: 50, 15 ... 85)
+        }
+        pane.dock = a.flag("--dock")
         return pane
     }
 

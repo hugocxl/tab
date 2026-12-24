@@ -144,6 +144,12 @@ extension AppModel: BrowserHost {
 
     public func openBrowserPane(url: String?, profile: String?, repository: String?, beside: SessionId?, newTab: Bool,
                                 edge: Direction?, anchor named: String?) throws -> BrowserPaneController {
+        try openBrowserPane(url: url, profile: profile, repository: repository, beside: beside, newTab: newTab,
+                            edge: edge, anchor: named, share: nil, dock: false)
+    }
+
+    public func openBrowserPane(url: String?, profile: String?, repository: String?, beside: SessionId?, newTab: Bool,
+                                edge: Direction?, anchor named: String?, share: Int?, dock: Bool) throws -> BrowserPaneController {
         let browser = try newBrowserState(url: url, profile: profile)
         let target = newTab ? state.home.id : try repository.map { try browserRepository(repository: $0, worktree: nil) } ?? state.home.id
         let select = repository == nil
@@ -157,9 +163,26 @@ extension AppModel: BrowserHost {
             anchor = caller.flatMap { pane in repository == nil || state.paneRepository(pane) == target ? pane : nil }
         }
         var opened: PaneId?
+        let composedPlan: PaneComposition.Plan? = anchor.flatMap { anchor in
+            tab(holding: anchor).flatMap {
+                PaneComposition.plan(
+                    for: .browser,
+                    in: $0,
+                    caller: caller,
+                    explicitEdge: edge,
+                    explicitAnchor: named != nil ? anchor : nil,
+                    explicitSharePercent: share,
+                    dock: dock,
+                    viewport: paneViewport
+                )
+            }
+        }
         guard edit({ state in
             if let anchor {
-                opened = try state.splitBrowser(anchor, browser, focus: select, edge: edge ?? .right)
+                let pane = Pane(content: .browser(browser))
+                let plan = composedPlan ?? PaneComposition.Plan(anchor: anchor, edge: edge ?? .right)
+                try state.insertComposedPane(pane, plan: plan, focus: select)
+                opened = pane.id
             } else {
                 opened = try state.openBrowser(target, browser, select: select).1
             }

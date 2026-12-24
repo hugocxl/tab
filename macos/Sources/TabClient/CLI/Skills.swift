@@ -66,7 +66,7 @@ public enum AgentSkill {
     | "take this tab's work (id: …)", "find that tab" | `tab tab list` or `tab pane list --all` (includes remote hosts) |
     | "close it", "focus the server", "maximize that" | `tab pane close`, `tab pane focus`, `tab pane zoom` |
     | "close this tab", "close that card" | `tab tab close self`, `tab tab close <tab or pane>` |
-    | "move it below", "swap them", "make it bigger", "even them out" | `tab pane move`, `swap`, `resize`, `equalize` |
+    | "move it below", "swap them", "make it bigger", "even them out" | `tab pane move`, `position`, `swap`, `resize`, `equalize` |
 
     Only use `tab tab new` when the user asks for a new card in the sidebar; "a new
     tab" said in passing almost always means a pane beside yours. Panes, splits and
@@ -149,11 +149,19 @@ public enum AgentSkill {
     tab tab new simulator
     ```
 
-    - Inside Tab, a pane opens beside yours, on its right unless `--edge` says
-      `left`, `up` or `down`. Leave out `--edge` unless the user names a side:
-      side by side is what they expect. `--beside PANE` opens it beside another
-      pane of the same computer's tabs. With `--repo` it works in that
-      repository's folder, but it still opens beside you.
+    - Tab composes panes by kind and viewport size automatically (`tab pane list
+      --json` reports `viewportWidth` and `viewportHeight`). Prefer vertical columns
+      for desktop apps, code, diffs, interactive terminals, and phone simulators
+      (narrow ~30–35% right column); use a wide horizontal top strip
+      (`--dock --edge up --share 62`) for wide desktop websites on laptop screens
+      where a side column would trigger mobile breakpoints. Keep background dev
+      servers invisible with `tab session new` unless the user asked to watch logs,
+      or tuck a log terminal below the agent (~25–30% height) rather than splitting
+      the whole tab 50/50.
+    - Explicit `--edge left|right|up|down`, `--beside PANE`, `--share 15..85` and
+      `--dock` (whole tab edge) override the automatic placement, and
+      `tab pane position PANE EDGE --share 15..85` docks an existing pane along a
+      whole tab edge. With `--repo` it works in that repository's folder.
     - `editor` and `diff` take a file inside the repository, absolute or relative to
       your current folder. A pane already showing that file is focused instead.
     - `simulator` without a name shows the only running simulator, else the picker.

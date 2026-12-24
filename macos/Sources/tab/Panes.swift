@@ -29,7 +29,8 @@ enum Panes {
                 let caller = (environment["TAB_AGENT_ID"] ?? environment["TAB_SESSION_ID"]).flatMap(SessionId.init(string:))
                 var invocation = BrowserInvocation.open(url: url, profile: profile, repository: pane.repository,
                                                         beside: pane.placement == .pane ? caller : nil,
-                                                        placement: pane.placement, edge: pane.edge, anchor: pane.beside)
+                                                        placement: pane.placement, edge: pane.edge, anchor: pane.beside,
+                                                        share: pane.share, dock: pane.dock)
                 if json { invocation.output = .idJSON }
                 do {
                     return try BrowserCommandRunner.run(invocation, startApp: !App.isRemoteServer)
@@ -74,7 +75,8 @@ enum Panes {
                                        caller: beside, client: client)
             } else {
                 let request = AppNewPane(content: resolved, repository: repository.id, beside: beside,
-                                         placement: pane.placement, edge: pane.edge, anchor: pane.beside)
+                                         placement: pane.placement, edge: pane.edge, anchor: pane.beside,
+                                         share: pane.share, dock: pane.dock ? true : nil)
                 do {
                     _ = try App.call(.add(request), timeout: try App.replyTime(), startApp: !App.isRemoteServer)
                 } catch AppSocketError.notRunning {
@@ -100,7 +102,8 @@ enum Panes {
                 throw CLIError("session \(session) isn't running")
             }
             shown = AppPane(kind: .terminal, session: session, repository: info.repository, beside: beside,
-                            placement: pane.placement, edge: pane.edge, anchor: pane.beside)
+                            placement: pane.placement, edge: pane.edge, anchor: pane.beside,
+                            share: pane.share, dock: pane.dock ? true : nil)
             record = Sessions.record(info)
         case .terminal(nil, let directory, let command):
             let repository = try await repository(pane, client: client, target: target)
@@ -108,7 +111,8 @@ enum Panes {
             let session = try await Sessions.start(in: repository, directory: directory, command: command, client: client,
                                                    target: target)
             shown = AppPane(kind: .terminal, session: session.id, repository: session.repository, beside: beside,
-                            placement: pane.placement, edge: pane.edge, anchor: pane.beside)
+                            placement: pane.placement, edge: pane.edge, anchor: pane.beside,
+                            share: pane.share, dock: pane.dock ? true : nil)
             record = Sessions.record(session)
         case .agent(let name, let text):
             if let thread = try await thread(pane, provider: name, message: text, client: client, target: target) {
@@ -123,7 +127,7 @@ enum Panes {
                                                               options: pane.start.options))
             shown = AppPane(kind: .agent, session: snapshot.session, repository: snapshot.repository,
                             provider: snapshot.provider, beside: beside, placement: pane.placement,
-                            edge: pane.edge, anchor: pane.beside)
+                            edge: pane.edge, anchor: pane.beside, share: pane.share, dock: pane.dock ? true : nil)
             record = agentRecord(snapshot)
             started = snapshot
             message = text
@@ -150,7 +154,7 @@ enum Panes {
             }
             shown = AppPane(kind: .agent, session: snapshot.session, repository: snapshot.repository,
                             provider: snapshot.provider, beside: beside, placement: pane.placement,
-                            edge: pane.edge, anchor: pane.beside)
+                            edge: pane.edge, anchor: pane.beside, share: pane.share, dock: pane.dock ? true : nil)
             record = agentRecord(snapshot)
             started = snapshot
             message = text
@@ -350,14 +354,16 @@ enum Panes {
         }
 
         let anchor: PaneId?
+        var explicitAnchor: PaneId?
+        let callerPane = caller.flatMap { findServerPane(showing: $0, in: snapshot) }
         if let named = pane.beside {
             let resolved = try resolveServerPane(named, in: snapshot, caller: caller)
             guard !projects.contains(resolved.repository) else {
                 throw CLIError("that pane is in a project, which can't split; open panes in a repository or worktree tab instead")
             }
             anchor = resolved.pane
-        } else if let caller,
-                  let callerPane = findServerPane(showing: caller, in: snapshot),
+            explicitAnchor = resolved.pane
+        } else if let callerPane,
                   !projects.contains(callerPane.repository),
                   pane.repository == nil || callerPane.repository == repository.id {
             anchor = callerPane.pane
@@ -368,12 +374,47 @@ enum Panes {
             anchor = nil
         }
 
-        let mutation: TabMutation = if let anchor {
-            .insertPane(newPane, anchor: anchor, edge: pane.edge ?? .right)
-        } else {
-            .createTab(repository: repository.id, tab: Tab(pane: newPane), after: nil)
+        guard let anchor,
+              let targetTab = snapshot.repositories.lazy.flatMap(\.tabs).first(where: { $0.layout.contains(anchor) }) else {
+            _ = try await client.mutateTabs(TabIntent(mutation: .createTab(repository: repository.id, tab: Tab(pane: newPane), after: nil)))
+            return newPane.id
         }
-        _ = try await client.mutateTabs(TabIntent(mutation: mutation))
+
+        let simulatorName: String? = if case .simulator(let simulator) = content { simulator.name } else { nil }
+        let plan = PaneComposition.plan(
+            for: PaneKind(content),
+            simulatorName: simulatorName,
+            in: targetTab,
+            caller: callerPane?.pane,
+            explicitEdge: pane.edge,
+            explicitAnchor: explicitAnchor,
+            explicitSharePercent: pane.share,
+            dock: pane.dock,
+            viewport: nil
+        ) ?? PaneComposition.Plan(anchor: anchor, edge: pane.edge ?? .right)
+
+        if let pre = plan.preDock {
+            _ = try await client.mutateTabs(TabIntent(mutation: .dockPane(pre.pane, anchor: pre.anchor, edge: pre.edge, level: 0)))
+            if let ratio = pre.firstRatio {
+                let updated = try await client.tabs()
+                if let tab = updated.repositories.lazy.flatMap(\.tabs).first(where: { $0.id == targetTab.id }),
+                   let change = tab.layout.resize(pre.anchor, to: ratio, along: pre.edge.axis),
+                   let split = tab.layout.anchor(at: change.path) {
+                    _ = try await client.mutateTabs(TabIntent(mutation: .setRatio(tab.id, split: split, ratio: change.ratio)))
+                }
+            }
+        }
+        _ = try await client.mutateTabs(TabIntent(mutation: .insertPane(newPane, anchor: plan.anchor, edge: plan.edge)))
+        if plan.wholeEdge {
+            _ = try await client.mutateTabs(TabIntent(mutation: .positionPane(newPane.id, edge: plan.edge, share: plan.share ?? 0.5)))
+        } else if let share = plan.share {
+            let updated = try await client.tabs()
+            if let tab = updated.repositories.lazy.flatMap(\.tabs).first(where: { $0.id == targetTab.id }),
+               let change = tab.layout.resize(newPane.id, to: share, along: plan.edge.axis),
+               let split = tab.layout.anchor(at: change.path) {
+                _ = try await client.mutateTabs(TabIntent(mutation: .setRatio(tab.id, split: split, ratio: change.ratio)))
+            }
+        }
         return newPane.id
     }
 
@@ -399,6 +440,14 @@ enum Panes {
                 throw CLIError("this command doesn't run in a Tab pane; name a pane from tab pane list")
             }
             return callerPane
+        }
+        if let direction = Direction(rawValue: word) {
+            guard let callerPane,
+                  let tab = snapshot.repositories.lazy.flatMap(\.tabs).first(where: { $0.layout.contains(callerPane.pane) }),
+                  let neighbor = tab.layout.neighbor(of: callerPane.pane, direction) else {
+                throw CLIError("no pane is \(word) of yours; run tab pane list")
+            }
+            return (callerPane.repository, neighbor)
         }
         var entries: [(repository: RepositoryId, pane: Pane)] = []
         for repo in snapshot.repositories {
@@ -471,23 +520,29 @@ enum PaneControl {
             control.host = "local"
         }
         if App.overSSH {
-            guard control.action == .list else {
-                throw CLIError("panes are in the app on this Mac, not over SSH")
+            if control.action == .list {
+                let resolved = try Hosts.resolve(control.host)
+                let caller = resolved == .local ? control.caller : nil
+                return try await listFromServer(all: control.all ?? false, caller: caller, resolved: resolved,
+                                                json: json, tabsOnly: false)
             }
-            let resolved = try Hosts.resolve(control.host)
-            let caller = resolved == .local ? control.caller : nil
-            return try await listFromServer(all: control.all ?? false, caller: caller, resolved: resolved,
-                                            json: json, tabsOnly: false)
+            if try await controlOnServer(control, json: json) { return }
+            throw CLIError("panes are in the app on this Mac, not over SSH")
         }
         let reply: JSONValue
         do {
             let extra = [.close, .closeTab].contains(control.action) ? closeTime : 0
-            reply = try App.call(.pane(control), timeout: try App.replyTime() + extra, startApp: control.action == .list)
-        } catch AppSocketError.notRunning where control.action == .list {
-            let resolved = try Hosts.resolve(control.host)
-            let caller = resolved == .local ? control.caller : nil
-            return try await listFromServer(all: control.all ?? false, caller: caller, resolved: resolved,
-                                            json: json, tabsOnly: false)
+            let startApp = !App.isRemoteServer && control.action == .list
+            reply = try App.call(.pane(control), timeout: try App.replyTime() + extra, startApp: startApp)
+        } catch AppSocketError.notRunning {
+            if control.action == .list {
+                let resolved = try Hosts.resolve(control.host)
+                let caller = resolved == .local ? control.caller : nil
+                return try await listFromServer(all: control.all ?? false, caller: caller, resolved: resolved,
+                                                json: json, tabsOnly: false)
+            }
+            if try await controlOnServer(control, json: json) { return }
+            throw AppSocketError.notRunning
         } catch AppSocketError.failed(let message) where control.action == .list && control.host != nil
             && message.hasPrefix("no host is named") {
             let resolved = try Hosts.resolve(control.host)
@@ -500,6 +555,70 @@ enum PaneControl {
         }
         guard control.action == .list else { return Output.ok(json: json) }
         try printList(reply, json: json, tabsOnly: false)
+    }
+
+    /// Runs layout-mutating pane commands directly against `tabd` when no local
+    /// app is running or over SSH, so remote agents can arrange and resize panes.
+    private static func controlOnServer(_ control: AppPaneControl, json: Bool) async throws -> Bool {
+        switch control.action {
+        case .move, .position, .swap, .resize, .equalize:
+            break
+        case .list, .focus, .close, .zoom, .closeTab:
+            return false
+        }
+        let target = Target(host: nil)
+        let client = try await target.connect(start: true)
+        defer { client.close() }
+        let snapshot = try await client.tabs()
+        func tab(holding pane: PaneId) -> Tab? {
+            snapshot.repositories.lazy.flatMap(\.tabs).first { $0.layout.contains(pane) }
+        }
+        switch control.action {
+        case .move:
+            let pane = try Panes.resolveServerPane(control.pane ?? "self", in: snapshot, caller: control.caller).pane
+            let anchor = try Panes.resolveServerPane(control.other ?? "self", in: snapshot, caller: control.caller).pane
+            guard pane != anchor else { throw CLIError("can't move a pane beside itself") }
+            guard let edge = control.edge else { throw CLIError("give the side to move the pane to") }
+            guard let found = tab(holding: pane), found.layout.contains(anchor) else {
+                throw CLIError("both panes must be in the same tab")
+            }
+            _ = try await client.mutateTabs(TabIntent(mutation: .dockPane(pane, anchor: anchor, edge: edge, level: 0)))
+        case .position:
+            let pane = try Panes.resolveServerPane(control.pane ?? "self", in: snapshot, caller: control.caller).pane
+            guard let edge = control.edge else { throw CLIError("give the edge to dock the pane to") }
+            guard let found = tab(holding: pane), found.layout.leaves.count > 1 else {
+                throw CLIError("positioning a pane requires another pane in the tab")
+            }
+            let share = PaneComposition.share(fromPercent: control.percent ?? 50)
+            _ = try await client.mutateTabs(TabIntent(mutation: .positionPane(pane, edge: edge, share: share)))
+        case .swap:
+            let pane = try Panes.resolveServerPane(control.pane ?? "self", in: snapshot, caller: control.caller).pane
+            let other = try Panes.resolveServerPane(control.other ?? "self", in: snapshot, caller: control.caller).pane
+            guard pane != other else { throw CLIError("can't swap a pane with itself") }
+            guard let found = tab(holding: pane), found.layout.contains(other) else {
+                throw CLIError("both panes must be in the same tab")
+            }
+            _ = try await client.mutateTabs(TabIntent(mutation: .swapPanes(pane, other)))
+        case .resize:
+            let pane = try Panes.resolveServerPane(control.pane ?? "self", in: snapshot, caller: control.caller).pane
+            guard let percent = control.percent, (1 ... 100).contains(percent), let axis = control.axis else {
+                throw CLIError("give the share of the tab, from 1 to 100 percent")
+            }
+            guard let found = tab(holding: pane),
+                  let change = found.layout.resize(pane, to: Double(percent) / 100, along: axis),
+                  let split = found.layout.anchor(at: change.path) else {
+                throw CLIError("no pane is \(axis == .horizontal ? "left or right of" : "above or below") it to give it room")
+            }
+            _ = try await client.mutateTabs(TabIntent(mutation: .setRatio(found.id, split: split, ratio: change.ratio)))
+        case .equalize:
+            let pane = try Panes.resolveServerPane(control.pane ?? "self", in: snapshot, caller: control.caller).pane
+            guard let found = tab(holding: pane) else { throw CLIError("that pane is in no tab") }
+            _ = try await client.mutateTabs(TabIntent(mutation: .equalize(found.id)))
+        case .list, .focus, .close, .zoom, .closeTab:
+            return false
+        }
+        Output.ok(json: json)
+        return true
     }
 
     static func listTabs(host: String?, directServer: Bool, json: Bool) async throws {

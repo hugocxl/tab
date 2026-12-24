@@ -410,6 +410,10 @@ final class ArgumentTests: XCTestCase {
         XCTAssertEqual(try pane(["pane", "new", "editor", "a.swift", "--beside", "left"]).beside, "left")
         XCTAssertEqual(try pane(["pane", "new", "simulator", "--edge", "right"]).edge, .right)
         XCTAssertEqual(try pane(["pane", "new", "diff", "a.swift", "--edge", "down"]).edge, .down)
+        let dockedBrowser = try pane(["pane", "new", "browser", "http://localhost:4321", "--edge", "up", "--share", "62", "--dock"])
+        XCTAssertEqual(dockedBrowser.edge, .up)
+        XCTAssertEqual(dockedBrowser.share, 62)
+        XCTAssertTrue(dockedBrowser.dock)
 
         XCTAssertEqual(try command(["pane", "list", "--all", "--json"]),
                        .paneControl(AppPaneControl(.list, all: true), json: true))
@@ -422,6 +426,8 @@ final class ArgumentTests: XCTestCase {
         XCTAssertEqual(try control(["pane", "zoom", "9a2e", "--off"]), AppPaneControl(.zoom, pane: "9a2e", zoomed: false))
         XCTAssertEqual(try control(["pane", "move", "9a2e", "down", "--beside", "self"]),
                        AppPaneControl(.move, pane: "9a2e", other: "self", edge: .down))
+        XCTAssertEqual(try control(["pane", "position", "9a2e", "up", "--share", "65"]),
+                       AppPaneControl(.position, pane: "9a2e", edge: .up, percent: 65))
         XCTAssertEqual(try control(["pane", "swap", "left", "right"]), AppPaneControl(.swap, pane: "left", other: "right"))
         XCTAssertEqual(try control(["pane", "resize", "self", "--width", "60"]),
                        AppPaneControl(.resize, pane: "self", percent: 60, axis: .horizontal))

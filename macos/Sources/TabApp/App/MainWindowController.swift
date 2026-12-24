@@ -229,6 +229,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, A
 
     // MARK: AppPresenter
 
+    public var workspaceViewport: CGSize? {
+        let size = workspace.splits.bounds.size
+        return size.width > 0 && size.height > 0 ? size : nil
+    }
+
     public var terminalActivityObscured: Bool { palette.isOpen || window?.attachedSheet != nil }
 
     public func confirm(title: String, message: String, confirm: String, destructive: Bool) async -> Bool {

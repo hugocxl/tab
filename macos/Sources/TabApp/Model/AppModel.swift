@@ -22,6 +22,8 @@ public enum ModelChange: Hashable, Sendable {
 @MainActor
 public protocol AppPresenter: AnyObject {
     var window: NSWindow? { get }
+    /// The pane split canvas size in points, when laid out.
+    var workspaceViewport: CGSize? { get }
     /// A palette or confirmation covers the terminal the user was viewing.
     var terminalActivityObscured: Bool { get }
     /// Asks a question as a sheet; the answer is whether the user confirmed.
@@ -34,6 +36,7 @@ public protocol AppPresenter: AnyObject {
 }
 
 extension AppPresenter {
+    public var workspaceViewport: CGSize? { nil }
     public var terminalActivityObscured: Bool { false }
 
     public func showToast(_ message: String, error: Bool) {
@@ -94,6 +97,11 @@ public final class AppModel {
     public let changes = PassthroughSubject<Set<ModelChange>, Never>()
 
     public weak var presenter: AppPresenter?
+    /// Current split canvas size in points, for content-aware pane composition.
+    var paneViewport: PaneComposition.Viewport? {
+        guard let size = presenter?.workspaceViewport, size.width > 0, size.height > 0 else { return nil }
+        return PaneComposition.Viewport(width: Double(size.width), height: Double(size.height))
+    }
     /// Browser profiles, their data stores and the live browser panes.
     public let browserProfiles: BrowserProfiles
     /// Runs `tab browser` commands.

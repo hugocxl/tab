@@ -359,6 +359,7 @@ public final class BrowserAutomation {
         }
         let profile = BrowserScripts.optionalString(args, "profile")
         let profileId = try profile.map { try host.browserProfiles.resolve($0).id }
+        let share: Int? = if case .int(let value) = args["share"] { Int(value) } else { nil }
         let pane = try host.openBrowserPane(
             url: url,
             profile: profileId,
@@ -366,7 +367,9 @@ public final class BrowserAutomation {
             beside: BrowserScripts.optionalString(args, "beside").flatMap(SessionId.init(string:)),
             newTab: BrowserScripts.flag(args, "tab"),
             edge: BrowserScripts.optionalString(args, "edge").flatMap(Direction.init(rawValue:)),
-            anchor: BrowserScripts.optionalString(args, "anchor"))
+            anchor: BrowserScripts.optionalString(args, "anchor"),
+            share: share,
+            dock: BrowserScripts.flag(args, "dock"))
         if pane.ensureWebView() != nil { pane.beginAgentControl() }
         if let caller = BrowserScripts.optionalString(args, "caller") ?? BrowserScripts.optionalString(args, "beside") {
             current[caller] = pane.tabId
