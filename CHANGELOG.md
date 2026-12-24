@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.239.1 - 2026-12-24
+
+### Fixed
+
+- Releases no longer fail on the agent skill's pane placement wording.
+
 ## 0.239.0 - 2026-12-24
 
 ### Changed

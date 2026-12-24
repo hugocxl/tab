@@ -159,7 +159,7 @@ public enum AgentSkill {
       or tuck a log terminal below the agent (~25–30% height) rather than splitting
       the whole tab 50/50.
     - Explicit `--edge left|right|up|down`, `--beside PANE`, `--share 15..85` and
-      `--dock` (whole tab edge) override the automatic placement, and
+      `--dock` (along a whole edge) override the automatic placement, and
       `tab pane position PANE EDGE --share 15..85` docks an existing pane along a
       whole tab edge. With `--repo` it works in that repository's folder.
     - `editor` and `diff` take a file inside the repository, absolute or relative to
