@@ -388,26 +388,32 @@ public final class PluginManager {
 
     // MARK: Floating panes
 
-    /// Moves a native agent pane's content into a plugin's window; its card
-    /// shows a placeholder until the lease ends.
+    /// Moves a pane's content into a plugin's window; its card shows a
+    /// placeholder until the lease ends, and the pane counts as on screen.
     func floatPane(_ pane: PaneId, for pluginId: PluginId) -> FloatingPaneLease? {
         if let existing = floating[pane] {
             guard existing.plugin == pluginId else { return nil }
             return existing.lease
         }
-        guard let controller = model.controller(for: pane) as? AgentPaneController else { return nil }
+        guard let controller = model.controller(for: pane) else { return nil }
         let view = controller.view
+        if let window = view.window, let responder = window.firstResponder as? NSView, responder.isDescendant(of: view) {
+            window.makeFirstResponder(nil)
+        }
         view.removeFromSuperview()
         let lease = FloatingPaneLease(pane: pane, view: view, model: model) { [weak self] lease in
             self?.leaseEnded(lease)
         }
         floating[pane] = (pluginId, lease)
-        controller.didShow()
+        (controller as? TerminalPane)?.isFloating = true
+        model.syncVisible()
         model.notify(.state)
         return lease
     }
 
     func isPaneFloating(_ pane: PaneId) -> Bool { floating[pane] != nil }
+
+    var floatingPanes: Set<PaneId> { Set(floating.keys) }
 
     /// Ends the lease on `pane`, if any, so its card shows it again.
     func endFloating(_ pane: PaneId) {
@@ -417,7 +423,12 @@ public final class PluginManager {
     private func leaseEnded(_ lease: FloatingPaneLease) {
         guard floating[lease.pane]?.lease === lease else { return }
         floating.removeValue(forKey: lease.pane)
+        if let window = lease.view.window, let responder = window.firstResponder as? NSView, responder.isDescendant(of: lease.view) {
+            window.makeFirstResponder(nil)
+        }
         lease.view.removeFromSuperview()
+        (model.panes.controller(for: lease.pane) as? TerminalPane)?.isFloating = false
+        model.syncVisible()
         model.notify(.state)
     }
 

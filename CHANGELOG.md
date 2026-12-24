@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.239.0 - 2026-12-24
+
+### Changed
+
+- Quick Rail is now glass and works on hover, showing your tabs as the sidebar does and each tab's panes live beside them.
+
 ## 0.238.2 - 2026-12-24
 
 ### Changed

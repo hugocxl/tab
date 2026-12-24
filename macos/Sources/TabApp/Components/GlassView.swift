@@ -58,7 +58,7 @@ public final class GlassView: NSView {
         public static let agentComposer = Style(cornerRadius: 20, fallbackMaterial: .popover, regular: true)
         /// A capsule of controls floating on the screen's edge over other apps, such as Quick Rail's.
         public static let screenEdgeCapsule = Style(cornerRadius: 17, fallbackMaterial: .hudWindow, regular: true)
-        /// A panel floating over other apps, such as Quick Rail's agent list and chat.
+        /// A panel floating over other apps, such as Quick Rail's quick sidebar and tab preview.
         public static let screenPanel = Style(cornerRadius: 16, fallbackMaterial: .hudWindow, regular: true)
     }
 

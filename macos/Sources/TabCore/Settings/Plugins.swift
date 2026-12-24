@@ -156,7 +156,7 @@ public enum PluginCatalog {
     public static let quickRail = PluginDescriptor(
         id: .quickRail,
         name: "Quick Rail",
-        summary: "Get back to any tab from another app with a rail on the edge of every screen: chat with agents in a floating window and send them screenshots without switching apps.",
+        summary: "Get back to any tab from another app with a glass rail on the edge of every screen: hover it to see your tabs as the sidebar shows them and each tab's panes live, type into them, and send agents screenshots without switching apps.",
         iconName: "panel-right",
         bundleName: "TabQuickRailPlugin",
         principalClass: "TabQuickRailPluginFactory",

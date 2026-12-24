@@ -18,6 +18,11 @@ final class TerminalPane: PaneContentController {
 
     private let host: TerminalHostView
     private(set) var session: TerminalSessionController?
+    /// A plugin shows the terminal in a floating window over other apps,
+    /// where it sizes itself to fit though Tab isn't the app in use.
+    var isFloating = false {
+        didSet { session?.sizesWhileInactive = isFloating }
+    }
     private var backend: ObjectIdentifier?
     private var visible = false
     private var lastGrid: RunGrid?
@@ -146,6 +151,7 @@ final class TerminalPane: PaneContentController {
         if let fontSize { controller.view.setFontSize(fontSize) }
         controller.delegate = self
         controller.view.delegate = self
+        controller.sizesWhileInactive = isFloating
         session = controller
         backend = identity
         host.content = controller.containerView

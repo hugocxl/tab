@@ -355,7 +355,7 @@ public struct GlassRecipe: Equatable {
 
 extension GlassView {
     /// Applies `recipe`'s tint and planes.
-    func apply(_ recipe: GlassRecipe) {
+    public func apply(_ recipe: GlassRecipe) {
         tint = recipe.tint
         backdrop = recipe.backdrop
         fill = recipe.fill

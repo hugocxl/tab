@@ -35,7 +35,7 @@ struct QuickRailSettingsView: View {
                 Toggle("Show idle tabs", isOn: binding(\.showsIdle))
                     .listRowBackground(theme?.card)
             } header: {
-                header("Rail", detail: "Your tabs on the edge of every screen while you use another app, over any Space and full-screen app. It steps aside while Tab is active. Drag it to move it along the edge.")
+                header("Rail", detail: "Your tabs on the edge of every screen while you use another app, over any Space and full-screen app. Rest the pointer on it to see your tabs as the sidebar shows them, and on a tab to see its panes live beside it: click a pane to type in it, click a card to open it in Tab. It steps aside while Tab is active. Drag it to move it along the edge.")
             }
 
             Section {
@@ -43,7 +43,7 @@ struct QuickRailSettingsView: View {
                 shortcutRow("Screenshot to an agent", chord: config.captureShortcut, problem: status.captureShortcutProblem,
                             keyPath: \.captureShortcut)
             } header: {
-                header("Shortcuts", detail: "Work from any other app and need no extra permission. Use ↑ ↓ and Return in the list, ⌘O to show the selection in Tab.")
+                header("Shortcuts", detail: "Work from any other app and need no extra permission. Use ↑ ↓ to preview tabs, Return to open one in Tab and Esc to close.")
             } footer: {
                 if let recordError {
                     Text(recordError).foregroundStyle(theme?.danger ?? .red)

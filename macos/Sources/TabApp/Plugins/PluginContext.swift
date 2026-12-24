@@ -82,10 +82,11 @@ public final class PluginContext {
         model.revealCard(target)
     }
 
-    /// Shows a native agent pane's conversation in the plugin's own window:
-    /// add `lease.view` to a container and keep its frame on the container's
-    /// bounds. The pane's card shows a placeholder until `lease.end()`. `nil`
-    /// when the pane isn't a native agent pane or another plugin floats it.
+    /// Shows any pane's content (a terminal, an agent, a browser…) live in the
+    /// plugin's own window: add `lease.view` to a container and keep its
+    /// frame on the container's bounds. The pane counts as on screen, so a
+    /// terminal stays attached, and its card shows a placeholder until
+    /// `lease.end()`. `nil` when the pane is gone or another plugin floats it.
     public func floatPane(_ pane: PaneId) -> FloatingPaneLease? {
         manager.floatPane(pane, for: pluginId)
     }

@@ -325,8 +325,9 @@ final class PaneCardView: HoverView {
         let content = body.bounds.insetBy(dx: gutter, dy: gutter)
         if let floatingPlaceholder {
             floatingPlaceholder.frame = content
-        } else {
-            controller?.view.frame = content.width > 0 && content.height > 0 ? content : CGRect(x: gutter, y: gutter, width: 0, height: 0)
+        } else if let view = controller?.view, view.superview === body {
+            // A view a plugin borrowed keeps the frame its window gives it.
+            view.frame = content.width > 0 && content.height > 0 ? content : CGRect(x: gutter, y: gutter, width: 0, height: 0)
         }
         let height = Metrics.headerHeight
         var x = gutter

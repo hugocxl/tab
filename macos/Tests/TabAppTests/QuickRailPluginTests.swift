@@ -41,11 +41,13 @@ final class QuickRailPluginTests: XCTestCase {
         let agentCard = try XCTUnwrap(cards.first { $0.panes.map(\.pane) == [pane] })
         XCTAssertEqual(agentCard.status, .blocked)
         XCTAssertEqual(agentCard.title, "Fix the sidebar")
-        XCTAssertEqual(QuickRailStyle.soleAgent(agentCard)?.pane, pane, "A card holding only an agent opens as a chat")
+        XCTAssertEqual(QuickRailStyle.agent(of: agentCard)?.pane, pane, "A screenshot goes to the card's agent")
+        XCTAssertEqual(agentCard.layout?.leaves, [pane], "The preview lays out the card's tab")
         let terminalCard = try XCTUnwrap(cards.first { $0.panes.map(\.pane) == [terminal] })
         XCTAssertFalse(terminalCard.panes[0].isNativeAgent)
         XCTAssertFalse(terminalCard.panes[0].isAgent)
-        XCTAssertNil(QuickRailStyle.soleAgent(terminalCard), "Anything else opens in Tab")
+        XCTAssertNil(QuickRailStyle.agent(of: terminalCard), "Only native agents take screenshots")
+        XCTAssertEqual(QuickRailPreviewView.panes(of: terminalCard), [terminal])
         XCTAssertEqual(cards.count, model.sidebarListing.hosts.flatMap(\.terminals).count)
 
         // The sidebar's name filter hides cards from the sidebar, never from the rail.
@@ -86,12 +88,33 @@ final class QuickRailPluginTests: XCTestCase {
         XCTAssertFalse(model.isPaneFloating(pane))
     }
 
-    func testTerminalPanesCannotFloat() throws {
-        let (model, _, _) = try modelWithAgent()
+    func testAFloatingPaneOfAHiddenTabCountsAsOnScreen() throws {
+        let (model, agent, _) = try modelWithAgent()
         let rail = ProbePlugin("quick-rail")
         model.plugins.activate(plugin: rail)
         let terminal = try XCTUnwrap(model.newTab(.terminal))
-        XCTAssertNil(rail.context?.floatPane(terminal))
+        let split = try XCTUnwrap(model.newTab(.terminal))
+        XCTAssertFalse(model.shownPanes.contains(terminal), "Another tab is shown")
+        XCTAssertTrue(model.shownPanes.contains(split))
+
+        // Any kind of pane floats, and stays attached while shown elsewhere.
+        let lease = try XCTUnwrap(rail.context?.floatPane(terminal))
+        XCTAssertTrue(model.shownPanes.contains(terminal))
+        XCTAssertTrue(lease.view.superview == nil, "The card gives up the view")
+        lease.end()
+        XCTAssertFalse(model.shownPanes.contains(terminal))
+
+        // The card's layout never takes back a view it lent.
+        let container = NSView(frame: CGRect(x: 0, y: 0, width: 300, height: 200))
+        let borrowed = try XCTUnwrap(rail.context?.floatPane(agent))
+        container.addSubview(borrowed.view)
+        borrowed.view.frame = container.bounds
+        let card = PaneCardView(pane: agent, model: model)
+        card.frame = CGRect(x: 0, y: 0, width: 1200, height: 900)
+        card.layoutSubtreeIfNeeded()
+        XCTAssertEqual(borrowed.view.frame, container.bounds)
+        XCTAssertTrue(borrowed.view.superview === container)
+        borrowed.end()
     }
 
     func testConfigToleratesUnknownValuesAndKeepsClearedShortcutsOff() throws {

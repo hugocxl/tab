@@ -3,32 +3,33 @@ import QuartzCore
 import TabApp
 import TabCore
 
-/// What a spot on the rail does when clicked.
+/// What a spot on the rail stands for.
 enum QuickRailItem: Equatable {
     case card(SidebarListing.Target)
     case more
-    case list
     case capture
 }
 
-/// The rail on one screen's edge: a capsule with an icon per sidebar card
-/// (its lead pane's glyph, with a dot when it is busy or waiting), and a
-/// capsule of buttons below it (every tab, screenshot to an agent). Drag
-/// either capsule's background to move the rail along the edge.
+/// The rail on one screen's edge: a glass capsule with an icon per sidebar
+/// card (its lead pane's glyph, with a dot when it is busy or waiting), and
+/// a small capsule below it to send a screenshot to an agent. Resting the
+/// pointer on the cards opens the quick sidebar; dragging either capsule
+/// moves the rail along the edge.
 final class QuickRailView: ThemedView {
-    static let width: CGFloat = 36
+    static let width: CGFloat = 38
     static let margin: CGFloat = 6
     private static let cardPitch: CGFloat = 30
     private static let buttonPitch: CGFloat = 32
-    private static let capsulePadding: CGFloat = 4
+    private static let capsulePadding: CGFloat = 5
     private static let capsuleGap: CGFloat = 8
     private static let iconSide: CGFloat = 18
-    static let maxCards = 10
+    static let maxCards = 12
 
+    /// The pointer rests on the cards capsule, on `item`.
+    var onHover: ((QuickRailItem) -> Void)?
     var onActivate: ((QuickRailItem) -> Void)?
     /// The rail was dragged to a new center, in screen coordinates.
     var onMove: ((CGFloat) -> Void)?
-    var onMoveEnded: (() -> Void)?
 
     private let cardsCapsule = QuickRailSurface(style: .screenEdgeCapsule)
     private let buttonsCapsule = QuickRailSurface(style: .screenEdgeCapsule)
@@ -36,12 +37,8 @@ final class QuickRailView: ThemedView {
     private var cardIcons: [NSImageView] = []
     private var badges: [NSView] = []
     private let moreLabel = makeLabel("", font: .systemFont(ofSize: 10, weight: .semibold))
-    private var items: [(item: QuickRailItem, frame: CGRect, tooltip: String)] = []
-    private let buttonIcons: [(QuickRailItem, AppIcon, String)] = [
-        (.list, .viewList, "All Tabs"),
-        (.capture, .image, "Screenshot to an Agent"),
-    ]
-    private var buttonViews: [NSImageView] = []
+    private var items: [(item: QuickRailItem, frame: CGRect)] = []
+    private let captureIcon = NSImageView()
     private var hovered: QuickRailItem? { didSet { if hovered != oldValue { updateHover() } } }
     private let cardsHover = CALayer()
     private let buttonsHover = CALayer()
@@ -49,7 +46,7 @@ final class QuickRailView: ThemedView {
     private let cardsHost = FlippedLayerView()
     private let buttonsHost = FlippedLayerView()
     private var press: (item: QuickRailItem?, start: CGPoint, moved: Bool)?
-    private var tooltipTags: [NSView.ToolTipTag] = []
+    private var restWork: DispatchWorkItem?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -66,13 +63,10 @@ final class QuickRailView: ThemedView {
         buttonsHost.layer?.addSublayer(buttonsHover)
         moreLabel.alignment = .center
         cardsCapsule.addSubview(moreLabel)
-        for (_, _, label) in buttonIcons {
-            let view = NSImageView()
-            view.imageScaling = .scaleProportionallyDown
-            view.setAccessibilityLabel(label)
-            buttonsCapsule.addSubview(view)
-            buttonViews.append(view)
-        }
+        captureIcon.imageScaling = .scaleProportionallyDown
+        captureIcon.setAccessibilityLabel("Screenshot to an Agent")
+        captureIcon.toolTip = "Screenshot to an Agent"
+        buttonsCapsule.addSubview(captureIcon)
         onColorsChange = { [weak self] in self?.applyColors() }
         applyColors()
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
@@ -88,8 +82,7 @@ final class QuickRailView: ThemedView {
     /// The height the rail needs for `count` cards.
     static func height(cards count: Int) -> CGFloat {
         let cards = CGFloat(slots(for: count)) * cardPitch + 2 * capsulePadding
-        let buttons = CGFloat(2) * buttonPitch + 2
-        return margin + cards + capsuleGap + buttons + margin
+        return margin + cards + capsuleGap + buttonPitch + 2 + margin
     }
 
     func update(_ cards: [PluginCardSummary]) {
@@ -120,9 +113,7 @@ final class QuickRailView: ThemedView {
     private var shownCards: [PluginCardSummary] { Array(cards.prefix(Self.maxCards)) }
 
     private func applyColors() {
-        for (index, view) in buttonViews.enumerated() {
-            view.image = buttonIcons[index].1.image(size: 16, theme: theme, tint: theme.fg)
-        }
+        captureIcon.image = AppIcon.image.image(size: 16, theme: theme, tint: theme.fg)
         cardsHover.backgroundColor = theme.hover.cgColor
         buttonsHover.backgroundColor = theme.hover.cgColor
         moreLabel.textColor = theme.fgMuted
@@ -133,7 +124,7 @@ final class QuickRailView: ThemedView {
             badges[index].isHidden = card.status == .idle
             guard let badge = badges[index].layer else { continue }
             badge.backgroundColor = QuickRailStyle.color(card.status, theme: theme).cgColor
-            badge.borderColor = theme.floating.withAlphaComponent(1).cgColor
+            badge.borderColor = theme.bg.withAlphaComponent(1).cgColor
             if card.status == .working, !reduceMotion {
                 if badge.animation(forKey: "pulse") == nil {
                     let pulse = CABasicAnimation(keyPath: "opacity")
@@ -156,12 +147,11 @@ final class QuickRailView: ThemedView {
         let x = ((bounds.width - Self.width) / 2).rounded()
         let slots = Self.slots(for: cards.count)
         cardsCapsule.frame = CGRect(x: x, y: Self.margin, width: Self.width, height: CGFloat(slots) * Self.cardPitch + 2 * Self.capsulePadding)
-        let buttonsHeight = CGFloat(buttonIcons.count) * Self.buttonPitch + 2
-        buttonsCapsule.frame = CGRect(x: x, y: cardsCapsule.frame.maxY + Self.capsuleGap, width: Self.width, height: buttonsHeight)
+        buttonsCapsule.frame = CGRect(x: x, y: cardsCapsule.frame.maxY + Self.capsuleGap, width: Self.width, height: Self.buttonPitch + 2)
         cardsHost.frame = cardsCapsule.bounds
         buttonsHost.frame = buttonsCapsule.bounds
 
-        var items: [(QuickRailItem, CGRect, String)] = []
+        var items: [(QuickRailItem, CGRect)] = []
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         for (index, card) in shownCards.enumerated() where index < cardIcons.count {
@@ -169,28 +159,20 @@ final class QuickRailView: ThemedView {
             let icon = CGRect(x: slot.midX - Self.iconSide / 2, y: slot.midY - Self.iconSide / 2, width: Self.iconSide, height: Self.iconSide)
             cardIcons[index].frame = icon
             badges[index].frame = CGRect(x: icon.maxX - 6, y: icon.maxY - 6, width: 9, height: 9)
-            items.append((.card(card.target), slot.offsetBy(dx: cardsCapsule.frame.minX, dy: cardsCapsule.frame.minY),
-                          "\(card.title)\n\(QuickRailStyle.subtitle(card))"))
+            items.append((.card(card.target), slot.offsetBy(dx: cardsCapsule.frame.minX, dy: cardsCapsule.frame.minY)))
         }
-        if cards.count > Self.maxCards {
-            let slot = CGRect(x: 0, y: Self.capsulePadding + CGFloat(Self.maxCards) * Self.cardPitch, width: Self.width, height: Self.cardPitch)
+        if cards.count > Self.maxCards || cards.isEmpty {
+            let index = cards.isEmpty ? 0 : Self.maxCards
+            let slot = CGRect(x: 0, y: Self.capsulePadding + CGFloat(index) * Self.cardPitch, width: Self.width, height: Self.cardPitch)
             let height = moreLabel.intrinsicContentSize.height
             moreLabel.frame = CGRect(x: 0, y: slot.midY - height / 2, width: Self.width, height: height)
-            items.append((.more, slot.offsetBy(dx: cardsCapsule.frame.minX, dy: cardsCapsule.frame.minY), "\(cards.count - Self.maxCards) more tabs"))
-        } else if cards.isEmpty {
-            let slot = CGRect(x: 0, y: Self.capsulePadding, width: Self.width, height: Self.cardPitch)
-            items.append((.list, slot.offsetBy(dx: cardsCapsule.frame.minX, dy: cardsCapsule.frame.minY), "No tabs open"))
+            items.append((.more, slot.offsetBy(dx: cardsCapsule.frame.minX, dy: cardsCapsule.frame.minY)))
         }
-        for (index, view) in buttonViews.enumerated() {
-            let frame = CGRect(x: (Self.width - 26) / 2, y: 1 + CGFloat(index) * Self.buttonPitch + (Self.buttonPitch - 26) / 2, width: 26, height: 26)
-            view.frame = frame.insetBy(dx: 5, dy: 5)
-            items.append((buttonIcons[index].0, frame.offsetBy(dx: buttonsCapsule.frame.minX, dy: buttonsCapsule.frame.minY),
-                          buttonIcons[index].2))
-        }
+        let button = CGRect(x: (Self.width - 26) / 2, y: 1 + (Self.buttonPitch - 26) / 2, width: 26, height: 26)
+        captureIcon.frame = button.insetBy(dx: 5, dy: 5)
+        items.append((.capture, button.offsetBy(dx: buttonsCapsule.frame.minX, dy: buttonsCapsule.frame.minY)))
         CATransaction.commit()
-        self.items = items.map { (item: $0.0, frame: $0.1, tooltip: $0.2) }
-        tooltipTags.forEach(removeToolTip)
-        tooltipTags = items.map { addToolTip($0.1, owner: $0.2 as NSString, userData: nil) }
+        self.items = items.map { (item: $0.0, frame: $0.1) }
         updateHover()
     }
 
@@ -200,14 +182,12 @@ final class QuickRailView: ThemedView {
         cardsHover.isHidden = true
         buttonsHover.isHidden = true
         if let hovered, let frame = items.first(where: { $0.item == hovered })?.frame {
-            if buttonsCapsule.frame.contains(CGPoint(x: frame.midX, y: frame.midY)) {
-                buttonsHover.isHidden = false
-                buttonsHover.frame = frame.offsetBy(dx: -buttonsCapsule.frame.minX, dy: -buttonsCapsule.frame.minY)
-            } else {
-                cardsHover.isHidden = false
-                let local = frame.offsetBy(dx: -cardsCapsule.frame.minX, dy: -cardsCapsule.frame.minY)
-                cardsHover.frame = CGRect(x: local.midX - 13, y: local.midY - 13, width: 26, height: 26)
-            }
+            let inButtons = buttonsCapsule.frame.contains(CGPoint(x: frame.midX, y: frame.midY))
+            let capsule = inButtons ? buttonsCapsule : cardsCapsule
+            let layer = inButtons ? buttonsHover : cardsHover
+            let local = frame.offsetBy(dx: -capsule.frame.minX, dy: -capsule.frame.minY)
+            layer.isHidden = false
+            layer.frame = CGRect(x: local.midX - 13, y: local.midY - 13, width: 26, height: 26)
         }
         CATransaction.commit()
     }
@@ -226,14 +206,37 @@ final class QuickRailView: ThemedView {
     }
 
     override func mouseMoved(with event: NSEvent) {
-        hovered = item(at: convert(event.locationInWindow, from: nil))
+        let point = convert(event.locationInWindow, from: nil)
+        hovered = item(at: point)
+        scheduleRest(at: point)
     }
 
     override func mouseExited(with event: NSEvent) {
         hovered = nil
+        restWork?.cancel()
+        restWork = nil
+    }
+
+    /// Passing the pointer over the rail opens nothing; resting on its cards
+    /// for a moment opens the quick sidebar.
+    private func scheduleRest(at point: CGPoint) {
+        restWork?.cancel()
+        restWork = nil
+        guard press == nil, cardsCapsule.frame.contains(point), let item = item(at: point) ?? (cards.isEmpty ? .more : nil) else { return }
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.press == nil else { return }
+                self.restWork = nil
+                self.onHover?(self.hovered ?? item)
+            }
+        }
+        restWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
     }
 
     override func mouseDown(with event: NSEvent) {
+        restWork?.cancel()
+        restWork = nil
         press = (item(at: convert(event.locationInWindow, from: nil)), NSEvent.mouseLocation, false)
     }
 
@@ -249,17 +252,15 @@ final class QuickRailView: ThemedView {
 
     override func mouseUp(with event: NSEvent) {
         defer { press = nil }
-        guard let press else { return }
-        if press.moved {
-            onMoveEnded?()
-        } else if let item = press.item, item == self.item(at: convert(event.locationInWindow, from: nil)) {
+        guard let press, !press.moved else { return }
+        if let item = press.item, item == self.item(at: convert(event.locationInWindow, from: nil)) {
             onActivate?(item)
         }
     }
 }
 
 /// A flipped, layer-backed view that holds plain layers.
-private final class FlippedLayerView: NSView {
+final class FlippedLayerView: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true

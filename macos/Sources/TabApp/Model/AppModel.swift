@@ -648,7 +648,8 @@ public final class AppModel {
     func syncVisible() {
         let allPanes = Set(state.repositories.flatMap(\.tabs).flatMap(\.panes).map(\.id))
         panes.retain(allPanes)
-        let visible = Set(visiblePanes)
+        // A pane a plugin shows in its own window is on screen too.
+        let visible = Set(visiblePanes).union(floatingPanes.intersection(allPanes))
         for pane in shownPanes.subtracting(visible) {
             panes.controller(for: pane)?.didHide()
         }

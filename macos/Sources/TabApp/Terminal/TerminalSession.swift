@@ -440,12 +440,28 @@ public extension TerminalSessionControllerDelegate {
         scheduleResize()
     }
 
+    /// Whether the terminal sizes itself while Tab isn't the app in use, as
+    /// when a plugin shows it in a floating window over other apps.
+    public var sizesWhileInactive = false {
+        didSet {
+            guard sizesWhileInactive != oldValue else { return }
+            // Back in Tab's window, it takes its card's size once, so the
+            // window never shows it cut while Tab waits to be used.
+            returningSize = !sizesWhileInactive
+            scheduleResize()
+        }
+    }
+    private var returningSize = false
+
     /// A terminal has one size, so only the app in use sets it: another
-    /// app showing the same terminal leaves it alone until it is used.
+    /// app showing the same terminal leaves it alone until it is used. A
+    /// terminal floating over other apps is in use there.
     private func sendResize() {
-        guard let channel, state == .live, NSApp.isActive, view.bounds.width > 0, view.bounds.height > 0 else { return }
+        guard let channel, state == .live, NSApp.isActive || sizesWhileInactive || returningSize,
+              view.bounds.width > 0, view.bounds.height > 0 else { return }
         let size = view.viewport
         guard size != sentSize else { return }
+        returningSize = false
         sentSize = size
         try? backend.resize(channel: channel, size: size)
     }

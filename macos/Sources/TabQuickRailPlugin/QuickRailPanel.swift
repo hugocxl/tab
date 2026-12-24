@@ -25,14 +25,17 @@ final class QuickRailPanel: NSPanel {
         isMovable = false
         animationBehavior = .utilityWindow
         becomesKeyOnlyIfNeeded = false
+        // The rail tracks the pointer over its panels to know when it leaves.
+        acceptsMouseMovedEvents = true
     }
 
     override var canBecomeKey: Bool { keyable }
     override var canBecomeMain: Bool { false }
 }
 
-/// The surface of a floating card: glass under the theme's floating fill,
-/// with a hairline border.
+/// The glass every Quick Rail surface is made of: Liquid Glass over whatever
+/// app is behind, carrying the theme's tint, with a hairline edge. With
+/// Reduce Transparency on, a solid fill takes its place.
 class QuickRailSurface: ThemedView {
     let glass: GlassView
     private let radius: CGFloat
@@ -55,9 +58,11 @@ class QuickRailSurface: ThemedView {
     func applySurfaceColors() {
         appearance = theme.nsAppearance
         glass.appearance = theme.nsAppearance
-        // Over any app's content, the card needs more body than in Tab's window.
-        layer?.backgroundColor = theme.floating.withAlphaComponent(theme.glassEnabled ? 0.72 : 0.97).cgColor
-        layer?.borderColor = theme.border.cgColor
+        let solid = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        glass.isHidden = solid
+        glass.apply(theme.paneGlass(isKey: true, isActive: true))
+        layer?.backgroundColor = solid ? theme.floating.withAlphaComponent(1).cgColor : NSColor.clear.cgColor
+        layer?.borderColor = theme.fg(alpha: theme.isLight ? 0.1 : 0.14).cgColor
         colorsDidChange()
     }
 
@@ -141,10 +146,10 @@ enum QuickRailStyle {
         return groups
     }
 
-    /// The native agent a card stands for when it holds nothing else, which
-    /// opens in the floating chat instead of in Tab.
-    static func soleAgent(_ card: PluginCardSummary) -> PluginPaneSummary? {
-        guard card.panes.count == 1, let pane = card.panes.first, pane.isNativeAgent else { return nil }
-        return pane
+    /// The native agent a screenshot for `card` goes to: its most pressing
+    /// one, else its first.
+    static func agent(of card: PluginCardSummary) -> PluginPaneSummary? {
+        let agents = card.panes.filter(\.isNativeAgent)
+        return agents.max { $0.status.urgency < $1.status.urgency } ?? agents.first
     }
 }
