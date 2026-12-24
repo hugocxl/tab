@@ -104,6 +104,11 @@ let package = Package(
             dependencies: ["TabApp", "TabCore"],
             swiftSettings: swift5
         ),
+        .target(
+            name: "TabQuickRailPlugin",
+            dependencies: ["TabApp", "TabCore", tabProtocol],
+            swiftSettings: swift5
+        ),
 
         .testTarget(name: "TabCoreTests", dependencies: ["TabCore"], swiftSettings: swift5),
         .testTarget(name: "TabSimulatorsTests", dependencies: ["TabSimulators", tabProtocol], swiftSettings: swift5),
@@ -111,6 +116,6 @@ let package = Package(
         .testTarget(name: "TabServerTests", dependencies: ["TabServer"], resources: [.copy("Fixtures")], swiftSettings: swift5),
         .testTarget(name: "TabClientTests", dependencies: ["TabClient", "TabServer"], swiftSettings: swift5),
         .testTarget(name: "TabAppTests", dependencies: ["TabApp", "TabServer", "TabExplorerPlugin", "TabDiffPlugin", "TabUsagePlugin",
-                                                       "TabGitGraphPlugin", "TabSnapshotPlugin"], swiftSettings: swift5),
+                                                       "TabGitGraphPlugin", "TabSnapshotPlugin", "TabQuickRailPlugin"], swiftSettings: swift5),
     ]
 )

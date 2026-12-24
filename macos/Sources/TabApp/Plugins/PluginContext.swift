@@ -69,6 +69,38 @@ public final class PluginContext {
         manager.registerSettingsView(makeView, for: pluginId)
     }
 
+    /// The sidebar's cards and their panes, on every connected computer.
+    public var cards: [PluginCardSummary] { model.pluginCards }
+
+    /// Subscribes to changes in `cards`; the handler runs once right away.
+    public func onCardsChanged(_ handler: @escaping @MainActor ([PluginCardSummary]) -> Void) {
+        manager.addCardsChangedHandler(handler, for: pluginId)
+    }
+
+    /// Selects a sidebar card in Tab's window and brings it forward.
+    public func revealCard(_ target: SidebarListing.Target) {
+        model.revealCard(target)
+    }
+
+    /// Shows a native agent pane's conversation in the plugin's own window:
+    /// add `lease.view` to a container and keep its frame on the container's
+    /// bounds. The pane's card shows a placeholder until `lease.end()`. `nil`
+    /// when the pane isn't a native agent pane or another plugin floats it.
+    public func floatPane(_ pane: PaneId) -> FloatingPaneLease? {
+        manager.floatPane(pane, for: pluginId)
+    }
+
+    /// Opens `pane` in Tab's window, ending any floating lease on it.
+    public func revealPane(_ pane: PaneId) {
+        model.revealPane(pane)
+    }
+
+    /// Adds files, such as a screenshot, to a native agent pane's draft.
+    @discardableResult
+    public func attachFiles(_ urls: [URL], toAgent pane: PaneId) -> Bool {
+        model.attachFiles(urls, toAgent: pane)
+    }
+
     /// Subscribes to `settings.json` updates (including changes to this plugin's config).
     public func onSettingsChanged(_ handler: @escaping @MainActor (Settings) -> Void) {
         manager.addSettingsChangedHandler(handler, for: pluginId)

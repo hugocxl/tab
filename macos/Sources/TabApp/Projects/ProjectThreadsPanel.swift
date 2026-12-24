@@ -473,7 +473,8 @@ final class ProjectThreadsPanelContent: RightPanelContent {
 
     /// Shows the open thread's conversation in place of the list; false when none is open.
     private func renderThread() -> Bool {
-        guard visible, let pane = openPane, let controller = model.controller(for: pane) else {
+        // A thread a plugin shows in its own window stays there until it hands it back.
+        guard visible, let pane = openPane, !model.isPaneFloating(pane), let controller = model.controller(for: pane) else {
             detail.show(nil, pane: nil)
             detail.isHidden = true
             setListHidden(false)

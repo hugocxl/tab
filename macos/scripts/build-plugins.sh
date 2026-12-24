@@ -118,5 +118,6 @@ build_plugin "diff" "TabDiffPlugin" "Diff View" "TabDiffPluginFactory"
 build_plugin "usage" "TabUsagePlugin" "AI Usage" "TabUsagePluginFactory"
 build_plugin "git-graph" "TabGitGraphPlugin" "Git Graph" "TabGitGraphPluginFactory"
 build_plugin "snapshot" "TabSnapshotPlugin" "Snapshot" "TabSnapshotPluginFactory"
+build_plugin "quick-rail" "TabQuickRailPlugin" "Quick Rail" "TabQuickRailPluginFactory"
 
 echo "$OUT_DIR"

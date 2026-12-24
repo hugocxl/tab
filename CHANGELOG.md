@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.238.0 - 2026-12-24
+
+### Added
+
+- Quick Rail puts your tabs on every screen's edge, with a floating agent chat and screenshots for agents.
+
 ## 0.237.4 - 2026-12-22
 
 ### Fixed

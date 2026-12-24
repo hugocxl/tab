@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import struct SwiftUI.AnyView
 import TabCore
 import TabProtocol
@@ -27,6 +28,10 @@ public final class PluginManager {
     private var filesRootHandlers: [PluginId: [@MainActor (Repository) -> Void]] = [:]
     private var settingsHandlers: [PluginId: [@MainActor (Settings) -> Void]] = [:]
     private var agentProvidersHandlers: [PluginId: [@MainActor (ServerId) -> Void]] = [:]
+    private var cardsHandlers: [PluginId: [@MainActor ([PluginCardSummary]) -> Void]] = [:]
+    private var cardsSubscription: AnyCancellable?
+    private var lastCards: [PluginCardSummary]?
+    private var floating: [PaneId: (plugin: PluginId, lease: FloatingPaneLease)] = [:]
 
     public init(model: AppModel, installer: PluginInstaller? = nil) {
         self.model = model
@@ -270,6 +275,12 @@ public final class PluginManager {
         filesRootHandlers.removeValue(forKey: id)
         settingsHandlers.removeValue(forKey: id)
         agentProvidersHandlers.removeValue(forKey: id)
+        cardsHandlers.removeValue(forKey: id)
+        if cardsHandlers.isEmpty {
+            cardsSubscription = nil
+            lastCards = nil
+        }
+        for (_, entry) in floating where entry.plugin == id { entry.lease.end() }
     }
 
     // MARK: Dynamic Bundle Loading
@@ -366,7 +377,62 @@ public final class PluginManager {
         settingsHandlers[pluginId, default: []].append(handler)
     }
 
+    func addCardsChangedHandler(_ handler: @escaping @MainActor ([PluginCardSummary]) -> Void, for pluginId: PluginId) {
+        cardsHandlers[pluginId, default: []].append(handler)
+        handler(model.pluginCards)
+        guard cardsSubscription == nil else { return }
+        cardsSubscription = model.changes
+            .filter { $0.contains(.activity) || $0.contains(.state) }
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.dispatchCardsChanged() } }
+    }
+
+    // MARK: Floating panes
+
+    /// Moves a native agent pane's content into a plugin's window; its card
+    /// shows a placeholder until the lease ends.
+    func floatPane(_ pane: PaneId, for pluginId: PluginId) -> FloatingPaneLease? {
+        if let existing = floating[pane] {
+            guard existing.plugin == pluginId else { return nil }
+            return existing.lease
+        }
+        guard let controller = model.controller(for: pane) as? AgentPaneController else { return nil }
+        let view = controller.view
+        view.removeFromSuperview()
+        let lease = FloatingPaneLease(pane: pane, view: view, model: model) { [weak self] lease in
+            self?.leaseEnded(lease)
+        }
+        floating[pane] = (pluginId, lease)
+        controller.didShow()
+        model.notify(.state)
+        return lease
+    }
+
+    func isPaneFloating(_ pane: PaneId) -> Bool { floating[pane] != nil }
+
+    /// Ends the lease on `pane`, if any, so its card shows it again.
+    func endFloating(_ pane: PaneId) {
+        floating[pane]?.lease.end()
+    }
+
+    private func leaseEnded(_ lease: FloatingPaneLease) {
+        guard floating[lease.pane]?.lease === lease else { return }
+        floating.removeValue(forKey: lease.pane)
+        lease.view.removeFromSuperview()
+        model.notify(.state)
+    }
+
     // MARK: Event Dispatch
+
+    private func dispatchCardsChanged() {
+        // A pane closed while floating takes its lease with it.
+        for (pane, entry) in floating where model.state.pane(pane) == nil { entry.lease.end() }
+        let cards = model.pluginCards
+        guard cards != lastCards else { return }
+        lastCards = cards
+        for handlers in cardsHandlers.values {
+            for handler in handlers { handler(cards) }
+        }
+    }
 
     func dispatchFilesChanged(_ repository: RepositoryId, _ changes: FileChanges) {
         for handlers in filesHandlers.values {

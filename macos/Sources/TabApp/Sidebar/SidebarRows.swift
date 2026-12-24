@@ -1130,7 +1130,7 @@ final class CreatingRow: HoverView {
     }
 }
 
-private extension ActivityCardData.PaneRow.Icon {
+extension ActivityCardData.PaneRow.Icon {
     @MainActor
     func image(size: CGFloat, theme: AppTheme) -> NSImage? {
         switch self {

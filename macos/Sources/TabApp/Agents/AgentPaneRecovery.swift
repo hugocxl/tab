@@ -200,7 +200,9 @@ extension AgentPaneController {
     var conversationIsSeen: Bool {
         if let isVisibleToPerson { return isVisibleToPerson() }
         guard let window = surface.window, window.isVisible, window.occlusionState.contains(.visible),
-              window.isKeyWindow || window.isMainWindow, NSApp.isActive,
+              window.isKeyWindow || window.isMainWindow,
+              // A plugin's floating panel takes the keyboard without activating Tab.
+              NSApp.isActive || (window is NSPanel && window.isKeyWindow),
               !surface.isHiddenOrHasHiddenAncestor, surface.bounds.width > 0, surface.bounds.height > 0 else { return false }
         return surface.showsEnd
     }

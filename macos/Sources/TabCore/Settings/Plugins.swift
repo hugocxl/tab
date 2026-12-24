@@ -59,6 +59,8 @@ public struct PluginId: RawRepresentable, Hashable, Codable, Sendable, CustomStr
     public static let gitGraph = PluginId("git-graph")
     /// The Snapshot screenshot-to-clipboard plugin.
     public static let snapshot = PluginId("snapshot")
+    /// The Quick Rail plugin: your tabs on the edge of every screen while you work in other apps.
+    public static let quickRail = PluginId("quick-rail")
 }
 
 /// Catalog metadata for a plugin available to install in Tab.
@@ -151,6 +153,16 @@ public enum PluginCatalog {
         panelIds: []
     )
 
+    public static let quickRail = PluginDescriptor(
+        id: .quickRail,
+        name: "Quick Rail",
+        summary: "Get back to any tab from another app with a rail on the edge of every screen: chat with agents in a floating window and send them screenshots without switching apps.",
+        iconName: "panel-right",
+        bundleName: "TabQuickRailPlugin",
+        principalClass: "TabQuickRailPluginFactory",
+        panelIds: []
+    )
+
     /// Every official plugin, in catalog order.
     public static let all: [PluginDescriptor] = [
         explorer,
@@ -158,6 +170,7 @@ public enum PluginCatalog {
         usage,
         gitGraph,
         snapshot,
+        quickRail,
     ]
 
     public static func descriptor(for id: PluginId) -> PluginDescriptor? {

@@ -35,6 +35,7 @@ final class PaneCardView: HoverView {
     private let body = FlippedView()
     private let dropOverlay = DropPreviewView()
     private var cardDropActive = false
+    private var floatingPlaceholder: FloatingPanePlaceholder?
     private var contentDropActive = false
 
     /// Whether the pane's drop indicator is currently shown.
@@ -136,8 +137,32 @@ final class PaneCardView: HoverView {
         action(model)
     }
 
-    /// Shows `controller`'s content in the body.
+    /// Shows `controller`'s content in the body, or a placeholder while a
+    /// plugin shows it in its own window.
     func show(_ controller: PaneContentController) {
+        if model?.isPaneFloating(pane) == true {
+            if self.controller !== controller {
+                (self.controller?.view as? PaneDropTarget)?.onDropHighlightChange = nil
+                if self.controller?.view.superview === body { self.controller?.view.removeFromSuperview() }
+                self.controller = controller
+                controller.titleDidChange = { [weak self] in self?.refreshHeader() }
+            }
+            unregisterDraggedTypes()
+            let placeholder = floatingPlaceholder ?? FloatingPanePlaceholder { [weak self] in
+                guard let self else { return }
+                self.model?.plugins.endFloating(self.pane)
+                self.model?.focusPane(self.pane)
+            }
+            floatingPlaceholder = placeholder
+            if placeholder.superview !== body { body.addSubview(placeholder) }
+            needsLayout = true
+            refreshHeader()
+            return
+        }
+        if let floatingPlaceholder {
+            floatingPlaceholder.removeFromSuperview()
+            self.floatingPlaceholder = nil
+        }
         if self.controller !== controller {
             (self.controller?.view as? PaneDropTarget)?.onDropHighlightChange = nil
             self.controller?.view.removeFromSuperview()
@@ -298,7 +323,11 @@ final class PaneCardView: HoverView {
         // A card not given its frame yet gives its content none either, rather
         // than a sliver a terminal would size itself to.
         let content = body.bounds.insetBy(dx: gutter, dy: gutter)
-        controller?.view.frame = content.width > 0 && content.height > 0 ? content : CGRect(x: gutter, y: gutter, width: 0, height: 0)
+        if let floatingPlaceholder {
+            floatingPlaceholder.frame = content
+        } else {
+            controller?.view.frame = content.width > 0 && content.height > 0 ? content : CGRect(x: gutter, y: gutter, width: 0, height: 0)
+        }
         let height = Metrics.headerHeight
         var x = gutter
         if let leadingView {
@@ -402,5 +431,39 @@ final class PaneHeaderView: NSView {
 
     override func menu(for event: NSEvent) -> NSMenu? {
         card?.headerMenu()
+    }
+}
+
+/// What a card shows while a plugin, such as Quick Rail, shows its pane in a
+/// floating window.
+private final class FloatingPanePlaceholder: ThemedView {
+    private let label = makeLabel("Open in a floating window", font: AppFont.body)
+    private let button: PillButton
+
+    init(onBringBack: @escaping () -> Void) {
+        button = PillButton("Show Here", action: onBringBack)
+        super.init(frame: .zero)
+        label.alignment = .center
+        addSubview(label)
+        addSubview(button)
+        onColorsChange = { [weak self] in self?.applyColors() }
+        applyColors()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    private func applyColors() {
+        label.textColor = theme.fgMuted
+    }
+
+    override func layout() {
+        super.layout()
+        let labelSize = label.intrinsicContentSize
+        let buttonSize = button.intrinsicContentSize
+        let total = labelSize.height + 10 + buttonSize.height
+        let top = ((bounds.height - total) / 2).rounded()
+        label.frame = CGRect(x: 0, y: top, width: bounds.width, height: labelSize.height)
+        button.frame = CGRect(x: ((bounds.width - buttonSize.width) / 2).rounded(), y: top + labelSize.height + 10,
+                              width: buttonSize.width, height: buttonSize.height)
     }
 }
