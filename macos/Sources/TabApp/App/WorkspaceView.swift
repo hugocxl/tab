@@ -3,13 +3,14 @@ import Combine
 import TabCore
 
 /// The window's content: the sidebar, the current repository's split layout,
-/// and the right sidebar with Files and Source Control.
+/// a project's Threads pane, and the right sidebar with Files and Source Control.
 @MainActor
 final class WorkspaceView: ThemedView {
     unowned let model: AppModel
     let sidebar: SidebarViewController
     let splits: SplitContainerView
     private let rightSidebar = RightSidebarView()
+    private let threadsPane = ProjectThreadsPane()
     private let backdrop = GlassView(style: .window, behindWindow: true)
     /// The window's notices: updates, the connection, toasts.
     let notices = NoticeStack()
@@ -18,6 +19,11 @@ final class WorkspaceView: ThemedView {
     private var shownPanelRepository: RepositoryId?
     private var liveSidebarWidth: CGFloat?
     private var livePanelWidth: CGFloat?
+    private var liveThreadsWidth: CGFloat?
+    private var shownThreads = false
+    private var shownThreadsRepository: RepositoryId?
+    private var previousThreads: Bool?
+    private var previousIsProject: Bool?
     private var subscription: AnyCancellable?
     private var previousSidebarExpanded: Bool?
     private var previousSidebarVisible: Bool?
@@ -37,6 +43,8 @@ final class WorkspaceView: ThemedView {
         addSubview(backdrop)
         addSubview(sidebar.view)
         addSubview(splits)
+        threadsPane.isHidden = true
+        addSubview(threadsPane)
         addSubview(rightSidebar)
         notices.position = model.settings.notifications.position
         addSubview(notices)
@@ -65,6 +73,12 @@ final class WorkspaceView: ThemedView {
             if width == nil, self.shownSidebarVisible {
                 self.model.setRightPanelWidth(self.shownPanel, self.rightSidebar.frame.width)
             }
+            self.needsLayout = true
+        }
+        threadsPane.onResize = { [weak self] width in
+            guard let self else { return }
+            self.liveThreadsWidth = width
+            if width == nil, self.shownThreads { self.model.setThreadsPaneWidth(self.threadsPane.frame.width) }
             self.needsLayout = true
         }
         rightSidebar.onSelect = { [weak model] id in model?.toggleRightPanel(id) }
@@ -154,6 +168,7 @@ final class WorkspaceView: ThemedView {
 
     /// Shows the right panel the model asks for, following the repository.
     private func syncPanel() {
+        defer { syncThreads() }
         rightSidebar.panels = model.rightSidebarPanels
         let visible = model.rightSidebarVisible
         let id = model.rightPanel
@@ -161,7 +176,7 @@ final class WorkspaceView: ThemedView {
             if let old = shownPanel, old != id {
                 model.rightPanelContent(old)?.didHide()
             }
-            if !visible && shownSidebarVisible {
+            if !visible && shownSidebarVisible && previousIsProject == model.currentRepository.isProject {
                 InterfaceMotion.dismiss(rightSidebar, style: model.appearance.animationStyle, slide: 24)
             }
             // Sized before the content arrives: constraints solved at zero
@@ -183,6 +198,29 @@ final class WorkspaceView: ThemedView {
         }
         model.updateFilesRoot()
         model.focusRightPanelIfRequested(id)
+    }
+
+    /// Shows a project's threads beside its coordinator for as long as the project shows.
+    private func syncThreads() {
+        let id = ProjectRightPanelId.threads
+        let visible = model.threadsPaneVisible
+        if visible, let panel = model.rightPanelContent(id) {
+            if shownThreadsRepository != model.currentRepository.id {
+                shownThreadsRepository = model.currentRepository.id
+                panel.currentRepositoryDidChange(model.currentRepository)
+            }
+            if !shownThreads {
+                shownThreads = true
+                threadsPane.frame = threadsFrame(right: bounds.width - (shownSidebarVisible ? rightSidebarFrame(shownPanel).width : 0))
+                threadsPane.content = panel.view
+                panel.didShow()
+            }
+            let thread = model.activeProjectThreadPane(in: model.currentRepository.id)
+            threadsPane.isActive = thread != nil && model.activePane == thread
+        } else if shownThreads {
+            shownThreads = false
+            model.rightPanelContent(id)?.didHide()
+        }
     }
 
     private static let connectionNotice = "connection"
@@ -220,7 +258,7 @@ final class WorkspaceView: ThemedView {
     }
 
     /// A click in a pane makes it the active one: the project thread open in
-    /// the right sidebar, or a pane of the split layout.
+    /// the Threads pane, or a pane of the split layout.
     func activatePane(for event: NSEvent) {
         let project = model.currentRepository
         if project.isProject, let pane = model.activeProjectThreadPane(in: project.id),
@@ -236,9 +274,22 @@ final class WorkspaceView: ThemedView {
         model.sidebarExpanded ? (liveSidebarWidth ?? model.sidebarWidth) : 0
     }
 
-    /// The right sidebar's frame, leaving the splits at least 240pt.
+    /// The least width the splits keep beside the panels.
+    private static let minimumSplitsWidth: CGFloat = 240
+
+    /// The Threads pane's frame, ending at `right`.
+    private func threadsFrame(right: CGFloat) -> NSRect {
+        let room = right - sidebarWidth - Self.minimumSplitsWidth
+        let width = min(liveThreadsWidth ?? model.threadsPaneWidth, max(room, RightPanelMetrics.minimumWidth))
+        return NSRect(x: right - width, y: 0, width: width, height: bounds.height)
+    }
+
+    /// The right sidebar's frame, leaving the splits at least 240pt, and a
+    /// project's Threads pane its least width.
     private func rightSidebarFrame(_ panelId: String?) -> NSRect {
-        let width = min(livePanelWidth ?? model.rightPanelWidth(panelId), max(bounds.width - sidebarWidth - 240, RightPanelMetrics.minimumWidth))
+        let kept = Self.minimumSplitsWidth + (model.threadsPaneVisible ? RightPanelMetrics.minimumWidth : 0)
+        let width = min(livePanelWidth ?? model.rightPanelWidth(panelId),
+                        max(bounds.width - sidebarWidth - kept, RightPanelMetrics.minimumWidth))
         return NSRect(x: bounds.width - width, y: 0, width: width, height: bounds.height)
     }
 
@@ -248,7 +299,10 @@ final class WorkspaceView: ThemedView {
         let oldSplitFrame = InterfaceMotion.frame(splits)
         let oldSidebarFrame = InterfaceMotion.frame(sidebar.view)
         let oldPanelFrame = InterfaceMotion.frame(rightSidebar)
-        let changed = previousSidebarExpanded != nil &&
+        let oldThreadsFrame = InterfaceMotion.frame(threadsPane)
+        let isProject = model.currentRepository.isProject
+        // Going to or from a project swaps the panels at once, as switching tabs does.
+        let changed = previousSidebarExpanded != nil && previousIsProject == isProject &&
             (previousSidebarExpanded != model.sidebarExpanded || previousSidebarVisible != shownSidebarVisible)
         let style = model.appearance.animationStyle
         defer {
@@ -258,10 +312,13 @@ final class WorkspaceView: ThemedView {
                 if model.sidebarExpanded {
                     InterfaceMotion.animate(sidebar.view, from: previousSidebarExpanded == true ? oldSidebarFrame : nil, style: style)
                 }
+                if shownThreads, previousThreads == true { InterfaceMotion.animate(threadsPane, from: oldThreadsFrame, style: style) }
                 if shownSidebarVisible { InterfaceMotion.animate(rightSidebar, from: previousSidebarVisible == true ? oldPanelFrame : nil, style: style) }
             }
             previousSidebarExpanded = model.sidebarExpanded
             previousSidebarVisible = shownSidebarVisible
+            previousThreads = shownThreads
+            previousIsProject = isProject
         }
         let sidebarWidth = self.sidebarWidth
         let expanded = model.sidebarExpanded
@@ -277,7 +334,16 @@ final class WorkspaceView: ThemedView {
         } else {
             rightSidebar.isHidden = true
         }
-        splits.rightSidebarToggle = shownSidebarVisible ? nil : rightSidebarToggle
+        threadsPane.isHidden = !shownThreads
+        threadsPane.besideSidebar = shownSidebarVisible
+        if shownThreads {
+            threadsPane.frame = threadsFrame(right: right)
+            right = threadsPane.frame.minX
+        }
+        // The toggle goes to the card at the top right: the Threads pane, or a pane's.
+        let toggle = shownSidebarVisible ? nil : rightSidebarToggle
+        splits.rightSidebarToggle = shownThreads ? nil : toggle
+        (model.rightPanels[ProjectRightPanelId.threads] as? ProjectThreadsPanelContent)?.header.trailingView = shownThreads ? toggle : nil
         splits.frame = NSRect(x: sidebarWidth, y: 0, width: max(right - sidebarWidth, 0), height: bounds.height)
         notices.frame = bounds
     }

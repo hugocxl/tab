@@ -104,26 +104,28 @@ final class SplitContainerView: ThemedView {
         for divider in dividers { path.addRect(divider.frame) }
         let area = content
         if model.sidebarExpanded { path.addRect(CGRect(x: area.minX - 1, y: 0, width: 1, height: bounds.height)) }
-        if model.rightSidebarVisible { path.addRect(CGRect(x: area.maxX, y: 0, width: 1, height: bounds.height)) }
+        if keepsTrailingGutter { path.addRect(CGRect(x: area.maxX, y: 0, width: 1, height: bounds.height)) }
         hairlines.path = path
     }
 
     private var tab: Tab? { model.activeTab }
+    /// Whether compact panes meet the right sidebar; a project's Threads pane goes between.
+    private var keepsTrailingGutter: Bool { model.rightSidebarVisible && !model.threadsPaneVisible }
     /// Where panes go: inset by the gutter for floating cards. Compact panes reach the
     /// window's edges, but keep the gutter, then a hairline, beside each open sidebar, as
     /// its cards keep the gutter from floating panes.
     private var content: CGRect {
         guard theme.compactPanes else { return bounds.insetBy(dx: Metrics.gutter, dy: Metrics.gutter) }
         let leading: CGFloat = model.sidebarExpanded ? Metrics.gutter + 1 : 0
-        let trailing: CGFloat = model.rightSidebarVisible ? Metrics.gutter + 1 : 0
+        let trailing: CGFloat = keepsTrailingGutter ? Metrics.gutter + 1 : 0
         return CGRect(x: leading, y: 0, width: max(bounds.width - leading - trailing, 0), height: bounds.height)
     }
     /// The gap between panes: the gutter, or a hairline between compact panes.
     private var gap: CGFloat { theme.compactPanes ? 1 : SplitGeometry.gutter }
     private var scale: CGFloat { window?.backingScaleFactor ?? 2 }
 
-    /// What of `tab` shows here: a project's thread shows in its Threads tab
-    /// on the right, so its layout keeps the coordinator alone.
+    /// What of `tab` shows here: a project's thread shows in its Threads
+    /// pane, so its layout keeps the coordinator alone.
     private func shown(_ tab: Tab) -> (layout: Layout<PaneId>, zoomed: PaneId?) {
         let layout = model.laidOutLayout(of: tab)
         return (layout, tab.zoomed.flatMap { layout.leaves.contains($0) ? $0 : nil })

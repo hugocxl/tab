@@ -8,6 +8,46 @@ import TabProtocol
 /// with `TAB_SNAPSHOT_DIR` set.
 @MainActor
 final class AppSnapshotTests: XCTestCase {
+    func testRenderProjectThreadsPane() async throws {
+        guard let output = ProcessInfo.processInfo.environment["TAB_SNAPSHOT_DIR"] else {
+            throw XCTSkip("set TAB_SNAPSHOT_DIR to render snapshots")
+        }
+        _ = NSApplication.shared
+        let identity = ServerId()
+        let home = RepositoryDescriptor.home(directory: ServerPath(NSHomeDirectory()))
+        let project = RepositoryDescriptor(directory: ServerPath(try ModelFixtures.folder("launch")), name: "Launch", kind: .project)
+        let server = ModelFakeServer(identity: identity, catalog: CatalogPage(server: identity, home: home.id, revision: 1,
+                                                                              repositories: [home, project]))
+        let theme = AppTheme(catalog: ThemeCatalog.load(customDirectory: nil), systemIsDark: true)
+        let model = AppModel(dirs: try ModelFixtures.profile(), theme: theme) { id, _ in id.isLocal ? FakeConnector(server: server) : nil }
+        model.start()
+        _ = await ModelFixtures.wait { model.state.serverIdentity(.local) != nil }
+        model.selectRepository(project.id)
+        _ = try XCTUnwrap(model.newAgent(in: project.id))
+        let controller = MainWindowController(model: model)
+        let window = try XCTUnwrap(controller.window)
+        window.setFrame(NSRect(x: 0, y: 0, width: 1400, height: 800), display: false)
+        controller.showWindow(nil)
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        let threads = [ProjectThread(id: SessionId(), title: "Fix the login bug", provider: .claude, status: .working),
+                       ProjectThread(id: SessionId(), title: "Write release notes", provider: .codex, status: .idle, turnCount: 2)]
+        model.projectThreads[project.id] = threads
+        model.notify(.activity)
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        try render(window.contentView, to: output + "/project.png")
+        XCTAssertTrue(Actions(model: model).perform(.toggleFiles))
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        try render(window.contentView, to: output + "/project-sidebar.png")
+        model.toggleRightSidebar()
+        model.openProjectThread(session: threads[0].id, provider: .claude, in: project.id)
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        try render(window.contentView, to: output + "/project-thread.png")
+        window.setFrame(NSRect(x: 0, y: 0, width: 900, height: 700), display: false)
+        model.toggleRightSidebar()
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        try render(window.contentView, to: output + "/project-narrow.png")
+    }
+
     func testRenderMainWindowAndPalette() async throws {
         guard let output = ProcessInfo.processInfo.environment["TAB_SNAPSHOT_DIR"] else {
             throw XCTSkip("set TAB_SNAPSHOT_DIR to render snapshots")

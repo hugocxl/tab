@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.240.0 - 2026-12-26
+
+### Changed
+
+- A project's threads stay open in their own pane beside the main conversation, and ⌘E no longer leaves the project.
+
 ## 0.239.2 - 2026-12-26
 
 ### Fixed

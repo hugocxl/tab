@@ -2,8 +2,8 @@ import AppKit
 import TabCore
 import TabProtocol
 
-/// The right-sidebar tabs a project shows instead of Files and
-/// Source Control.
+/// A project's own panels: its Threads pane, and the right-sidebar tab it
+/// shows instead of Files and Source Control.
 public enum ProjectRightPanelId {
     public static let threads = "project-threads"
     /// Its settings and the context its agents share, on one tab.
@@ -21,6 +21,7 @@ public enum ProjectRightPanelId {
 final class ProjectViewModel {
     var projectRightPanelFactory: RightPanelFactory?
     var lastProjectSidePanel: String?
+    var projectSidePanel: String?
 
     private static let storage = NSMapTable<AppModel, ProjectViewModel>.weakToStrongObjects()
 
@@ -33,9 +34,9 @@ final class ProjectViewModel {
 }
 
 /// A project's closed view: its one tab shows the coordinator agent pane,
-/// and the Threads tab on the right at most one thread the user inspects.
+/// and the Threads pane beside it at most one thread the user inspects.
 extension AppModel {
-    /// Makes the content of the Threads and Project tabs; set by
+    /// Makes the content of the Threads pane and the Project tab; set by
     /// the module that draws them.
     public var projectRightPanelFactory: RightPanelFactory? {
         get { ProjectViewModel.of(self).projectRightPanelFactory }
@@ -47,6 +48,19 @@ extension AppModel {
     public var lastProjectSidePanel: String? {
         get { ProjectViewModel.of(self).lastProjectSidePanel }
         set { ProjectViewModel.of(self).lastProjectSidePanel = newValue }
+    }
+
+    /// The tab open in the right sidebar of projects, or `nil` while it is closed.
+    var projectSidePanel: String? {
+        get { ProjectViewModel.of(self).projectSidePanel }
+        set { ProjectViewModel.of(self).projectSidePanel = newValue }
+    }
+
+    /// Whether the Threads pane shows: always beside a project's coordinator,
+    /// unless the coordinator is zoomed.
+    public var threadsPaneVisible: Bool {
+        guard currentRepository.isProject, activeWorktreeCreation == nil else { return false }
+        return activeTab?.zoomed.map { !isCoordinatorPane($0) } ?? true
     }
 
     public func isProject(_ project: ProjectId) -> Bool {
@@ -90,7 +104,7 @@ extension AppModel {
         }?.content.activitySession
     }
 
-    /// The pane of the thread open in the project's Threads tab, if any.
+    /// The pane of the thread open in the project's Threads pane, if any.
     public func activeProjectThreadPane(in project: ProjectId) -> PaneId? {
         let threads = Set(projectThreadPanes(in: project))
         return state.repository(project)?.tabs.flatMap(\.panes).first {
@@ -99,7 +113,7 @@ extension AppModel {
     }
 
     /// What the workspace lays out of `tab`: a project's thread shows in its
-    /// Threads tab on the right, so a project's tab lays out its coordinator alone.
+    /// Threads pane, so a project's tab lays out its coordinator alone.
     func laidOutLayout(of tab: Tab) -> Layout<PaneId> {
         guard let project = state.repositories.first(where: { $0.isProject && $0.tabs.contains { $0.id == tab.id } }),
               let coordinator = coordinatorPane(in: project.id), tab.layout.leaves.contains(coordinator) else { return tab.layout }
@@ -119,17 +133,16 @@ extension AppModel {
         project.isProject && project.tabs.allSatisfy { $0.panes.isEmpty }
     }
 
-    /// Opens the thread `session` in the project's Threads tab, in place of
+    /// Opens the thread `session` in the project's Threads pane, in place of
     /// the thread shown there. Its pane sits beside the coordinator in the
     /// tab's layout, which lays out the coordinator alone.
     @discardableResult
     public func openProjectThread(session: SessionId, provider: TabCore.AgentChatProvider, in project: ProjectId) -> PaneId? {
         guard let target = state.repository(project), target.isProject, target.status == .available else { return nil }
         clearSelectedWorktreeCreation()
+        // A zoomed coordinator hides the Threads pane.
+        if let zoomed = target.tabs.first?.zoomed { toggleZoom(zoomed) }
         if let shown = state.paneShowing(session) {
-            if self.project(of: shown)?.id == project, rightPanel != ProjectRightPanelId.threads {
-                selectRightPanel(ProjectRightPanelId.threads)
-            }
             focusPane(shown)
             return shown
         }
@@ -145,7 +158,6 @@ extension AppModel {
         }) else { return nil }
         for old in replaced { panes.remove(old) }
         connectOnDemand(target.serverId)
-        if rightPanel != ProjectRightPanelId.threads { selectRightPanel(ProjectRightPanelId.threads) }
         focusActiveContent()
         return pane.id
     }

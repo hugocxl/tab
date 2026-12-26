@@ -142,9 +142,6 @@ final class NewProjectDialog: NSObject {
         Task {
             switch await model.createProject(request, on: server) {
             case .success:
-                if !model.rightSidebarVisible {
-                    model.selectRightPanel(ProjectRightPanelId.threads)
-                }
                 close()
             case .failure(let failure): fail(failure.message)
             }

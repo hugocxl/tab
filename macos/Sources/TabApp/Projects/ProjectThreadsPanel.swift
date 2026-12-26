@@ -146,7 +146,7 @@ private extension String {
     var nilIfEmpty: String? { isEmpty ? nil : self }
 }
 
-/// The Threads tab of a project: every thread the coordinator or the person started, under a
+/// A project's Threads pane, always open beside its coordinator: every thread the coordinator or the person started, under a
 /// search box, grouped by what they need, newest first. Archived threads show from the footer's
 /// inbox. Clicking a thread opens its conversation in place of the list, with a way back.
 @MainActor
@@ -164,6 +164,7 @@ final class ProjectThreadsPanelContent: RightPanelContent {
     private var archiveButton: ChromeButton?
     private let searchBox = ProjectSearchBox(placeholder: "Search threads")
     private let top = NSStackView()
+    let header = ProjectThreadsHeader()
     private let scroll = ScrollView()
     private var scrollFade: ScrollEdgeFade?
     private let stack = NSStackView()
@@ -214,7 +215,7 @@ final class ProjectThreadsPanelContent: RightPanelContent {
         top.setViews([searchBox], in: .top)
         top.orientation = .vertical
         top.alignment = .leading
-        top.edgeInsets = NSEdgeInsets(top: 0, left: RightSidebarFooter.innerInset, bottom: 4,
+        top.edgeInsets = NSEdgeInsets(top: 0, left: Metrics.gutter, bottom: 4,
                                       right: RightSidebarFooter.outerInset)
         searchBox.widthAnchor.constraint(equalTo: top.widthAnchor, constant: -(top.edgeInsets.left + top.edgeInsets.right)).isActive = true
 
@@ -230,20 +231,24 @@ final class ProjectThreadsPanelContent: RightPanelContent {
         message.isHidden = true
         detail.theme = model.theme
         detail.isHidden = true
-        detail.onBack = { [weak self] in self?.closeThread() }
-        detail.menuProvider = { [weak self] in
+        header.theme = model.theme
+        header.onBack = { [weak self] in self?.closeThread() }
+        header.menuProvider = { [weak self] in
             guard let self, let thread = self.openThread else { return nil }
             return self.menu(for: thread)
         }
 
-        for subview in [top, scroll, message, footer, detail] as [NSView] {
+        for subview in [header, top, scroll, message, footer, detail] as [NSView] {
             subview.translatesAutoresizingMaskIntoConstraints = false
             card.addSubview(subview)
         }
         NSLayoutConstraint.activate([
             top.leadingAnchor.constraint(equalTo: card.leadingAnchor),
             top.trailingAnchor.constraint(equalTo: card.trailingAnchor),
-            top.topAnchor.constraint(equalTo: card.topAnchor),
+            header.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+            header.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+            header.topAnchor.constraint(equalTo: card.topAnchor),
+            top.topAnchor.constraint(equalTo: header.bottomAnchor),
             scroll.leadingAnchor.constraint(equalTo: card.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: card.trailingAnchor),
             scroll.topAnchor.constraint(equalTo: top.bottomAnchor),
@@ -257,7 +262,7 @@ final class ProjectThreadsPanelContent: RightPanelContent {
             footer.bottomAnchor.constraint(equalTo: card.bottomAnchor),
             detail.leadingAnchor.constraint(equalTo: card.leadingAnchor),
             detail.trailingAnchor.constraint(equalTo: card.trailingAnchor),
-            detail.topAnchor.constraint(equalTo: card.topAnchor),
+            detail.topAnchor.constraint(equalTo: header.bottomAnchor),
             detail.bottomAnchor.constraint(equalTo: card.bottomAnchor),
         ])
         scrollFade = ScrollEdgeFade(scroll)
@@ -295,7 +300,7 @@ final class ProjectThreadsPanelContent: RightPanelContent {
         visible = false
         changes = nil
         composer?.close()
-        // The thread's conversation leaves the window with the tab; the keyboard goes back to
+        // The thread's conversation leaves the window with the pane; the keyboard goes back to
         // the coordinator.
         if let target, let pane = model.activeProjectThreadPane(in: target.id), model.activePane == pane,
            let coordinator = model.coordinatorPane(in: target.id) {
@@ -477,11 +482,12 @@ final class ProjectThreadsPanelContent: RightPanelContent {
         guard visible, let pane = openPane, !model.isPaneFloating(pane), let controller = model.controller(for: pane) else {
             detail.show(nil, pane: nil)
             detail.isHidden = true
+            header.threadTitle = nil
             setListHidden(false)
             return false
         }
         let title = openThread?.title ?? model.state.pane(pane)?.title ?? "Thread"
-        detail.title = title.isEmpty ? "Untitled thread" : title
+        header.threadTitle = title.isEmpty ? "Untitled thread" : title
         detail.show(controller.view, pane: pane)
         detail.isHidden = false
         setListHidden(true)
@@ -912,70 +918,117 @@ final class ProjectThreadGroupHeader: HoverView {
     }
 }
 
-/// A thread's conversation in the Threads tab: a row with the way back, its title and its
-/// actions, over the thread's agent pane.
-final class ProjectThreadDetailView: ThemedView {
+/// The Threads pane's top row, as a pane card's header: the pane's name, or with a thread open the
+/// way back, the thread's title and its actions.
+final class ProjectThreadsHeader: ThemedView {
     var onBack: (() -> Void)?
     var menuProvider: (() -> NSMenu?)?
-    var title: String {
-        get { titleLabel.stringValue }
-        set { if titleLabel.stringValue != newValue { titleLabel.stringValue = newValue } }
+    /// The open thread's title, or `nil` for the list.
+    var threadTitle: String? {
+        didSet {
+            guard threadTitle != oldValue else { return }
+            titleLabel.stringValue = threadTitle ?? "Threads"
+            for view in [back, more] { view.isHidden = threadTitle == nil }
+            glyph.isHidden = threadTitle != nil
+            needsLayout = true
+        }
     }
-    /// The pane whose content shows.
-    private(set) var shownPane: PaneId?
+    /// The right sidebar's toggle while that sidebar is closed.
+    var trailingView: NSView? {
+        didSet {
+            guard trailingView !== oldValue else { return }
+            if let oldValue, oldValue.superview === self { oldValue.removeFromSuperview() }
+            if let trailingView { addSubview(trailingView) }
+            needsLayout = true
+        }
+    }
 
     private let back = ChromeButton(AppIcon.chevronLeft, label: "Back to Threads")
     private let more = ChromeButton(AppIcon.ellipsis, label: "Thread Actions")
-    private let titleLabel = makeLabel("", font: AppFont.header)
-    private let body = FlippedView()
-    private weak var content: NSView?
-
-    static let headerHeight: CGFloat = 36
+    private let glyph = NSImageView()
+    private let titleLabel = makeLabel("Threads", font: AppFont.header)
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.translatesAutoresizingMaskIntoConstraints = true
+        glyph.imageScaling = .scaleProportionallyDown
+        back.isHidden = true
+        more.isHidden = true
         back.onPress = { [weak self] _ in self?.onBack?() }
         more.onPress = { [weak self] button in
             guard let menu = self?.menuProvider?() else { return }
             menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.maxY + 4), in: button)
         }
-        for view in [back, titleLabel, more, body] as [NSView] { addSubview(view) }
+        for view in [back, glyph, titleLabel, more] as [NSView] { addSubview(view) }
+        heightAnchor.constraint(equalToConstant: Metrics.headerHeight).isActive = true
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     override var isFlipped: Bool { true }
 
-    /// Shows `view`, the pane `pane`'s content, below the header.
-    func show(_ view: NSView?, pane: PaneId?) {
-        shownPane = pane
-        if content !== view {
-            if let content, content.superview === body { content.removeFromSuperview() }
-            content = view
-        }
-        if let view, view.superview !== body {
-            body.addSubview(view)
-            needsLayout = true
-        }
-    }
-
     override func themeDidChange() {
         titleLabel.textColor = theme.fg
+        glyph.image = AppIcon.conversation.image(size: Metrics.glyph)
+        glyph.contentTintColor = theme.fgMuted
     }
 
     override func layout() {
         super.layout()
+        let height = bounds.height
         let side = ChromeButton.side
-        let y = ((Self.headerHeight - side) / 2).rounded()
-        back.frame = CGRect(x: RightSidebarFooter.innerInset, y: y, width: side, height: side)
-        more.frame = CGRect(x: bounds.width - RightSidebarFooter.outerInset - side, y: y, width: side, height: side)
-        let height = titleLabel.intrinsicContentSize.height
-        let leading = back.frame.maxX + 6
-        titleLabel.frame = CGRect(x: leading, y: ((Self.headerHeight - height) / 2).rounded(),
-                                  width: max(more.frame.minX - 6 - leading, 0), height: height)
-        body.frame = CGRect(x: 0, y: Self.headerHeight, width: bounds.width, height: max(bounds.height - Self.headerHeight, 0))
-        content?.frame = body.bounds
+        var right = bounds.width - Metrics.gutter
+        if let trailingView {
+            let size = trailingView.intrinsicContentSize
+            right -= size.width
+            trailingView.frame = CGRect(x: right, y: ((height - size.height) / 2).rounded(), width: size.width, height: size.height)
+            right -= Metrics.controlGap
+        }
+        if !more.isHidden {
+            right -= side
+            more.frame = CGRect(x: right, y: ((height - side) / 2).rounded(), width: side, height: side)
+            right -= Metrics.controlGap
+        }
+        var x = Metrics.gutter
+        if back.isHidden {
+            glyph.frame = CGRect(x: x, y: (height - Metrics.glyph) / 2, width: Metrics.glyph, height: Metrics.glyph)
+            x += Metrics.glyph + Metrics.controlGap
+        } else {
+            back.frame = CGRect(x: x, y: ((height - side) / 2).rounded(), width: side, height: side)
+            x += side + Metrics.controlGap
+        }
+        let labelHeight = titleLabel.intrinsicContentSize.height
+        titleLabel.frame = CGRect(x: x, y: ((height - labelHeight) / 2).rounded(), width: max(right - x, 0), height: labelHeight)
+    }
+}
+
+/// A thread's conversation in the Threads pane: its agent pane's content, inset as a pane card's.
+final class ProjectThreadDetailView: ThemedView {
+    /// The pane whose content shows.
+    private(set) var shownPane: PaneId?
+    private weak var content: NSView?
+
+    override var isFlipped: Bool { true }
+
+    /// Shows `view`, the pane `pane`'s content.
+    func show(_ view: NSView?, pane: PaneId?) {
+        shownPane = pane
+        if content !== view {
+            if let content, content.superview === self { content.removeFromSuperview() }
+            content = view
+        }
+        if let view, view.superview !== self {
+            addSubview(view)
+            needsLayout = true
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        guard let content, content.superview === self else { return }
+        let area = bounds.insetBy(dx: Metrics.gutter, dy: Metrics.gutter)
+        content.frame = area.width > 0 && area.height > 0 ? area : CGRect(x: Metrics.gutter, y: Metrics.gutter, width: 0, height: 0)
     }
 }
 

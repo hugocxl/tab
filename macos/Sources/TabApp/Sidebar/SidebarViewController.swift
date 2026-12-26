@@ -397,7 +397,7 @@ final class SidebarViewController: NSViewController {
         // Projects stay; only tabs and checkouts close.
         if !isProject(target) { view.onClose = { [weak self] in self?.model.close(target) } }
         // A click anywhere on a project's card opens the project, its thread rows included;
-        // its threads open from the project's Threads tab.
+        // its threads open from the project's Threads pane.
         if !isProject(target) {
             view.onPaneClick = { [weak self] pane in self?.model.selectCardPane(pane, of: target) }
         }

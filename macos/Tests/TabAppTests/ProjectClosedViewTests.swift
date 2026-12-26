@@ -135,11 +135,12 @@ final class ProjectClosedViewTests: XCTestCase {
 
         XCTAssertEqual(model.openProjectThread(session: first, provider: .claude, in: project.id), firstPane,
                        "an open thread is focused, not opened again")
-        // It shows in the Threads tab on the right; the workspace lays out the coordinator alone.
+        // It shows in the Threads pane; the workspace lays out the coordinator alone.
         let tab = try XCTUnwrap(model.state.repository(project.id)?.tabs.first)
         XCTAssertEqual(model.laidOutLayout(of: tab), .leaf(coordinator))
         XCTAssertEqual(model.activeProjectThreadPane(in: project.id), firstPane)
-        XCTAssertEqual(model.rightPanel, ProjectRightPanelId.threads)
+        XCTAssertTrue(model.threadsPaneVisible)
+        XCTAssertNil(model.rightPanel, "opening a thread leaves the right sidebar closed")
 
         let secondPane = try XCTUnwrap(model.openProjectThread(session: second, provider: .codex, in: project.id))
         XCTAssertEqual(projectPanes, [coordinator, secondPane], "never more than one thread beside the coordinator")
@@ -180,13 +181,13 @@ final class ProjectClosedViewTests: XCTestCase {
         model.plugins.activate(plugin: GitGraphPlugin())
         model.selectRepository(project.id)
         let ids = model.rightSidebarPanels.map(\.id)
-        XCTAssertEqual(ids, [ProjectRightPanelId.threads, ProjectRightPanelId.settings])
+        XCTAssertEqual(ids, [ProjectRightPanelId.settings], "threads have their own pane")
         for excluded in ["files", "sourceControl", "gitGraph"] { XCTAssertFalse(ids.contains(excluded)) }
 
         model.plugins.activate(plugin: UsagePlugin())
         let withUsage = model.rightSidebarPanels.map(\.id)
         XCTAssertTrue(withUsage.contains("usage"))
-        XCTAssertEqual(Set(withUsage), ProjectRightPanelId.all.union(["usage"]))
+        XCTAssertEqual(Set(withUsage), [ProjectRightPanelId.settings, "usage"])
         XCTAssertEqual(model.rightSidebarPanels.map(\.order), model.rightSidebarPanels.map(\.order).sorted())
 
         model.selectRightPanel("files")
@@ -203,7 +204,7 @@ final class ProjectClosedViewTests: XCTestCase {
         XCTAssertEqual(model.rightPanel, "files")
 
         model.selectRepository(project.id)
-        XCTAssertEqual(model.rightPanel, ProjectRightPanelId.threads)
+        XCTAssertNil(model.rightPanel, "a project's sidebar opens apart from other repositories'")
         model.selectRightPanel(ProjectRightPanelId.settings)
         XCTAssertEqual(model.rightPanel, ProjectRightPanelId.settings)
         XCTAssertEqual(model.appearance.lastSidePanel, .files, "the repository tab stays remembered")
@@ -217,8 +218,40 @@ final class ProjectClosedViewTests: XCTestCase {
 
         model.toggleRightSidebar()
         XCTAssertNil(model.rightPanel)
+        XCTAssertEqual(model.appearance.sidePanel, .files, "closing it in a project leaves it open elsewhere")
         model.toggleRightSidebar()
         XCTAssertEqual(model.rightPanel, ProjectRightPanelId.settings)
+    }
+
+    /// ⌘E toggles Files, which a project doesn't have; it once went Home to
+    /// show them, so the project seemed to close.
+    func testFilesAndSourceControlKeysStayInTheProject() throws {
+        let coordinator = try openCoordinator()
+        let actions = Actions(model: model)
+        for id in [ShortcutId.toggleFiles, .toggleSourceControl] {
+            XCTAssertTrue(actions.perform(id))
+            XCTAssertEqual(model.currentRepository.id, project.id)
+            XCTAssertEqual(model.rightPanel, ProjectRightPanelId.settings)
+            XCTAssertTrue(model.threadsPaneVisible)
+            XCTAssertTrue(actions.perform(id))
+            XCTAssertEqual(model.currentRepository.id, project.id)
+            XCTAssertNil(model.rightPanel)
+            XCTAssertTrue(model.threadsPaneVisible, "threads stay open whatever the sidebar does")
+        }
+        XCTAssertEqual(projectPanes, [coordinator])
+    }
+
+    func testThreadsPaneShowsOnlyInProjectsAndReturnsForAThread() throws {
+        let coordinator = try openCoordinator()
+        XCTAssertTrue(model.threadsPaneVisible)
+        let thread = SessionId()
+        let pane = try XCTUnwrap(model.openProjectThread(session: thread, provider: .claude, in: project.id))
+        model.toggleZoom(coordinator)
+        XCTAssertFalse(model.threadsPaneVisible, "a zoomed coordinator fills the window")
+        XCTAssertEqual(model.openProjectThread(session: thread, provider: .claude, in: project.id), pane)
+        XCTAssertTrue(model.threadsPaneVisible, "opening a thread ends the zoom that hid it")
+        model.selectRepository(repository.id)
+        XCTAssertFalse(model.threadsPaneVisible)
     }
 
     /// Opening a pane targeting a repository or worktree from a project coordinator must open

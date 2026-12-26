@@ -20,7 +20,7 @@ final class Actions {
     /// coordinator and the thread it inspects, so from a project they run
     /// in its server's Home, as New Home Terminal does.
     static let homeCommands: Set<ShortcutId> = [
-        .toggleFiles, .toggleSourceControl, .goToFile, .findInFiles, .newWorktree, .switchWorktree,
+        .goToFile, .findInFiles, .newWorktree, .switchWorktree,
         .splitRight, .splitDown, .newTab, .newAgent, .existingTerminals,
         .newAgentPane, .newBrowserPane, .newSimulatorPane, .newAgentPaneBelow, .newBrowserPaneBelow, .newSimulatorPaneBelow,
     ]
@@ -33,6 +33,12 @@ final class Actions {
             // Close Tab closes the thread a project shows, never the project.
             if id == .closeTab {
                 model.closePane()
+                return true
+            }
+            // A project has no Files or Source Control; its own right sidebar opens in their
+            // place, so their keys never leave the project.
+            if id == .toggleFiles || id == .toggleSourceControl {
+                model.toggleRightSidebar()
                 return true
             }
             if Self.homeCommands.contains(id) {
