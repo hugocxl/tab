@@ -36,7 +36,7 @@ public final class BrowserPaneController: NSViewController {
     public private(set) var profile: BrowserProfile
     public private(set) var page = PageState()
     public private(set) var favicon: NSImage?
-    public private(set) var zoom = 1.0
+    public internal(set) var zoom = 1.0
     public private(set) var webView: WKWebView?
     /// The user's notes on the page and the tools that make them.
     private(set) lazy var annotator = BrowserAnnotator(pane: self)
@@ -48,18 +48,32 @@ public final class BrowserPaneController: NSViewController {
     var viewport: CGSize?
     var webViewConstraints: [NSLayoutConstraint] = []
 
-    private let profiles: BrowserProfiles
-    private let toolbar = BrowserToolbar()
+    /// How the page shows: its site's zoom, or a fixed size.
+    var display = BrowserDisplayState()
+    let memory = BrowserMemoryState()
+    let downloads = BrowserDownloads()
+    /// Where downloads go instead of ~/Downloads, for tests.
+    var downloadFolder: URL?
+    /// The local file the user opened here, while the pane shows it.
+    private(set) var fileScope: BrowserFileScope?
+    /// Whether a question of the page's is on screen.
+    private(set) var showingAlert = false
+
+    let profiles: BrowserProfiles
+    let toolbar = BrowserToolbar()
+    let responsiveBar = BrowserResponsiveBar()
+    let downloadShelf = BrowserDownloadShelf()
+    let presence = BrowserAgentPresence()
     private let findBar = BrowserFindBar()
-    private let content = FlippedView()
+    let content = FlippedView()
     private let placeholder = BrowserPlaceholder()
     private let suggestions = BrowserSuggestionsPanel()
     private var observations: [NSKeyValueObservation] = []
-    private var settings: BrowserSettings
+    private(set) var settings: BrowserSettings
     private var initialURL: String?
     private var pickerGeneration = 0
     /// Whose network the pane loads from, fixed by its tab.
-    private lazy var network: BrowserNetwork = host?.browserNetwork(forTab: tabId) ?? .local
+    private(set) lazy var network: BrowserNetwork = host?.browserNetwork(forTab: tabId) ?? .local
     private var findQuery = ""
     /// While a remote tab's loopback rules compile, the address to load once they are in place.
     private var waitingForRules: String??
@@ -98,7 +112,7 @@ public final class BrowserPaneController: NSViewController {
         placeholder.theme = theme
         content.translatesAutoresizingMaskIntoConstraints = false
         findBar.isHidden = true
-        let column = NSStackView(views: [toolbar, findBar, content])
+        let column = NSStackView(views: [toolbar, responsiveBar, findBar, downloadShelf, content])
         column.orientation = .vertical
         column.spacing = 0
         column.alignment = .width
@@ -109,9 +123,14 @@ public final class BrowserPaneController: NSViewController {
         column.pinEdges(to: root)
         content.addSubview(placeholder)
         placeholder.pinEdges(to: content)
+        content.addSubview(presence)
+        presence.pinEdges(to: content)
+        for part in [responsiveBar, downloadShelf, presence] { part.theme = theme }
         view = root
         annotator.install(in: content)
         wireToolbar()
+        wireResponsiveBar()
+        wireDownloads()
         toolbar.address.favicon = favicon
         apply(settings: settings)
     }
@@ -130,6 +149,7 @@ public final class BrowserPaneController: NSViewController {
         }
         toolbar.external.onPress = { [weak self] in self?.showExternalMenu() }
         toolbar.profile.onClick = { [weak self] in self?.showProfileMenu() }
+        toolbar.more.onPress = { [weak self] in self?.showMoreMenu() }
         let address = toolbar.address
         address.onFocus = { [weak self] in
             guard let self else { return }
@@ -180,13 +200,20 @@ public final class BrowserPaneController: NSViewController {
             suggestions.dismiss()
             findBar.isHidden = true
             tearDownWebView()
+            memory.unloaded = false
+            memory.savedPage = nil
             toolbar.isHidden = true
+            responsiveBar.isHidden = true
+            downloadShelf.isHidden = true
             placeholder.kind = .disabled
             placeholder.isHidden = false
             return
         }
         toolbar.isHidden = false
-        if webView == nil { makeWebView(loading: initialURL) }
+        responsiveBar.isHidden = display.viewport == nil
+        downloadShelf.show(downloads.items)
+        if webView == nil, !memory.unloaded { makeWebView(loading: initialURL) }
+        scheduleMemorySaver()
         refreshChrome()
     }
 
@@ -198,6 +225,8 @@ public final class BrowserPaneController: NSViewController {
         if agent.driven { configuration.userContentController.addUserScript(logCaptureScript) }
         listenToFrames(configuration)
         annotator.listen(configuration)
+        watchEdits(configuration)
+        memory.edited = false
         configuration.preferences.isElementFullscreenEnabled = true
         // Pages open windows only from a click; a popup opens a pane.
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
@@ -206,7 +235,7 @@ public final class BrowserPaneController: NSViewController {
         webView.isInspectable = true
         webView.allowsBackForwardNavigationGestures = true
         webView.allowsMagnification = true
-        webView.pageZoom = zoom
+        restoreDisplay(webView)
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.translatesAutoresizingMaskIntoConstraints = false
@@ -214,6 +243,7 @@ public final class BrowserPaneController: NSViewController {
         self.webView = webView
         layOutWebView()
         observe(webView)
+        scheduleMemorySaver()
         toolbar.profile.name = profile.name
         if case .remote(_, let name) = network { toolbar.via = name }
         guard network.server != nil else { return start(url) }
@@ -229,7 +259,18 @@ public final class BrowserPaneController: NSViewController {
     }
 
     private func start(_ url: String?) {
-        if let url, !BrowserAddress.isBlank(url) {
+        if let webView, restorePage(in: webView) {
+            page.loading = true
+            return refreshChrome()
+        }
+        if fileScope == nil, network.server == nil, let url { fileScope = profiles.localFiles.scope(forSaved: url) }
+        if let fileScope {
+            page.url = fileScope.file.absoluteString
+            page.loading = true
+            toolbar.address.text = page.url
+            webView?.loadFileURL(fileScope.file, allowingReadAccessTo: fileScope.folder)
+            refreshChrome()
+        } else if let url, !BrowserAddress.isBlank(url) {
             load(url)
         } else {
             page = PageState()
@@ -237,7 +278,20 @@ public final class BrowserPaneController: NSViewController {
         }
     }
 
-    private func tearDownWebView() {
+    /// Loads `url` in a new web view, with a local file's access or none.
+    func replacePage(loading url: String, scope: BrowserFileScope?) {
+        tearDownWebView()
+        page = PageState()
+        fileScope = scope
+        initialURL = url
+        memory.unloaded = false
+        memory.savedPage = nil
+        if settings.enabled, isViewLoaded { makeWebView(loading: url) }
+        reportState()
+        reportTitle()
+    }
+
+    func tearDownWebView() {
         cancelElementPicker()
         annotator.pageClosed()
         observations.removeAll()
@@ -318,7 +372,7 @@ public final class BrowserPaneController: NSViewController {
         toolbar.annotateMenu.isEnabled = annotator.isAvailable
         toolbar.annotate.isActive = annotator.tool != nil
         annotator.refresh()
-        toolbar.external.isEnabled = !isBlank
+        toolbar.external.isEnabled = !isBlank && fileScope == nil
         toolbar.profile.name = profile.name
         toolbar.setProgress(page.progress, loading: page.loading)
         guard settings.enabled else { return }
@@ -357,6 +411,12 @@ public final class BrowserPaneController: NSViewController {
 
     /// Loads what was typed in the address bar: an address or a search.
     public func submit(_ input: String) {
+        if let file = BrowserFileScope.file(typed: input) {
+            suggestions.dismiss()
+            openLocalFile(file)
+            focusPage()
+            return
+        }
         guard let url = settings.resolve(input) else { return }
         suggestions.dismiss()
         load(url)
@@ -366,7 +426,11 @@ public final class BrowserPaneController: NSViewController {
     /// Loads `url`, which should already be an address.
     public func load(_ url: String) {
         page.error = nil
+        // The web never loads in a web view that may read files.
+        if fileScope != nil { return replacePage(loading: url, scope: nil) }
         guard let webView else {
+            memory.unloaded = false
+            memory.savedPage = nil
             initialURL = url
             return
         }
@@ -376,6 +440,12 @@ public final class BrowserPaneController: NSViewController {
         }
         guard let address = URL(string: url) else {
             page.error = LoadError(url: url, message: "The address is not valid.")
+            refreshChrome()
+            return
+        }
+        if address.isFileURL {
+            page.url = url
+            page.error = LoadError(url: url, message: "Type a file's address or choose Open File… to open it.")
             refreshChrome()
             return
         }
@@ -396,7 +466,7 @@ public final class BrowserPaneController: NSViewController {
     public func reload() {
         if let error = page.error {
             page.error = nil
-            load(error.url)
+            if let fileScope { replacePage(loading: error.url, scope: fileScope) } else { load(error.url) }
             return
         }
         webView?.reload()
@@ -424,10 +494,7 @@ public final class BrowserPaneController: NSViewController {
     public func zoomOut() { setZoom(BrowserAddress.zoomOut(zoom)) }
     public func resetZoom() { setZoom(1) }
 
-    private func setZoom(_ value: Double) {
-        zoom = min(max(value, BrowserAddress.minimumZoom), BrowserAddress.maximumZoom)
-        webView?.pageZoom = zoom
-    }
+    private func setZoom(_ value: Double) { chooseZoom(value) }
 
     /// Copies the page's address.
     public func copyAddress() {
@@ -456,6 +523,9 @@ public final class BrowserPaneController: NSViewController {
         self.profile = profile
         tearDownWebView()
         page = PageState()
+        memory.unloaded = false
+        memory.savedPage = nil
+        display.site = nil
         if settings.enabled, isViewLoaded { makeWebView(loading: url) }
         reportState()
     }
@@ -487,6 +557,15 @@ public final class BrowserPaneController: NSViewController {
         let action = NSSelectorFromString(visible ? "close" : "show")
         guard inspector.responds(to: action) else { return }
         inspector.perform(action)
+    }
+
+    /// Whether the Web Inspector is open on the page.
+    var inspectorVisible: Bool {
+        let selector = NSSelectorFromString("_inspector")
+        guard let webView, webView.responds(to: selector),
+              let inspector = webView.perform(selector)?.takeUnretainedValue() as? NSObject,
+              inspector.responds(to: NSSelectorFromString("isVisible")) else { return false }
+        return inspector.value(forKey: "isVisible") as? Bool ?? false
     }
 
     // MARK: Suggestions
@@ -717,6 +796,7 @@ public final class BrowserPaneController: NSViewController {
         case .browserCopyUrl: copyAddress()
         case .browserInspect: toggleWebInspector()
         case .browserAnnotate: return annotator.toggle()
+        case .browserHardReload: hardReload()
         default: return false
         }
         return true
@@ -730,6 +810,7 @@ public final class BrowserPaneController: NSViewController {
         switch (flags, key) {
         case ([.command], "l"): focusAddress()
         case ([.command], "r"): reload()
+        case ([.command, .shift], "r"): hardReload()
         case ([.command], "["): goBack()
         case ([.command], "]"): goForward()
         case ([.command], "f"): showFind()
@@ -862,6 +943,13 @@ extension BrowserPaneController: WKNavigationDelegate, WKUIDelegate, WKDownloadD
     public func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
                         preferences: WKWebpagePreferences) async -> (WKNavigationActionPolicy, WKWebpagePreferences) {
         guard let url = navigationAction.request.url else { return (.cancel, preferences) }
+        if navigationAction.targetFrame?.isMainFrame == true {
+            memory.submitting = navigationAction.request.httpMethod?.uppercased() == "POST"
+        }
+        if let fileScope {
+            if navigationAction.shouldPerformDownload, !url.isFileURL { return (.download, preferences) }
+            return (decideFromLocalFile(navigationAction, scope: fileScope) ? .allow : .cancel, preferences)
+        }
         if !BrowserAddress.engineLoads(url.absoluteString) {
             let byUser = navigationAction.navigationType == .linkActivated || navigationAction.navigationType == .formSubmitted
             if byUser { openExternally(url) }
@@ -911,7 +999,14 @@ extension BrowserPaneController: WKNavigationDelegate, WKUIDelegate, WKDownloadD
         refreshChrome()
     }
 
+    public func webView(_ webView: WKWebView, didCommit navigation: WKNavigation?) {
+        memory.edited = false
+        memory.submitted = memory.submitting
+        showSite(of: webView.url.map { RemoteLoopback.unproxied($0.absoluteString) } ?? "")
+    }
+
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation?) {
+        fitPageWidth()
         page.loading = false
         page.progress = 1
         let url = webView.url.map { RemoteLoopback.unproxied($0.absoluteString) } ?? page.url
@@ -974,7 +1069,7 @@ extension BrowserPaneController: WKNavigationDelegate, WKUIDelegate, WKDownloadD
 
     public func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String) async -> URL? {
         let id = agent.downloadIds[ObjectIdentifier(download)]
-        guard let destination = Self.downloadDestination(for: suggestedFilename) else {
+        guard let destination = Self.downloadDestination(for: suggestedFilename, in: downloadFolder) else {
             if let id { agent.download(id, state: "failed", error: "the file name is not allowed") }
             return nil
         }
@@ -987,6 +1082,7 @@ extension BrowserPaneController: WKNavigationDelegate, WKUIDelegate, WKDownloadD
             }
         }
         if let id { agent.download(id, path: destination.path) }
+        downloads.start(download, file: destination)
         return destination
     }
 
@@ -1005,7 +1101,10 @@ extension BrowserPaneController: WKNavigationDelegate, WKUIDelegate, WKDownloadD
     public func downloadDidFinish(_ download: WKDownload) {
         let name = download.progress.fileURL?.lastPathComponent ?? "file"
         if let id = agent.downloadIds.removeValue(forKey: ObjectIdentifier(download)) { agent.download(id, state: "done") }
-        host?.showToast("Downloaded \(name)", isError: false)
+        if let file = download.progress.fileURL { Self.quarantine(file, from: download.originalRequest?.url?.absoluteString) }
+        downloads.finish(download, state: .done)
+        // The shelf says so while the pane is in view.
+        if !isInView { host?.showToast("Downloaded \(name)", isError: false) }
     }
 
     public func download(_ download: WKDownload, didFailWithError error: any Error, resumeData: Data?) {
@@ -1013,6 +1112,7 @@ extension BrowserPaneController: WKNavigationDelegate, WKUIDelegate, WKDownloadD
         if let id = agent.downloadIds.removeValue(forKey: ObjectIdentifier(download)), !cancelled {
             agent.download(id, state: "failed", error: error.localizedDescription)
         }
+        downloads.finish(download, state: cancelled ? .cancelled : .failed(error.localizedDescription))
         guard !cancelled else { return }
         host?.showToast("Download failed: \(error.localizedDescription)", isError: true)
     }
@@ -1181,6 +1281,8 @@ extension BrowserPaneController: WKNavigationDelegate, WKUIDelegate, WKDownloadD
 
     private func present(_ alert: NSAlert) async -> NSApplication.ModalResponse {
         guard let window = view.window ?? Self.sheetWindow else { return .alertSecondButtonReturn }
+        showingAlert = true
+        defer { showingAlert = false }
         return await alert.beginSheetModal(for: window)
     }
 }
@@ -1265,6 +1367,21 @@ final class BrowserPaneView: ThemedView {
 
     override func cancelOperation(_ sender: Any?) {
         controller?.pageEscape()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        controller?.visibilityChanged()
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        controller?.visibilityChanged()
+    }
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        controller?.visibilityChanged()
     }
 }
 

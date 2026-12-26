@@ -259,6 +259,10 @@ final class BrowserAnnotationTests: XCTestCase {
         try await wait("the reload") { pane.page.loads > loads && !pane.page.loading }
         XCTAssertEqual(annotator.store.notes, [note])
         try await Task.sleep(for: .milliseconds(300))
+        XCTAssertTrue(pane.pageUse.unsentNotes, "Memory Saver keeps a page whose notes wait")
+        let marked = try await webView.takeSnapshot(configuration: nil).tiffRepresentation
+        let clean = try await annotator.withoutMarkers { try await webView.takeSnapshot(configuration: nil).tiffRepresentation }
+        XCTAssertNotEqual(marked, clean, "agents' screenshots leave the markers out")
         try click(pane, 199, 8)
         try await wait("the marker's editor") { annotator.editor != nil }
         XCTAssertEqual(annotator.editor?.text, "Make it blue")

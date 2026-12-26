@@ -68,7 +68,7 @@ final class AppKeyDispatchTests: XCTestCase {
         ])
         XCTAssertEqual(titles("File"), [
             "New Terminal", "New Agent", "New Agent Pane",
-            "New Browser Pane", "New Simulator Pane", "New Home Terminal", "New Terminal in Repository…", "New Agent in Repository…", "New Worktree…",
+            "New Browser Pane", "New Simulator Pane", "Reopen Closed Browser", "New Home Terminal", "New Terminal in Repository…", "New Agent in Repository…", "New Worktree…",
             "Switch Worktree…", "Open Repository…", "-", "Close Tab",
         ])
         XCTAssertEqual(titles("View"), [

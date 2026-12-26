@@ -249,6 +249,7 @@ public enum SettingsCatalog {
         SettingItem("browser-terminal-links", "Open terminal links in the browser", "Command-click a web link in a terminal to open it in a browser tab instead of your system browser.", .browser, "General"),
         SettingItem("browser-search-engine", "Search engine", "Searches typed in the address bar use this engine.", .browser, "Browsing"),
         SettingItem("browser-home-page", "Home page", "The page new browser tabs open to. Leave it empty for the start page.", .browser, "Browsing"),
+        SettingItem("browser-memory-saver", "Memory Saver", "Unload pages that have been out of view this long. They load again when you return, except pages playing media, downloading, in use by an agent, or holding something you typed.", .browser, "Browsing"),
         SettingItem("browser-profiles", "Profiles", "Profiles keep cookies and logins apart. New browser panes use the default profile.", .browser, "Profiles"),
         SettingItem("browser-import", "Import from another browser", "Bring history, bookmarks, or sign-ins from Safari, Chrome or Firefox on this Mac.", .browser, "Profiles"),
         // Server

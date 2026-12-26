@@ -13,6 +13,7 @@ final class BrowserToolbar: ThemedView {
     let annotateMenu = IconButton(.chevronDown, label: "Annotate Tools", side: 16)
     let external = IconButton(.externalLink, label: "Open in External Browser")
     let profile = BrowserProfileButton()
+    let more = IconButton(.ellipsis, label: "More")
     /// Names the server a remote tab's pages load through.
     private let viaChip = makeLabel("", font: AppFont.footnote)
     private let progress = ThemedBackground(color: { $0.accent })
@@ -23,7 +24,7 @@ final class BrowserToolbar: ThemedView {
         translatesAutoresizingMaskIntoConstraints = false
         viaChip.isHidden = true
         viaChip.setContentCompressionResistancePriority(.required, for: .horizontal)
-        let row = NSStackView(views: [back, forward, reload, viaChip, address, annotate, annotateMenu, external, profile])
+        let row = NSStackView(views: [back, forward, reload, viaChip, address, annotate, annotateMenu, external, profile, more])
         row.orientation = .horizontal
         row.spacing = 4
         row.alignment = .centerY

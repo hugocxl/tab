@@ -203,7 +203,7 @@ public enum ShortcutCatalog {
         .agentPromptOutline, .agentPreviousPrompt, .agentNextPrompt, .agentHistory,
         .toggleAgentPlan, .stopAgent, .allowAgentApproval, .denyAgentApproval, .agentNextFailure, .submitAgentAnswers,
         .sendAgentPromptNow, .increaseFontSize, .decreaseFontSize, .newAgentPane, .newBrowserPane, .newSimulatorPane,
-        .newAgentPaneBelow, .newBrowserPaneBelow, .newSimulatorPaneBelow, .browserAnnotate,
+        .newAgentPaneBelow, .newBrowserPaneBelow, .newSimulatorPaneBelow, .browserAnnotate, .reopenBrowserPane,
     ]
 
     /// Built-in defaults that give way to a key a user binding already has,
@@ -223,7 +223,7 @@ public enum ShortcutCatalog {
         .toggleZoomPane, .equalizeSplits, .closePane, .menuOpenSubmenu, .menuCloseSubmenu,
         .newAgentPane, .newBrowserPane, .newSimulatorPane,
         .newAgentPaneBelow, .newBrowserPaneBelow, .newSimulatorPaneBelow, .browserFocusAddress, .browserReload, .browserBack, .browserForward,
-        .browserZoomIn, .browserZoomOut, .browserZoomReset, .browserCopyUrl, .browserInspect, .browserAnnotate,
+        .browserZoomIn, .browserZoomOut, .browserZoomReset, .browserCopyUrl, .browserInspect, .browserAnnotate, .browserHardReload, .reopenBrowserPane,
     ]
 
     /// Pairs of shortcuts whose default keys collide where both apply.
@@ -315,6 +315,7 @@ public enum ShortcutCatalog {
             .shortcut(.newAgentPane, title: "New Agent Pane"),
             .shortcut(.newBrowserPane, title: "New Browser Pane"),
             .shortcut(.newSimulatorPane, title: "New Simulator Pane"),
+            .shortcut(.reopenBrowserPane, title: "Reopen Closed Browser"),
             .shortcut(.newHomeTab, title: "New Home Terminal"),
             .shortcut(.newTabInRepository, title: "New Terminal in Repository…"),
             .shortcut(.newAgentInRepository, title: "New Agent in Repository…"),
@@ -668,6 +669,8 @@ public enum ShortcutId: String, CaseIterable, Codable, Sendable {
     case browserCopyUrl = "browser.copy_url"
     case browserInspect = "browser.inspect"
     case browserAnnotate = "browser.annotate"
+    case browserHardReload = "browser.hard_reload"
+    case reopenBrowserPane = "reopen_browser_pane"
 }
 
 extension ShortcutCatalog {
@@ -838,5 +841,7 @@ extension ShortcutCatalog {
         ShortcutDefinition(.browserCopyUrl, keys: ["cmd-shift-c"], contexts: ["Browser"], keyContexts: [["Browser"]], group: .browser),
         ShortcutDefinition(.browserInspect, keys: ["cmd-alt-i"], contexts: ["Browser"], keyContexts: [["Browser"]], group: .browser),
         ShortcutDefinition(.browserAnnotate, keys: ["cmd-shift-a"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .browser),
+        ShortcutDefinition(.browserHardReload, keys: ["cmd-shift-r"], contexts: ["Browser"], keyContexts: [["Browser"]], group: .browser),
+        ShortcutDefinition(.reopenBrowserPane, keys: ["cmd-shift-t"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .browser),
     ]
 }

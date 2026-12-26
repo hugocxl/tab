@@ -123,6 +123,9 @@ final class Actions {
         case .newAgentPane: newPane(.agent, edge: .right)
         case .newBrowserPane: newPane(.browser, edge: .right)
         case .newSimulatorPane: newPane(.simulator, edge: .right)
+        case .reopenBrowserPane:
+            guard model.canReopenBrowserPane else { return false }
+            model.reopenBrowserPane()
         case .newAgentPaneBelow: newPane(.agent, edge: .down)
         case .newBrowserPaneBelow: newPane(.browser, edge: .down)
         case .newSimulatorPaneBelow: newPane(.simulator, edge: .down)

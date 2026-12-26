@@ -271,6 +271,7 @@ final class PaletteSource: PaletteDataSource {
         command(.newAgentPaneBelow, "New Agent Pane Below", .panes, disabled: missing)
         command(.newBrowserPane, "New Browser Pane", .panes, disabled: browserOff)
         command(.newBrowserPaneBelow, "New Browser Pane Below", .panes, disabled: browserOff)
+        command(.reopenBrowserPane, "Reopen Closed Browser", .panes, keywords: "undo close tab", disabled: !model.canReopenBrowserPane)
         command(.newSimulatorPane, "New Simulator Pane", .panes, keywords: simulatorKeywords, disabled: missing)
         command(.newSimulatorPaneBelow, "New Simulator Pane Below", .panes, keywords: simulatorKeywords, disabled: missing)
         page(ShortcutId.goToFile.rawValue, "Go to File…", .files, .files, shortcut: .goToFile, keywords: "quick open file")

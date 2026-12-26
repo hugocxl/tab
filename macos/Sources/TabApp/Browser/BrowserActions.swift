@@ -128,7 +128,9 @@ private struct Action {
         guard prepared != .null else { return nil }
         guard pane.takesNativeInput else { return (prepared, nil) }
         let offset = frame == nil ? (0, 0, nil) : try await pane.offset(of: frame)
-        return (prepared, pane.windowPoint(prepared, offset: offset))
+        let point = pane.windowPoint(prepared, offset: offset)
+        if let point { pane.presence.point(at: point) }
+        return (prepared, point)
     }
 
     /// Runs `body` in the runtime; a dialog it opens is part of the result.

@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.242.0 - 2026-12-26
+
+### Added
+
+- Browser panes gain device sizes, per-site zoom, a downloads shelf, history, reopening and Memory Saver.
+
 ## 0.241.0 - 2026-12-26
 
 ### Added

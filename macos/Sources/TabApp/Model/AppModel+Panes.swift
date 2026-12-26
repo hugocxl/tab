@@ -491,9 +491,10 @@ extension AppModel {
         return id
     }
 
-    func remove(_ pane: PaneId) {
+    func remove(_ pane: PaneId, remembered: Bool = true) {
         guard let found = state.pane(pane) else { return }
         if state.browser(pane) != nil { BrowserAnnotationStore.delete(root: browserProfiles.root, pane: pane.description) }
+        if remembered { rememberClosedBrowser(pane) }
         if found.content.isTerminal {
             if settings.window.closeBehavior == .detach {
                 edit { try $0.detachPane(pane) }

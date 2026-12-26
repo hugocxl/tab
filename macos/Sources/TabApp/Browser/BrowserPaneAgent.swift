@@ -17,6 +17,8 @@ extension BrowserPaneController {
     /// Marks the pane as driven by an agent: from now on its page logs are
     /// captured, starting with the page on screen.
     func beginAgentControl() {
+        memory.agentUsed = ProcessInfo.processInfo.systemUptime
+        presence.agentUsed()
         guard !agent.drive(), let webView = ensureWebView() else { return }
         webView.configuration.userContentController.addUserScript(logCaptureScript)
         webView.evaluateJavaScript(BrowserAgentScripts.logCapture(nonce: agent.logNonce), in: nil, in: .page) { _ in }
@@ -38,9 +40,13 @@ extension BrowserPaneController {
         NSLayoutConstraint.deactivate(webViewConstraints)
         webView.translatesAutoresizingMaskIntoConstraints = false
         if let viewport {
+            // Centered, or from its left edge when it is wider than the pane.
+            let centered = webView.centerXAnchor.constraint(equalTo: content.centerXAnchor)
+            centered.priority = .defaultHigh
             webViewConstraints = [
                 webView.topAnchor.constraint(equalTo: content.topAnchor),
-                webView.centerXAnchor.constraint(equalTo: content.centerXAnchor),
+                centered,
+                webView.leadingAnchor.constraint(greaterThanOrEqualTo: content.leadingAnchor),
                 webView.widthAnchor.constraint(equalToConstant: viewport.width),
                 webView.heightAnchor.constraint(equalToConstant: viewport.height),
             ]
@@ -56,13 +62,6 @@ extension BrowserPaneController {
         NSLayoutConstraint.activate(webViewConstraints)
         content.layoutSubtreeIfNeeded()
         if let viewport, webView.window == nil { webView.setFrameSize(viewport) }
-    }
-
-    /// Gives the page a fixed size in CSS pixels, or fills the pane again with `nil`.
-    func setViewport(_ size: CGSize?) {
-        guard ensureWebView() != nil else { return }
-        viewport = size.map { CGSize(width: $0.width * zoom, height: $0.height * zoom) }
-        layOutWebView()
     }
 
     // MARK: Runtime

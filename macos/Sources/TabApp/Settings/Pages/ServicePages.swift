@@ -23,6 +23,12 @@ extension SettingsModel {
         b.row("browser-home-page", b.field("browser-home-page", browser.homePage, placeholder: "Start page") { [store] text in
             store.updateBrowser("browser-home-page") { $0.homePage = text }
         })
+        let hours = Set([0, 1, 2, 4, 8, 24, browser.memorySaverHours]).sorted()
+        b.row("browser-memory-saver", b.popUp("browser-memory-saver", hours.map {
+            Choice(id: "\($0)", title: $0 == 0 ? "Off" : $0 == 1 ? "1 hour" : "\($0) hours")
+        }, selected: "\(browser.memorySaverHours)") { [store] id in
+            store.updateBrowser("browser-memory-saver") { $0.memorySaverHours = Int(id) ?? 4 }
+        })
         profiles(b)
         browserImports(b)
     }

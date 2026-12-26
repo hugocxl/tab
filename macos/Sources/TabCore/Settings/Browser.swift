@@ -154,19 +154,25 @@ public struct BrowserSettings: Codable, Equatable, Sendable {
     public var searchEngine: SearchEngine
     /// The page new panes open to; empty means the start page.
     public var homePage: String
+    /// Hours a page may stay out of view before it is unloaded; 0 never unloads one.
+    public var memorySaverHours: Int
+
+    public static let memorySaverRange = 0 ... 168
 
     public init(
         enabled: Bool = true,
         openTerminalLinks: Bool = false,
         defaultProfile: String = "",
         searchEngine: SearchEngine = .google,
-        homePage: String = ""
+        homePage: String = "",
+        memorySaverHours: Int = 4
     ) {
         self.enabled = enabled
         self.openTerminalLinks = openTerminalLinks
         self.defaultProfile = defaultProfile
         self.searchEngine = searchEngine
         self.homePage = homePage
+        self.memorySaverHours = memorySaverHours
     }
 
     public init(from decoder: Decoder) throws {
@@ -177,13 +183,20 @@ public struct BrowserSettings: Codable, Equatable, Sendable {
         defaultProfile = try container.value(.defaultProfile, d.defaultProfile)
         searchEngine = try container.value(.searchEngine, d.searchEngine)
         homePage = try container.value(.homePage, d.homePage)
+        memorySaverHours = try container.value(.memorySaverHours, d.memorySaverHours)
     }
 
     public func validate() throws {
         if !homePage.trimmingCharacters(in: .whitespaces).isEmpty && homeURL == nil {
             throw SettingsError("browser.homePage", "must be a web address or empty")
         }
+        if !Self.memorySaverRange.contains(memorySaverHours) {
+            throw SettingsError("browser.memorySaverHours", "must be 0 to 168")
+        }
     }
+
+    /// How long a page may stay out of view, in seconds, or `nil` with Memory Saver off.
+    public var memorySaverDelay: TimeInterval? { memorySaverHours > 0 ? TimeInterval(memorySaverHours) * 3600 : nil }
 
     /// Where new panes go: the home page, or `nil` for the start page.
     public var homeURL: String? {

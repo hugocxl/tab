@@ -51,6 +51,9 @@ public final class BrowserProfiles {
 
     public private(set) var profiles: [BrowserProfile]
     private var histories: [String: BrowserHistoryStore] = [:]
+    private var displays: [String: BrowserSiteDisplayStore] = [:]
+    /// The local files the user opened in browser panes.
+    private(set) lazy var localFiles = BrowserLocalFiles(store: root.appendingPathComponent("local-files.json"))
     private var stores: [String: WKWebsiteDataStore] = [:]
     private var remoteStores: [String: WKWebsiteDataStore] = [:]
     private let storeFactory: ((BrowserProfile) -> WKWebsiteDataStore)?
@@ -167,6 +170,14 @@ public final class BrowserProfiles {
         return history
     }
 
+    /// `profile`'s site zooms.
+    func siteDisplays(for profile: BrowserProfile) -> BrowserSiteDisplayStore {
+        if let display = displays[profile.id] { return display }
+        let display = BrowserSiteDisplayStore(file: folder(for: profile).appendingPathComponent("site-display.json"))
+        displays[profile.id] = display
+        return display
+    }
+
     /// Writes every profile's pending history, such as before quitting.
     public func saveHistories() {
         histories.values.forEach { $0.saveNow() }
@@ -213,6 +224,7 @@ public final class BrowserProfiles {
         profiles.removeAll { $0.id == id }
         try save()
         histories[id] = nil
+        displays[id] = nil
         stores[id] = nil
         remoteStores = remoteStores.filter { !$0.key.hasPrefix("\(id)|") }
         try? FileManager.default.removeItem(at: folder(for: profile))
@@ -230,6 +242,7 @@ public final class BrowserProfiles {
             throw BrowserScripts.Failure("no browser profile with ID \(id)")
         }
         history(for: profile).clear()
+        siteDisplays(for: profile).clear()
         for server in [nil] + remoteServers() {
             let store = dataStore(for: profile, server: server)
             await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
@@ -295,13 +308,7 @@ public final class BrowserProfiles {
         }
         let profile = defaultProfile
         if cookies {
-            let read = try await Task.detached(priority: .userInitiated) { try BrowserImport.readCookies(external) }.value
-            let store = dataStore(for: profile).httpCookieStore
-            var written = 0
-            for cookie in read.compactMap(\.httpCookie) {
-                await store.setCookie(cookie)
-                written += 1
-            }
+            let written = try await importCookies(from: external, scope: nil, into: dataStore(for: profile).httpCookieStore)
             notify?("Imported \(written) cookies from \(source.name) into “\(profile.name)”", false)
             return
         }

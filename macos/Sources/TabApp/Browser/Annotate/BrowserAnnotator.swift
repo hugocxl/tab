@@ -139,6 +139,26 @@ final class BrowserAnnotator: NSObject, NSPopoverDelegate {
         }, canDraw: canvas?.hasMarks == true, sending: sending)
     }
 
+    /// Whether notes, or a drawing not yet among them, wait to be sent.
+    var hasUnsent: Bool { !store.notes.isEmpty || canvas?.hasMarks == true }
+
+    /// Runs `body` with the markers and outline out of the page's pictures.
+    func withoutMarkers<T>(_ body: () async throws -> T) async rethrows -> T {
+        guard let webView = pane?.webView, ownTool == .annotate || !store.notes.isEmpty else { return try await body() }
+        func hide(_ hidden: Bool) async {
+            _ = try? await BrowserPage.run(BrowserAnnotateScripts.hide(hidden), in: webView, timeout: 2, world: BrowserPaneController.pickerWorld)
+        }
+        await hide(true)
+        do {
+            let result = try await body()
+            await hide(false)
+            return result
+        } catch {
+            await hide(false)
+            throw error
+        }
+    }
+
     // MARK: Tools
 
     /// Starts Annotate, or leaves whichever tool is in use.
@@ -371,10 +391,7 @@ final class BrowserAnnotator: NSObject, NSPopoverDelegate {
         let url = pageAddress
         Task {
             defer { capturing = false }
-            let world = BrowserPaneController.pickerWorld
-            _ = try? await BrowserPage.run(BrowserAnnotateScripts.hide(true), in: webView, timeout: 2, world: world)
-            let picture = try? await webView.takeSnapshot(configuration: nil)
-            _ = try? await BrowserPage.run(BrowserAnnotateScripts.hide(false), in: webView, timeout: 2, world: world)
+            let picture = await withoutMarkers { try? await webView.takeSnapshot(configuration: nil) }
             guard ownTool == .draw else { return }
             guard let picture, pane.webView === webView, url == pageAddress else {
                 ownTool = nil

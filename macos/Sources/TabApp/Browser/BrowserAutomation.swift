@@ -171,7 +171,9 @@ public final class BrowserAutomation {
         }
         let image: Data
         do {
-            image = try await pane.screenshot(options)
+            // An open dialog stops the page's scripts.
+            image = pane.agent.dialog != nil ? try await pane.screenshot(options)
+                : try await pane.annotator.withoutMarkers { try await pane.screenshot(options) }
         } catch {
             if annotate { _ = try? await pane.agentValue("A.clearAnnotations(); return null;") }
             throw error
@@ -300,22 +302,7 @@ public final class BrowserAutomation {
             pane.setViewport(CGSize(width: width, height: height))
             return .null
         case .setDevice:
-            let name = (try BrowserScripts.string(args, "device")).lowercased()
-            let userAgent: String?
-            if name == "desktop" || name == "reset" {
-                pane.setViewport(nil)
-                userAgent = nil
-            } else {
-                guard let device = Self.devices[name] else {
-                    throw BrowserScripts.Failure("unknown device '\(name)'; use iphone, ipad, pixel or desktop")
-                }
-                pane.setViewport(CGSize(width: device.width, height: device.height))
-                userAgent = device.userAgent
-            }
-            let current = webView.customUserAgent.flatMap { $0.isEmpty ? nil : $0 }
-            let reload = current != userAgent && !BrowserAddress.isBlank(pane.page.url)
-            webView.customUserAgent = userAgent
-            if reload { pane.reload() }
+            let reload = try pane.emulate(device: (try BrowserScripts.string(args, "device")).lowercased())
             return .object(["width": .double(Double(webView.bounds.width / max(pane.zoom, 0.01)).rounded()),
                             "height": .double(Double(webView.bounds.height / max(pane.zoom, 0.01)).rounded()),
                             "reloaded": .bool(reload)])
@@ -326,6 +313,7 @@ public final class BrowserAutomation {
             case "auto", "reset": webView.appearance = nil
             case let other: throw BrowserScripts.Failure("unknown media '\(other)'; use dark, light or auto")
             }
+            pane.display.appearance = webView.appearance
             return .null
         }
     }

@@ -137,7 +137,7 @@ extension AppModel: BrowserHost {
 
     public func browserPaneRequestsClose(_ pane: BrowserPaneController) {
         guard let id = PaneId(pane.tabId) else { return }
-        remove(id)
+        remove(id, remembered: false)
     }
 
     public func showToast(_ message: String, isError: Bool) {
@@ -236,6 +236,8 @@ extension AppModel: BrowserHost {
     /// Resolves creation settings before the pane is saved or shown.
     func newBrowserState(url: String?, profile: String?) throws -> BrowserPane {
         guard settings.browser.enabled else { throw ModelError("the built-in browser is disabled") }
+        // Files open only when the user names one in the pane itself.
+        if url?.lowercased().hasPrefix("file:") == true { throw ModelError("open local files from the browser's address bar") }
         let chosen = try browserProfiles.profiles.first { $0.id == profile } ?? browserProfiles.resolve(profile)
         return BrowserPane(url: url ?? settings.browser.homeURL, profile: chosen.id)
     }

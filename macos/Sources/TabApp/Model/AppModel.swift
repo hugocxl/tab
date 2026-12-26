@@ -130,6 +130,8 @@ public final class AppModel {
     var connections: [ServerId: ServerConnection] = [:]
     /// The proxies remote tabs' browser panes load pages through, by server.
     var browserProxies: [ServerId: ServerProxy] = [:]
+    /// Browser panes closed since launch, for Reopen Closed Browser.
+    var closedBrowsers: [ClosedBrowser] = []
     /// Ports of remote servers reachable on this Mac's loopback, by server and remote port.
     var portForwards: [ServerId: [UInt16: PortForwarder]] = [:]
     var navigation = NavigationHistory()

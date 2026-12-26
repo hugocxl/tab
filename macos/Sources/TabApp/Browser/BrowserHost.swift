@@ -70,6 +70,10 @@ public protocol BrowserHost: AnyObject {
     func showToast(_ message: String, isError: Bool)
     /// Opens Settings → Browser.
     func manageBrowserProfiles()
+    /// Whether a closed browser pane can be opened again.
+    var canReopenBrowserPane: Bool { get }
+    /// Opens the browser pane closed last.
+    func reopenBrowserPane()
 
     // MARK: Notes for agents
 
@@ -125,6 +129,8 @@ extension BrowserHost {
                             from pane: BrowserPaneController) async throws {
         throw BrowserScripts.Failure("No agent can take notes here.")
     }
+    public var canReopenBrowserPane: Bool { false }
+    public func reopenBrowserPane() {}
     public func browserNetwork(forTab tabId: String) -> BrowserNetwork { .local }
     public func rememberedFavicon(for url: String) -> NSImage? { nil }
     public func browserPane(_ pane: BrowserPaneController, didLoadFavicon favicon: NSImage, for url: String) {}

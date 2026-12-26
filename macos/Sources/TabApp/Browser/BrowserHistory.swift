@@ -139,6 +139,36 @@ public final class BrowserHistoryStore {
         }.prefix(max(limit, 0)).map(\.element)
     }
 
+    /// Visited pages newest first, whose title or address has every word of `query`.
+    public func visits(matching query: String) -> [BrowserHistoryEntry] {
+        let words = query.split(whereSeparator: \.isWhitespace)
+        return entries.filter { entry in
+            entry.visitCount > 0 && words.allSatisfy { word in
+                entry.url.range(of: word, options: .caseInsensitive) != nil
+                    || entry.title?.range(of: word, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+            }
+        }.sorted { $0.lastVisit > $1.lastVisit }
+    }
+
+    /// Forgets these pages' visits.
+    public func remove(_ urls: Set<String>) { forget { urls.contains($0.url) } }
+
+    /// Forgets the pages last visited at `date` or later.
+    public func clear(since date: Date) { forget { $0.visitCount > 0 && $0.lastVisit >= date } }
+
+    /// A bookmark stays, unvisited.
+    private func forget(where matches: (BrowserHistoryEntry) -> Bool) {
+        entries = entries.compactMap { entry in
+            guard matches(entry) else { return entry }
+            guard entry.bookmarked else { return nil }
+            var bookmark = entry
+            bookmark.visitCount = 0
+            return bookmark
+        }
+        rebuildIndex()
+        saveNow()
+    }
+
     /// Forgets every page.
     public func clear() {
         entries.removeAll()
