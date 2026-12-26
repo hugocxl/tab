@@ -11,7 +11,9 @@ import TabProtocol
 /// once its pane is gone.
 extension AppModel {
     /// Carries out `request`. Thrown errors are messages for the command line.
-    func control(_ request: AppPaneControl) async throws -> JSONValue {
+    /// A `restricted` caller, an agent, can't force a tab closed, so it is told
+    /// to have the user close it instead.
+    func control(_ request: AppPaneControl, restricted: Bool = false) async throws -> JSONValue {
         let caller = request.caller.flatMap(state.paneShowing)
         let selector = paneSelector(caller: caller)
         switch request.action {
@@ -49,7 +51,7 @@ extension AppModel {
             let own = caller.map(panes.contains) ?? false
             if repository.kind == .worktree {
                 try await closeWorktreeOnRequest(repository.id, approved: Set([caller].compactMap { $0 }),
-                                                 force: request.force ?? false)
+                                                 force: request.force ?? false, mayForce: !restricted)
                 return .bool(true)
             }
             guard await panesWillClose(panes.filter { $0 != caller }) else { throw ModelError("the user kept the tab open") }

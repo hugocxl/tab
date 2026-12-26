@@ -86,7 +86,11 @@ public final class GitService: GitServiceProtocol, @unchecked Sendable {
         }
         let repository = try catalog.repository(request.repository)
         let directory = repository.directory.rawValue
-        guard Self.isDirectory(directory) else { throw gitError("Repository directory is missing") }
+        // A distinct code, so clients can tell a gone worktree, which they may forget, from a failing one.
+        if Catalog.isGone(repository) {
+            throw ServiceError(.badPath, "The worktree's folder is gone; close its tab or run tab worktree remove to forget it")
+        }
+        guard Self.isDirectory(directory) else { throw ServiceError(.badPath, "The repository's folder is missing") }
         let repo = GitRepository(path: directory, git: git)
         if request.action == .initRepository {
             if repository.kind == .worktree { throw gitError("Cannot initialize a registered worktree") }

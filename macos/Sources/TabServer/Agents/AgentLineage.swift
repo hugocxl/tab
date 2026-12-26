@@ -82,7 +82,7 @@ extension AgentSessions {
         } else {
             let open = entries.values.filter { $0.snapshot.parent == caller && $0.snapshot.status != .closed }.count
             guard open < Self.maxOpenChildren else {
-                throw ServiceError(.badRequest, "You have \(open) agents open, the most Tab allows. Close finished ones with tab pane close, or wait for them.")
+                throw ServiceError(.badRequest, "You have \(open) agents open, the most Tab allows. A finished agent counts until its pane closes: close finished ones with tab pane close, or their tabs with tab tab close.")
             }
         }
         return level(of: caller)

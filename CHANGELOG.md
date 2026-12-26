@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.239.2 - 2026-12-26
+
+### Fixed
+
+- Closing a worktree whose folder was deleted outside Tab now clears its card.
+
 ## 0.239.1 - 2026-12-24
 
 ### Fixed

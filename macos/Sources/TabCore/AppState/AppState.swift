@@ -396,14 +396,14 @@ public struct AppState: Codable, Equatable, Sendable {
 
     // MARK: Panes
 
+    /// Closes a pane; it needs no folder, so a repository whose folder is
+    /// gone can still be cleared.
     public mutating func closePane(_ pane: PaneId) throws {
-        _ = try availablePaneTab(pane)
         try removePane(pane, keepSession: false)
     }
 
     /// Closes the pane but leaves its terminal running.
     public mutating func detachPane(_ pane: PaneId) throws {
-        _ = try availablePaneTab(pane)
         try removePane(pane, keepSession: true)
     }
 

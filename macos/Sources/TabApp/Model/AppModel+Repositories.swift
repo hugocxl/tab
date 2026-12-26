@@ -457,7 +457,11 @@ extension AppModel {
         guard pendingWorktreeRemovals.insert(repository).inserted else { return }
         Task {
             defer { pendingWorktreeRemovals.remove(repository) }
-            _ = await removeWorktree(repository, closing: nil)
+            if worktreeFolderIsGone(repository) {
+                await forgetGoneWorktree(repository)
+            } else if case .gone = await removeWorktree(repository, closing: nil) {
+                await forgetGoneWorktree(repository)
+            }
         }
     }
 
@@ -467,7 +471,9 @@ extension AppModel {
     /// changes, no ignored files, a branch. When the
     /// worktree can't be removed, its panes still close. Panes in `approved`
     /// already agreed to close. Closing the last pane requires confirmation
-    /// even for a clean worktree, and keeps it open if inspection fails.
+    /// even for a clean worktree, and keeps it open if inspection fails. A
+    /// worktree whose folder is already gone has nothing left to lose, so
+    /// Tab forgets it without asking.
     public func closeWorktree(_ repository: RepositoryId, approved: Set<PaneId> = [], requiresConfirmation: Bool = false) {
         guard let target = state.repository(repository), target.kind == .worktree,
               pendingWorktreeRemovals.insert(repository).inserted else { return }
@@ -475,19 +481,28 @@ extension AppModel {
         Task {
             defer { pendingWorktreeRemovals.remove(repository) }
             guard await panesWillClose(panes.filter { !approved.contains($0) }) else { return }
-            guard target.status == .available, sideClient(for: repository) != nil else {
+            guard sideClient(for: repository) != nil else {
                 if requiresConfirmation {
-                    report("The worktree cannot be closed while its server or folder is unavailable.")
+                    report("The worktree cannot be closed while its server is unavailable.")
                 } else {
                     await commitClose(panes)
                 }
                 return
             }
-            if case .failed(let message) = await removeWorktree(repository, closing: panes, requiresConfirmation: requiresConfirmation) {
+            if worktreeFolderIsGone(repository) {
+                await forgetGoneWorktree(repository, approved: panes)
+                return
+            }
+            switch await removeWorktree(repository, closing: panes, requiresConfirmation: requiresConfirmation) {
+            case .gone:
+                await forgetGoneWorktree(repository, approved: panes)
+            case .failed(let message):
                 report("The worktree stays on disk: \(message)")
                 if !requiresConfirmation {
                     await commitClose(state.repository(repository)?.tabs.flatMap(\.panes).map(\.id) ?? [])
                 }
+            case .removed, .cancelled:
+                break
             }
         }
     }
@@ -497,23 +512,37 @@ extension AppModel {
     /// would lose fails the command, saying what, unless `force` says the
     /// user agreed. The panes close and the worktree goes after the reply,
     /// which the caller couldn't hear once its pane closes. Panes in
-    /// `approved` already agreed to close.
-    func closeWorktreeOnRequest(_ repository: RepositoryId, approved: Set<PaneId>, force: Bool) async throws {
+    /// `approved` already agreed to close. A caller that can't `mayForce`,
+    /// an agent, is sent to the user, whom closing the card in Tab asks.
+    func closeWorktreeOnRequest(_ repository: RepositoryId, approved: Set<PaneId>, force: Bool,
+                                mayForce: Bool = true) async throws {
         guard let target = state.repository(repository), target.kind == .worktree else {
             throw ModelError("that tab isn't a worktree's")
         }
-        guard target.status == .available, sideClient(for: repository) != nil else {
-            throw ModelError("the worktree's server or folder is unavailable")
+        guard sideClient(for: repository) != nil else {
+            throw ModelError("the worktree's server isn't connected; try again once Tab reconnects to it")
         }
         guard pendingWorktreeRemovals.insert(repository).inserted else { throw ModelError("the worktree is already closing") }
         var closing = false
         defer { if !closing { pendingWorktreeRemovals.remove(repository) } }
-        let inspection = try await inspectRemoval(repository)
-        let losses = Self.losses(inspection)
-        if !force, !losses.isEmpty {
-            throw ModelError("closing \(target.name) removes the worktree and deletes its folder, and "
-                + losses.joined(separator: "; ")
-                + ". Its branch stays. Ask the user, and with their yes run tab tab close --force")
+        // Nil when the folder is already gone: closing then only forgets the worktree.
+        var inspection: RemovalInspection?
+        if !worktreeFolderIsGone(repository) {
+            do {
+                inspection = try await inspectRemoval(repository)
+            } catch is WorktreeFolderGone {
+                inspection = nil
+            }
+        }
+        if let inspection, !force {
+            let losses = Self.losses(inspection)
+            if !losses.isEmpty {
+                let next = mayForce
+                    ? "Ask the user, and with their yes run tab tab close --force"
+                    : "Agents can't force this: ask the user to close its card in Tab, which asks them first"
+                throw ModelError("closing \(target.name) removes the worktree and deletes its folder, and "
+                    + losses.joined(separator: "; ") + ". Its branch stays. " + next)
+            }
         }
         let panes = target.tabs.flatMap(\.panes).map(\.id)
         guard await panesWillClose(panes.filter { !approved.contains($0) }) else {
@@ -522,6 +551,10 @@ extension AppModel {
         closing = true
         Task {
             defer { pendingWorktreeRemovals.remove(repository) }
+            guard let inspection else {
+                await forgetGoneWorktree(repository, approved: panes)
+                return
+            }
             guard case .failed(let message) = await performRemoval(repository, inspection.removal, closing: panes) else {
                 return
             }
@@ -530,11 +563,34 @@ extension AppModel {
         }
     }
 
-    private enum RemovalOutcome { case removed, cancelled, failed(String) }
+    /// `gone`: the folder was already deleted, so there is nothing to remove.
+    private enum RemovalOutcome { case removed, cancelled, gone, failed(String) }
 
     /// What removing a worktree would do: Git's view of it.
     struct RemovalInspection {
         var removal: WorktreeRemoval
+    }
+
+    /// The server found the worktree's folder deleted, or no longer a worktree.
+    private struct WorktreeFolderGone: Error {}
+
+    /// Whether `repository`'s folder is gone as this computer sees it now, for
+    /// one deleted since the window last became active. Another computer's
+    /// server says so when the worktree is inspected.
+    private func worktreeFolderIsGone(_ repository: RepositoryId) -> Bool {
+        guard state.repository(repository)?.serverId.isLocal == true else { return false }
+        edit { $0.refreshRepositoryStatuses() }
+        return state.repository(repository)?.status == .missing
+    }
+
+    /// Forgets a worktree whose folder is gone, as `git worktree remove` or
+    /// `rm` outside Tab leaves it: its panes close and the server drops it
+    /// with its terminals and saved output. No files are touched. Panes not
+    /// in `approved` are asked first, as closing them would.
+    private func forgetGoneWorktree(_ repository: RepositoryId, approved: [PaneId] = []) async {
+        let panes = state.repository(repository)?.tabs.flatMap(\.panes).map(\.id) ?? []
+        guard await panesWillClose(panes.filter { !approved.contains($0) }), await commitClose(panes) else { return }
+        edit { try $0.pruneWorktree(repository) }
     }
 
     private func inspectRemoval(_ repository: RepositoryId) async throws -> RemovalInspection {
@@ -542,6 +598,8 @@ extension AppModel {
         let reply: GitReply
         do {
             reply = try await side.git(GitRequest(repository: repository, action: .inspectRemoval))
+        } catch let error as ClientError where error.serverCode == .badPath {
+            throw WorktreeFolderGone()
         } catch {
             throw ModelError(error.message)
         }
@@ -551,22 +609,7 @@ extension AppModel {
 
     /// What removing a worktree loses beyond what a build makes again, or
     /// can't be told, each as a clause; empty when nothing is.
-    static func losses(_ inspection: RemovalInspection) -> [String] {
-        let removal = inspection.removal
-        var losses: [String] = []
-        if removal.dirty { losses.append("its uncommitted changes are discarded") }
-        if removal.branch == nil { losses.append("it isn't on a branch, so commits made in it may be lost") }
-        let ignored = removal.ignoredPaths ?? []
-        let lost = ignored.filter { !isRebuildable($0) }
-        if !lost.isEmpty {
-            losses.append("files Git ignores are deleted: " + lost.prefix(5).joined(separator: ", ")
-                + (lost.count > 5 ? " and more" : ""))
-        } else if removal.ignoredPaths == nil || ignored.count >= 50 {
-            // The server lists at most 50 ignored paths, so a full list may hide more.
-            losses.append("files Git ignores may be deleted")
-        }
-        return losses
-    }
+    static func losses(_ inspection: RemovalInspection) -> [String] { inspection.removal.losses }
 
     /// Removes a worktree after inspecting it. `closing` holds the panes of
     /// a tab being closed, closed just before the files go; nil is Remove
@@ -578,6 +621,8 @@ extension AppModel {
         let inspection: RemovalInspection
         do {
             inspection = try await inspectRemoval(repository)
+        } catch is WorktreeFolderGone {
+            return .gone
         } catch {
             if closing == nil { report(error.message) }
             return .failed(error.message)
@@ -651,19 +696,7 @@ extension AppModel {
         }
     }
 
-    /// Folders that dependency managers and builds fill and fill again,
-    /// which closing a worktree may delete without asking.
-    static let rebuildableFolders: Set<String> = [
-        "node_modules", ".build", "dist", "target", ".next", ".nuxt", ".turbo", ".cache",
-        ".parcel-cache", "DerivedData", ".gradle", "Pods", ".venv", "venv", "__pycache__",
-        ".pytest_cache", ".mypy_cache", ".swiftpm", ".dart_tool",
-    ]
-
-    /// An ignored path as `git status` lists it: a whole folder ends in `/`.
-    static func isRebuildable(_ path: String) -> Bool {
-        guard path.hasSuffix("/") else { return false }
-        return rebuildableFolders.contains(String(path.dropLast().split(separator: "/").last ?? ""))
-    }
+    static func isRebuildable(_ path: String) -> Bool { WorktreeRemoval.isRebuildable(path) }
 
     /// Where a worktree of `parent` on `branch` goes for `location`, a
     /// settings path template; nil is the default.

@@ -619,6 +619,24 @@ final class AppStateTests: XCTestCase {
         XCTAssertEqual(state.repositoryIntents(server).last?.mutation, .pruneWorktree(worktree))
     }
 
+    func testAWorktreeWhoseFolderIsGoneClosesItsPanesAndIsForgotten() throws {
+        var state = try AppState.bootstrap()
+        let server = ServerId()
+        let home = RepositoryId()
+        let parent = RepositoryId()
+        let worktree = RepositoryId()
+        var catalog = remoteCatalog(home: home, identity: ServerId(), repositories: [(parent, "/srv/app")])
+        catalog.repositories.append(RepositoryDescriptor(id: worktree, directory: "/srv/app-gone", name: "gone", kind: .worktree, parentId: parent))
+        try state.applyCatalog(server, catalog)
+        try state.openTerminalTab(worktree)
+        try state.setRemoteRepositoryStatus(worktree, .missing)
+        let pane = try XCTUnwrap(state.repository(worktree)?.tabs.first?.panes.first?.id)
+        try state.closePane(pane)
+        XCTAssertEqual(state.repository(worktree)?.tabs.isEmpty, true)
+        try state.pruneWorktree(worktree)
+        XCTAssertNil(state.repository(worktree))
+    }
+
     // MARK: Restore, discards and store
 
     func testRestoreAccountsForEachLeafEvenWhenZoomed() throws {

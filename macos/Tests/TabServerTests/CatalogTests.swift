@@ -62,7 +62,7 @@ final class CatalogTests: XCTestCase {
         XCTAssertThrowsError(try catalog.mutate(RepositoryIntent(mutation: .create(missing))))
     }
 
-    func testAGoneWorktreeIsPrunedOnlyWithoutSessions() throws {
+    func testAGoneWorktreeIsForgottenWithItsSessions() throws {
         let catalog = try open()
         let parent = RepositoryDescriptor.new(directory: try folder("repo"))
         _ = try catalog.mutate(RepositoryIntent(mutation: .create(parent)))
@@ -79,11 +79,35 @@ final class CatalogTests: XCTestCase {
         try FileManager.default.removeItem(atPath: empty.directory.rawValue)
         try FileManager.default.removeItem(atPath: used.directory.rawValue)
 
-        XCTAssertEqual(catalog.prunableWorktrees(of: parent.id), [empty.id])
+        XCTAssertEqual(catalog.prunableWorktrees(of: parent.id), [empty.id], "only an explicit prune drops history")
         _ = try catalog.mutate(RepositoryIntent(mutation: .pruneWorktree(empty.id)))
         _ = try catalog.mutate(RepositoryIntent(mutation: .pruneWorktree(used.id)))
         XCTAssertThrowsError(try catalog.repository(empty.id))
-        XCTAssertNoThrow(try catalog.repository(used.id), "a worktree with history stays")
+        XCTAssertThrowsError(try catalog.repository(used.id))
+        XCTAssertEqual(Set(catalog.deleting()), [empty.id, used.id], "the server discards their sessions before they go")
+    }
+
+    func testAWorktreeFolderLeftWithoutItsGitFileIsGoneAndAPresentOneIsKept() throws {
+        let catalog = try open()
+        let parent = RepositoryDescriptor.new(directory: try folder("repo"))
+        _ = try catalog.mutate(RepositoryIntent(mutation: .create(parent)))
+        func worktree(_ name: String) throws -> RepositoryDescriptor {
+            let repository = RepositoryDescriptor(directory: try folder(name), name: name, kind: .worktree, parentId: parent.id)
+            FileManager.default.createFile(atPath: repository.directory.rawValue + "/.git", contents: Data("gitdir: x\n".utf8))
+            try catalog.addWorktree(repository)
+            return repository
+        }
+        let emptied = try worktree("emptied")
+        let present = try worktree("present")
+        try FileManager.default.removeItem(atPath: emptied.directory.rawValue + "/.git")
+
+        XCTAssertTrue(Catalog.isGone(emptied))
+        XCTAssertFalse(Catalog.isGone(present))
+        _ = try catalog.mutate(RepositoryIntent(mutation: .pruneWorktree(emptied.id)))
+        XCTAssertThrowsError(try catalog.repository(emptied.id))
+        XCTAssertThrowsError(try catalog.mutate(RepositoryIntent(mutation: .pruneWorktree(present.id))))
+        XCTAssertNoThrow(try catalog.repository(present.id))
+        XCTAssertNoThrow(try catalog.mutate(RepositoryIntent(mutation: .pruneWorktree(emptied.id))), "forgetting twice is done")
     }
 
     func testAnInaccessibleWorktreeIsNotMistakenForADeletedOne() throws {
@@ -97,7 +121,7 @@ final class CatalogTests: XCTestCase {
         try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: restricted)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: restricted) }
         XCTAssertTrue(catalog.prunableWorktrees(of: parent.id).isEmpty)
-        _ = try catalog.mutate(RepositoryIntent(mutation: .pruneWorktree(repository.id)))
+        XCTAssertThrowsError(try catalog.mutate(RepositoryIntent(mutation: .pruneWorktree(repository.id))))
         XCTAssertNoThrow(try catalog.repository(repository.id))
     }
 

@@ -172,18 +172,47 @@ final class Catalog: @unchecked Sendable {
                 state.deleting.insert(child.id)
             }
         case .pruneWorktree(let id):
-            if canPrune(id, state) { state.repositories[id] = nil }
+            // Forgetting one already gone from the catalog is done.
+            guard let repository = state.repositories[id], !state.deleting.contains(id) else { return }
+            try checkForgettable(repository, state)
+            // Like a delete, its sessions and saved output go before it does.
+            state.deleting.insert(id)
         }
+    }
+
+    /// Throws, saying what to do instead, unless `repository` is a worktree
+    /// whose folder is gone while its parent's remains: a parent folder gone
+    /// too more likely means a disk that isn't mounted than deleted work.
+    private static func checkForgettable(_ repository: RepositoryDescriptor, _ state: CatalogState) throws {
+        guard repository.kind == .worktree, let parent = repository.parentId.flatMap({ state.repositories[$0] }) else {
+            throw ServiceError(.badRequest, "“\(repository.name)” isn't a worktree; remove the repository instead")
+        }
+        guard parent.directory.isDirectory else {
+            throw ServiceError(.badRequest, "The folder of “\(parent.name)”, the worktree's repository, is missing too; Tab keeps the worktree until it is back")
+        }
+        guard isGone(repository) else {
+            throw ServiceError(.badRequest, "The folder of worktree “\(repository.name)” is still there; remove the worktree to delete it")
+        }
+    }
+
+    /// Whether a worktree's folder is gone: deleted, or no longer a linked
+    /// worktree because its `.git` file went with `git worktree remove`.
+    /// A folder that can't be read is not taken for a deleted one.
+    static func isGone(_ repository: RepositoryDescriptor) -> Bool {
+        guard repository.kind == .worktree else { return false }
+        func absent(_ path: String) -> Bool {
+            var info = stat()
+            return lstat(path, &info) != 0 && (errno == ENOENT || errno == ENOTDIR)
+        }
+        let directory = repository.directory.rawValue
+        return absent(directory) || (repository.directory.isDirectory && absent(directory + "/.git"))
     }
 
     /// A worktree whose folder is gone while its parent's remains, and that
     /// has no sessions or saved output.
     private static func canPrune(_ id: RepositoryId, _ state: CatalogState) -> Bool {
-        guard let repository = state.repositories[id], repository.kind == .worktree, !state.deleting.contains(id),
-              let parent = repository.parentId.flatMap({ state.repositories[$0] }), parent.directory.isDirectory
-        else { return false }
-        var info = stat()
-        guard stat(repository.directory.rawValue, &info) != 0, errno == ENOENT || errno == ENOTDIR else { return false }
+        guard let repository = state.repositories[id], !state.deleting.contains(id),
+              (try? checkForgettable(repository, state)) != nil else { return false }
         return !state.sessions.values.contains { $0.info.repository == id }
     }
 

@@ -249,7 +249,7 @@ extension Server {
         guard lane.owned else { return false }
         guard let descriptor = try? catalog.repository(lane.worktree) else { return false }
         let rootDirectory = (try? catalog.repository(lane.repository))?.directory.rawValue
-        if FileManager.default.fileExists(atPath: lane.directory) {
+        if !Catalog.isGone(descriptor) {
             guard let git = services.git else { throw ServiceError(.unsupported, "This server runs no Git.") }
             let client = ClientId()
             let inspected = try Self.result { try await git.handle(GitRequest(repository: descriptor.id, action: .inspectRemoval),

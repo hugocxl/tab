@@ -622,8 +622,7 @@ public final class Server: @unchecked Sendable {
         }
         let revision = try catalog.mutate(intent)
         switch intent.mutation {
-        case .delete: try finishDeletions()
-        case .pruneWorktree: try pruneTabs()
+        case .delete, .pruneWorktree: try finishDeletions()
         case .create, .rename, .setRunsSettingsCommands: break
         }
         switch intent.mutation {

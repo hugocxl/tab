@@ -320,7 +320,12 @@ enum CLICommands {
         Settings come from the repository's .config/tab/settings.json over
         ~/.config/tab/settings.json. new runs the worktrees.open commands and
         remove the worktrees.close commands they list.
-        remove refuses uncommitted changes unless --force is given.
+        remove and prune keep a worktree whose removal would lose work: uncommitted
+        changes, files Git ignores beyond build folders, or commits off any branch;
+        remove deletes it anyway with --force. A worktree whose folder is already
+        gone, as git worktree remove or rm leave it, is only forgotten. Prefer
+        these, or tab tab close, to git worktree remove: Tab then ends the
+        worktree's terminals and drops its tab too.
         list prints the columns repositoryId, branch and directory.
         """)
 
@@ -1216,8 +1221,9 @@ enum CLICommands {
         does, except your own.
         Closing a worktree's tab removes the worktree; its branch stays. When
         that would lose anything, such as uncommitted changes or files Git
-        ignores, the command fails and says what: ask the user, then run it
-        again with --force. Closing your own tab happens just after the command
+        ignores, the command fails and says what; with the user's yes, run it
+        again with --force. Agents can't force it: the user closes the card in
+        Tab instead. A worktree whose folder is already gone is only forgotten. Closing your own tab happens just after the command
         returns, ending you.
         """)
 

@@ -69,7 +69,7 @@ public final class AppSocketHandler {
             return .ok(.bool(true))
         case .pane(let control):
             do {
-                return .ok(try await model.control(Self.limit(control, for: caller)))
+                return .ok(try await model.control(Self.limit(control, for: caller), restricted: caller.isRestricted))
             } catch {
                 return .failed(error.localizedDescription)
             }

@@ -196,6 +196,7 @@ extension GitService {
                           name: String?) throws -> GitReply {
         try validateParent(parent, repository: repository, directory: directory)
         let entry = try validateMember(repo: parent.directory.rawValue, directory: directory.rawValue)
+        if entry.prunable { throw gitError("That worktree's folder is gone; Git prunes it, so there is nothing to add") }
         let target = canonical(directory.rawValue)
         if entry.primary || canonical(parent.directory.rawValue) == target {
             throw gitError("This worktree is already the parent repository")
@@ -222,11 +223,13 @@ extension GitService {
 
     private func addWorktree(_ repo: GitRepository, target: String, branch: String, base: String?,
                              reserved: FileIdentity) throws {
+        // First, so an entry left by a worktree deleted outside Git at this same
+        // folder can't pass for one this creation already made.
+        try git.run(repo.path, ["worktree", "prune"])
         if let entry = try? validateMember(repo: repo.path, directory: target) {
             if entry.primary || entry.branch != branch { throw gitError("Worktree changed during creation") }
             return
         }
-        try git.run(repo.path, ["worktree", "prune"])
         var arguments = ["worktree", "add"]
         // A remote start point would otherwise become the new branch's upstream.
         if base != nil { arguments += ["--no-track", "-b", branch] }

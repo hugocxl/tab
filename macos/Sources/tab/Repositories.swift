@@ -171,11 +171,18 @@ enum Repositories {
         case .remove(let selector, let force):
             let repository = try await resolve(selector, client: client, target: target)
             guard repository.parentId != nil else { throw CLIError("repository is not a worktree") }
-            guard case .removal(let expected) = try await client.git(GitRequest(repository: repository.id,
-                                                                               action: .inspectRemoval))
-            else { throw CLIError("unexpected worktree inspection reply") }
-            if expected.dirty && !force {
-                throw CLIError("worktree has uncommitted changes; use --force to discard them")
+            let inspected: GitReply
+            do {
+                inspected = try await client.git(GitRequest(repository: repository.id, action: .inspectRemoval))
+            } catch let error as ClientError where error.serverCode == .badPath {
+                // Its folder is already gone, so nothing is deleted: Tab forgets it, its tabs and terminals.
+                try await mutate(.pruneWorktree(repository.id), client: client)
+                return Output.ok(json: json)
+            }
+            guard case .removal(let expected) = inspected else { throw CLIError("unexpected worktree inspection reply") }
+            if !force, !expected.losses.isEmpty {
+                throw CLIError("removing \(repository.name) deletes its folder, and " + expected.losses.joined(separator: "; ")
+                    + ". Its branch stays. Ask the user, and with their yes run it again with --force")
             }
             let reply = try await client.git(GitRequest(repository: repository.id, action: .worktree(
                 WorktreeIntent(action: .remove(expected: expected), options: WorktreeOptions(runCommands: true)))))
@@ -186,8 +193,9 @@ enum Repositories {
         }
     }
 
-    /// Lists, or with `apply` removes, the worktrees `pruneReason` lets go. Worktrees with
-    /// uncommitted changes or a tab open in Tab always stay.
+    /// Lists, or with `apply` removes, the worktrees `pruneReason` lets go, and forgets
+    /// those whose folder is gone. Worktrees whose removal would lose work, with
+    /// terminals running, or with a tab open in Tab always stay.
     static func prune(_ selector: String, olderThanDays days: Int?, apply: Bool, client: ServerClient,
                       target: Target, json: Bool) async throws {
         let root = try await root(selector, client: client, target: target)
@@ -198,11 +206,34 @@ enum Repositories {
         for worktree in worktrees {
             var keep: String?
             var reason: String?
-            if open.contains(worktree.id) {
+            let inspected: Result<GitReply, Error>
+            do {
+                inspected = .success(try await client.git(GitRequest(repository: worktree.id, action: .inspectRemoval)))
+            } catch {
+                inspected = .failure(error)
+            }
+            if case .failure(let error as ClientError) = inspected, error.serverCode == .badPath {
+                if open.contains(worktree.id) {
+                    keep = "its folder is gone; close its tab to forget it"
+                } else {
+                    reason = "its folder is gone"
+                    if apply {
+                        do {
+                            try await mutate(.pruneWorktree(worktree.id), client: client)
+                        } catch {
+                            keep = "couldn't be forgotten: \(CLI.message(error))"
+                            reason = nil
+                        }
+                    }
+                }
+            } else if open.contains(worktree.id) {
                 keep = "has a tab open"
-            } else if case .removal(let removal)? = try? await client.git(GitRequest(repository: worktree.id, action: .inspectRemoval)) {
-                if removal.dirty {
-                    keep = "has uncommitted changes"
+            } else if try await client.allRepositorySessions(worktree.id).contains(where: { $0.status == .live || $0.status == .starting }) {
+                // Removing ends them: a background terminal, or a project thread's agent at work.
+                keep = "has terminals running"
+            } else if case .success(.removal(let removal)) = inspected {
+                if !removal.losses.isEmpty {
+                    keep = removal.losses.joined(separator: "; ")
                 } else {
                     let summary: GitSummary? = if case .summary(let value)? = try? await client.git(
                         GitRequest(repository: worktree.id, action: .summary)) { value } else { nil }

@@ -212,8 +212,9 @@ public enum AgentSkill {
     - `tab tab close` takes a tab ID from `tab pane list --all --json` or any pane
       in the tab, and closes all its panes. A worktree's card closes by removing
       the worktree. When that would lose anything, such as uncommitted changes
-      or files Git ignores, it fails and says what: ask the user in your reply,
-      and only with their yes run it again with `--force`.
+      or files Git ignores, it fails and says what: tell the user, who can close
+      the card in Tab, which asks them first. A worktree whose folder is already
+      gone closes without asking; Tab only forgets it.
     - Closing your own pane or card (`self`) ends you just after the command
       returns, without asking: do it last, once your reply is written.
     - `move` and `swap` work within one tab.
@@ -377,7 +378,8 @@ public enum AgentSkill {
     tab worktree new MyRepo fix --branch fix/x --base main
     tab worktree new MyRepo --pr 42            # check out pull request 42
     tab worktree list MyRepo
-    tab worktree remove login --yes
+    tab worktree remove login --yes            # ends its terminals, deletes its folder, drops its card
+    tab worktree prune MyRepo                  # lists what --yes would remove: merged, or folder gone
     ```
 
     `worktree new` and `repo new` print the repository's ID, name and folder,
@@ -385,8 +387,14 @@ public enum AgentSkill {
     repository's `.config/tab/settings.json` or `~/.config/tab/settings.json` names,
     else HEAD, and goes where their `worktrees.location` says. Creating it runs
     their `worktrees.open` commands and removing it their `worktrees.close`
-    commands, on their own. `worktree remove` refuses uncommitted changes unless
-    `--force` is given; never pass `--force` without the user's consent.
+    commands, on their own. `worktree remove` and `prune` refuse a worktree whose
+    removal would lose work (uncommitted changes, files Git ignores, commits off
+    any branch); `remove` deletes it anyway with `--force`, which you never pass
+    without the user's consent. Remove worktrees Tab shows with `tab worktree
+    remove` or `tab tab close`, never `git worktree remove` or `rm`: those leave
+    their card and terminals behind. A worktree whose folder is already gone is
+    only forgotten by either. Removing the worktree you work in ends you, so do
+    it last.
 
     `tab exec MyRepo -- git status` runs a program in a repository's folder on its
     server, without a terminal, and prints what it prints.

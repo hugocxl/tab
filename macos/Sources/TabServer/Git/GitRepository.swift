@@ -139,7 +139,8 @@ struct GitRepository: Sendable {
         let defaultBranch = configured ?? git.optionalText(path, ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"])
             .flatMap { $0.hasPrefix("origin/") ? String($0.dropFirst(7)) : nil }
         let output = try git.text(path, ["for-each-ref", "--format=%(refname:short)%00%(HEAD)", "refs/heads/"])
-        let checkedOut = Set(try worktrees().compactMap(\.branch))
+        // A worktree deleted outside Git no longer holds its branch: the next worktree action prunes it.
+        let checkedOut = Set(try worktrees().filter { !$0.prunable }.compactMap(\.branch))
         var result: [GitBranch] = []
         for line in output.split(separator: "\n") {
             let parts = line.split(separator: "\0", omittingEmptySubsequences: false)

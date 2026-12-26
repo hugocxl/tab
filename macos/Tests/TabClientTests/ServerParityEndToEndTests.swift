@@ -236,7 +236,10 @@ final class ServerParityEndToEndTests: XCTestCase {
         XCTAssertEqual(catalog.repositories.first { $0.id == id }?.parentId, parent.id)
         guard case .worktrees(let imported) = try action(parent.id, .worktrees) else { return XCTFail("worktrees") }
         XCTAssertEqual(imported.first { $0.directory == external.directory }?.registered, id)
-        _ = try await client.mutateRepository(RepositoryIntent(mutation: .pruneWorktree(id)))
+        do {
+            _ = try await client.mutateRepository(RepositoryIntent(mutation: .pruneWorktree(id)))
+            XCTFail("a worktree whose folder exists is not forgotten")
+        } catch {}
         var page = try await client.catalog()
         XCTAssertTrue(page.repositories.contains { $0.id == id }, "existing directories are retained")
         _ = try git(["worktree", "remove", target.path])
@@ -256,11 +259,7 @@ final class ServerParityEndToEndTests: XCTestCase {
         _ = try git(["worktree", "remove", "--force", kept.path])
         _ = try await client.mutateRepository(RepositoryIntent(mutation: .pruneWorktree(child.id)))
         page = try await client.catalog()
-        XCTAssertTrue(page.repositories.contains { $0.id == child.id }, "saved sessions prevent pruning")
-        try await client.discardSession(session.id)
-        _ = try await client.mutateRepository(RepositoryIntent(mutation: .pruneWorktree(child.id)))
-        page = try await client.catalog()
-        XCTAssertFalse(page.repositories.contains { $0.id == child.id })
+        XCTAssertFalse(page.repositories.contains { $0.id == child.id }, "forgetting a gone worktree drops its saved sessions")
     }
 
 
