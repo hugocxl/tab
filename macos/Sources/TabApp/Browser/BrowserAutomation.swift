@@ -67,6 +67,11 @@ public final class BrowserAutomation {
             let pane = try page(args, host: host)
             defer { if BrowserScripts.flag(args, "clear") { pane.agent.clearDownloads() } }
             return .array(pane.agent.downloads.map(Self.json))
+        case .annotations:
+            // Reading the user's notes doesn't start driving the page.
+            let id = try browserId(args, host: host)
+            guard let pane = host.browserProfiles.panes.pane(id) ?? host.browserPane(tabId: id) else { throw notFound(id) }
+            return pane.annotator.report()
         case .stateSave:
             return try await saveState(try page(args, host: host))
         case .stateLoad:

@@ -2,14 +2,15 @@ import AppKit
 import TabCore
 
 /// The browser's toolbar: back, forward, reload or stop, the address bar,
-/// the element picker, open elsewhere and the profile button, on the surface
+/// Annotate, open elsewhere and the profile button, on the surface
 /// color with a hairline below, 36pt tall.
 final class BrowserToolbar: ThemedView {
     let back = IconButton(.chevronLeft, label: "Back")
     let forward = IconButton(.chevronRight, label: "Forward")
     let reload = IconButton(.refresh, label: "Reload")
     let address = BrowserAddressBar()
-    let picker = IconButton(.code, label: "Select an element to copy its HTML and text")
+    let annotate = IconButton(.commentText, label: "Annotate: leave notes on the page for an agent")
+    let annotateMenu = IconButton(.chevronDown, label: "Annotate Tools", side: 16)
     let external = IconButton(.externalLink, label: "Open in External Browser")
     let profile = BrowserProfileButton()
     /// Names the server a remote tab's pages load through.
@@ -22,12 +23,13 @@ final class BrowserToolbar: ThemedView {
         translatesAutoresizingMaskIntoConstraints = false
         viaChip.isHidden = true
         viaChip.setContentCompressionResistancePriority(.required, for: .horizontal)
-        let row = NSStackView(views: [back, forward, reload, viaChip, address, picker, external, profile])
+        let row = NSStackView(views: [back, forward, reload, viaChip, address, annotate, annotateMenu, external, profile])
         row.orientation = .horizontal
         row.spacing = 4
         row.alignment = .centerY
         row.setCustomSpacing(Metrics.controlGap, after: reload)
         row.setCustomSpacing(Metrics.controlGap, after: address)
+        row.setCustomSpacing(0, after: annotate)
         row.translatesAutoresizingMaskIntoConstraints = false
         address.setContentHuggingPriority(.defaultLow, for: .horizontal)
         address.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)

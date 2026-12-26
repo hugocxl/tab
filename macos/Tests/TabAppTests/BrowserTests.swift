@@ -338,6 +338,15 @@ final class TestBrowserHost: BrowserHost {
     func showToast(_ message: String, isError: Bool) {}
     func manageBrowserProfiles() {}
 
+    /// What `deliverAnnotations` was given, and what it does before it returns.
+    var delivered: [(text: String, pictures: [BrowserAnnotationPicture])] = []
+    var onDeliver: (() async throws -> Void)?
+    func deliverAnnotations(_ text: String, pictures: [BrowserAnnotationPicture], to target: BrowserAnnotationTarget?,
+                            from pane: BrowserPaneController) async throws {
+        try await onDeliver?()
+        delivered.append((text, pictures))
+    }
+
     func openBrowserPane(url: String?, profile: String?, repository: String?, beside: SessionId?, newTab: Bool,
                          edge: Direction?, anchor: String?) throws -> BrowserPaneController {
         if repository == "missing" { throw BrowserScripts.Failure("no project named 'missing'") }

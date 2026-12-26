@@ -27,7 +27,13 @@ final class BrowserPaneContent: PaneContentController {
         }
     }
 
-    func willClose() async -> Bool { true }
+    func willClose() async -> Bool {
+        let count = controller.annotator.store.notes.count
+        guard count > 0, let model = controller.host as? AppModel, let presenter = model.presenter else { return true }
+        return await presenter.confirm(
+            title: count == 1 ? "Close this browser and discard its note?" : "Close this browser and discard its \(count) notes?",
+            message: "Notes you left on its page haven’t been sent to an agent.", confirm: "Discard and Close", destructive: true)
+    }
     func didShow() {}
     func didHide() {}
 

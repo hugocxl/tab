@@ -127,6 +127,8 @@ public enum BrowserOutput: Hashable, Sendable {
     case network
     /// The dialog, or `none`.
     case dialog
+    /// The user's notes as text.
+    case annotations
 }
 
 extension CLICommands {
@@ -318,6 +320,9 @@ extension CLICommands {
                 guard let number = Int(a.word(1)), number > 0 else { throw CLIError("NUMBER is the number network prints") }
                 return request.arg("id", .int(Int64(number))).output(a.json ? .json : .request)
             },
+            page("annotations", .annotations, ["BROWSER"], "Print the notes the user left on the page and hasn't sent", json: true) { request, a in
+                request.output(a.json ? .json : .annotations)
+            },
             page("downloads", .downloads, ["BROWSER [--clear]"], "Print the page's downloads and where they went",
                  flags: ["--clear"], json: true) { request, a in
                 (a.flag("--clear") ? request.arg("clear", true) : request).output(a.json ? .json : .downloads)
@@ -449,6 +454,9 @@ extension CLICommands {
         console, errors and network show what the page logged and fetched since an
         agent first drove the browser; reload to see a page load's own. network
         request N shows request N's headers and bodies.
+        annotations prints the notes the user left on elements with Annotate and
+        hasn't sent to an agent, with each element's selector and source file when
+        known; --json adds its HTML, styles and size. Drawings print as files.
         Waits give up after --timeout seconds: 5 by default, 10 for
         wait-for-navigation and wait-for-download, at most 60. wait --load
         networkidle waits until no fetch or XHR has run for half a second.

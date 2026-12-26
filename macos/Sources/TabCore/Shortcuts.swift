@@ -203,7 +203,7 @@ public enum ShortcutCatalog {
         .agentPromptOutline, .agentPreviousPrompt, .agentNextPrompt, .agentHistory,
         .toggleAgentPlan, .stopAgent, .allowAgentApproval, .denyAgentApproval, .agentNextFailure, .submitAgentAnswers,
         .sendAgentPromptNow, .increaseFontSize, .decreaseFontSize, .newAgentPane, .newBrowserPane, .newSimulatorPane,
-        .newAgentPaneBelow, .newBrowserPaneBelow, .newSimulatorPaneBelow,
+        .newAgentPaneBelow, .newBrowserPaneBelow, .newSimulatorPaneBelow, .browserAnnotate,
     ]
 
     /// Built-in defaults that give way to a key a user binding already has,
@@ -223,7 +223,7 @@ public enum ShortcutCatalog {
         .toggleZoomPane, .equalizeSplits, .closePane, .menuOpenSubmenu, .menuCloseSubmenu,
         .newAgentPane, .newBrowserPane, .newSimulatorPane,
         .newAgentPaneBelow, .newBrowserPaneBelow, .newSimulatorPaneBelow, .browserFocusAddress, .browserReload, .browserBack, .browserForward,
-        .browserZoomIn, .browserZoomOut, .browserZoomReset, .browserCopyUrl, .browserInspect,
+        .browserZoomIn, .browserZoomOut, .browserZoomReset, .browserCopyUrl, .browserInspect, .browserAnnotate,
     ]
 
     /// Pairs of shortcuts whose default keys collide where both apply.
@@ -667,6 +667,7 @@ public enum ShortcutId: String, CaseIterable, Codable, Sendable {
     case browserZoomReset = "browser.zoom_reset"
     case browserCopyUrl = "browser.copy_url"
     case browserInspect = "browser.inspect"
+    case browserAnnotate = "browser.annotate"
 }
 
 extension ShortcutCatalog {
@@ -836,5 +837,6 @@ extension ShortcutCatalog {
         ShortcutDefinition(.browserZoomReset, keys: ["cmd-0"], contexts: ["Browser"], keyContexts: [["Browser"]], group: .browser),
         ShortcutDefinition(.browserCopyUrl, keys: ["cmd-shift-c"], contexts: ["Browser"], keyContexts: [["Browser"]], group: .browser),
         ShortcutDefinition(.browserInspect, keys: ["cmd-alt-i"], contexts: ["Browser"], keyContexts: [["Browser"]], group: .browser),
+        ShortcutDefinition(.browserAnnotate, keys: ["cmd-shift-a"], contexts: ["WorkspaceTabs"], keyContexts: [["WorkspaceTabs"]], group: .browser),
     ]
 }

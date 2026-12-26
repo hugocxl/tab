@@ -38,6 +38,8 @@ public final class BrowserPaneController: NSViewController {
     public private(set) var favicon: NSImage?
     public private(set) var zoom = 1.0
     public private(set) var webView: WKWebView?
+    /// The user's notes on the page and the tools that make them.
+    private(set) lazy var annotator = BrowserAnnotator(pane: self)
     /// Whether the user is choosing an element to copy.
     public private(set) var selectingElement = false
     /// What agents driving the pane keep on it.
@@ -81,6 +83,7 @@ public final class BrowserPaneController: NSViewController {
     public override func viewWillDisappear() {
         super.viewWillDisappear()
         suggestions.dismiss()
+        annotator.paneHidden()
     }
 
     // MARK: View
@@ -107,6 +110,7 @@ public final class BrowserPaneController: NSViewController {
         content.addSubview(placeholder)
         placeholder.pinEdges(to: content)
         view = root
+        annotator.install(in: content)
         wireToolbar()
         toolbar.address.favicon = favicon
         apply(settings: settings)
@@ -119,7 +123,11 @@ public final class BrowserPaneController: NSViewController {
             guard let self else { return }
             page.loading ? stop() : reload()
         }
-        toolbar.picker.onPress = { [weak self] in self?.toggleElementPicker() }
+        toolbar.annotate.onPress = { [weak self] in self?.annotator.toggle() }
+        toolbar.annotateMenu.onPress = { [weak self] in
+            guard let self else { return }
+            annotator.showMenu(from: toolbar.annotateMenu)
+        }
         toolbar.external.onPress = { [weak self] in self?.showExternalMenu() }
         toolbar.profile.onClick = { [weak self] in self?.showProfileMenu() }
         let address = toolbar.address
@@ -189,6 +197,7 @@ public final class BrowserPaneController: NSViewController {
                                                 name: BrowserAgentScripts.logHandler)
         if agent.driven { configuration.userContentController.addUserScript(logCaptureScript) }
         listenToFrames(configuration)
+        annotator.listen(configuration)
         configuration.preferences.isElementFullscreenEnabled = true
         // Pages open windows only from a click; a popup opens a pane.
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
@@ -230,6 +239,7 @@ public final class BrowserPaneController: NSViewController {
 
     private func tearDownWebView() {
         cancelElementPicker()
+        annotator.pageClosed()
         observations.removeAll()
         guard let webView else { return }
         webView.stopLoading()
@@ -288,6 +298,7 @@ public final class BrowserPaneController: NSViewController {
         if !toolbar.address.editing { toolbar.address.text = Self.displayAddress(url) }
         reportState()
         refreshChrome()
+        annotator.addressChanged()
     }
 
     private func titleChanged(_ title: String) {
@@ -303,8 +314,10 @@ public final class BrowserPaneController: NSViewController {
         toolbar.reload.icon = page.loading ? .close : .refresh
         toolbar.reload.toolTip = page.loading ? "Stop" : "Reload"
         toolbar.reload.setAccessibilityLabel(page.loading ? "Stop" : "Reload")
-        toolbar.picker.isEnabled = !isBlank && page.error == nil
-        toolbar.picker.isActive = selectingElement
+        toolbar.annotate.isEnabled = annotator.isAvailable
+        toolbar.annotateMenu.isEnabled = annotator.isAvailable
+        toolbar.annotate.isActive = annotator.tool != nil
+        annotator.refresh()
         toolbar.external.isEnabled = !isBlank
         toolbar.profile.name = profile.name
         toolbar.setProgress(page.progress, loading: page.loading)
@@ -319,6 +332,9 @@ public final class BrowserPaneController: NSViewController {
             placeholder.isHidden = true
         }
     }
+
+    /// The annotator's tool changed: its button shows it.
+    func annotatorChanged() { refreshChrome() }
 
     /// Whether the pane shows the start page.
     public var isBlank: Bool { BrowserAddress.isBlank(page.url) }
@@ -664,7 +680,7 @@ public final class BrowserPaneController: NSViewController {
         }
     }
 
-    private func cancelElementPicker() {
+    func cancelElementPicker() {
         guard selectingElement, let webView else { return }
         selectingElement = false
         pickerGeneration += 1
@@ -700,6 +716,7 @@ public final class BrowserPaneController: NSViewController {
         case .browserZoomReset: resetZoom()
         case .browserCopyUrl: copyAddress()
         case .browserInspect: toggleWebInspector()
+        case .browserAnnotate: return annotator.toggle()
         default: return false
         }
         return true
@@ -729,7 +746,7 @@ public final class BrowserPaneController: NSViewController {
     }
 
     func pageEscape() {
-        if selectingElement { cancelElementPicker() }
+        if annotator.exit() { return }
         if !findBar.isHidden { closeFind() }
     }
 
@@ -900,6 +917,7 @@ extension BrowserPaneController: WKNavigationDelegate, WKUIDelegate, WKDownloadD
         let url = webView.url.map { RemoteLoopback.unproxied($0.absoluteString) } ?? page.url
         profiles.history(for: profile).recordVisit(url: url, title: webView.title)
         refreshChrome()
+        annotator.pageLoaded()
         loadFavicon()
     }
 
@@ -1262,6 +1280,7 @@ final class BrowserWebView: WKWebView {
     }
 
     override func keyDown(with event: NSEvent) {
+        if controller?.annotator.handleKey(event) == true { return }
         if event.keyCode == 53, controller?.selectingElement == true || controller?.findVisible == true {
             controller?.pageEscape()
             return

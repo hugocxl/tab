@@ -189,6 +189,9 @@ enum BrowserCommandRunner {
                 let number = entry["id"].map { "\($0.description) " } ?? ""
                 Output.line("\(number)\(entry["method"]?.string ?? "GET") \(outcome)\(time) \(entry["url"]?.string ?? "")")
             }
+        case .annotations:
+            guard let text = reply["text"]?.string else { return Output.json(reply) }
+            Output.line(text.isEmpty ? "(no notes)" : text)
         case .downloads:
             for entry in entries(reply) {
                 let place = entry["path"]?.string ?? entry["url"]?.string ?? ""

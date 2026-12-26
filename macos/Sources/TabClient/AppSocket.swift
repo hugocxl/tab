@@ -624,6 +624,9 @@ public enum BrowserCommand: String, Hashable, Sendable, CaseIterable {
     case upload
     /// `selector?`, `x`, `y` (CSS pixels) → `true`.
     case scroll
+    /// The user's unsent notes on the page → `{"text", "notes"}`: `text` as an
+    /// agent gets it, and each note with its `element` or `picture`.
+    case annotations
     /// `property` (visible, hidden, enabled, disabled, checked), `selector` → Bool.
     case `is`
     case getText

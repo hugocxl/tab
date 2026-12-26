@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.241.0 - 2026-12-26
+
+### Added
+
+- Annotate web pages in a browser pane with notes and drawings, then hand them to an agent.
+
 ## 0.240.0 - 2026-12-26
 
 ### Changed

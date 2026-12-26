@@ -523,6 +523,8 @@ final class ArgumentTests: XCTestCase {
     /// Every action as a command line split at spaces, with the request it sends.
     private let browserActions: [(String, BrowserCommand, String)] = [
         ("open", .open, ##"{"reuse":true}"##),
+        ("annotations", .annotations, ##"{}"##),
+        ("annotations T --json", .annotations, ##"{"tabId":"T"}"##),
         ("open a.test", .open, ##"{"url":"a.test","reuse":true}"##),
         ("open T a.test", .open, ##"{"tabId":"T","url":"a.test","reuse":true}"##),
         ("open a.test --new --profile Work", .open, ##"{"url":"a.test","profile":"Work"}"##),

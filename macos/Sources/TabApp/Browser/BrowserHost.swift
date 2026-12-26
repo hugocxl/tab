@@ -71,6 +71,18 @@ public protocol BrowserHost: AnyObject {
     /// Opens Settings → Browser.
     func manageBrowserProfiles()
 
+    // MARK: Notes for agents
+
+    /// The agents that can take notes from `pane`: those in its tab first.
+    func annotationTargets(for pane: BrowserPaneController) -> [BrowserAnnotationTarget]
+    /// Whether a new agent can open beside `pane` to take its notes.
+    func canOpenAnnotationAgent(for pane: BrowserPaneController) -> Bool
+    /// Adds `text` and `pictures` to an agent's draft and shows it: `target`,
+    /// or a new agent beside `pane`. Returns once the draft holds them, and
+    /// throws, adding nothing, when it can't take them.
+    func deliverAnnotations(_ text: String, pictures: [BrowserAnnotationPicture], to target: BrowserAnnotationTarget?,
+                            from pane: BrowserPaneController) async throws
+
     // MARK: For automation (`tab browser`)
 
     /// Opens a browser pane: as a new tab of Home with `newTab`; else on the
@@ -107,6 +119,12 @@ extension BrowserHost {
                             edge: edge, anchor: anchor)
     }
 
+    public func annotationTargets(for pane: BrowserPaneController) -> [BrowserAnnotationTarget] { [] }
+    public func canOpenAnnotationAgent(for pane: BrowserPaneController) -> Bool { false }
+    public func deliverAnnotations(_ text: String, pictures: [BrowserAnnotationPicture], to target: BrowserAnnotationTarget?,
+                            from pane: BrowserPaneController) async throws {
+        throw BrowserScripts.Failure("No agent can take notes here.")
+    }
     public func browserNetwork(forTab tabId: String) -> BrowserNetwork { .local }
     public func rememberedFavicon(for url: String) -> NSImage? { nil }
     public func browserPane(_ pane: BrowserPaneController, didLoadFavicon favicon: NSImage, for url: String) {}
