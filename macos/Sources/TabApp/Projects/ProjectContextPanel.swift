@@ -219,11 +219,18 @@ final class ProjectSettingsPanelContent: RightPanelContent {
         document = nil
         instructionsDirty = false
         instructionsBox.string = ""
+        if let next, let cached = model.projectSnapshot(for: next.id) {
+            snapshot = cached
+            modelSnapshot = cached
+        }
         render()
         if visible { reload() }
     }
 
     func didShow() {
+        if let current = ProjectPanelTarget(model.currentRepository), current != target {
+            currentRepositoryDidChange(model.currentRepository)
+        }
         visible = true
         changes = model.changes.sink { [weak self] changes in
             guard let self, changes.contains(.state) else { return }
@@ -233,6 +240,7 @@ final class ProjectSettingsPanelContent: RightPanelContent {
                 self.adoptModelSnapshot()
             }
         }
+        adoptModelSnapshot()
         reload()
     }
 

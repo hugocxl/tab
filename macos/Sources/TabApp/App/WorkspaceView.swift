@@ -219,6 +219,7 @@ final class WorkspaceView: ThemedView {
             threadsPane.isActive = thread != nil && model.activePane == thread
         } else if shownThreads {
             shownThreads = false
+            shownThreadsRepository = nil
             model.rightPanelContent(id)?.didHide()
         }
     }

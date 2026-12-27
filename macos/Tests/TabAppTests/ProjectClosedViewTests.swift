@@ -267,4 +267,45 @@ final class ProjectClosedViewTests: XCTestCase {
         XCTAssertEqual(model.state.paneRepository(simulatorPane), repository.id,
                        "the simulator opens inside the target repository's tab")
     }
+
+    /// Leaving a project for an ordinary repository can clear the threads panel's
+    /// target before the workspace hides it; returning to the same project must
+    /// show its threads again instead of "No project open".
+    func testReturningToTheSameProjectFromARepositoryShowsItsThreads() async throws {
+        _ = NSApplication.shared
+        let workspace = WorkspaceView(model: model, sidebar: SidebarViewController(model: model))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800), styleMask: [.borderless],
+                              backing: .buffered, defer: false)
+        window.contentView = workspace
+        defer { window.orderOut(nil) }
+        let thread = ProjectThread(id: SessionId(), title: "Check logs", provider: .claude, status: .working)
+        model.projectThreads[project.id] = [thread]
+
+        func flush() async {
+            await withCheckedContinuation { continuation in
+                DispatchQueue.main.async { continuation.resume() }
+            }
+            workspace.layoutSubtreeIfNeeded()
+        }
+
+        model.selectRepository(project.id)
+        await flush()
+        let panel = try XCTUnwrap(model.rightPanelContent(ProjectRightPanelId.threads) as? ProjectThreadsPanelContent)
+        XCTAssertEqual(panel.target?.id, project.id)
+        XCTAssertEqual(panel.threads, [thread])
+        XCTAssertEqual(panel.messageText, "")
+
+        // Simulate the threads panel observing the repository change before WorkspaceView hides it.
+        panel.currentRepositoryDidChange(model.state.repository(repository.id))
+        XCTAssertNil(panel.target)
+        model.selectRepository(repository.id)
+        await flush()
+
+        model.selectRepository(project.id)
+        await flush()
+        XCTAssertEqual(panel.target?.id, project.id)
+        XCTAssertEqual(panel.threads, [thread])
+        XCTAssertEqual(panel.messageText, "")
+        XCTAssertEqual(panel.rows.count, 1)
+    }
 }

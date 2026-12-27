@@ -282,15 +282,31 @@ final class ProjectThreadsPanelContent: RightPanelContent {
         loaded = false
         showsArchived = false
         composer?.close()
+        if let next, let cached = model.projectThreads[next.id] {
+            threads = cached
+            modelThreads = cached
+            loaded = true
+        }
         render()
         if visible { reload() }
     }
 
     func didShow() {
+        if let current = ProjectPanelTarget(model.currentRepository), current != target {
+            currentRepositoryDidChange(model.currentRepository)
+        }
         visible = true
         changes = model.changes.sink { [weak self] changes in
             guard changes.contains(.activity) || changes.contains(.state) else { return }
             self?.modelChanged(changes)
+        }
+        if let target, let cached = model.projectThreads[target.id], cached != modelThreads {
+            modelThreads = cached
+            if cached != threads || !loaded || failure != nil {
+                threads = cached
+                failure = nil
+                loaded = true
+            }
         }
         reload()
         render()

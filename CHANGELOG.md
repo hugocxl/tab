@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.242.1 - 2026-12-27
+
+### Fixed
+
+- Returning to a project now shows its threads pane immediately instead of saying no project is open.
+
 ## 0.242.0 - 2026-12-26
 
 ### Added
