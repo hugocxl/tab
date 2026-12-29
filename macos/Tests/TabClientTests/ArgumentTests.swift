@@ -297,7 +297,12 @@ final class ArgumentTests: XCTestCase {
                        .session(.new(repository: "Home", directory: nil, size: Size(cols: 80, rows: 24), command: nil)))
         XCTAssertEqual(try action(["session", "new", "--repo", "App", "--directory", "./api", "--cols", "120"]),
                        .session(.new(repository: "App", directory: "./api", size: Size(cols: 120, rows: 24), command: nil)))
+        XCTAssertEqual(try action(["session", "new", "--notify", "--queue", "tests", "--timeout", "60", "--", "make"]),
+                       .session(.new(repository: nil, directory: nil, size: Size(cols: 160, rows: 50), command: "make",
+                                     report: SessionReport(timeout: 60, queue: "tests"))))
         for words in [
+            ["session", "new", "--notify"], ["session", "new", "--queue", "a", "--", "make"],
+            ["session", "new", "--timeout", "9", "--", "make"], ["session", "new", "--notify", "--timeout", "0", "--", "make"],
             ["session", "new", "Home"], ["session", "new", "--"], ["session", "new", "--cols", "0"],
             ["session", "new", "--rows", "1025"],
         ] {

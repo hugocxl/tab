@@ -69,7 +69,13 @@ extension Server {
         case .archiveThread(let project, let thread, let archived):
             try projectDescriptor(project)
             try checkProjectAgent(caller, project: project, "archive its threads")
-            try agents.setThreadArchived(thread, in: project, archived: archived)
+            if archived {
+                try closeThread(thread, in: project)
+            } else {
+                try agents.setThreadArchived(thread, in: project, archived: false)
+                // One whose worktree is gone stays closed, still readable.
+                try? reopenThread(thread)
+            }
             projectStore.touched()
             return .threads(projectThreads(project))
         case .laneStatus(let project, let thread):
@@ -430,7 +436,7 @@ extension Server {
         let config = try projectStore.config(project)
         let oldSession = config.coordinatorSession
         let oldSummary: String? = if carrySummary, let oldSession, let old = agents.snapshot(oldSession) {
-            Self.coordinatorCarryoverSummary(old: old, threads: projectThreads(project))
+            handover(from: old, project: project, automatic: autoResetTokens != nil)
         } else { nil }
         // The new coordinator starts and takes over the old one's threads before the old one
         // closes, so running threads report to it and it can manage and stop them.
@@ -476,23 +482,55 @@ extension Server {
                                                   provider: provider, providerID: providerID))
             }
         }
+        // Reports carried over wait for the hand-over message to go first.
+        agents.deliverQueuedReports(start.session)
         ServerLog.info("project \(project) coordinator reset to \(start.session)")
         return try projectStore.snapshot(project)
     }
 
-    private static func coordinatorCarryoverSummary(old: AgentChatSnapshot, threads: [ProjectThread]) -> String {
+    private func handover(from old: AgentChatSnapshot, project: ProjectId, automatic: Bool) -> String {
+        let threads = projectThreads(project)
+        var lanes: [SessionId: [ProjectLaneStatus]] = [:]
+        for thread in threads where Self.isOpen(thread) && !thread.lanes.isEmpty {
+            lanes[thread.id] = thread.lanes.filter { $0.branch != nil && $0.base != nil }.map(laneGit.status)
+        }
+        return Self.coordinatorCarryoverSummary(old: old, threads: threads, lanes: lanes, automatic: automatic)
+    }
+
+    private static func isOpen(_ thread: ProjectThread) -> Bool { !thread.archived && thread.status != .closed }
+
+    /// What a fresh coordinator is told: the last words of the one before, and where every open
+    /// thread stands. `automatic` when Tab replaced it mid-work rather than the user.
+    static func coordinatorCarryoverSummary(old: AgentChatSnapshot, threads: [ProjectThread],
+                                            lanes: [SessionId: [ProjectLaneStatus]] = [:], automatic: Bool = false) -> String {
         let lastReply = AgentSessions.latestReply(old).trimmingCharacters(in: .whitespacesAndNewlines)
-        var lines = ["You are taking over as a fresh coordinator session for this project. Read `MEMORY.md` and `memory/` for full context."]
+        var parts = ["You are taking over as a fresh coordinator session for this project. Read `MEMORY.md` and the notes in `memory/` it points to."]
         if !lastReply.isEmpty {
-            lines.append("Last message from the previous coordinator:\n\n" + AgentSessions.utf8Prefix(lastReply, bytes: 2048))
+            parts.append("Last message from the previous coordinator:\n\n" + AgentSessions.utf8Prefix(lastReply, bytes: 2048))
         }
-        let active = threads.filter { !$0.archived }
-        if !active.isEmpty {
-            let listed = active.prefix(12).map { "- \($0.title) (\($0.id), \($0.status.rawValue))" }.joined(separator: "\n")
-            lines.append("Recent threads:\n" + listed)
+        let open = threads.filter(isOpen)
+        func list(_ title: String, _ threads: [ProjectThread]) {
+            guard !threads.isEmpty else { return }
+            // Far more than a project runs at once; it only bounds the message.
+            let lines = threads.prefix(100).map { thread in
+                let work = (lanes[thread.id] ?? []).map { status in
+                    let state = !status.exists ? "worktree gone" : status.uncommitted > 0 ? "\(status.uncommitted) uncommitted"
+                        : status.ahead > 0 ? "\(status.ahead) commits to merge" : "nothing to merge"
+                    return "\(status.lane.name): \(state)"
+                }
+                return "- \(thread.title) (\(thread.id), \(thread.status.rawValue))" + (work.isEmpty ? "" : " — " + work.joined(separator: "; "))
+            }
+            parts.append(title + "\n" + lines.joined(separator: "\n")
+                + (threads.count > 100 ? "\n…and \(threads.count - 100) more in `tab thread list`" : ""))
         }
-        lines.append("Acknowledge briefly and wait for the user's next instruction.")
-        return lines.joined(separator: "\n\n")
+        list("Threads at work; each reports to you when it is done:", open.filter { $0.status == .working || $0.status == .waiting })
+        list("Threads at rest. Merge, continue or close each one (`tab thread clean <id>`) unless your notes say it stays:",
+             open.filter { $0.status != .working && $0.status != .waiting })
+        parts.append(automatic
+            ? "Tab replaced the previous session mid-work because its context was full. Carry on with the work already under way "
+                + "and handle reports as they arrive; start nothing the user hasn't asked for, and don't ask again what they answered."
+            : "Acknowledge briefly and wait for the user's next instruction.")
+        return parts.joined(separator: "\n\n")
     }
 
     // MARK: Threads
@@ -521,7 +559,8 @@ extension Server {
                              archived: meta?.archived ?? false, profile: meta?.profile,
                              routingReason: meta?.routingReason, group: meta?.group,
                              lanes: meta?.lanes ?? [], parent: snapshot.parent,
-                             resolvedModel: snapshot.resolvedModel, latest: latest(snapshot))
+                             resolvedModel: snapshot.resolvedModel,
+                             latest: meta?.job.map { "Waiting for " + $0 } ?? latest(snapshot))
     }
 
     /// While the agent works, its running step, else its newest step or words since the prompt;
@@ -734,6 +773,28 @@ extension Server {
         projectStore.touched()
     }
 
+    /// Puts a finished thread away: archived, and its conversation closed so it no longer counts
+    /// as open. It stays readable, and unarchiving or messaging it opens it again. One still at
+    /// work is only hidden.
+    func closeThread(_ thread: SessionId, in project: ProjectId) throws {
+        try agents.setThreadArchived(thread, in: project, archived: true)
+        guard let snapshot = agents.snapshot(thread), snapshot.status == .idle || snapshot.status == .failed,
+              !agents.hasJobs(thread) else { return }
+        let agents = self.agents
+        try Self.wait { _ = try await agents.handle(.close(session: thread)) }
+    }
+
+    /// Opens a closed thread again; refuses when the folder it works in is gone.
+    private func reopenThread(_ thread: SessionId) throws {
+        try agents.queue.sync {
+            guard let entry = agents.entries[thread] else { throw ServiceError.unknownSession(thread) }
+            guard FileManager.default.fileExists(atPath: entry.directory) else {
+                throw ServiceError(.badPath, "This thread's folder is gone: \(entry.directory). Start a new thread for more work.")
+            }
+            _ = try agents.reopen(thread)
+        }
+    }
+
     /// Opens an existing lane thread in its worktree's sidebar tab on the server.
     private func openProjectThreadLane(project: ProjectId, thread: SessionId) throws -> AgentChatSnapshot {
         let lanes = try agents.threadLanes(thread, in: project)
@@ -755,6 +816,11 @@ extension Server {
                                           provider: provider, providerID: providerID, model: model, effort: effort,
                                           excludeProviders: excludeProviders, caller: caller)
         let agents = self.agents
+        // A closed thread goes on where it left off, as long as its folder is still there.
+        if agents.snapshot(thread)?.status == .closed {
+            try reopenThread(thread)
+            try agents.setThreadArchived(thread, in: project, archived: false)
+        }
         let snapshot = try Self.result { try await agents.handle(request, caller: caller) }
         projectStore.touched()
         return snapshot

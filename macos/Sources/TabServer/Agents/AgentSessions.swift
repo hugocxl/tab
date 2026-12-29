@@ -290,6 +290,8 @@ final class AgentSessions: @unchecked Sendable {
         var threadGroupSize: Int?
         /// Already reported early (`onFailureOrAllDone`) but still counts toward its group's digest.
         var groupReportedEarly = false
+        /// Its group's digest went out with it, so later work it is given reports by itself.
+        var groupSettled = false
         var threadNotify: ProjectThreadNotify?
         /// The repositories and worktrees a project thread works in, its own first.
         var threadLanes: [ProjectLane] = []
@@ -359,6 +361,7 @@ final class AgentSessions: @unchecked Sendable {
         var lastViewer: AgentContext.Viewer?
         var threadGroupSize: Int?
         var groupReportedEarly: Bool?
+        var groupSettled: Bool?
     }
 
     /// Where a request's snapshot goes: a waiting caller, or a queued delivery that
@@ -444,6 +447,10 @@ final class AgentSessions: @unchecked Sendable {
     var projectContextUpdate: (@Sendable (ProjectId, SessionId) -> (fingerprint: String, delta: String)?)?
     /// Resolves a fallback provider/model when a conversation hits a usage limit and failover is enabled.
     var rateLimitFailover: (@Sendable (AgentChatSnapshot, _ project: ProjectId?, _ profile: ProjectModelProfile?, _ failedProviders: [String]) async -> ModelRouteDecision?)?
+    /// Commands agents left running and hear the end of, by terminal; see `AgentJob`. On `queue`.
+    var jobs: [SessionId: AgentJob] = [:]
+    /// Ends a job's terminal.
+    var endJobTerminal: (@Sendable (SessionId) -> Void)?
     /// Returns the token threshold at which a project's coordinator automatically flushes memory and
     /// rotates to a fresh session; nil when `session` isn't a coordinator or auto-reset is off.
     var coordinatorAutoResetThreshold: (@Sendable (ProjectId, SessionId) -> Int?)?
@@ -565,6 +572,7 @@ final class AgentSessions: @unchecked Sendable {
                 entry.threadGroup = saved.threadGroup
                 entry.threadGroupSize = saved.threadGroupSize
                 entry.groupReportedEarly = saved.groupReportedEarly == true
+                entry.groupSettled = saved.groupSettled == true
                 entry.threadNotify = saved.threadNotify
                 entry.threadLanes = saved.threadLanes ?? []
                 if !entry.threadLanes.isEmpty {
@@ -603,6 +611,7 @@ final class AgentSessions: @unchecked Sendable {
             }
         }
         parents = Set(entries.values.compactMap(\.snapshot.parent))
+        loadJobs()
     }
 
     /// Carries on turns the previous server stopping cut short, reports work a parent
@@ -626,6 +635,7 @@ final class AgentSessions: @unchecked Sendable {
                     }
                 }
             }
+            reportJobsEndedByRestart()
             for entry in entries.values where entry.owesReport { reportIfDue(entry) }
             // Re-arm timers (or deliver overdue prompts) for scheduled prompts loaded from disk.
             for entry in entries.values where !entry.archived && !entry.inbox.paused
@@ -2408,6 +2418,7 @@ final class AgentSessions: @unchecked Sendable {
                 }
             } catch { entry.snapshot.items.append(AgentChatItem(kind: .notice, text: "Could not save queue cancellation: " + error.localizedDescription)) }
         }
+        endJobs(of: entry.snapshot.session)
         retireRuntime(entry)
         entry.snapshot.status = .closed
         entry.closedAt = now()
@@ -2516,6 +2527,7 @@ final class AgentSessions: @unchecked Sendable {
         saved.threadRoutingReason = entry.threadRoutingReason
         saved.threadGroup = entry.threadGroup
         saved.threadGroupSize = entry.threadGroupSize
+        saved.groupSettled = entry.groupSettled ? true : nil
         saved.threadNotify = entry.threadNotify
         saved.threadLanes = entry.threadLanes.isEmpty ? nil : entry.threadLanes
         saved.lastProjectContextFingerprint = entry.lastProjectContextFingerprint
@@ -2530,6 +2542,7 @@ final class AgentSessions: @unchecked Sendable {
         replacement.threadRoutingReason = entry.threadRoutingReason
         replacement.threadGroup = entry.threadGroup
         replacement.threadGroupSize = entry.threadGroupSize
+        replacement.groupSettled = entry.groupSettled
         replacement.threadNotify = entry.threadNotify
         replacement.threadLanes = entry.threadLanes
         replacement.lastProjectContextFingerprint = entry.lastProjectContextFingerprint
@@ -3835,7 +3848,8 @@ final class AgentSessions: @unchecked Sendable {
                           lastProjectContextFingerprint: entry.lastProjectContextFingerprint,
                           lastViewer: entry.lastViewer,
                           threadGroupSize: entry.threadGroupSize,
-                          groupReportedEarly: entry.groupReportedEarly ? true : nil)
+                          groupReportedEarly: entry.groupReportedEarly ? true : nil,
+                          groupSettled: entry.groupSettled ? true : nil)
         let session = entry.snapshot.session
         let file = root.appendingPathComponent(session.description + ".json")
         // An unreadable record kept in place under this ID is never written over.

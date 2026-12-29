@@ -288,11 +288,119 @@ final class ProjectLaneTests: XCTestCase {
         else { return XCTFail() }
         XCTAssertEqual(outcomes.map(\.result), [.blocked, .blocked])
         XCTAssertTrue(outcomes[1].message?.contains("main checked out with uncommitted changes") == true)
+        XCTAssertTrue(outcomes[1].message?.contains("page.html") == true)
         XCTAssertTrue(outcomes[0].message?.contains("another repository") == true)
         XCTAssertEqual(try GitTestRepo.git(api.directory.rawValue, "rev-parse", "main"), apiMain, "no base moved")
         XCTAssertEqual(try GitTestRepo.git(web.directory.rawValue, "rev-parse", "main"), webMain)
         XCTAssertEqual(try lanes.map { try GitTestRepo.git($0.directory, "rev-parse", "HEAD") }, heads, "no lane took its base")
         XCTAssertTrue(lanes.allSatisfy { FileManager.default.fileExists(atPath: $0.directory) })
+    }
+
+    func testEditsToOtherFilesInTheBaseCheckoutStayAndDontBlockTheMerge() async throws {
+        let fixture = try Fixture()
+        let api = try fixture.repository("api")
+        let folder = api.directory.rawValue
+        try fixture.commit(in: folder, file: "staged.txt", "old\n")
+        let (project, config) = try fixture.project(links: [ProjectRepositoryLink(repository: api.id)])
+        let lanes = try fixture.server.server.makeLanes(project: project.id, config: config, repositories: [], worktree: "feature")
+        let thread = try await fixture.start(project: project.id, config: config, lanes: lanes)
+        try fixture.commit(in: lanes[0].directory, file: "work.txt", "lane\n")
+        try "mine\n".write(toFile: folder + "/README.md", atomically: true, encoding: .utf8)
+        try "mine\n".write(toFile: folder + "/new.txt", atomically: true, encoding: .utf8)
+        try "mine\n".write(toFile: folder + "/staged.txt", atomically: true, encoding: .utf8)
+        try GitTestRepo.git(folder, "add", "staged.txt")
+        let before = try GitTestRepo.git(folder, "status", "--porcelain")
+
+        guard case .merged(let outcomes, _) = try fixture.request(.mergeThread(project: project.id, thread: thread, clean: false))
+        else { return XCTFail() }
+        XCTAssertEqual(outcomes.map(\.result), [.merged], outcomes[0].message ?? "")
+        XCTAssertEqual(try String(contentsOfFile: folder + "/work.txt", encoding: .utf8), "lane\n")
+        XCTAssertEqual(try GitTestRepo.git(folder, "status", "--porcelain"), before, "the user's edits are as they were")
+
+        // An edit to a file the lane changes, or one where it puts a folder, blocks it.
+        try fixture.commit(in: lanes[0].directory, file: "work.txt", "lane again\n")
+        try "mine\n".write(toFile: folder + "/work.txt", atomically: true, encoding: .utf8)
+        let main = try GitTestRepo.git(folder, "rev-parse", "main")
+        guard case .merged(let blocked, _) = try fixture.request(.mergeThread(project: project.id, thread: thread, clean: false))
+        else { return XCTFail() }
+        XCTAssertEqual(blocked.map(\.result), [.blocked])
+        XCTAssertTrue(blocked[0].message?.contains("(work.txt)") == true, blocked[0].message ?? "")
+        XCTAssertEqual(try GitTestRepo.git(folder, "rev-parse", "main"), main)
+        XCTAssertEqual(try String(contentsOfFile: folder + "/work.txt", encoding: .utf8), "mine\n")
+    }
+
+    func testAFinishedThreadClosesWithItsWorktreeAndOneWithoutALaneOpensAgain() async throws {
+        let fixture = try Fixture()
+        let api = try fixture.repository("api")
+        let (project, config) = try fixture.project(links: [ProjectRepositoryLink(repository: api.id)])
+        let lanes = try fixture.server.server.makeLanes(project: project.id, config: config, repositories: [], worktree: "done")
+        let agents = fixture.server.server.agents
+        let laned = try await fixture.start(project: project.id, config: config, lanes: lanes)
+        let plain = try await fixture.start(project: project.id, config: config, lanes: [])
+        guard case .threads = try fixture.request(.cleanThread(project: project.id, thread: laned, force: false)),
+              case .threads = try fixture.request(.archiveThread(project: project.id, thread: plain, archived: true))
+        else { return XCTFail() }
+        for thread in [laned, plain] { XCTAssertEqual(agents.snapshot(thread)?.status, .closed) }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: lanes[0].directory))
+
+        // Its folder is gone, so it can only be read; the other goes on.
+        guard case .threads(let threads) = try fixture.request(.archiveThread(project: project.id, thread: laned, archived: false)),
+              case .threads = try fixture.request(.archiveThread(project: project.id, thread: plain, archived: false))
+        else { return XCTFail() }
+        XCTAssertEqual(threads.first { $0.id == laned }?.archived, false)
+        XCTAssertEqual(agents.snapshot(laned)?.status, .closed)
+        XCTAssertEqual(agents.snapshot(plain)?.status, .idle)
+        XCTAssertThrowsError(try fixture.request(.sendThread(project: project.id, thread: laned, prompt: "More", profile: nil,
+                                                             provider: nil, providerID: nil, model: nil, effort: nil,
+                                                             excludeProviders: nil)))
+        XCTAssertEqual(agents.snapshot(laned)?.status, .closed)
+    }
+
+    func testACommandAnAgentIsToldOfRunsAsItsJob() async throws {
+        let fixture = try Fixture()
+        let api = try fixture.repository("api")
+        let (project, config) = try fixture.project(links: [])
+        let server = fixture.server.server
+        let thread = try await fixture.start(project: project.id, config: config, lanes: [])
+        // The user's own client has no agent to tell.
+        XCTAssertThrowsError(try server.createSession(CreateSession(
+            repository: api.id, directory: api.directory, size: Size(cols: 80, rows: 24), command: "true",
+            report: SessionReport()), requester: nil))
+
+        let tab = Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent(Executable.cli)
+        let marker = fixture.server.root.appendingPathComponent("it's order.txt").path
+        /// Runs `tab session new --notify` as a process of the agent's.
+        func run(_ command: String) throws {
+            let process = Process(), start = Pipe(), output = Pipe()
+            process.executableURL = URL(fileURLWithPath: "/bin/sh")
+            process.arguments = ["-c", "read go; exec \"$0\" \"$@\"", tab.path, "session", "new", "--notify", "--queue", "q", "--timeout", "60", "--", command]
+            process.currentDirectoryURL = URL(fileURLWithPath: api.directory.rawValue)
+            process.environment = ProcessInfo.processInfo.environment.merging(["TAB_DIR": fixture.server.root.path]) { $1 }
+            process.standardInput = start
+            process.standardOutput = output
+            process.standardError = output
+            try process.run()
+            AgentCallers.shared.register(process.processIdentifier, agent: thread)
+            defer { AgentCallers.shared.unregister(process.processIdentifier, agent: thread) }
+            try start.fileHandleForWriting.write(contentsOf: Data("go\n".utf8))
+            let printed = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            process.waitUntilExit()
+            XCTAssertEqual(process.terminationStatus, 0, printed)
+        }
+        let deadline = Date().addingTimeInterval(20)
+        try run("echo start-1 >> \"\(marker)\"; sleep 0.4; echo end-1 >> \"\(marker)\"")
+        while !FileManager.default.fileExists(atPath: marker), Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        try run("echo start-2 >> \"\(marker)\"; echo 'last line'; exit 3")
+        XCTAssertThrowsError(try fixture.request(.cleanThread(project: project.id, thread: thread, force: false)),
+                             "a thread that waits on its command stays")
+        while server.agents.hasJobs(thread), Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(try String(contentsOfFile: marker, encoding: .utf8), "start-1\nend-1\nstart-2\n", "one at a time")
+        let told = server.agents.queue.sync { () -> String in
+            guard let entry = server.agents.entries[thread] else { return "" }
+            return (entry.inbox.records.compactMap { $0.prompt?.text } + entry.snapshot.items.map(\.text)).joined(separator: "\n")
+        }
+        XCTAssertTrue(told.contains("failed (exit 3)"), told)
+        XCTAssertTrue(told.contains("last line"), told)
     }
 
     func testAConflictInOneRepositoryUndoesTheBaseMergedIntoAnother() async throws {

@@ -111,17 +111,33 @@ enum CLICommands {
     static let session = CLIGroup(
         name: "session", summary: "Terminals that keep running, with or without the app", section: .server,
         commands: [
-            CLICommandSpec("session new", ["[--repo REPO] [--directory DIR] [--cols N] [--rows N] [-- COMMAND...]"],
+            CLICommandSpec("session new", ["[--repo REPO] [--directory DIR] [--cols N] [--rows N] [-- COMMAND...]",
+                                             "--notify [--queue NAME] [--timeout SECONDS] [--repo REPO] [--directory DIR] -- COMMAND..."],
                            "Start a terminal and print its ID; COMMAND is typed into it, then Return",
-                           values: ["--repo", "--directory", "--cols", "--rows"], json: true, literal: true) { a in
+                           values: ["--repo", "--directory", "--cols", "--rows", "--queue", "--timeout"], flags: ["--notify"],
+                           json: true, literal: true) { a in
                 let command = a.literal?.joined(separator: " ")
                 if let command, command.trimmingCharacters(in: .whitespaces).isEmpty {
                     throw CLIError("missing command after --")
                 }
-                let size = Size(cols: try a.number("--cols", default: 80, 1 ... Limits.maxCols),
-                                rows: try a.number("--rows", default: 24, 1 ... Limits.maxRows))
+                var report: SessionReport?
+                if a.flag("--notify") {
+                    guard command != nil else { throw CLIError("--notify needs the command to run after --") }
+                    let made = SessionReport(timeout: try a.number("--timeout", default: SessionReport.defaultTimeout,
+                                                                   1 ... SessionReport.maxTimeout),
+                                             queue: a.value("--queue"))
+                    guard (try? made.validate()) != nil else {
+                        throw CLIError("--queue takes a short name of letters, digits, - and _")
+                    }
+                    report = made
+                } else if a.value("--queue") != nil || a.value("--timeout") != nil {
+                    throw CLIError("--queue and --timeout go with --notify")
+                }
+                // A reported command's last screen is what its agent is shown, so it gets a larger one.
+                let size = Size(cols: try a.number("--cols", default: report == nil ? 80 : 160, 1 ... Limits.maxCols),
+                                rows: try a.number("--rows", default: report == nil ? 24 : 50, 1 ... Limits.maxRows))
                 return manage(a, .session(.new(repository: a.value("--repo"), directory: a.value("--directory"),
-                                               size: size, command: command)))
+                                               size: size, command: command, report: report)))
             },
             CLICommandSpec("session list", ["[--repo REPO] [--all]"],
                            "Running terminals; --all adds ended ones", values: ["--repo"], flags: ["--all"],
@@ -208,6 +224,13 @@ enum CLICommands {
         The words of COMMAND are joined with spaces, without shell quoting; quote the
         whole command to keep its quotes and pipes. Start it with exec when wait --exit
         should wait for that program rather than the shell.
+
+        --notify is for agents: COMMAND runs by itself, and when it ends Tab sends
+        the agent that ran this its exit code and last screen as its next message,
+        so end your turn instead of waiting. It runs in the current folder, and
+        your own report to the agent that started you waits for it. Commands with
+        the same --queue run one at a time on that computer; --timeout ends it
+        after that long, waiting included: 7200 seconds by default, at most 86400.
 
         read and wait look at the visible screen, not the scrollback. --saved reads
         the last saved screen instead, which also works after the terminal ended.
@@ -640,7 +663,7 @@ enum CLICommands {
                 .thread(.open(project: a.value("--project"), thread: a.word(0)), json: a.json)
             },
             CLICommandSpec("thread archive", ["THREAD [--project PROJECT] [--undo]"],
-                           "Archive or unarchive a project thread",
+                           "Put a finished thread away, closing its conversation, or bring it back",
                            words: 1 ... 1, values: ["--project"], flags: ["--undo"], json: true) { a in
                 .thread(.archive(project: a.value("--project"), thread: a.word(0), archived: !a.flag("--undo")), json: a.json)
             },
@@ -655,7 +678,7 @@ enum CLICommands {
                 .thread(.merge(project: a.value("--project"), thread: a.word(0), clean: a.flag("--clean")), json: a.json)
             },
             CLICommandSpec("thread clean", ["THREAD [--project PROJECT] [--force]"],
-                           "Archive the thread and remove the worktrees the project made for it",
+                           "Close a finished thread and remove the worktrees the project made for it",
                            words: 1 ... 1, values: ["--project"], flags: ["--force"], json: true) { a in
                 .thread(.clean(project: a.value("--project"), thread: a.word(0), force: a.flag("--force")), json: a.json)
             },

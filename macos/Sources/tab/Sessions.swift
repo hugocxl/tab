@@ -7,10 +7,18 @@ import TabProtocol
 enum Sessions {
     static func run(_ command: CLISession, client: ServerClient, target: Target, json: Bool) async throws {
         switch command {
-        case .new(let selector, let directory, let size, let command):
+        case .new(let selector, let directory, let size, let command, let report):
             let repository = try await repository(selector, client: client, target: target)
-            let session = try await start(in: repository, directory: directory, size: size, command: command,
+            let session: SessionInfo
+            if let report {
+                // It runs where the agent works unless told otherwise.
+                let folder = try directory.map(target.directory) ?? FileManager.default.currentDirectoryPath
+                session = try await client.createSession(CreateSession(repository: repository.id, directory: ServerPath(folder),
+                                                                       size: size, command: command, report: report))
+            } else {
+                session = try await start(in: repository, directory: directory, size: size, command: command,
                                           client: client, target: target)
+            }
             Output.record(record(session), columns: ["id"], json: json)
         case .list(let selector, let all):
             let repositories = if let selector {

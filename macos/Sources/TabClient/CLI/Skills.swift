@@ -319,6 +319,14 @@ public enum AgentSkill {
     as in the test example, so the program replaces the shell and its exit ends the
     session. Without `exec`, the shell stays open after the program finishes.
 
+    As an agent, don't wait on a command that takes minutes. Run it with `--notify`
+    and end your turn: when it ends, Tab sends you its exit code and last screen as
+    your next message. Commands with the same `--queue` run one at a time.
+
+    ```bash
+    tab session new --notify --queue tests --timeout 1800 -- make test
+    ```
+
     ## Follow what happens
 
     `tab session events` prints one line per event until stopped: terminals

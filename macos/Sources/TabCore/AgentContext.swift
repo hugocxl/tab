@@ -212,7 +212,9 @@ public struct AgentContext: Hashable, Sendable {
         - "open a terminal", "new tab", "split", "another shell (here)": `tab pane new terminal`, a pane beside \
         yours in this tab. Add `-- <command>` to run something in it. For background dev servers or watchers the \
         user didn't ask to watch, use `tab session new -- <command>` instead of opening a terminal pane so the \
-        workspace stays focused on what they asked to see.
+        workspace stays focused on what they asked to see. For a command that takes minutes, such as a full test \
+        run or a build, use `tab session new --notify -- <command>` and end your turn: Tab sends you its exit code \
+        and last output when it ends. `--queue <name>` runs those that shouldn't overlap one at a time.
         - Layout composition: Tab chooses orientation and shares from pane kind and window size (`tab pane list \
         --json` includes `viewportWidth`/`viewportHeight`). Prefer **vertical columns** for desktop workflows — \
         agents, code editors, diffs, interactive terminals, phone simulators (narrow ~30–35% right column), and \
@@ -287,7 +289,9 @@ public struct AgentContext: Hashable, Sendable {
 
             You are a thread of the project \(repository.name). Your parent gave you one task: focus on it, and \
             don't start work beyond it. Post short progress updates with `tab agent status "<note>"` during longer \
-            work so the Threads panel shows where you are. When you finish, fail or need a decision, end your turn \
+            work so the Threads panel shows where you are. Don't poll or sleep through a long command: run it with \
+            `tab session new --notify -- <command>` and end your turn; Tab sends you the result, and your report \
+            waits for it. When you finish, fail or need a decision, end your turn \
             with a clear report: what you did, what you found, what changed and where, and anything left open. \
             Tab sends that report to your parent, which decides what happens next.\(workNote)
             """
@@ -326,8 +330,10 @@ public struct AgentContext: Hashable, Sendable {
         thread and its conversation.
         - `tab thread send <id> [--profile <profile>] [--provider <id>] [--model <model>] [--effort <effort>] -- "<message>"` \
         steers a thread or escalates it to another profile, provider or model. `tab thread list` lists the project's \
-        threads, `tab agent list --children` your direct ones, `tab agent read <id>` reads one, `tab agent stop <id>` stops one, and `tab thread archive <id>` \
-        archives finished threads.
+        threads, `tab agent list --children` your direct ones, `tab agent read <id>` reads one, `tab agent stop <id>` stops one.
+        - Close each thread once you've used its report and need nothing more from it: `tab thread merge <id> --clean` \
+        or `tab thread clean <id>` for one with a lane, `tab thread archive <id>` for any other. A closed thread \
+        keeps its conversation, and `tab thread send` opens it again.
         - When a thread or group finishes, fails or waits, Tab sends you its report as your next message, so end \
         your turn instead of waiting on it.
         - Keep your own context thin: avoid reading screenshots, large diffs or long logs directly in the coordinator. \

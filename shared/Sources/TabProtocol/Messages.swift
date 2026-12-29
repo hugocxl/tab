@@ -95,10 +95,12 @@ public struct CreateSession: Hashable, Codable, Sendable {
     public var pane: PaneId?
     /// Typed into the shell once it starts, only by the request that starts it.
     public var input: String?
+    /// Tells the agent asking how `command` ends, as its next message; nil for any other terminal.
+    public var report: SessionReport?
 
     public init(repository: RepositoryId, operation: OperationId = OperationId(), directory: ServerPath, size: Size,
                 command: String? = nil, environment: [String: String] = [:], pane: PaneId? = nil,
-                input: String? = nil) {
+                input: String? = nil, report: SessionReport? = nil) {
         self.repository = repository
         self.operation = operation
         self.directory = directory
@@ -107,6 +109,30 @@ public struct CreateSession: Hashable, Codable, Sendable {
         self.environment = environment
         self.pane = pane
         self.input = input
+        self.report = report
+    }
+}
+
+/// How the server runs a command whose end it reports to the agent that started it.
+public struct SessionReport: Hashable, Codable, Sendable {
+    public static let defaultTimeout = 7200
+    public static let maxTimeout = 86_400
+
+    /// Seconds after which the server ends the command, its wait in `queue` included.
+    public var timeout: Int
+    /// Commands naming the same queue run one at a time.
+    public var queue: String?
+
+    public init(timeout: Int = defaultTimeout, queue: String? = nil) {
+        self.timeout = timeout
+        self.queue = queue
+    }
+
+    public func validate() throws {
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")
+        guard (1 ... Self.maxTimeout).contains(timeout),
+              queue.map({ (1 ... 64).contains($0.utf8.count) && $0.unicodeScalars.allSatisfy(allowed.contains) }) ?? true
+        else { throw ErrorCode.badRequest }
     }
 }
 

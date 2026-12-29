@@ -73,10 +73,13 @@ final class ProjectAgentRuntimeTests: XCTestCase {
         return sessions
     }
 
-    private func waitUntil(_ timeout: TimeInterval = 10, _ condition: () -> Bool) async throws {
+    private func waitUntil(_ timeout: TimeInterval = 10, line: UInt = #line, _ condition: () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(timeout)
         while !condition() {
-            guard Date() < deadline else { return XCTFail("Timed out") }
+            guard Date() < deadline else {
+                XCTFail("Timed out", line: line)
+                throw CancellationError()
+            }
             try await Task.sleep(for: .milliseconds(20))
         }
     }
@@ -377,7 +380,178 @@ final class ProjectAgentRuntimeTests: XCTestCase {
         XCTAssertTrue(flags.allSatisfy { !$0.0 && !$0.1 }, "the digest closes the wave")
     }
 
+    /// Starts `titles` as one group under `coordinator`, each with its task sent.
+    private func group(_ sessions: AgentSessions, _ project: ProjectId, under coordinator: SessionId, size: Int,
+                       _ titles: [String]) async throws -> [SessionId] {
+        var members: [SessionId] = []
+        for title in titles {
+            let member = try await sessions.start(AgentProjectStart(
+                project: project, provider: .claude, parent: coordinator, caller: coordinator,
+                title: title, group: "wave", groupSize: size, notify: .onAllDone))
+            _ = try await sessions.handle(.send(session: member.session, text: "Do \(title)", model: nil), caller: coordinator)
+            members.append(member.session)
+        }
+        return members
+    }
+
+    func testAFollowUpAfterTheGroupSettledReportsByItself() async throws {
+        let runtimes = ProjectRuntimes()
+        let sessions = try sessions(try storage(), runtimes)
+        let project = RepositoryId()
+        let coordinator = try await sessions.start(AgentProjectStart(project: project, provider: .claude)).session
+        let members = try await group(sessions, project, under: coordinator, size: 2, ["one", "two"])
+        for member in members { finish(runtimes, member, reply: "First pass") }
+        try await waitUntil { runtimes.sent(to: coordinator).count == 1 }
+        runtimes.emit(coordinator, .status(.idle))
+
+        _ = try await sessions.handle(.send(session: members[0], text: "Fix this too", model: nil), caller: coordinator)
+        finish(runtimes, members[0], reply: "Fixed that too")
+        try await waitUntil { runtimes.sent(to: coordinator).count == 2 }
+        XCTAssertTrue(runtimes.sent(to: coordinator).last?.contains("Fixed that too") == true)
+    }
+
+    func testAGroupSettlesWithoutAMemberItsCoordinatorStoppedOrDeleted() async throws {
+        for deleting in [false, true] {
+            let runtimes = ProjectRuntimes()
+            let sessions = try sessions(try storage(), runtimes)
+            let project = RepositoryId()
+            let coordinator = try await sessions.start(AgentProjectStart(project: project, provider: .claude)).session
+            let members = try await group(sessions, project, under: coordinator, size: 3, ["one", "two", "three"])
+            finish(runtimes, members[0], reply: "Result one")
+            finish(runtimes, members[1], reply: "Result two")
+            try await Task.sleep(for: .milliseconds(150))
+            XCTAssertTrue(runtimes.sent(to: coordinator).isEmpty)
+            if deleting {
+                try await sessions.closeAndDelete(members[2])
+            } else {
+                _ = try await sessions.handle(.stop(session: members[2], descendants: false), caller: coordinator)
+            }
+            try await waitUntil { !runtimes.sent(to: coordinator).isEmpty }
+            let digest = try XCTUnwrap(runtimes.sent(to: coordinator).first)
+            XCTAssertTrue(digest.contains("Result one") && digest.contains("Result two"), digest)
+        }
+    }
+
+    func testATurnThatLeavesABackgroundCommandRunningIsNotReportedAsFinished() async throws {
+        let runtimes = ProjectRuntimes()
+        let sessions = try sessions(try storage(), runtimes)
+        let project = RepositoryId()
+        let coordinator = try await sessions.start(AgentProjectStart(project: project, provider: .claude)).session
+        let thread = try await sessions.start(AgentProjectStart(
+            project: project, provider: .claude, parent: coordinator, caller: coordinator, title: "Work")).session
+        _ = try await sessions.handle(.send(session: thread, text: "Work", model: nil), caller: coordinator)
+        let shell = AgentSubagent(id: "task-1", description: "make check", agentType: "Shell", background: true)
+        runtimes.emit(thread, .subagents([shell]))
+        finish(runtimes, thread, reply: "The check is running")
+        try await waitUntil { runtimes.sent(to: coordinator).count == 1 }
+        let early = runtimes.sent(to: coordinator)[0]
+        XCTAssertFalse(early.contains(") finished."), early)
+        XCTAssertTrue(early.contains("still running: make check"), early)
+        runtimes.emit(coordinator, .status(.idle))
+
+        // The command ends, and the thread with it: now it has finished.
+        runtimes.emit(thread, .subagents([]))
+        try await waitUntil { runtimes.sent(to: coordinator).count == 2 }
+        XCTAssertTrue(runtimes.sent(to: coordinator)[1].contains(") finished."))
+    }
+
+    func testAFreshCoordinatorIsHandedEveryOpenThreadAndNoClosedOne() {
+        func thread(_ title: String, _ status: AgentChatStatus) -> ProjectThread {
+            ProjectThread(id: SessionId(), title: title, provider: .claude, status: status)
+        }
+        let closed = (1...12).map { thread("Old \($0)", .closed) }
+        let open = (1...14).map { thread("Open \($0)", .working) }
+        let old = AgentChatSnapshot(session: SessionId(), repository: RepositoryId(), provider: .claude)
+        let text = Server.coordinatorCarryoverSummary(old: old, threads: closed + open)
+        for thread in open { XCTAssertTrue(text.contains(thread.id.description), thread.title) }
+        for thread in closed { XCTAssertFalse(text.contains(thread.id.description), thread.title) }
+    }
+
+    // MARK: Jobs
+
+    func testAThreadReportsOnlyOnceItsJobEndedAndItReadTheResult() async throws {
+        let runtimes = ProjectRuntimes()
+        let sessions = try sessions(try storage(), runtimes)
+        let project = RepositoryId()
+        let coordinator = try await sessions.start(AgentProjectStart(project: project, provider: .claude)).session
+        let thread = try await sessions.start(AgentProjectStart(
+            project: project, provider: .claude, parent: coordinator, caller: coordinator, title: "Work")).session
+        _ = try await sessions.handle(.send(session: thread, text: "Work", model: nil), caller: coordinator)
+        let job = AgentJob(session: SessionId(), agent: thread, command: "make  check", startedAt: Date(),
+                           deadline: Date().addingTimeInterval(60))
+        try sessions.startJob(job)
+        finish(runtimes, thread, reply: "Waiting for the check")
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertTrue(runtimes.sent(to: coordinator).isEmpty, "its work isn't done while its job runs")
+        XCTAssertEqual(sessions.projectThreads(project: project).first { $0.snapshot.session == thread }?.meta.job, "make check")
+
+        sessions.finishJob(job.session, reason: .exited(2), output: "1 test failed\n\n")
+        try await waitUntil { runtimes.sent(to: thread).count == 2 }
+        let told = runtimes.sent(to: thread)[1]
+        XCTAssertTrue(told.contains("`make check` failed (exit 2)"), told)
+        XCTAssertTrue(told.contains("1 test failed"), told)
+        XCTAssertTrue(runtimes.sent(to: coordinator).isEmpty)
+        finish(runtimes, thread, reply: "One test fails")
+        try await waitUntil { runtimes.sent(to: coordinator).count == 1 }
+        XCTAssertTrue(runtimes.sent(to: coordinator)[0].contains("One test fails"))
+    }
+
+    func testAJobCutOffByARestartIsReportedAndOnePastItsLimitIsEnded() async throws {
+        let root = try storage()
+        let runtimes = ProjectRuntimes()
+        var sessions: AgentSessions? = try self.sessions(root, runtimes)
+        let agent = try await sessions!.start(AgentProjectStart(project: RepositoryId(), provider: .claude)).session
+        let ended = LockedBox<[SessionId]>([])
+        sessions!.endJobTerminal = { ended.set(ended.get() + [$0]) }
+        let late = AgentJob(session: SessionId(), agent: agent, command: "sleep 9", startedAt: Date(),
+                            deadline: Date().addingTimeInterval(0.05))
+        try sessions!.startJob(late)
+        try await waitUntil { ended.get() == [late.session] }
+        sessions!.finishJob(late.session, reason: .ended, output: "")
+        try await waitUntil { runtimes.sent(to: agent).count == 1 }
+        XCTAssertTrue(runtimes.sent(to: agent)[0].contains("stopped at its time limit"))
+        runtimes.emit(agent, .providerSession("conversation"))
+        finish(runtimes, agent, reply: "ok")
+        _ = try await settle(sessions!, agent) { $0.status == .idle }
+
+        let cut = AgentJob(session: SessionId(), agent: agent, command: "make", startedAt: Date(),
+                           deadline: Date().addingTimeInterval(60))
+        try sessions!.startJob(cut)
+        sessions!.finishJob(cut.session, reason: .serverStopped, output: "")
+        sessions!.shutdown()
+        sessions = nil
+        let reopened = try self.sessions(root, runtimes)
+        reopened.resumeWorkEndedByRestart()
+        try await waitUntil { runtimes.sent(to: agent).count == 2 }
+        XCTAssertTrue(runtimes.sent(to: agent)[1].contains("cut off because Tab's server stopped"))
+        XCTAssertFalse(reopened.hasJobs(agent))
+    }
+
     // MARK: Reparent and delete
+
+    func testReportsQueuedForTheOldCoordinatorAndItsJobsGoToTheNewOne() async throws {
+        let runtimes = ProjectRuntimes()
+        let sessions = try sessions(try storage(), runtimes)
+        let project = RepositoryId()
+        let old = try await sessions.start(AgentProjectStart(project: project, provider: .claude)).session
+        _ = try await sessions.handle(.send(session: old, text: "Busy", model: nil))
+        let thread = try await sessions.start(AgentProjectStart(
+            project: project, provider: .claude, parent: old, caller: old, title: "Work")).session
+        _ = try await sessions.handle(.send(session: thread, text: "Work", model: nil), caller: old)
+        finish(runtimes, thread, reply: "Work done")
+        try await waitUntil { sessions.queue.sync { sessions.entries[old]?.inbox.visible.count == 1 } }
+        let job = AgentJob(session: SessionId(), agent: old, command: "make", startedAt: Date(),
+                           deadline: Date().addingTimeInterval(60))
+        try sessions.startJob(job)
+
+        let new = try await sessions.start(AgentProjectStart(project: project, provider: .claude)).session
+        sessions.reparentThreads(in: project, from: old, to: new)
+        _ = try await sessions.handle(.close(session: old))
+        sessions.deliverQueuedReports(new)
+        try await waitUntil { runtimes.sent(to: new).count == 1 }
+        XCTAssertTrue(runtimes.sent(to: new)[0].contains("Work done"))
+        XCTAssertTrue(sessions.hasJobs(new), "the old coordinator closing doesn't end its jobs")
+    }
 
     func testReparentedThreadsReportToTheNewCoordinator() async throws {
         let runtimes = ProjectRuntimes()

@@ -276,6 +276,7 @@ public final class Server: @unchecked Sendable {
         agents.onCoordinatorRollover = { [weak self] project, session, usedTokens in
             self?.autoResetProjectCoordinator(project: project, expectedSession: session, usedTokens: usedTokens)
         }
+        agents.endJobTerminal = { [weak self] session in self?.owner(session)?.end(.ended) }
         agents.publishActivity()
         agents.changed = { [weak self] session, revision in
             self?.broadcast(.agentChatChanged(session: session, revision: revision))
@@ -379,9 +380,10 @@ public final class Server: @unchecked Sendable {
         var started: SessionOwner?
         do {
             let settings = settings.settings
+            let command = try startJob(request, session: id, caller: requester?.agent)
             let spawn = SessionSpawn.request(
                 settings: settings, integration: shellIntegration, directory: directory.rawValue, size: request.size,
-                command: request.command, extra: request.environment, server: catalog.serverId, session: id)
+                command: command, extra: request.environment, server: catalog.serverId, session: id)
             owner = try SessionOwner(info: info, request: spawn, historyBudgetBytes: settings.historyBudgetBytes,
                                      colors: requester?.colorsForNewSession, archive: archive, activity: activity,
                                      detector: services.detector, delegate: self, caller: requester?.agent,
@@ -391,6 +393,7 @@ public final class Server: @unchecked Sendable {
             try owner.start()
         } catch {
             if let started, let agent = started.caller { AgentCallers.shared.unregister(started.processID, agent: agent) }
+            if request.report != nil { agents.cancelJob(id) }
             _ = sessionLock.withLock { starting.remove(id) }
             catalog.failCreation(request.operation, error)
             throw error
@@ -411,6 +414,24 @@ public final class Server: @unchecked Sendable {
         }
         if let pane = request.pane { show(id, in: pane, proxy: !request.environment.isEmpty) }
         return info
+    }
+
+    /// The command `request`'s terminal runs. When an agent asked to hear how it ends, records
+    /// it as that agent's job, waiting its turn when it names a queue.
+    private func startJob(_ request: CreateSession, session: SessionId, caller: SessionId?) throws -> String? {
+        guard let report = request.report else { return request.command }
+        guard let command = request.command, !command.isEmpty else {
+            throw ServiceError(.badRequest, "Give the command to run and report on.")
+        }
+        guard let caller else {
+            throw ServiceError(.badRequest, "Only a Tab agent on this server's computer can be told how a command ends.")
+        }
+        try report.validate()
+        let run = try report.queue.map { try AgentJob.queued(command, queue: $0, in: agents.jobsFolder) } ?? command
+        let now = Date()
+        try agents.startJob(AgentJob(session: session, agent: caller, command: command, startedAt: now,
+                                     deadline: now.addingTimeInterval(TimeInterval(report.timeout))))
+        return run
     }
 
     /// Shows a new terminal in the pane it was created for, or ends it when
@@ -1089,6 +1110,8 @@ extension Server: SessionOwnerDelegate {
             catalog.recordExit(id, saved: saved)
             sessionLock.withLock { sessions[id] = nil }
             ServerLog.info("session ended: \(id) (\(reason))")
+            let rows = agents.isJob(id) ? (try? archive.readScreen(id).rows) ?? [] : []
+            agents.finishJob(id, reason: reason, output: rows.map { $0.runs.map(\.text).joined() }.joined(separator: "\n"))
             for connection in liveConnections() { connection.sessionEnded(id, reason: reason) }
             owner.signalFinished()
             // A stopping server's terminals keep their panes until it starts

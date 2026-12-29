@@ -205,8 +205,9 @@ public enum CLIRepository: Hashable, Sendable {
 /// Terminals on the server. A missing session means the terminal this
 /// command runs in; a missing repository, its repository, else Home.
 public enum CLISession: Hashable, Sendable {
-    /// `command` is typed into the new terminal, followed by Return.
-    case new(repository: String?, directory: String?, size: Size, command: String?)
+    /// `command` is typed into the new terminal, followed by Return; with `report`, it runs by
+    /// itself and the agent asking hears how it ends.
+    case new(repository: String?, directory: String?, size: Size, command: String?, report: SessionReport? = nil)
     case list(repository: String?, all: Bool)
     case send(session: String?, text: String)
     /// A key, encoded by the server for the program's keyboard modes.

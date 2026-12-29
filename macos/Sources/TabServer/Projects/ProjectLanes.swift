@@ -130,13 +130,18 @@ extension Server {
         guard lanes.contains(where: { $0.branch != nil && $0.base != nil }) else {
             throw ServiceError(.badRequest, "The thread has no lane with a branch and a base to merge.")
         }
-        var outcomes = laneGit.merge(lanes)
+        // One merge at a time, so two lanes never race for a base.
+        var outcomes = ProjectLaneGit.mergeLock.withLock { laneGit.merge(lanes) }
         // Whatever cleanup does next, clients hear of every base that moved.
         defer {
             for repository in Set(lanes.map(\.repository)) { broadcast(.gitChanged(repository: repository)) }
             projectStore.touched()
         }
-        if clean, outcomes.allSatisfy({ $0.result == .merged || $0.result == .upToDate }) {
+        if clean, agents.hasJobs(thread) {
+            for index in outcomes.indices where outcomes[index].message == nil {
+                outcomes[index].message = "Kept worktree and thread: a command the thread started still runs."
+            }
+        } else if clean, outcomes.allSatisfy({ $0.result == .merged || $0.result == .upToDate }) {
             let shared: Set<RepositoryId>
             do {
                 shared = try cleanLanes(lanes, excluding: thread, in: project, force: false)
@@ -156,7 +161,7 @@ extension Server {
                     outcomes[index].message = "Kept worktree (still used by another thread)."
                 }
             }
-            try agents.setThreadArchived(thread, in: project, archived: true)
+            try closeThread(thread, in: project)
         }
         return outcomes
     }
@@ -167,8 +172,11 @@ extension Server {
         if let snapshot = agents.snapshot(thread), snapshot.status == .working || snapshot.status == .waiting, !force {
             throw ServiceError(.badRequest, "The thread is still at work; stop it first, or pass force.")
         }
+        if agents.hasJobs(thread), !force {
+            throw ServiceError(.badRequest, "The thread still waits on a command it started; let it end, or pass force.")
+        }
         _ = try cleanLanes(lanes, excluding: thread, in: project, force: force)
-        try agents.setThreadArchived(thread, in: project, archived: true)
+        try closeThread(thread, in: project)
         projectStore.touched()
     }
 
@@ -304,6 +312,9 @@ extension Server {
 
 /// The Git a lane needs, run in its folders with `GitCommand`.
 struct ProjectLaneGit: Sendable {
+    /// Held while a lane merges.
+    static let mergeLock = NSLock()
+
     let git: GitCommand
 
     func currentBranch(_ directory: String) -> String? {
@@ -345,10 +356,11 @@ struct ProjectLaneGit: Sendable {
         for (index, lane) in mergeable.enumerated() {
             if let reason = blocker(lane) { blocked[index] = reason; continue }
             if let checkout = checkout(of: lane.base!, from: lane.directory), checkout != lane.directory {
-                // Untracked files count too: a fast-forward that would overwrite one fails, and by
-                // then other repositories would have moved.
-                if !git.porcelain(checkout, tracked: false).isEmpty {
-                    blocked[index] = "\(checkout) has \(lane.base!) checked out with uncommitted changes; commit or discard them first."
+                // Someone may be working in the base's checkout. Edits to other files stay as they
+                // are; ones to files the lane changes, untracked ones too, would make the
+                // fast-forward fail once other repositories have moved.
+                if let reason = editsInTheWay(of: lane, in: checkout) {
+                    blocked[index] = reason
                     continue
                 }
                 baseCheckouts[index] = checkout
@@ -404,7 +416,7 @@ struct ProjectLaneGit: Sendable {
             let branch = lane.branch!, base = lane.base!
             do {
                 if let checkout = baseCheckouts[index] {
-                    try git.run(checkout, ["merge", "--ff-only", Self.ref(branch)])
+                    try git.run(checkout, ["merge", "--ff-only", "--no-autostash", Self.ref(branch)])
                 } else {
                     let old = try git.text(lane.directory, ["rev-parse", "--verify", "refs/heads/\(base)"])
                     let new = try git.text(lane.directory, ["rev-parse", "--verify", "refs/heads/\(branch)"])
@@ -487,6 +499,39 @@ struct ProjectLaneGit: Sendable {
             return "\(lane.name) has \(uncommitted) uncommitted change\(uncommitted == 1 ? "" : "s"); commit or discard them first."
         }
         return nil
+    }
+
+    /// Why `lane` can't fast-forward `checkout`, which has its base checked out: an operation under
+    /// way there, or uncommitted edits to files the lane changes.
+    private func editsInTheWay(of lane: ProjectLane, in checkout: String) -> String? {
+        let base = lane.base!
+        for head in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"]
+        where git.optionalText(checkout, ["rev-parse", "-q", "--verify", head])?.isEmpty == false {
+            return "\(checkout) is in the middle of a merge, cherry-pick or revert; finish it first."
+        }
+        func paths(_ directory: String, _ arguments: [String]) -> [String]? {
+            git.optionalText(directory, arguments).map { $0.split(separator: "\0").map(String.init) }
+        }
+        let names = Self.diff + ["--name-only", "--no-renames", "-z"]
+        guard let tracked = paths(checkout, names + ["HEAD"]),
+              let untracked = paths(checkout, ["ls-files", "--others", "--exclude-standard", "--full-name", "-z"]),
+              let incoming = paths(lane.directory, names + ["\(Self.ref(base))...\(Self.ref(lane.branch!))"]) else {
+            return "Couldn't read the changes in \(checkout)."
+        }
+        // Compared without case, as the disk does, and by folder: a file may stand where the
+        // lane puts a folder, or the other way around.
+        func folders(_ path: String) -> [String] {
+            let parts = path.lowercased().split(separator: "/")
+            return parts.indices.map { parts[...$0].joined(separator: "/") }
+        }
+        let changed = Set(incoming.map { $0.lowercased() })
+        let changedFolders = Set(incoming.flatMap(folders))
+        let clashing = (tracked + untracked).filter { path in
+            changedFolders.contains(path.lowercased()) || folders(path).contains(where: changed.contains)
+        }
+        guard !clashing.isEmpty else { return nil }
+        let listed = clashing.prefix(3).joined(separator: ", ") + (clashing.count > 3 ? " and \(clashing.count - 3) more" : "")
+        return "\(checkout) has \(base) checked out with uncommitted changes to files this lane changes (\(listed)); commit or discard them first."
     }
 
     /// The folder that has `branch` checked out, if any.

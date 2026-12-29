@@ -234,6 +234,13 @@ extension AgentSessions {
     func activitySnapshot(_ entry: Entry) -> AgentChatSnapshot {
         var snapshot = entry.snapshot
         let id = snapshot.session
+        let running = jobs(of: id).map {
+            AgentSubagent(id: $0.session.description, description: $0.title, agentType: "Shell", background: true,
+                          startedAt: $0.startedAt)
+        }
+        if !running.isEmpty {
+            snapshot.subagents = Array(((snapshot.subagents ?? []) + running).prefix(AgentSubagent.maxCount))
+        }
         // Most conversations never start one; they skip the scan.
         guard parents.contains(id) else { return snapshot }
         let reporting = Set(entry.inbox.records.compactMap { $0.prompt == nil ? nil : $0.report })
@@ -291,6 +298,8 @@ extension AgentSessions {
         var includesReply: Bool
         /// The turn ended by itself, rather than stopping, failing, or closing.
         var finished = false
+        /// The turn ended, but commands or agents its provider runs in the background go on.
+        var background = false
     }
 
     static func reportOutcome(_ snapshot: AgentChatSnapshot) -> ReportOutcome? {
@@ -316,6 +325,15 @@ extension AgentSessions {
                     ?? snapshot.items.last(where: { $0.kind == .notice })?.text ?? "the turn failed"
                 return ReportOutcome(key: "\(turn):failed", final: true, headline: "failed: \(notice)", includesReply: true,
                                      finished: false)
+            }
+            let running = snapshot.subagents?.filter { $0.status == .running } ?? []
+            if !running.isEmpty {
+                let names = running.prefix(3).map(\.description).joined(separator: ", ")
+                    + (running.count > 3 ? " and \(running.count - 3) more" : "")
+                return ReportOutcome(key: "\(turn):background", final: false,
+                                     headline: "ended its turn, but this is still running: \(names). Its work isn't finished; "
+                                         + "Tab reports again when that ends.",
+                                     includesReply: true, background: true)
             }
             return ReportOutcome(key: "\(turn):finished", final: true, headline: "finished.", includesReply: true,
                                  finished: true)
@@ -411,6 +429,8 @@ extension AgentSessions {
         var counts = ["\(finished)/\(members.count) finished"]
         if failed > 0 { counts.append("\(failed) failed") }
         if stopped > 0 { counts.append("\(stopped) stopped") }
+        let running = members.filter(\.outcome.background).count
+        if running > 0 { counts.append("\(running) still running in the background") }
         var sections = ["Thread group \"\(group)\" settled (" + counts.joined(separator: ", ") + "):"]
         // Each reply gets a fair share, and all of them stay well under one prompt's limit.
         let perThreadLimit = min(max(2048, (reportReplyBytes * 2) / max(1, min(members.count, 4))),
@@ -466,18 +486,26 @@ extension AgentSessions {
     /// Queues a report to `entry`'s parent when work the parent asked for reached a new
     /// outcome. Call on `queue` after `entry` changes.
     func reportIfDue(_ entry: Entry) {
-        guard entry.owesReport, let parentID = entry.snapshot.parent,
-              let outcome = Self.reportOutcome(entry.snapshot), outcome.key != entry.reportedOutcome else { return }
+        guard let parentID = entry.snapshot.parent else { return }
+        if !entry.owesReport {
+            // Stopped or taken over before its group settled, it no longer holds the others up.
+            if let group = entry.threadGroup, let notify = entry.threadNotify, notify != .onEach, !entry.groupSettled,
+               entry.snapshot.status != .working, entry.snapshot.status != .waiting {
+                settleGroup(group, under: parentID)
+            }
+            return
+        }
+        guard let outcome = Self.reportOutcome(entry.snapshot), outcome.key != entry.reportedOutcome else { return }
         // While automatic rate-limit failover or a scheduled usage resume is pending,
         // hold the failure report so the parent isn't woken by a transient limit stop.
         if holdsFailureReport(entry) { return }
         // A turn that ended to wait on its own agents hasn't finished what the parent asked;
         // it reports once their reports are in and it is done.
-        if outcome.finished, awaitsAgents(entry) { return }
+        if outcome.finished || outcome.background, awaitsAgents(entry) { return }
 
         // Fan-in barrier for grouped project threads (`onAllDone` / `onFailureOrAllDone`).
         if let group = entry.threadGroup, let notify = entry.threadNotify, notify != .onEach {
-            let wakeEarly = notify == .onFailureOrAllDone && !outcome.finished
+            let wakeEarly = notify == .onFailureOrAllDone && !outcome.finished && !outcome.background
             if !wakeEarly {
                 settleGroup(group, under: parentID)
                 return
@@ -513,18 +541,22 @@ extension AgentSessions {
     /// Call on `queue`.
     @discardableResult
     private func settleGroup(_ group: String, under parentID: SessionId) -> Bool {
-        let siblings = entries.values.filter {
-            $0.snapshot.parent == parentID && $0.threadGroup == group && ($0.owesReport || $0.groupReportedEarly)
+        let members = entries.values.filter { $0.snapshot.parent == parentID && $0.threadGroup == group }
+        let siblings = members.filter { $0.owesReport || $0.groupReportedEarly }
+        // The group's size counts every member that started, even one stopped since, but none
+        // whose digest went out already: a follow-up to one of those is a wave of its own.
+        let started = members.filter {
+            !$0.groupSettled && ($0.owesReport || $0.groupReportedEarly || $0.snapshot.turns?.isEmpty == false)
         }
-        let expectedSize = siblings.compactMap(\.threadGroupSize).max() ?? 0
-        if siblings.isEmpty || (expectedSize > 0 && siblings.count < expectedSize) { return false }
+        let expectedSize = started.compactMap(\.threadGroupSize).max() ?? 0
+        if siblings.isEmpty || started.count < expectedSize { return false }
         let stillPending = siblings.contains { sibling in
             // One that reported early has settled.
             guard sibling.owesReport else { return false }
             guard let outcome = Self.reportOutcome(sibling.snapshot) else { return true }
-            if outcome.finished, awaitsAgents(sibling) { return true }
+            if outcome.finished || outcome.background, awaitsAgents(sibling) { return true }
             if holdsFailureReport(sibling) { return true }
-            return !outcome.final
+            return !outcome.final && !outcome.background
         }
         if stillPending { return false }
         let settled: [(entry: Entry, outcome: ReportOutcome)] = siblings.compactMap { sibling in
@@ -533,9 +565,13 @@ extension AgentSessions {
         }.sorted { ($0.entry.snapshot.turns?.first?.startedAt ?? .distantPast) < ($1.entry.snapshot.turns?.first?.startedAt ?? .distantPast) }
         for (sibling, outcome) in settled {
             sibling.reportedOutcome = outcome.key
-            sibling.owesReport = false
+            // One still running in the background reports by itself once that ends.
+            sibling.owesReport = outcome.background
             sibling.groupReportedEarly = false
-            persist(sibling)
+        }
+        for member in started + siblings {
+            member.groupSettled = true
+            persist(member)
         }
         guard let parent = entries[parentID], parent.snapshot.status != .closed, !parent.resetting else { return true }
         let text = Self.groupReportText(group: group, members: settled)
@@ -559,7 +595,8 @@ extension AgentSessions {
                     providerID: parent.snapshot.providerID, planMode: parent.snapshot.planMode == true)
     }
 
-    private func deliverReport(_ text: String, on child: SessionId, headline: String, to parent: Entry) {
+    /// Queues `text` for `parent` as the report on `child`, an agent or job it started.
+    func deliverReport(_ text: String, on child: SessionId, headline: String, to parent: Entry) {
         let prompt = reportPrompt(text, for: parent)
         do {
             try mutateInbox(parent) { try $0.report(prompt, on: child) }
@@ -575,12 +612,13 @@ extension AgentSessions {
         if parent.snapshot.status == .idle { drainInbox(parent) }
     }
 
-    /// Whether agents `entry` started still work for it, or their reports wait in its queue.
+    /// Whether agents or jobs `entry` started still work for it, or their reports wait in its queue.
     /// Call on `queue`.
     func awaitsAgents(_ entry: Entry) -> Bool {
         let id = entry.snapshot.session
-        guard parents.contains(id) else { return false }
+        if !jobs(of: id).isEmpty { return true }
         if entry.inbox.records.contains(where: { ($0.report != nil || $0.reportGroup != nil) && $0.prompt != nil }) { return true }
+        guard parents.contains(id) else { return false }
         return entries.values.contains { $0.snapshot.parent == id && $0.owesReport && $0.snapshot.status != .closed }
     }
 

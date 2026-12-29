@@ -44,6 +44,8 @@ struct AgentProjectThreadMeta: Sendable {
     var routingReason: String?
     var group: String?
     var lanes: [ProjectLane]
+    /// The command it waits on, when Tab runs one for it.
+    var job: String?
 }
 
 extension AgentSessions {
@@ -120,7 +122,8 @@ extension AgentSessions {
                 guard !entry.archived, entry.projectId == project || entry.snapshot.repository == project else { return nil }
                 let meta = AgentProjectThreadMeta(
                     project: project, archived: entry.threadArchived, profile: entry.threadProfile,
-                    routingReason: entry.threadRoutingReason, group: entry.threadGroup, lanes: entry.threadLanes)
+                    routingReason: entry.threadRoutingReason, group: entry.threadGroup, lanes: entry.threadLanes,
+                    job: jobs(of: entry.snapshot.session).first?.title)
                 return (entry.snapshot, meta)
             }
         }
@@ -255,13 +258,17 @@ extension AgentSessions {
     }
 
     /// Moves open threads in `project` whose parent was `oldParent` under `newParent`.
-    /// Reports still owed go to `newParent`, and any already due are delivered to it now.
+    /// Reports still owed go to `newParent`, and any already due are delivered to it now, as are
+    /// reports `oldParent` had queued but not read, and its jobs.
     func reparentThreads(in project: ProjectId, from oldParent: SessionId, to newParent: SessionId) {
         queue.sync {
-            guard oldParent != newParent, entries[newParent] != nil else { return }
+            guard oldParent != newParent, let successor = entries[newParent] else { return }
+            moveJobs(from: oldParent, to: newParent)
+            if let old = entries[oldParent] { moveQueuedReports(from: old, to: successor) }
             let moving = entries.values.filter { entry in
                 !entry.archived && entry.projectId == project && entry.snapshot.parent == oldParent
-                    && (entry.snapshot.status != .closed || entry.owesReport || entry.groupReportedEarly)
+                    && (entry.snapshot.status != .closed || entry.owesReport || entry.groupReportedEarly
+                        || (entry.threadGroup != nil && !entry.groupSettled))
             }
             guard !moving.isEmpty else { return }
             parents.insert(newParent)
@@ -272,6 +279,33 @@ extension AgentSessions {
                 persist(entry)
             }
             for entry in moving where entry.owesReport { reportIfDue(entry) }
+        }
+    }
+
+    /// Moves reports waiting in `old`'s queue to `new`'s, ahead of the old conversation closing,
+    /// which empties it. Call on `queue`.
+    private func moveQueuedReports(from old: Entry, to new: Entry) {
+        for record in old.inbox.records where record.display?.state == .queued {
+            guard let prompt = record.prompt, record.report != nil || record.reportGroup != nil else { continue }
+            do {
+                try mutateInbox(new) { inbox in
+                    if let child = record.report { try inbox.report(prompt, on: child) }
+                    if let group = record.reportGroup { try inbox.reportGroup(prompt, group: group) }
+                }
+                try mutateInbox(old) { $0.records.removeAll { $0.id == record.id } }
+            } catch {
+                new.snapshot.items.append(AgentChatItem(kind: .notice, text:
+                    "A report for the previous coordinator couldn't be carried over: \(error.localizedDescription)"))
+            }
+        }
+        touch(new)
+    }
+
+    /// Delivers reports waiting in an idle conversation's queue.
+    func deliverQueuedReports(_ session: SessionId) {
+        queue.sync {
+            guard let entry = entries[session], entry.snapshot.status == .idle, !entry.submitting else { return }
+            drainInbox(entry)
         }
     }
 
@@ -289,12 +323,26 @@ extension AgentSessions {
 
     /// Stops/closes `session` if needed, clears project indices, and deletes its conversation files.
     func closeAndDelete(_ session: SessionId) async throws {
-        let open = try queue.sync { () throws -> Bool in
+        let (open, group) = try queue.sync { () throws -> (Bool, [SessionId]) in
             guard let entry = entries[session] else { throw ServiceError.unknownSession(session) }
-            return entry.snapshot.status != .closed
+            // Its group no longer waits for it.
+            var group: [SessionId] = []
+            if let name = entry.threadGroup, !entry.groupSettled {
+                for sibling in entries.values where sibling !== entry && sibling.threadGroup == name && !sibling.groupSettled
+                    && sibling.snapshot.parent == entry.snapshot.parent {
+                    sibling.threadGroupSize = sibling.threadGroupSize.map { max(1, $0 - 1) }
+                    persist(sibling)
+                    group.append(sibling.snapshot.session)
+                }
+                entry.owesReport = false
+                entry.groupReportedEarly = false
+                entry.groupSettled = true
+            }
+            return (entry.snapshot.status != .closed, group)
         }
         if open { _ = try await handle(.close(session: session)) }
         _ = try await delete(session)
+        queue.sync { for sibling in group { if let entry = entries[sibling] { reportIfDue(entry) } } }
     }
 
     // MARK: Automatic coordinator rollover
@@ -344,9 +392,10 @@ extension AgentSessions {
             let snapshot = entry.snapshot
             let prompt = AgentPrompt(
                 text: "Your context reached \(usedText) tokens (the project's \(limitText) auto-reset limit). "
-                    + "Before Tab starts a fresh coordinator session, update MEMORY.md using `tab project memory write` "
-                    + "(or `append`, keeping MEMORY.md concise and under 12 KB) with any active work, open decisions, "
-                    + "running threads or next steps not yet recorded there, then reply with a short handoff summary.",
+                    + "Before Tab starts a fresh coordinator session, save what only you know with `tab project memory`: "
+                    + "decisions, open questions and next steps, in the notes this project keeps for them or else in MEMORY.md "
+                    + "(concise, under 12 KB). Tab itself hands over the open threads, their lanes and any reports still to come, "
+                    + "so don't list those. Then reply with a short handoff summary.",
                 model: snapshot.model, effort: snapshot.reasoningEffort,
                 provider: snapshot.provider, providerID: snapshot.providerID,
                 planMode: snapshot.planMode == true)

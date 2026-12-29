@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.243.0 - 2026-12-29
+
+### Added
+
+- Project agents get told when long commands end, finished threads close, and merges keep your unrelated edits.
+
 ## 0.242.3 - 2026-12-29
 
 ### Changed
