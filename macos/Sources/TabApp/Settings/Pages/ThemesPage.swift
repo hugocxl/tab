@@ -32,6 +32,16 @@ struct ThemesPage: View {
                     }
                 }
             }
+            if let notice = Self.pinnedNotice(model.store.settings.appearance.colorScheme) {
+                Section {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(notice).foregroundStyle(theme?.text ?? .primary)
+                        Spacer()
+                        Button("Follow System") { model.store.updateAppearance("color-scheme") { $0.colorScheme = .auto } }
+                    }
+                    .listRowBackground(theme?.card)
+                }
+            }
             mode(dark: false)
             mode(dark: true)
             if !model.store.theme.catalog.errors.isEmpty {
@@ -46,6 +56,15 @@ struct ThemesPage: View {
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
         .background { theme?.background.ignoresSafeArea() }
+    }
+
+    /// Why the theme doesn't change with the system, when the color scheme is a fixed one.
+    static func pinnedNotice(_ scheme: InterfaceColorScheme) -> String? {
+        switch scheme {
+        case .auto: nil
+        case .light: "Tab always uses your light theme, even when macOS is dark."
+        case .dark: "Tab always uses your dark theme, even when macOS is light."
+        }
     }
 
     private func mode(dark: Bool) -> some View {

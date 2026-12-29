@@ -277,4 +277,17 @@ final class ThemeTerminalIntegrationTests: XCTestCase {
         XCTAssertEqual(view.shortcuts[try KeyChord("cmd-shift-c")], .copy)
         XCTAssertNil(view.shortcuts[try KeyChord("cmd-c")])
     }
+
+    func testAFixedSchemeStaysPutAndSaysSoAndAutoFollowsAgain() {
+        let theme = AppTheme(catalog: ThemeCatalog.load(customDirectory: nil), systemIsDark: true)
+        var appearance = Appearance()
+        appearance.colorScheme = .light
+        theme.setInterface(appearance)
+        XCTAssertTrue(theme.isLight)
+        XCTAssertNotNil(ThemesPage.pinnedNotice(.light))
+        appearance.colorScheme = .auto
+        theme.setInterface(appearance)
+        XCTAssertFalse(theme.isLight, "back on Auto it takes the system's appearance at once")
+        XCTAssertNil(ThemesPage.pinnedNotice(.auto))
+    }
 }

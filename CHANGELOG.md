@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.242.3 - 2026-12-29
+
+### Changed
+
+- Themes in Settings says when a fixed color scheme stops Tab from following the system, with a button to follow it again.
+
 ## 0.242.2 - 2026-12-29
 
 ### Changed
