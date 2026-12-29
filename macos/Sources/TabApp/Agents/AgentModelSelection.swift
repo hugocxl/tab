@@ -18,6 +18,6 @@ struct AgentModelSelection: Equatable {
 
     var title: String {
         guard let model else { return provider.name }
-        return model
+        return AgentModelName.title(model)
     }
 }

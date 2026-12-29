@@ -520,7 +520,46 @@ extension Server {
                              startedAt: started, updatedAt: updated, createdAt: created, turnCount: turns.count,
                              archived: meta?.archived ?? false, profile: meta?.profile,
                              routingReason: meta?.routingReason, group: meta?.group,
-                             lanes: meta?.lanes ?? [], parent: snapshot.parent)
+                             lanes: meta?.lanes ?? [], parent: snapshot.parent,
+                             resolvedModel: snapshot.resolvedModel, latest: latest(snapshot))
+    }
+
+    /// While the agent works, its running step, else its newest step or words since the prompt;
+    /// at rest, how its last reply starts.
+    static func latest(_ snapshot: AgentChatSnapshot) -> String? {
+        let turn = snapshot.items.reversed().prefix { $0.kind != .user }
+        guard snapshot.status == .working || snapshot.status == .waiting else {
+            return turn.lazy.filter { $0.kind == .assistant }.compactMap { line($0.text) }.first
+        }
+        let steps = turn.filter { $0.kind == .assistant || $0.kind == .tool && $0.workContext?.itemType != "reasoning" }
+        if let running = steps.first(where: { $0.kind == .tool && !$0.isComplete }) { return step(running) }
+        return steps.lazy.compactMap { $0.kind == .tool ? step($0) : line($0.text) }.first
+    }
+
+    /// `Editing Pane.swift`, `Running swift test`: a tool call as what the agent is doing.
+    private static func step(_ item: AgentChatItem) -> String? {
+        guard let tool = item.tool else { return line(item.text) }
+        let target = tool.summary
+        let file = target.split(separator: "/").last.map(String.init) ?? target
+        switch tool.category ?? .other {
+        case .command: return line("Running " + target)
+        case .read: return line("Reading " + file)
+        case .edit: return line("Editing " + file)
+        case .search: return line("Searching for " + target)
+        case .web: return line("Looking up " + target)
+        case .subagent: return line("Agent: " + target)
+        default: return line("Using " + (tool.name ?? item.text))
+        }
+    }
+
+    /// The first line of `text` that says something, without Markdown's marks.
+    private static func line(_ text: String) -> String? {
+        for line in text.split(whereSeparator: \.isNewline).prefix(20) {
+            let plain = line.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "`", with: "")
+                .trimmingCharacters(in: CharacterSet(charactersIn: "#>-* \t"))
+            if !plain.isEmpty { return String(plain.prefix(200)) }
+        }
+        return nil
     }
 
     /// A thread routed and ready to start: what it runs, who it reports to.

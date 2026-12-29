@@ -1081,8 +1081,8 @@ final class ProjectModelPopups: ThemedView {
         }
         if let model, modelIndex == 0 {
             // A model the catalog doesn't list keeps showing by its ID.
-            modelPopup.addItem(withTitle: model)
-            self.models.append(AgentModelDescriptor(id: model, title: model, reasoningEfforts: []))
+            modelPopup.addItem(withTitle: AgentModelName.title(model))
+            self.models.append(AgentModelDescriptor(id: model, title: AgentModelName.title(model), reasoningEfforts: []))
             modelIndex = self.models.count
         }
         modelPopup.selectItem(at: modelIndex)

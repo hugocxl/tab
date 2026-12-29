@@ -34,7 +34,7 @@ enum ProjectThreadPresentation {
             guard thread.archived == archived else { return false }
             guard !query.isEmpty else { return true }
             let lanes = thread.lanes.flatMap { [$0.name, $0.branch] }
-            return ([thread.title, thread.note, thread.model, thread.group, thread.profile?.rawValue, thread.routingReason]
+            return ([thread.title, thread.note, thread.model, thread.modelTitle, thread.latest, thread.group, thread.profile?.rawValue, thread.routingReason]
                     + lanes)
                 .contains { $0?.localizedCaseInsensitiveContains(query) == true }
         }
@@ -108,20 +108,26 @@ enum ProjectThreadPresentation {
     }
 
     /// The second line: what it waits on, then its note; or what it is doing.
-    @MainActor
     static func detail(_ thread: ProjectThread, now: Date = Date()) -> String {
         let note = thread.note?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
         if let state = state(thread) { return [state, note].compactMap(\.self).joined(separator: " · ") }
         if let note { return note }
+        if let latest = thread.latest { return latest }
         switch thread.status {
         case .working: return "Working"
         default: return thread.turnCount > 0 ? "Done" : "Not started"
         }
     }
 
-    /// The third line: how it was routed, its model, its group and where it works.
+    /// The step a working thread is on, when its note already has the second line.
+    static func step(_ thread: ProjectThread) -> String? {
+        guard thread.status == .working, let latest = thread.latest, latest != detail(thread) else { return nil }
+        return latest
+    }
+
+    /// The last line: how it was routed, its model, its group and where it works.
     static func meta(_ thread: ProjectThread, lane: String?) -> String {
-        [thread.profile?.title, thread.model, thread.group.map { "#\($0)" }, lane].compactMap(\.self).joined(separator: " · ")
+        [thread.profile?.title, thread.modelTitle, thread.group.map { "#\($0)" }, lane].compactMap(\.self).joined(separator: " · ")
     }
 
     /// How long ago it last changed, such as "19h".
@@ -187,6 +193,13 @@ final class ProjectThreadsPanelContent: RightPanelContent {
     private var failure: String?
     private var loaded = false
     private var visible = false
+    /// Counts running times and reads working threads' steps again while the list is on screen.
+    private var ticker: Timer?
+    private var ticks = 0
+    /// Whether the next read shows the footer's spinner; the ticker's own reads don't.
+    private var showsBusy = false
+    /// How often, in seconds, the list reads the steps of threads at work.
+    static let stepInterval = 5
 
     init(model: AppModel, callbacks: ProjectPanelCallbacks) {
         self.model = model
@@ -289,6 +302,7 @@ final class ProjectThreadsPanelContent: RightPanelContent {
         }
         render()
         if visible { reload() }
+        updateTicker()
     }
 
     func didShow() {
@@ -315,6 +329,7 @@ final class ProjectThreadsPanelContent: RightPanelContent {
     func didHide() {
         visible = false
         changes = nil
+        updateTicker()
         composer?.close()
         // The thread's conversation leaves the window with the pane; the keyboard goes back to
         // the coordinator.
@@ -354,13 +369,43 @@ final class ProjectThreadsPanelContent: RightPanelContent {
                 return
             }
         }
-        if callbacks.activeThread(target.id) != shownActive || detail.shownPane != openPane { render() }
+        if callbacks.activeThread(target.id) != shownActive || detail.shownPane != openPane {
+            render()
+        } else if changes.contains(.activity), detail.isHidden {
+            // Rows are updated in place, and only those whose thread changed.
+            render()
+        }
+    }
+
+    private func updateTicker() {
+        let runs = visible && detail.isHidden && liveThreads.contains { $0.status == .working }
+        guard runs != (ticker != nil) else { return }
+        ticker?.invalidate()
+        ticker = nil
+        guard runs else { return }
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] timer in
+            MainActor.assumeIsolated {
+                guard let self else { return timer.invalidate() }
+                self.tick()
+            }
+        }
+        timer.tolerance = 0.2
+        RunLoop.main.add(timer, forMode: .common)
+        ticker = timer
+    }
+
+    private func tick() {
+        guard view.window?.occlusionState.contains(.visible) == true else { return }
+        for row in rows { row.updateElapsed() }
+        ticks += 1
+        if ticks % Self.stepInterval == 0 { reloader.request() }
     }
 
     // MARK: Loading
 
     func reload() {
         guard target != nil else { return }
+        showsBusy = true
         reloader.request()
     }
 
@@ -371,8 +416,10 @@ final class ProjectThreadsPanelContent: RightPanelContent {
             render()
             return
         }
-        setBusy(true)
-        defer { setBusy(false) }
+        let busy = showsBusy
+        showsBusy = false
+        if busy { setBusy(true) }
+        defer { if busy { setBusy(false) } }
         do {
             let reply = try await client.projectRequest(.listThreads(project: target.id))
             guard self.target == target else { return }
@@ -405,14 +452,30 @@ final class ProjectThreadsPanelContent: RightPanelContent {
 
     // MARK: Rendering
 
+    /// `threads`, each as its agent is now.
+    private var liveThreads: [ProjectThread] {
+        guard let connection else { return threads }
+        return threads.map { $0.live(connection.agent($0.id)) }
+    }
+
+    private var connection: ServerConnection? {
+        target.flatMap { model.state.repositoryServer($0.id) }.flatMap { model.connections[$0] }
+    }
+
+    private func entry(_ thread: ProjectThread, connection: ServerConnection?) -> ProjectThreadRow.Entry {
+        ProjectThreadRow.Entry(thread: thread, lane: ProjectThreadPresentation.lane(thread, repositoryName: callbacks.repositoryName),
+                               subtasks: ActivityCardData.subtasks(of: connection?.agent(thread.id)))
+    }
+
     /// The threads the list shows now, whatever is collapsed.
     var shownThreads: [ProjectThread] {
-        ProjectThreadPresentation.filter(threads, archived: showsArchived, query: query)
+        ProjectThreadPresentation.filter(liveThreads, archived: showsArchived, query: query)
     }
 
     /// The rows shown now.
     var rows: [ProjectThreadRow] { stack.arrangedSubviews.compactMap { $0 as? ProjectThreadRow } }
-    var groupTitles: [String] { stack.arrangedSubviews.compactMap { ($0 as? ProjectThreadGroupHeader)?.title } }
+    private var headers: [ProjectThreadGroupHeader] { stack.arrangedSubviews.compactMap { $0 as? ProjectThreadGroupHeader } }
+    var groupTitles: [String] { headers.map(\.title) }
     var messageText: String { message.isHidden ? "" : message.text }
     /// Whether a thread's conversation shows in place of the list.
     var showsThread: Bool { !detail.isHidden }
@@ -421,22 +484,19 @@ final class ProjectThreadsPanelContent: RightPanelContent {
     private var openPane: PaneId? { target.flatMap { model.activeProjectThreadPane(in: $0.id) } }
     private var openThread: ProjectThread? {
         guard let target, let session = callbacks.activeThread(target.id) else { return nil }
-        return threads.first { $0.id == session }
+        return liveThreads.first { $0.id == session }
     }
 
     private func render() {
         let theme = model.theme
         shownActive = target.flatMap { callbacks.activeThread($0.id) }
         archiveButton?.isOn = showsArchived
+        defer { updateTicker() }
         if renderThread() { return }
         let archivedCount = threads.filter(\.archived).count
         footer.title = !loaded || threads.isEmpty ? "Threads"
             : showsArchived ? "\(archivedCount) archived" : ProjectThreadPresentation.count(threads.count - archivedCount)
         addButton?.isEnabled = target != nil
-        for view in stack.arrangedSubviews {
-            stack.removeArrangedSubview(view)
-            view.removeFromSuperview()
-        }
         guard target != nil else {
             showPlaceholder("No project open", detail: "Open a project to see its threads.", icon: .layers)
             return
@@ -451,6 +511,7 @@ final class ProjectThreadsPanelContent: RightPanelContent {
         }
         let shown = shownThreads
         if shown.isEmpty {
+            show([])
             if showsArchived {
                 showPlaceholder(query.isEmpty ? "No archived threads." : "No archived threads match.",
                                 detail: "Threads you archive wait here.", icon: .inbox)
@@ -468,28 +529,45 @@ final class ProjectThreadsPanelContent: RightPanelContent {
         let sections: [(title: String, group: ProjectThreadGroup?, threads: [ProjectThread])] = showsArchived
             ? [("Archived", nil, shown)]
             : ProjectThreadPresentation.groups(shown).map { ($0.group.title, $0.group, $0.threads) }
-        for (index, section) in sections.enumerated() {
-            let header = ProjectThreadGroupHeader(title: section.title, count: section.threads.count, theme: theme)
+        // Rows and headers already shown stay, so a change never takes one from under the pointer.
+        let oldRows = Dictionary(rows.map { ($0.thread.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let oldHeaders = Dictionary(headers.map { ($0.title, $0) }, uniquingKeysWith: { first, _ in first })
+        let connection = connection
+        var views: [NSView] = []
+        for section in sections {
+            let header = oldHeaders[section.title] ?? ProjectThreadGroupHeader(title: section.title, theme: theme)
+            header.count = section.threads.count
             let isCollapsed = section.group.map(collapsed.contains) ?? false
             header.isCollapsed = isCollapsed
-            if let group = section.group { header.onClick = { [weak self] in self?.toggle(group) } }
-            add(header)
-            if index > 0 { stack.setCustomSpacing(10, after: stack.arrangedSubviews[stack.arrangedSubviews.count - 2]) }
+            header.onClick = section.group.map { group in { [weak self] in self?.toggle(group) } }
+            views.append(header)
             guard !isCollapsed else { continue }
             for thread in section.threads {
-                let lane = ProjectThreadPresentation.lane(thread, repositoryName: callbacks.repositoryName)
-                let row = ProjectThreadRow(thread: thread, lane: lane, theme: theme)
+                let entry = entry(thread, connection: connection)
+                let row = oldRows[thread.id] ?? ProjectThreadRow(entry: entry, theme: theme)
+                row.entry = entry
+                row.updateElapsed()
                 row.isSelected = thread.id == shownActive
                 row.onClick = { [weak self] in self?.open(thread) }
                 row.menuProvider = { [weak self] in self?.menu(for: thread) }
-                add(row)
+                views.append(row)
             }
         }
+        show(views)
     }
 
-    private func add(_ view: NSView) {
-        stack.addArrangedSubview(view)
-        view.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -(stack.edgeInsets.left + stack.edgeInsets.right)).isActive = true
+    /// Makes `views` the list, leaving it alone when it already is.
+    private func show(_ views: [NSView]) {
+        guard stack.arrangedSubviews != views else { return }
+        for view in stack.arrangedSubviews {
+            stack.removeArrangedSubview(view)
+            view.removeFromSuperview()
+        }
+        for view in views {
+            if view is ProjectThreadGroupHeader, let last = stack.arrangedSubviews.last { stack.setCustomSpacing(10, after: last) }
+            stack.addArrangedSubview(view)
+            view.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -(stack.edgeInsets.left + stack.edgeInsets.right)).isActive = true
+        }
     }
 
     /// Shows the open thread's conversation in place of the list; false when none is open.
@@ -776,46 +854,58 @@ final class ProjectThreadsPanelContent: RightPanelContent {
 
 // MARK: - Views
 
-/// One thread on three lines: its title and status, what it waits on or its note, and how it
-/// runs and where, beside the provider's logo.
+/// One thread as a sidebar card shows a pane: its title, how long it has worked and its status;
+/// what it waits on, says or does; its model and lane; then the agents and shells it runs.
 final class ProjectThreadRow: ProjectRowView {
-    let thread: ProjectThread
+    /// What a row shows, so an unchanged one is left alone.
+    struct Entry: Equatable {
+        var thread: ProjectThread
+        var lane: String?
+        var subtasks: [ActivityCardData.PaneRow.Subtask] = []
+    }
+
+    var entry: Entry { didSet { if entry != oldValue { update(subtasksChanged: entry.subtasks != oldValue.subtasks) } } }
+    var thread: ProjectThread { entry.thread }
     private let logo = NSImageView()
     private let mark = ProjectStatusMark()
-    private let titleLabel: NSTextField
-    private let detailLabel: NSTextField
-    private let metaLabel: NSTextField
-    private let ageLabel: NSTextField
+    private let titleLabel = makeLabel("", font: AppFont.bodyMedium)
+    private let detailLabel = makeLabel("", font: AppFont.small)
+    private let stepLabel = makeLabel("", font: AppFont.small)
+    private let metaLabel = makeLabel("", font: AppFont.footnote)
+    private let timeLabel = makeLabel("", font: .monospacedDigitSystemFont(ofSize: 11, weight: .regular))
+    private let lines = NSStackView()
+    private let tasks = NSStackView()
+    private(set) var subtaskRows: [SubtaskRowView] = []
+    private var bottomToLines: NSLayoutConstraint?
+    private var bottomToTasks: NSLayoutConstraint?
 
-    init(thread: ProjectThread, lane: String? = nil, theme: AppTheme) {
-        self.thread = thread
-        titleLabel = makeLabel(thread.title.isEmpty ? "Untitled thread" : thread.title, font: AppFont.bodyMedium)
-        detailLabel = makeLabel("", font: AppFont.small)
-        metaLabel = makeLabel(ProjectThreadPresentation.meta(thread, lane: lane), font: AppFont.footnote)
-        ageLabel = makeLabel(ProjectThreadPresentation.age(thread) ?? "", font: AppFont.footnote)
+    init(entry: Entry, theme: AppTheme) {
+        self.entry = entry
         super.init(frame: .zero)
         self.theme = theme
-        logo.translatesAutoresizingMaskIntoConstraints = false
         logo.imageScaling = .scaleProportionallyUpOrDown
-        for label in [titleLabel, detailLabel, metaLabel] {
+        for label in [titleLabel, detailLabel, stepLabel, metaLabel] {
             label.lineBreakMode = .byTruncatingTail
             label.maximumNumberOfLines = 1
             label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            label.translatesAutoresizingMaskIntoConstraints = false
         }
-        ageLabel.alignment = .right
-        ageLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        ageLabel.setContentHuggingPriority(.required, for: .horizontal)
-        ageLabel.translatesAutoresizingMaskIntoConstraints = false
+        timeLabel.alignment = .right
+        timeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        timeLabel.setContentHuggingPriority(.required, for: .horizontal)
         mark.theme = theme
-        mark.state = ProjectThreadPresentation.mark(thread)
-        mark.translatesAutoresizingMaskIntoConstraints = false
-        metaLabel.isHidden = metaLabel.stringValue.isEmpty
-
-        for view in [logo, titleLabel, mark, detailLabel, metaLabel, ageLabel] as [NSView] { addSubview(view) }
-        let metaBottom = metaLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8)
-        let detailBottom = detailLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8)
-        (metaLabel.isHidden ? detailBottom : metaBottom).isActive = true
+        lines.setViews([detailLabel, stepLabel, metaLabel], in: .top)
+        lines.spacing = 2
+        tasks.spacing = SidebarCardView.subtaskGap
+        for stack in [lines, tasks] {
+            stack.orientation = .vertical
+            stack.alignment = .leading
+        }
+        for view in [logo, titleLabel, timeLabel, mark, lines, tasks] as [NSView] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(view)
+        }
+        bottomToLines = lines.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8)
+        bottomToTasks = tasks.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8)
         NSLayoutConstraint.activate([
             logo.widthAnchor.constraint(equalToConstant: 16),
             logo.heightAnchor.constraint(equalToConstant: 16),
@@ -823,47 +913,93 @@ final class ProjectThreadRow: ProjectRowView {
             logo.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
             titleLabel.leadingAnchor.constraint(equalTo: logo.trailingAnchor, constant: 8),
             titleLabel.topAnchor.constraint(equalTo: topAnchor, constant: 8),
-            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: mark.leadingAnchor, constant: -8),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: timeLabel.leadingAnchor, constant: -8),
+            timeLabel.trailingAnchor.constraint(equalTo: mark.leadingAnchor, constant: -6),
+            timeLabel.firstBaselineAnchor.constraint(equalTo: titleLabel.firstBaselineAnchor),
             mark.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
             mark.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
-            detailLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
-            detailLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 2),
-            detailLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -10),
-            metaLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
-            metaLabel.topAnchor.constraint(equalTo: detailLabel.bottomAnchor, constant: 2),
-            metaLabel.trailingAnchor.constraint(lessThanOrEqualTo: ageLabel.leadingAnchor, constant: -8),
-            ageLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
-            ageLabel.firstBaselineAnchor.constraint(equalTo: metaLabel.isHidden ? detailLabel.firstBaselineAnchor : metaLabel.firstBaselineAnchor),
+            lines.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
+            lines.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            lines.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 2),
+            // The elbow starts under the logo's center.
+            tasks.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 9),
+            tasks.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            tasks.topAnchor.constraint(equalTo: lines.bottomAnchor, constant: 5),
         ])
-        if metaLabel.isHidden {
-            detailLabel.trailingAnchor.constraint(lessThanOrEqualTo: ageLabel.leadingAnchor, constant: -8).isActive = true
+        for label in [detailLabel, stepLabel, metaLabel] {
+            label.widthAnchor.constraint(lessThanOrEqualTo: lines.widthAnchor).isActive = true
         }
-        setAccessibilityLabel([titleLabel.stringValue, ProjectThreadPresentation.detail(thread), metaLabel.stringValue]
-            .filter { !$0.isEmpty }.joined(separator: ". "))
-        var tipParts = [thread.title]
-        if let reason = thread.routingReason, !reason.isEmpty { tipParts.append("Route: \(reason)") }
-        for lane in thread.lanes {
-            tipParts.append("Lane: \(lane.directory)" + (lane.branch.map { " (\($0)\(lane.base.map { " → \($0)" } ?? ""))" } ?? ""))
-        }
-        toolTip = tipParts.joined(separator: "\n")
-        themeDidChange()
+        update(subtasksChanged: true)
+        updateElapsed()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     var detailText: String { detailLabel.stringValue }
+    var stepText: String { stepLabel.isHidden ? "" : stepLabel.stringValue }
     var metaText: String { metaLabel.stringValue }
+
+    /// How long it has worked, while it works, else how long ago it last changed.
+    func updateElapsed(now: Date = Date()) {
+        let text: String
+        if thread.status == .working, let since = thread.startedAt {
+            text = ActivityCardData.elapsedText(now.timeIntervalSince(since))
+        } else {
+            text = ProjectThreadPresentation.age(thread, now: now) ?? ""
+        }
+        if timeLabel.stringValue != text { timeLabel.stringValue = text }
+        for row in subtaskRows {
+            if let since = row.since { row.elapsed = ActivityCardData.elapsedText(now.timeIntervalSince(since)) }
+        }
+    }
+
+    private func update(subtasksChanged: Bool) {
+        titleLabel.stringValue = thread.title.isEmpty ? "Untitled thread" : thread.title
+        mark.state = ProjectThreadPresentation.mark(thread)
+        let step = ProjectThreadPresentation.step(thread)
+        stepLabel.stringValue = step ?? ""
+        stepLabel.isHidden = step == nil
+        metaLabel.stringValue = ProjectThreadPresentation.meta(thread, lane: entry.lane)
+        metaLabel.isHidden = metaLabel.stringValue.isEmpty
+        if subtasksChanged {
+            for row in subtaskRows { row.removeFromSuperview() }
+            subtaskRows = SubtaskRowView.rows(pane: PaneId(uuid: thread.id.uuid), tasks: entry.subtasks)
+            for row in subtaskRows {
+                row.theme = theme
+                row.translatesAutoresizingMaskIntoConstraints = false
+                tasks.addArrangedSubview(row)
+                row.heightAnchor.constraint(equalToConstant: PaneRowView.height).isActive = true
+                row.widthAnchor.constraint(equalTo: tasks.widthAnchor).isActive = true
+            }
+            tasks.isHidden = subtaskRows.isEmpty
+            bottomToTasks?.isActive = false
+            bottomToLines?.isActive = false
+            (subtaskRows.isEmpty ? bottomToLines : bottomToTasks)?.isActive = true
+        }
+        setAccessibilityLabel(([titleLabel.stringValue, ProjectThreadPresentation.detail(thread), step ?? "", metaLabel.stringValue]
+            + entry.subtasks.map { "Running \($0.title)" }).filter { !$0.isEmpty }.joined(separator: ". "))
+        var tip = [thread.title]
+        if let note = thread.note, !note.isEmpty { tip.append(note) }
+        if let latest = thread.latest { tip.append(latest) }
+        if let model = thread.resolvedModel ?? thread.model { tip.append("Model: \(model)") }
+        if let reason = thread.routingReason, !reason.isEmpty { tip.append("Route: \(reason)") }
+        for lane in thread.lanes {
+            tip.append("Lane: \(lane.directory)" + (lane.branch.map { " (\($0)\(lane.base.map { " → \($0)" } ?? ""))" } ?? ""))
+        }
+        toolTip = tip.joined(separator: "\n")
+        themeDidChange()
+    }
 
     override func themeDidChange() {
         super.themeDidChange()
         logo.image = AgentLogo.image(for: thread.provider.activityProvider, size: 16, theme: theme)
         titleLabel.textColor = theme.fg
-        metaLabel.textColor = theme.fgMuted
-        ageLabel.textColor = theme.fgMuted
-        let text = ProjectThreadPresentation.detail(thread)
+        stepLabel.textColor = theme.fgDim
+        metaLabel.textColor = theme.fgDim
+        timeLabel.textColor = theme.fgDim
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineBreakMode = .byTruncatingTail
-        let attributed = NSMutableAttributedString(string: text, attributes: [
+        let attributed = NSMutableAttributedString(string: ProjectThreadPresentation.detail(thread), attributes: [
             .foregroundColor: theme.fgMuted, .font: AppFont.small, .paragraphStyle: paragraph,
         ])
         if let state = ProjectThreadPresentation.state(thread) {
@@ -881,12 +1017,18 @@ final class ProjectThreadGroupHeader: HoverView {
     var isCollapsed = false { didSet { themeDidChange() } }
     private let chevron = NSImageView()
     private let titleLabel: NSTextField
-    private let countLabel: NSTextField
+    private let countLabel = makeLabel("0", font: AppFont.footnote)
+    var count = 0 {
+        didSet {
+            guard count != oldValue else { return }
+            countLabel.stringValue = "\(count)"
+            setAccessibilityLabel("\(title), \(count)")
+        }
+    }
 
-    init(title: String, count: Int, theme: AppTheme) {
+    init(title: String, theme: AppTheme) {
         self.title = title
         titleLabel = makeLabel(title, font: AppFont.footnoteMedium)
-        countLabel = makeLabel("\(count)", font: AppFont.footnote)
         super.init(frame: .zero)
         self.theme = theme
         translatesAutoresizingMaskIntoConstraints = false
@@ -905,7 +1047,7 @@ final class ProjectThreadGroupHeader: HoverView {
         ])
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
-        setAccessibilityLabel("\(title), \(count)")
+        setAccessibilityLabel(title)
         themeDidChange()
     }
 

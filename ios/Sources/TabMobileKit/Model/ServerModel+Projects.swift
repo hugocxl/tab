@@ -60,22 +60,7 @@ extension ServerModel {
 
     /// `thread` with its status and attention from the server's live activity, if it reports the agent.
     public func liveThread(_ thread: ProjectThread) -> ProjectThread {
-        guard let agent = agentActivity(thread.id) else { return thread }
-        var thread = thread
-        thread.status = Self.chatStatus(agent)
-        if let attention = agent.attention { thread.attention = attention }
-        if let note = agent.note, !note.isEmpty { thread.note = note }
-        return thread
-    }
-
-    /// An agent's live state as a conversation's status.
-    static func chatStatus(_ agent: AgentActivity) -> AgentChatStatus {
-        if agent.condition == .failed { return .failed }
-        switch agent.state {
-        case .working: return .working
-        case .blocked: return .waiting
-        case .idle, .unknown: return .idle
-        }
+        thread.live(agentActivity(thread.id))
     }
 
     /// The repository's name, for a lane's label.

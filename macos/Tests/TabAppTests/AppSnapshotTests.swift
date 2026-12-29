@@ -31,7 +31,15 @@ final class AppSnapshotTests: XCTestCase {
         try? await Task.sleep(nanoseconds: 500_000_000)
         let threads = [ProjectThread(id: SessionId(), title: "Fix the login bug", provider: .claude, status: .working),
                        ProjectThread(id: SessionId(), title: "Write release notes", provider: .codex, status: .idle, turnCount: 2)]
-        model.projectThreads[project.id] = threads
+        let busy = ProjectThread(id: SessionId(), title: "Port the parser", provider: .claude, status: .idle, note: "Porting the parser to Swift",
+                                 turnCount: 1, resolvedModel: "claude-opus-5-6[1m]", latest: "Editing Parser.swift")
+        model.projectThreads[project.id] = threads + [busy]
+        model.connection(.local)?.activity.agents = [
+            AgentActivity(session: busy.id, repository: project.id, provider: .claude, state: .working,
+                          workingSince: UInt64(Date().timeIntervalSince1970 * 1000) - 90_000, subtasks: [
+                              AgentSubtask(id: "1", title: "Review the parser", startedAt: UInt64(Date().timeIntervalSince1970 * 1000) - 60_000),
+                              AgentSubtask(id: "2", title: "swift test", shell: true, command: "swift test")]),
+        ]
         model.notify(.activity)
         try? await Task.sleep(nanoseconds: 300_000_000)
         try render(window.contentView, to: output + "/project.png")

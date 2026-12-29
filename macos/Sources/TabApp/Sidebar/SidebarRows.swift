@@ -616,18 +616,19 @@ final class SubtaskRowView: ThemedView {
     private var continues = false
 
     /// The rows for a pane's subtasks: up to `maxShown`, then one that counts the rest.
-    static func rows(for pane: ActivityCardData.PaneRow) -> [SubtaskRowView] {
-        let tasks = pane.subtasks
+    static func rows(for pane: ActivityCardData.PaneRow) -> [SubtaskRowView] { rows(pane: pane.id, tasks: pane.subtasks) }
+
+    static func rows(pane: PaneId, tasks: [ActivityCardData.PaneRow.Subtask]) -> [SubtaskRowView] {
         // A count row only when it saves a line.
         let shown = tasks.count > maxShown + 1 ? Array(tasks.prefix(maxShown)) : tasks
         var rows = shown.map {
-            SubtaskRowView(pane: pane.id, thread: $0.thread, iconKind: $0.icon, title: $0.title, since: $0.since,
+            SubtaskRowView(pane: pane, thread: $0.thread, iconKind: $0.icon, title: $0.title, since: $0.since,
                            status: $0.status ?? .background)
         }
         let rest = tasks.count - shown.count
         if rest > 0 {
             let threads = tasks.contains { $0.thread != nil }
-            rows.append(SubtaskRowView(pane: pane.id, thread: nil, opensPane: !threads, iconKind: nil,
+            rows.append(SubtaskRowView(pane: pane, thread: nil, opensPane: !threads, iconKind: nil,
                                        title: threads ? "\(rest) more threads" : "\(rest) more running", since: nil, status: nil))
         }
         rows.dropLast().forEach { $0.continues = true }

@@ -825,12 +825,18 @@ public struct ProjectThread: Codable, Hashable, Sendable, Identifiable {
     public var lanes: [ProjectLane]
     /// The conversation that started this thread (usually the coordinator, or a parent thread).
     public var parent: SessionId?
+    /// The model the provider actually runs, when `model` is nil or an alias such as `opus`.
+    public var resolvedModel: String?
+    /// While it works, the step it is on, such as `Editing Pane.swift`; at rest, how its last
+    /// reply starts. One line.
+    public var latest: String?
 
     public init(id: SessionId, title: String, provider: AgentChatProvider, providerID: String? = nil, model: String? = nil,
                 status: AgentChatStatus, attention: AgentAttention.Reason? = nil, note: String? = nil,
                 startedAt: Date? = nil, updatedAt: Date? = nil, createdAt: Date? = nil, turnCount: Int = 0,
                 archived: Bool = false, profile: ProjectModelProfile? = nil, routingReason: String? = nil,
-                group: String? = nil, lanes: [ProjectLane] = [], parent: SessionId? = nil) {
+                group: String? = nil, lanes: [ProjectLane] = [], parent: SessionId? = nil,
+                resolvedModel: String? = nil, latest: String? = nil) {
         self.id = id
         self.title = title
         self.provider = provider
@@ -849,6 +855,8 @@ public struct ProjectThread: Codable, Hashable, Sendable, Identifiable {
         self.group = group
         self.lanes = lanes
         self.parent = parent
+        self.resolvedModel = resolvedModel
+        self.latest = latest
     }
 
     public init(from decoder: Decoder) throws {
@@ -871,6 +879,33 @@ public struct ProjectThread: Codable, Hashable, Sendable, Identifiable {
         group = try c("group")
         lanes = try c("lanes")
         parent = try c("parent")
+        resolvedModel = try c("resolvedModel")
+        latest = try c("latest")
+    }
+}
+
+extension ProjectThread {
+    /// Its model by name, such as `Opus 5.6`: the one that runs, else the one chosen.
+    public var modelTitle: String? { (resolvedModel ?? model).map(AgentModelName.title) }
+
+    /// The thread as its agent is now. The server's activity is newer than the thread list, and
+    /// counts an agent whose background agents still run as working.
+    public func live(_ agent: AgentActivity?) -> ProjectThread {
+        guard let agent else { return self }
+        var thread = self
+        if agent.condition == .failed {
+            thread.status = .failed
+        } else {
+            switch agent.state {
+            case .working: thread.status = .working
+            case .blocked: thread.status = .waiting
+            case .idle, .unknown: thread.status = .idle
+            }
+        }
+        thread.attention = agent.attention
+        if let note = agent.note, !note.isEmpty { thread.note = note }
+        if let since = agent.workingSince { thread.startedAt = Date(timeIntervalSince1970: TimeInterval(since) / 1000) }
+        return thread
     }
 }
 

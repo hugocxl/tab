@@ -173,7 +173,7 @@ final class ProjectInfoViewController: UITableViewController, UIDocumentPickerDe
 
     private func modelTitle(_ model: String?, choice: ProjectProviderChoice?) -> String {
         guard let model else { return "Default" }
-        return choice.flatMap { catalogs[$0.id]?.first { $0.id == model }?.title } ?? model
+        return choice.flatMap { catalogs[$0.id]?.first { $0.id == model }?.title } ?? AgentModelName.title(model)
     }
 
     // MARK: Table

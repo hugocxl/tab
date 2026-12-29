@@ -142,10 +142,39 @@ final class ProjectPanelsTests: XCTestCase {
                        "Waiting for answer · Which icon?")
         XCTAssertEqual(ProjectThreadPresentation.detail(thread("a", status: .idle, model: "gpt-5")), "Not started")
         XCTAssertEqual(ProjectThreadPresentation.detail(thread("a", status: .idle, turns: 2)), "Done")
-        XCTAssertEqual(ProjectThreadPresentation.meta(thread("a", status: .idle, model: "gpt-5"), lane: "fix in api"), "gpt-5 · fix in api")
+        XCTAssertEqual(ProjectThreadPresentation.meta(thread("a", status: .idle, model: "gpt-5"), lane: "fix in api"), "GPT-5 · fix in api")
         XCTAssertEqual(ProjectThreadPresentation.count(1), "1 thread")
         XCTAssertEqual(ProjectThreadPresentation.count(3), "3 threads")
         XCTAssertEqual(ProjectThreadsPanelContent.title(from: "Fix the build\nthen run tests"), "Fix the build")
+    }
+
+    func testThreadRowsShowTheStepModelAndWhatTheThreadRuns() throws {
+        var working = thread("a", status: .working, note: "Porting the parser", model: "opus")
+        working.resolvedModel = "claude-opus-5-6"
+        working.latest = "Editing Parser.swift"
+        XCTAssertEqual(ProjectThreadPresentation.step(working), "Editing Parser.swift")
+        XCTAssertEqual(ProjectThreadPresentation.meta(working, lane: nil), "Opus 5.6")
+        let theme = AppTheme(systemIsDark: true)
+        let row = ProjectThreadRow(entry: .init(thread: working), theme: theme)
+        XCTAssertEqual(row.detailText, "Porting the parser")
+        XCTAssertEqual(row.stepText, "Editing Parser.swift")
+        XCTAssertTrue(row.subtaskRows.isEmpty)
+
+        // The server lists a thread as idle while its background agents run; its activity says otherwise.
+        var idle = working
+        idle.status = .idle
+        let agent = AgentActivity(session: idle.id, repository: RepositoryId(), provider: .claude, state: .working, workingSince: 1_000,
+                                  subtasks: [AgentSubtask(id: "1", title: "Review the parser"),
+                                             AgentSubtask(id: "2", title: "swift test", shell: true, command: "swift test")])
+        let live = idle.live(agent)
+        XCTAssertEqual(live.status, .working)
+        XCTAssertEqual(ProjectThreadGroup.of(live), .working)
+        row.entry = .init(thread: live, subtasks: ActivityCardData.subtasks(of: agent))
+        XCTAssertEqual(row.subtaskRows.count, 2)
+
+        working.note = nil
+        XCTAssertEqual(ProjectThreadPresentation.detail(working), "Editing Parser.swift")
+        XCTAssertNil(ProjectThreadPresentation.step(working), "the step isn't said twice")
     }
 
     func testThreadMenuOffersStopOnlyWhileRunning() throws {
@@ -367,8 +396,8 @@ final class ProjectPanelsTests: XCTestCase {
                       efforts: [.high], effort: nil)
         XCTAssertEqual(popups.providerPopup.itemTitles, ["Default", "Claude"])
         XCTAssertEqual(popups.providerPopup.titleOfSelectedItem, "Claude")
-        XCTAssertEqual(popups.modelPopup.itemTitles, ["Default", "Opus", "sonnet"])
-        XCTAssertEqual(popups.modelPopup.titleOfSelectedItem, "sonnet")
+        XCTAssertEqual(popups.modelPopup.itemTitles, ["Default", "Opus", "Sonnet"])
+        XCTAssertEqual(popups.modelPopup.titleOfSelectedItem, "Sonnet")
         XCTAssertEqual(popups.effortPopup.itemTitles, ["Default", "High"])
     }
 

@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.242.2 - 2026-12-29
+
+### Changed
+
+- A project's threads show what each one is doing, the agents and commands it runs, and its model by name.
+
 ## 0.242.1 - 2026-12-27
 
 ### Fixed

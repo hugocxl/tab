@@ -367,20 +367,22 @@ struct ActivityCardData: Equatable {
         default: started = nil
         }
         let since = started.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) }
-        let subtasks = (agent?.subtasks ?? []).map { task -> PaneRow.Subtask in
-            let subtaskIcon: PaneRow.Icon
-            if task.shell {
-                subtaskIcon = TerminalCommandIcon.subtaskIcon(command: task.command, title: task.title)
-            } else if let provider = task.provider ?? agent?.provider {
-                subtaskIcon = .agent(provider)
-            } else {
-                subtaskIcon = .kind(.agent)
-            }
-            return PaneRow.Subtask(id: task.id, icon: subtaskIcon, title: task.title, shell: task.shell,
-                                   since: task.startedAt.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) })
-        }
+        let subtasks = subtasks(of: agent)
         return PaneRow(id: pane.id, icon: icon, title: text, detail: detail, status: status, workingSince: since, active: active,
                        topic: topic, subtasks: notifications.showsInTabs(.working) ? subtasks : [])
+    }
+
+    /// The agents and shells `agent` started that still run.
+    @MainActor
+    static func subtasks(of agent: AgentActivity?) -> [PaneRow.Subtask] {
+        guard let agent else { return [] }
+        return (agent.subtasks ?? []).map { task in
+            PaneRow.Subtask(id: task.id,
+                            icon: task.shell ? TerminalCommandIcon.subtaskIcon(command: task.command, title: task.title)
+                                : .agent(task.provider ?? agent.provider),
+                            title: task.title, shell: task.shell,
+                            since: task.startedAt.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) })
+        }
     }
 
     /// A project's card: its icon and name, what its coordinator and

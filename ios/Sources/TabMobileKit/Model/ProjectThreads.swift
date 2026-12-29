@@ -42,7 +42,7 @@ public enum ProjectThreadPresentation {
             guard filter.includes(thread) else { return false }
             guard !query.isEmpty else { return true }
             let lanes = thread.lanes.flatMap { [$0.name, $0.branch] }
-            return ([thread.title, thread.note, thread.model, thread.group, thread.profile?.rawValue, thread.routingReason] + lanes)
+            return ([thread.title, thread.note, thread.model, thread.modelTitle, thread.latest, thread.group, thread.profile?.rawValue, thread.routingReason] + lanes)
                 .contains { $0?.localizedCaseInsensitiveContains(query) == true }
         }
     }
@@ -112,7 +112,8 @@ public enum ProjectThreadPresentation {
         if thread.status == .failed { return "Failed" }
         if thread.status == .waiting { return "Waiting for you" }
         if let note = thread.note?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty { return note }
-        let parts = [thread.profile?.title, thread.model, thread.group.map { "#\($0)" },
+        if thread.status == .working, let latest = thread.latest { return latest }
+        let parts = [thread.profile?.title, thread.modelTitle, thread.group.map { "#\($0)" },
                      (thread.updatedAt ?? thread.createdAt).map { relative($0, now: now) }]
         let line = parts.compactMap(\.self).joined(separator: " · ")
         return line.isEmpty ? (thread.status == .working ? "Working" : "Not started") : line
