@@ -46,6 +46,8 @@ final class ProjectTests: XCTestCase {
         let requests: [ProjectRequest] = [
             .create(ProjectCreate(name: "Beta", description: "Ship it", threadProvider: .codex, routing: routing)),
             .list,
+            .sync(cursor: nil),
+            .sync(cursor: "1f-3"),
             .read(project: project),
             .update(ProjectUpdate(project: project, name: "Gamma", clearIcon: true, clearCoordinatorProvider: true,
                                   coordinatorAutoResetTokens: 250_000, clearThreadProvider: true, routing: routing, archived: true)),
@@ -59,10 +61,12 @@ final class ProjectTests: XCTestCase {
                                               provider: .claude, effort: .low, profile: .deep,
                                               excludeProviders: ["claude-personal"], group: "batch-1",
                                               groupSize: 3, notify: .onAllDone, repositories: [RepositoryId(), RepositoryId()],
-                                              worktree: "invoice-export", openLane: true, reportToCoordinator: true)),
+                                              worktree: "invoice-export", openLane: true, reportToCoordinator: true, allowStaleBase: true,
+                                              after: [SessionId()], check: "swift test", mergesWhenDone: true)),
+            .startThread(project: project, thread: SessionId()),
             .compareThreads(project: project, title: "Compare", prompt: "Review auth",
                             providers: ["claude", "codex"], model: "gpt-5", effort: .high, group: "cmp-1",
-                            notify: .onFailureOrAllDone, repositories: [], worktree: "auth"),
+                            notify: .onFailureOrAllDone, repositories: [], worktree: "auth", allowStaleBase: true),
             .compareThreads(project: project, title: nil, prompt: "Review auth", providers: ["claude", "codex"],
                             model: nil, effort: nil, group: nil, notify: nil, repositories: [], worktree: nil),
             .deleteThread(project: project, thread: SessionId(), force: true),
@@ -95,11 +99,13 @@ final class ProjectTests: XCTestCase {
         let thread = ProjectThread(id: SessionId(), title: "Survey", provider: .codex, status: .working,
                                    attention: .finished, note: "Halfway", turnCount: 2, archived: true,
                                    profile: .review, routingReason: "review · codex", group: "batch-1",
-                                   lanes: [lane], parent: SessionId())
+                                   lanes: [lane], parent: SessionId(), phase: .checking)
         let replies: [ProjectReply] = [
             .created(project: RepositoryDescriptor(id: project, directory: "/p/beta", name: "Beta", kind: .project),
                      snapshot: snapshot),
             .list([snapshot]),
+            .sync(ProjectSync(cursor: "1f-4", full: false, projects: [snapshot], removed: [ProjectId()],
+                              threads: [.init(project: project, changed: [thread], removed: [SessionId()])])),
             .snapshot(snapshot),
             .deleted(project),
             .threads([thread]),

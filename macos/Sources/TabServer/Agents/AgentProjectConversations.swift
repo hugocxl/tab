@@ -34,6 +34,8 @@ struct AgentProjectStart: Sendable {
     var groupSize: Int?
     /// When the group reports back to its parent.
     var notify: ProjectThreadNotify?
+    /// What Tab does once its agent finishes.
+    var flow: ThreadFlow?
 }
 
 /// Server-held metadata for one project thread alongside its `AgentChatSnapshot`.
@@ -46,6 +48,10 @@ struct AgentProjectThreadMeta: Sendable {
     var lanes: [ProjectLane]
     /// The command it waits on, when Tab runs one for it.
     var job: String?
+    /// Since when it has said nothing, once that is long enough to matter.
+    var stalledSince: Date?
+    /// What Tab does with its finished work now.
+    var phase: ProjectThreadPhase?
 }
 
 extension AgentSessions {
@@ -88,6 +94,7 @@ extension AgentSessions {
             entry.threadGroupSize = start.group == nil ? nil : start.groupSize
             entry.threadNotify = start.notify
             entry.threadLanes = start.lanes
+            entry.threadFlow = start.flow
             if let parent = start.parent, entries[parent].map({ $0.snapshot.status != .closed }) == true {
                 entry.snapshot.parent = parent
                 parents.insert(parent)
@@ -117,15 +124,24 @@ extension AgentSessions {
 
     /// Every conversation belonging to `project` with its project thread metadata.
     func projectThreads(project: ProjectId) -> [(snapshot: AgentChatSnapshot, meta: AgentProjectThreadMeta)] {
+        projectThreads(projects: [project])[project] ?? []
+    }
+
+    /// The same for each of `projects`, in one pass over the conversations.
+    func projectThreads(projects: Set<ProjectId>) -> [ProjectId: [(snapshot: AgentChatSnapshot, meta: AgentProjectThreadMeta)]] {
         queue.sync {
-            entries.values.compactMap { entry in
-                guard !entry.archived, entry.projectId == project || entry.snapshot.repository == project else { return nil }
-                let meta = AgentProjectThreadMeta(
-                    project: project, archived: entry.threadArchived, profile: entry.threadProfile,
-                    routingReason: entry.threadRoutingReason, group: entry.threadGroup, lanes: entry.threadLanes,
-                    job: jobs(of: entry.snapshot.session).first?.title)
-                return (entry.snapshot, meta)
+            var found: [ProjectId: [(snapshot: AgentChatSnapshot, meta: AgentProjectThreadMeta)]] = [:]
+            for entry in entries.values where !entry.archived {
+                for project in Set([entry.projectId, entry.snapshot.repository].compactMap { $0 }) where projects.contains(project) {
+                    let meta = AgentProjectThreadMeta(
+                        project: project, archived: entry.threadArchived, profile: entry.threadProfile,
+                        routingReason: entry.threadRoutingReason, group: entry.threadGroup, lanes: entry.threadLanes,
+                        job: jobs(of: entry.snapshot.session).first?.title, stalledSince: entry.stalledSince,
+                        phase: entry.snapshot.status == .idle ? entry.phase : nil)
+                    found[project, default: []].append((entry.snapshot, meta))
+                }
             }
+            return found
         }
     }
 
@@ -391,7 +407,7 @@ extension AgentSessions {
                 text: "Coordinator context reached \(usedText) tokens (auto-reset limit: \(limitText)). Saving active state to MEMORY.md before starting a fresh session."))
             let snapshot = entry.snapshot
             let prompt = AgentPrompt(
-                text: "Your context reached \(usedText) tokens (the project's \(limitText) auto-reset limit). "
+                text: Self.flushPromptOpening + " \(usedText) tokens (the project's \(limitText) auto-reset limit). "
                     + "Before Tab starts a fresh coordinator session, save what only you know with `tab project memory`: "
                     + "decisions, open questions and next steps, in the notes this project keeps for them or else in MEMORY.md "
                     + "(concise, under 12 KB). Tab itself hands over the open threads, their lanes and any reports still to come, "
@@ -410,6 +426,8 @@ extension AgentSessions {
             }
         }
     }
+
+    static let flushPromptOpening = "Your context reached"
 
     /// Whether `session` is still idle with an empty inbox and waiting to complete its automatic rollover.
     func canCompleteCoordinatorRollover(_ session: SessionId) -> Bool {

@@ -36,24 +36,27 @@ enum WorktreeProcesses {
         path == directory || path.hasPrefix(directory.hasSuffix("/") ? directory : directory + "/")
     }
 
-    /// Every process's working directory, from `lsof`.
+    /// The working directory of every process of this user, asked of the kernel, which takes a
+    /// few milliseconds where `lsof` takes a good part of a second. Other users' can't be read.
     static func workingDirectories() throws -> [(pid_t, String)] {
-        let output: ProcessOutput
-        do {
-            output = try ProcessRunner.run("/usr/sbin/lsof", ["-n", "-P", "-a", "-d", "cwd", "-Fpn0"],
-                                           environment: GitCommand.environment(), timeout: 20)
-        } catch {
-            throw gitError("Couldn't list processes: \(error)")
+        var pids: [pid_t] = []
+        var count = proc_listallpids(nil, 0)
+        // Processes start between asking how many there are and listing them.
+        repeat {
+            guard count > 0 else { throw gitError("Couldn't list processes: \(String(cString: strerror(errno)))") }
+            pids = [pid_t](repeating: 0, count: Int(count) + 64)
+            count = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.stride))
+        } while Int(count) >= pids.count
+        guard count > 0 else { throw gitError("Couldn't list processes: \(String(cString: strerror(errno)))") }
+        var info = proc_vnodepathinfo()
+        let size = Int32(MemoryLayout<proc_vnodepathinfo>.size)
+        return pids.prefix(Int(count)).compactMap { pid in
+            guard pid > 0, proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, size) == size else { return nil }
+            let path = withUnsafeBytes(of: &info.pvi_cdir.vip_path) { raw in
+                String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
+            }
+            return path.isEmpty ? nil : (pid, path)
         }
-        // lsof exits 1 when some processes can't be inspected; its output is still complete for ours.
-        var pid: pid_t?
-        var result: [(pid_t, String)] = []
-        for field in output.stdoutText.split(separator: "\0") {
-            let record = field.hasPrefix("\n") ? field.dropFirst() : field
-            if record.hasPrefix("p") { pid = pid_t(record.dropFirst()) }
-            if record.hasPrefix("n"), let pid { result.append((pid, String(record.dropFirst()))) }
-        }
-        return result
     }
 
     /// The process's start time, which tells a reused pid apart.

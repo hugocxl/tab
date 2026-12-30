@@ -851,6 +851,19 @@ final class MCPCommandTests: XCTestCase {
         XCTAssertEqual(plain, .thread(.new(project: nil, title: nil, provider: nil, model: nil, effort: nil,
                                            worktree: "readiness-review", openLane: false, prompt: "Work in background"), json: false))
 
+        let old = try CLIParser.parse(["thread", "new", "--worktree", "fix", "--allow-stale-base", "--", "Fix 1.0"]).command
+        XCTAssertEqual(old, .thread(.new(project: nil, title: nil, provider: nil, model: nil, effort: nil, worktree: "fix",
+                                         allowStaleBase: true, prompt: "Fix 1.0"), json: false))
+        XCTAssertThrowsError(try CLIParser.parse(["thread", "new", "--allow-stale-base", "--", "Fix 1.0"]))
+        let flow = try CLIParser.parse(["thread", "new", "--worktree", "ship", "--after", "wispy-cedar", "--after", "calm-river",
+                                        "--check", "swift test", "--merge", "--", "Ship it"]).command
+        XCTAssertEqual(flow, .thread(.new(project: nil, title: nil, provider: nil, model: nil, effort: nil, worktree: "ship",
+                                          after: ["wispy-cedar", "calm-river"], check: "swift test", merges: true, prompt: "Ship it"), json: false))
+        XCTAssertEqual(try CLIParser.parse(["thread", "start", "wispy-cedar"]).command, .thread(.start(project: nil, thread: "wispy-cedar"), json: false))
+        for refused in [["--merge"], ["--after", "a-b", "--after", "a-b"], ["--check", " "], ["--compare", "claude,codex", "--worktree", "x", "--merge"]] {
+            XCTAssertThrowsError(try CLIParser.parse(["thread", "new"] + refused + ["--", "Work"]), "\(refused)")
+        }
+
         let promote = try CLIParser.parse(["thread", "open", "spry-bison", "--project", "Vitruve", "--json"]).command
         XCTAssertEqual(promote, .thread(.open(project: "Vitruve", thread: "spry-bison"), json: true))
 

@@ -49,7 +49,7 @@ public enum ProjectThreadPresentation {
 
     /// Whether the thread's agent is at work or waits on the person.
     public static func running(_ thread: ProjectThread) -> Bool {
-        thread.status == .working || thread.status == .waiting
+        thread.status == .working || thread.status == .waiting || thread.phase != nil
     }
 
     /// Whether the thread waits on the person: a question, an approval or a failure.
@@ -61,7 +61,8 @@ public enum ProjectThreadPresentation {
 
     public static func mark(_ thread: ProjectThread) -> ProjectThreadMark {
         if thread.status == .failed || thread.attention == .failed { return .failed }
-        if thread.status == .working { return .working }
+        if thread.status == .working || thread.phase == .checking || thread.phase == .merging { return .working }
+        if thread.phase == .queued { return .none }
         if thread.status == .waiting || thread.attention == .needsApproval || thread.attention == .needsInput { return .attention }
         if thread.status == .idle && thread.turnCount > 0 { return .done }
         return .none
@@ -111,6 +112,15 @@ public enum ProjectThreadPresentation {
         }
         if thread.status == .failed { return "Failed" }
         if thread.status == .waiting { return "Waiting for you" }
+        switch thread.phase {
+        case .queued?: return ["Queued", thread.latest].compactMap(\.self).joined(separator: " · ")
+        case .checking?: return "Checking its work"
+        case .merging?: return "Merging its lane"
+        case nil: break
+        }
+        if thread.status == .working, let since = thread.stalledSince {
+            return "No activity since \(since.formatted(date: .omitted, time: .shortened))"
+        }
         if let note = thread.note?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty { return note }
         if thread.status == .working, let latest = thread.latest { return latest }
         let parts = [thread.profile?.title, thread.modelTitle, thread.group.map { "#\($0)" },
@@ -156,6 +166,7 @@ public enum ProjectLanePresentation {
         if status.behind > 0 { parts.append("\(status.behind) behind") }
         if status.changedFiles > 0 { parts.append(status.changedFiles == 1 ? "1 file changed" : "\(status.changedFiles) files changed") }
         if status.uncommitted > 0 { parts.append("\(status.uncommitted) uncommitted") }
+        if status.baseBehind > 0 { parts.append("base \(status.baseBehind) behind its remote") }
         return parts.isEmpty ? "No changes" : parts.joined(separator: " · ")
     }
 

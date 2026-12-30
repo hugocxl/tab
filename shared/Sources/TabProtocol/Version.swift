@@ -13,8 +13,9 @@ public struct ProtocolVersion: RawRepresentable, Hashable, Comparable, Codable, 
     public static let v6 = ProtocolVersion(6)
     public static let v7 = ProtocolVersion(7)
     public static let v8 = ProtocolVersion(8)
+    public static let v9 = ProtocolVersion(9)
     /// The version this build speaks.
-    public static let current = v8
+    public static let current = v9
     /// Every version this build speaks.
     public static let supported: [ProtocolVersion] = [current]
 

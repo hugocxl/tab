@@ -14,7 +14,7 @@ enum Threads {
             _ = try await client.identify(.cli)
             switch command {
             case let .new(selector, title, provider, model, effort, profile, excludeProviders, group,
-                          groupSize, notify, repositorySelectors, worktree, openLane, compare, prompt):
+                          groupSize, notify, repositorySelectors, worktree, openLane, compare, allowStaleBase, after, check, merges, prompt):
                 let project = try await project(selector, client: client, target: target)
                 var repositories: [RepositoryId] = []
                 for selector in repositorySelectors {
@@ -24,17 +24,26 @@ enum Threads {
                     let reply = try await client.project(.compareThreads(
                         project: project.id, title: title, prompt: prompt, providers: compare,
                         model: model, effort: effort, group: group, notify: notify,
-                        repositories: repositories, worktree: worktree))
+                        repositories: repositories, worktree: worktree, allowStaleBase: allowStaleBase))
                     guard case .threads(let threads) = reply else { throw CLIError("invalid reply from the server") }
                     Output.list(threads.map(record), columns: listColumns, json: json)
                 } else {
+                    var follows: [SessionId] = []
+                    for selector in after { follows.append(try await thread(selector, in: project, client: client)) }
                     let snapshot = try await create(
                         in: project, title: title, prompt: prompt, provider: provider,
                         model: model, effort: effort, profile: profile, excludeProviders: excludeProviders,
                         group: group, groupSize: groupSize, notify: notify, repositories: repositories,
-                        worktree: worktree, openLane: openLane, client: client)
+                        worktree: worktree, openLane: openLane, allowStaleBase: allowStaleBase, after: follows,
+                        check: check, merges: merges, client: client)
                     Output.record(Panes.agentRecord(snapshot), columns: ["id"], json: json)
                 }
+            case .start(let selector, let threadSelector):
+                let project = try await project(selector, client: client, target: target)
+                let thread = try await thread(threadSelector, in: project, client: client)
+                guard case .thread(let snapshot) = try await client.project(.startThread(project: project.id, thread: thread))
+                else { throw CLIError("invalid reply from the server") }
+                Output.record(Panes.agentRecord(snapshot), columns: ["id"], json: json)
             case .list(let selector, let includeArchived):
                 let project = try await project(selector, client: client, target: target)
                 let reply = try await client.project(.listThreads(project: project.id))
@@ -59,7 +68,7 @@ enum Threads {
                 else { throw CLIError("invalid reply from the server") }
                 if lanes.isEmpty, !json { throw CLIError("the thread works in the project's folder; it has no lane") }
                 Output.list(lanes.map(record), columns: ["name", "branch", "base", "ahead", "behind", "files",
-                                                         "uncommitted", "merged", "directory"], json: json)
+                                                         "uncommitted", "merged", "basebehind", "directory"], json: json)
             case .merge(let selector, let threadSelector, let clean):
                 let project = try await project(selector, client: client, target: target)
                 let thread = try await Agents.resolve(threadSelector, client: client)
@@ -104,11 +113,21 @@ enum Threads {
                 Output.record(Panes.agentRecord(snapshot), columns: ["id"], json: json)
             case .delete(let selector, let threadSelector, let force):
                 let project = try await project(selector, client: client, target: target)
-                let thread = try await Agents.resolve(threadSelector, client: client)
+                let thread = try await thread(threadSelector, in: project, client: client)
                 _ = try await client.project(.deleteThread(project: project.id, thread: thread, force: force))
                 Output.ok(json: json)
             }
         }
+    }
+
+    /// The thread `selector` names, a queued one too, which no agent runs yet.
+    static func thread(_ selector: String, in project: RepositoryDescriptor, client: ServerClient) async throws -> SessionId {
+        if let id = SessionId(string: selector) { return id }
+        guard SessionSelector.isValid(selector) else { return try await Agents.resolve(selector, client: client) }
+        guard case .threads(let threads) = try await client.project(.listThreads(project: project.id)) else {
+            throw CLIError("invalid reply from the server")
+        }
+        return try SessionSelector.resolve(selector, among: threads.map(\.id))
     }
 
     static let listColumns = ["id", "name", "status", "provider", "model", "profile", "group", "lane", "title", "note"]
@@ -191,14 +210,16 @@ enum Threads {
                        model: String?, effort: AgentReasoningEffort?, profile: ProjectModelProfile? = nil,
                        excludeProviders: [String] = [], group: String? = nil, groupSize: Int? = nil,
                        notify: ProjectThreadNotify? = nil, repositories: [RepositoryId] = [], worktree: String? = nil,
-                       openLane: Bool = false, client: ServerClient) async throws -> AgentChatSnapshot {
+                       openLane: Bool = false, allowStaleBase: Bool = false, after: [SessionId] = [],
+                       check: String? = nil, merges: Bool = false,
+                       client: ServerClient) async throws -> AgentChatSnapshot {
         let (provider, providerID) = try await self.provider(name, client: client)
         let thread = ProjectThreadCreate(
             project: project.id, title: title, prompt: prompt, provider: provider,
             providerID: providerID, model: model, effort: effort, profile: profile,
             excludeProviders: excludeProviders.isEmpty ? nil : excludeProviders,
             group: group, groupSize: groupSize, notify: notify, repositories: repositories, worktree: worktree,
-            openLane: openLane)
+            openLane: openLane, allowStaleBase: allowStaleBase, after: after, check: check, mergesWhenDone: merges)
         do {
             try thread.validate()
         } catch {
@@ -213,11 +234,13 @@ enum Threads {
         .object([
             "id": .string(thread.id.description),
             "name": .string(SessionName.of(thread.id)),
-            "status": .string(thread.status.rawValue),
+            "status": .string(thread.phase?.rawValue ?? thread.status.rawValue),
+            "latest": thread.latest.map(JSONValue.string) ?? .null,
             "provider": .string(thread.providerID ?? thread.provider.rawValue),
             "model": thread.model.map(JSONValue.string) ?? .null,
             "title": .string(thread.title),
             "note": thread.note.map(JSONValue.string) ?? .null,
+            "stalledSince": thread.stalledSince.map { .string($0.formatted(.iso8601)) } ?? .null,
             "attention": thread.attention.map { .string($0.rawValue) } ?? .null,
             "turns": .int(Int64(thread.turnCount)),
             "archived": .bool(thread.archived),
@@ -282,6 +305,7 @@ enum Threads {
         fields["files"] = .int(Int64(status.changedFiles))
         fields["uncommitted"] = .int(Int64(status.uncommitted))
         fields["merged"] = .bool(status.merged)
+        fields["basebehind"] = .int(Int64(status.baseBehind))
         return .object(fields)
     }
 

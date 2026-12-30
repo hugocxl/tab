@@ -235,6 +235,21 @@ extension AgentSessions {
         }
     }
 
+    /// The agents the reports in the records at `indices` are about, each of a group's.
+    private func reportsOn(_ entry: Entry, _ indices: Set<Int>) -> Set<SessionId> {
+        var found: Set<SessionId> = []
+        for index in indices {
+            let record = entry.inbox.records[index]
+            if let child = record.report { found.insert(child) }
+            if let group = record.reportGroup {
+                found.formUnion(entries.values.filter {
+                    $0.snapshot.parent == entry.snapshot.session && $0.threadGroup == group
+                }.map(\.snapshot.session))
+            }
+        }
+        return found
+    }
+
     private func deliverInbox(_ entry: Entry, index: Int) throws {
         guard !entry.submitting, entry.deliveryID == nil, entry.interrupting == nil,
               entry.snapshot.status != .waiting, entry.snapshot.status != .closed,
@@ -273,6 +288,7 @@ extension AgentSessions {
                 throw AgentRuntimeError("This prompt uses different model or plan settings. It must wait for the next turn.")
             }
         } else { entry.snapshot.planMode = prompt.planMode }
+        let children = report ? reportsOn(entry, Set([index] + coalescedIndices)) : []
         try mutateInbox(entry) { inbox in
             if !coalescedIndices.isEmpty {
                 inbox.records[index].prompt = prompt
@@ -287,6 +303,18 @@ extension AgentSessions {
             inbox.records[index].display?.scheduledAt = nil
             inbox.records[index].display?.error = nil
             inbox.records[index].display?.revision += 1
+        }
+        // Where its other threads stand comes with the report, so the agent needn't ask. What Tab itself
+        // sent it back for says nothing of others.
+        var taken: [SessionId: String] = [:]
+        var sentText = prompt.text
+        if report, children != [entry.snapshot.session] {
+            for child in children { taken[child] = entries[child]?.reportedOutcome }
+            if let board = board(for: entry, leavingOut: children) {
+                let whole = sentText + "\n\n" + AgentReportFraming.agentOnly(board)
+                if whole.utf8.count <= Limits.maxInput { sentText = whole }
+                entry.restatesBoard = false
+            }
         }
         let marked = entry.inboxSaves
         let attemptID = UUID().uuidString
@@ -305,6 +333,7 @@ extension AgentSessions {
                         guard let index = inbox.records.firstIndex(where: { $0.id == prompt.id }) else { return }
                         switch outcome {
                         case .success(let snapshot) where snapshot.status != .failed && snapshot.status != .closed:
+                            entry.reportsTaken.merge(taken) { _, new in new }
                             inbox.records[index].prompt = nil
                             inbox.records[index].display = nil
                         case .success(let snapshot) where snapshot.status == .failed && snapshot.turns?.last?.rateLimit != nil:
@@ -340,7 +369,7 @@ extension AgentSessions {
                     guard !stopping, entry.snapshot.status != .closed, entry.deliveryID == attemptID, !entry.deliveryCancelled else {
                         throw AgentDeliveryNotStarted()
                     }
-                    try begin(.send(session: id, text: prompt.text, model: prompt.model, reasoningEffort: prompt.effort,
+                    try begin(.send(session: id, text: sentText, model: prompt.model, reasoningEffort: prompt.effort,
                                     provider: prompt.provider, attachments: prompt.attachments, providerID: prompt.providerID),
                               continuation: delivered, deliveryID: attemptID)
                 } catch { delivered.resume(throwing: error) }

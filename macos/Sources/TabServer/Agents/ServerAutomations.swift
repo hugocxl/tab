@@ -51,4 +51,5 @@ final class LockedBox<Value: Sendable>: @unchecked Sendable {
     init(_ value: Value) { self.value = value }
     func set(_ value: Value) { lock.withLock { self.value = value } }
     func get() -> Value { lock.withLock { value } }
+    func update(_ change: (inout Value) -> Void) { lock.withLock { change(&value) } }
 }

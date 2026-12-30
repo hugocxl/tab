@@ -582,20 +582,256 @@ final class ProjectLaneTests: XCTestCase {
         else { return XCTFail() }
         XCTAssertFalse(FileManager.default.fileExists(atPath: ownedLane[0].directory))
     }
+
+    // MARK: Prepared worktrees
+
+    func testAPreparedWorktreeBecomesTheNextLane() async throws {
+        let fixture = try Fixture()
+        let api = try fixture.repository("api")
+        let (project, config) = try fixture.project(links: [ProjectRepositoryLink(repository: api.id)])
+        func lane(_ name: String) throws -> ProjectLane {
+            try fixture.server.server.makeLanes(project: project.id, config: config, repositories: [api.id], worktree: name)[0]
+        }
+        _ = try lane("first")
+        try await fixture.waitForPrepared(PreparedWorktrees.perRepository)
+        // The base moves on after its files were prepared.
+        try fixture.commit(in: api.directory.rawValue, file: "later.txt", "later\n")
+        let hidden = try GitTestRepo.git(api.directory.rawValue, "worktree", "list")
+        XCTAssertTrue(hidden.contains(PreparedWorktrees.prefix))
+        guard case .worktrees(let listed) = try fixture.git.perform(GitRequest(repository: api.id, action: .worktrees), client: ClientId())
+        else { return XCTFail() }
+        XCTAssertFalse(listed.contains { PreparedWorktrees.isPrepared($0.directory.rawValue) }, "Tab lists only real worktrees")
+
+        let inodes = try fixture.preparedFolders(api).compactMap { GitService.identity($0)?.inode }
+        XCTAssertEqual(inodes.count, PreparedWorktrees.perRepository)
+        let second = try lane("feature/second")
+        XCTAssertTrue(inodes.contains(try XCTUnwrap(GitService.identity(second.directory)).inode), "a prepared folder itself moved into place")
+        XCTAssertEqual(try GitTestRepo.git(second.directory, "branch", "--show-current"), "feature/second\n")
+        XCTAssertEqual(try GitTestRepo.git(second.directory, "rev-parse", "HEAD"), try GitTestRepo.git(api.directory.rawValue, "rev-parse", "main"))
+        XCTAssertEqual(try String(contentsOfFile: second.directory + "/later.txt", encoding: .utf8), "later\n")
+        XCTAssertEqual(try GitTestRepo.git(second.directory, "status", "--porcelain"), "")
+        XCTAssertEqual(try GitTestRepo.git(second.directory, "config", GitRepository.baseKey("feature/second")), "main\n")
+
+        // It merges and goes like any other.
+        try fixture.commit(in: second.directory, file: "work.txt", "work\n")
+        let thread = try await fixture.start(project: project.id, config: config, lanes: [second])
+        guard case .merged(let outcomes, _) = try fixture.request(.mergeThread(project: project.id, thread: thread, clean: true))
+        else { return XCTFail() }
+        XCTAssertEqual(outcomes.map(\.result), [.merged])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: second.directory))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: api.directory.rawValue + "/work.txt"))
+    }
+
+    func testABrokenPreparedWorktreeFallsBackAndKeepsAnExistingBranch() async throws {
+        let fixture = try Fixture()
+        let api = try fixture.repository("api")
+        let (project, config) = try fixture.project(links: [ProjectRepositoryLink(repository: api.id)])
+        func lane(_ name: String) throws -> ProjectLane {
+            try fixture.server.server.makeLanes(project: project.id, config: config, repositories: [api.id], worktree: name)[0]
+        }
+        _ = try lane("first")
+        try await fixture.waitForPrepared(PreparedWorktrees.perRepository)
+        for folder in try fixture.preparedFolders(api) { try FileManager.default.removeItem(atPath: folder) }
+        let second = try lane("second")
+        XCTAssertEqual(try GitTestRepo.git(second.directory, "branch", "--show-current"), "second\n")
+        XCTAssertEqual(try GitTestRepo.git(second.directory, "status", "--porcelain"), "")
+
+        // A branch made behind Tab's back survives the claim that trips over it.
+        try await fixture.waitForPrepared(PreparedWorktrees.perRepository)
+        try GitTestRepo.git(api.directory.rawValue, "branch", "theirs")
+        let empty = fixture.server.root.appendingPathComponent("claim").path
+        try FileManager.default.createDirectory(atPath: empty, withIntermediateDirectories: false)
+        let head = try GitTestRepo.git(api.directory.rawValue, "rev-parse", "main").trimmingCharacters(in: .newlines)
+        XCTAssertFalse(fixture.git.prepared.claim(repository: api.directory.rawValue, branch: "theirs", base: "main", commit: head, target: empty))
+        XCTAssertEqual(try GitTestRepo.git(api.directory.rawValue, "branch", "--list", "theirs"), "  theirs\n")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: empty), [])
+    }
+
+    func testARepositoryWithACheckoutHookIsNeverPrepared() async throws {
+        let fixture = try Fixture()
+        let api = try fixture.repository("api")
+        let hook = api.directory.rawValue + "/.git/hooks/post-checkout"
+        try FileManager.default.createDirectory(atPath: (hook as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        try "#!/bin/sh\npwd > \"$PWD/.hooked\"\n".write(toFile: hook, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hook)
+        let (project, config) = try fixture.project(links: [ProjectRepositoryLink(repository: api.id)])
+        for name in ["first", "second"] {
+            let lane = try fixture.server.server.makeLanes(project: project.id, config: config, repositories: [api.id], worktree: name)[0]
+            try await Task.sleep(for: .milliseconds(300))
+            XCTAssertEqual(fixture.git.prepared.waiting, 0)
+            XCTAssertTrue(try String(contentsOfFile: lane.directory + "/.hooked", encoding: .utf8).contains("/\(name)"),
+                          "the hook ran in the lane's own folder")
+        }
+    }
+
+    func testWorktreesAStoppedServerPreparedAreRemovedButClaimedOnesStay() async throws {
+        let fixture = try Fixture()
+        let api = try fixture.repository("api")
+        let root = fixture.server.root.path
+        // A process that is gone, and this one.
+        let dead = try ProcessRunner.run("/bin/sh", ["-c", "echo $$"]).stdoutText.trimmingCharacters(in: .newlines)
+        let (abandoned, claimed) = ("\(root)/\(PreparedWorktrees.prefix)\(dead)-aaaa", "\(root)/\(PreparedWorktrees.prefix)\(dead)-bbbb")
+        let ours = "\(root)/\(PreparedWorktrees.prefix)\(getpid())-cccc"
+        for path in [abandoned, claimed, ours] { try GitTestRepo.git(api.directory.rawValue, "worktree", "add", "--detach", path) }
+        try GitTestRepo.git(api.directory.rawValue, "worktree", "move", claimed, root + "/lane")
+        fixture.git.prepared.removeAbandoned(in: api.directory.rawValue)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: abandoned))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root + "/lane/README.md"))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: ours))
+    }
+
+    // MARK: Bases that move
+
+    func testAnAgentIsRefusedALaneFromABaseFarBehindItsRemote() async throws {
+        let fixture = try Fixture()
+        let api = try fixture.repository("api")
+        let directory = api.directory.rawValue
+        let remote = fixture.server.root.appendingPathComponent("remote.git").path
+        try GitTestRepo.git(directory, "clone", "-q", "--bare", directory, remote)
+        try GitTestRepo.git(directory, "remote", "add", "origin", remote)
+        for number in 0...ProjectLaneGit.staleAfter {
+            try GitTestRepo.git(directory, "commit", "-q", "--allow-empty", "-m", "Change \(number)")
+        }
+        try GitTestRepo.git(directory, "push", "-q", "-u", "origin", "main")
+        try GitTestRepo.git(directory, "reset", "-q", "--hard", "HEAD~\(ProjectLaneGit.staleAfter)")
+        let (project, config) = try fixture.project(links: [ProjectRepositoryLink(repository: api.id)])
+        func lane(_ name: String, refuses: Bool = true) throws -> ProjectLane {
+            try fixture.server.server.makeLanes(project: project.id, config: config, repositories: [api.id],
+                                                worktree: name, refusesStaleBase: refuses)[0]
+        }
+        XCTAssertNoThrow(try lane("recent"), "twenty commits behind is close enough")
+
+        try GitTestRepo.git(directory, "reset", "-q", "--hard", "HEAD~1")
+        XCTAssertThrowsError(try lane("old")) { error in
+            let message = (error as? ServiceError)?.message ?? ""
+            XCTAssertTrue(message.contains("21 commits behind origin/main") && message.contains("pull --ff-only"), message)
+        }
+        XCTAssertFalse(try GitTestRepo.git(directory, "branch", "--list", "old").contains("old"), "nothing was made")
+        let old = try lane("old", refuses: false)
+        XCTAssertEqual(fixture.server.server.laneGit.status(old).baseBehind, 21)
+        // Following the advice is enough.
+        try GitTestRepo.git(directory, "pull", "-q", "--ff-only")
+        XCTAssertNoThrow(try lane("new"))
+    }
+
+    func testTheRemoteBranchIsFetchedInTheBackgroundWithoutTouchingTheBase() async throws {
+        let fixture = try Fixture()
+        let api = try fixture.repository("api")
+        let directory = api.directory.rawValue
+        let remote = fixture.server.root.appendingPathComponent("remote.git").path
+        try GitTestRepo.git(directory, "clone", "-q", "--bare", directory, remote)
+        try GitTestRepo.git(directory, "remote", "add", "origin", remote)
+        try GitTestRepo.git(directory, "push", "-q", "-u", "origin", "main")
+        let other = fixture.server.root.appendingPathComponent("other").path
+        try GitTestRepo.git(directory, "clone", "-q", remote, other)
+        try GitTestRepo.git(other, "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "Theirs")
+        try GitTestRepo.git(other, "push", "-q", "origin", "main")
+        let base = try GitTestRepo.git(directory, "rev-parse", "main")
+        let theirs = try GitTestRepo.git(other, "rev-parse", "main")
+
+        fixture.server.server.refreshUpstream(of: api.id, base: "main")
+        var fetched = ""
+        for _ in 0..<300 where fetched != theirs {
+            try await Task.sleep(for: .milliseconds(20))
+            fetched = try GitTestRepo.git(directory, "rev-parse", "origin/main")
+        }
+        XCTAssertEqual(fetched, theirs)
+        XCTAssertEqual(try GitTestRepo.git(directory, "rev-parse", "main"), base)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory + "/.git/FETCH_HEAD"))
+
+        let fetches = UpstreamFetches()
+        let now = Date()
+        XCTAssertTrue(fetches.isDue("key", common: remote, now: now))
+        XCTAssertFalse(fetches.isDue("key", common: remote, now: now + UpstreamFetches.interval - 1))
+        XCTAssertTrue(fetches.isDue("key", common: remote, now: now + UpstreamFetches.interval))
+    }
+
+    func testAThreadHearsOnceOfBaseChangesToItsOwnFiles() async throws {
+        let fixture = try Fixture()
+        let api = try fixture.repository("api")
+        let (project, config) = try fixture.project(links: [ProjectRepositoryLink(repository: api.id)])
+        let server = fixture.server.server
+        let lanes = try server.makeLanes(project: project.id, config: config, repositories: [api.id], worktree: "feature")
+        let thread = try await fixture.start(project: project.id, config: config, lanes: lanes)
+        func note() -> String? {
+            server.noteLaneDrift(thread)
+            return server.laneDriftNotes.take(thread)
+        }
+        try fixture.commit(in: lanes[0].directory, file: "README.md", "mine\n")
+        try fixture.commit(in: api.directory.rawValue, file: "other.txt", "unrelated\n")
+        XCTAssertNil(note(), "a change elsewhere isn't worth a word")
+        try fixture.commit(in: api.directory.rawValue, file: "README.md", "theirs\n")
+        let told = try XCTUnwrap(note())
+        XCTAssertTrue(told.contains("`README.md`") && told.contains("2 new commits") && !told.contains("other.txt"), told)
+        XCTAssertNil(note(), "told once for each time the base moves")
+        try fixture.commit(in: api.directory.rawValue, file: "README.md", "theirs again\n")
+        XCTAssertNotNil(note())
+    }
+
+    // MARK: Following projects
+
+    func testAClientIsSentOnlyTheThreadsThatChanged() async throws {
+        let fixture = try Fixture()
+        let (project, config) = try fixture.project(links: [])
+        _ = try fixture.project(links: [])
+        let first = try await fixture.start(project: project.id, config: config, lanes: [])
+        let second = try await fixture.start(project: project.id, config: config, lanes: [])
+        func sync(_ cursor: String?) throws -> ProjectSync {
+            guard case .sync(let sync) = try fixture.request(.sync(cursor: cursor)) else { throw CoreTestError.unexpected("no sync") }
+            return sync
+        }
+        var client = ProjectSyncState()
+        let everything = try sync(nil)
+        XCTAssertTrue(everything.full)
+        XCTAssertEqual(everything.projects.count, 2)
+        client.apply(everything)
+        XCTAssertEqual(Set(client.threads[project.id]?.map(\.id) ?? []), [first, second])
+        XCTAssertTrue(try sync(client.cursor).isEmpty)
+
+        fixture.setStatus(first, .working)
+        let changed = try sync(client.cursor)
+        XCTAssertEqual(changed.threads.map(\.project), [project.id])
+        XCTAssertEqual(changed.threads.first?.changed.map(\.id), [first])
+        XCTAssertTrue(changed.projects.isEmpty)
+
+        // Edits agents make to the project's files count too, and a client left behind catches up in one go.
+        try fixture.server.server.projectStore.writeMemory(project.id, name: ProjectFile.mainMemory, content: "Decided")
+        _ = try sync(changed.cursor)
+        _ = try fixture.request(.deleteThread(project: project.id, thread: second, force: true))
+        let caughtUp = try sync(client.cursor)
+        XCTAssertFalse(caughtUp.full)
+        client.apply(caughtUp)
+        XCTAssertEqual(client.projects[project.id]?.memory, "Decided")
+        XCTAssertEqual(client.threads[project.id]?.map(\.id), [first])
+        XCTAssertEqual(client.threads[project.id]?.first?.status, .working)
+        XCTAssertTrue(try sync("another-server-1").full, "a cursor the server doesn't know gets everything")
+    }
 }
 
 /// A server with Git, a desktop client and Git repositories in its temporary profile.
 private final class Fixture {
     let server: CoreTestServer
     let client: CoreTestClient
+    let git: GitService
 
     init() throws {
         server = try CoreTestServer()
         // The user's own settings could put worktrees anywhere; these stay in the profile.
-        let git = GitService(repositories: server.server, events: server.server, lookup: .system,
+        git = GitService(repositories: server.server, events: server.server, lookup: .system,
                              commands: BranchCommandRunner(userFile: server.root.appendingPathComponent("user-settings.json")))
         server.server.install(ServerServices(git: git, worktreeGuard: git.operationGuard))
         client = try server.connect()
+    }
+
+    /// Waits until `count` worktrees are ready to be claimed.
+    func waitForPrepared(_ count: Int) async throws {
+        for _ in 0..<500 where git.prepared.waiting != count { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(git.prepared.waiting, count)
+    }
+
+    func preparedFolders(_ repository: RepositoryDescriptor) throws -> [String] {
+        try GitTestRepo.git(repository.directory.rawValue, "worktree", "list", "--porcelain").split(separator: "\n")
+            .filter { $0.hasPrefix("worktree ") && $0.contains(PreparedWorktrees.prefix) }.map { String($0.dropFirst(9)) }
     }
 
     /// A repository on `main` with one commit, in the catalog.

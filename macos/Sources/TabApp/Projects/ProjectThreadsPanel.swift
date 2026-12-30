@@ -19,7 +19,7 @@ enum ProjectThreadGroup: String, CaseIterable, Sendable {
     /// The section `thread` belongs in: waiting on the person first, then running, then the rest.
     static func of(_ thread: ProjectThread) -> ProjectThreadGroup {
         if ProjectThreadPresentation.needsYou(thread) { return .needsYou }
-        if thread.status == .working { return .working }
+        if thread.status == .working || thread.phase != nil { return .working }
         return .idle
     }
 }
@@ -57,7 +57,8 @@ enum ProjectThreadPresentation {
 
     static func mark(_ thread: ProjectThread) -> ProjectStatusMark.State {
         if thread.status == .failed || thread.attention == .failed { return .failed }
-        if thread.status == .working { return .working }
+        if thread.status == .working || thread.phase == .checking || thread.phase == .merging { return .working }
+        if thread.phase == .queued { return .none }
         if thread.status == .waiting || thread.attention == .needsApproval || thread.attention == .needsInput {
             return .attention
         }
@@ -104,7 +105,23 @@ enum ProjectThreadPresentation {
         }
         if thread.status == .failed { return "Failed" }
         if thread.status == .waiting { return "Waiting for you" }
-        return nil
+        return phase(thread) ?? quiet(thread)
+    }
+
+    /// What Tab does with the thread, when that isn't its agent's work.
+    static func phase(_ thread: ProjectThread) -> String? {
+        switch thread.phase {
+        case .queued?: ["Queued", thread.latest].compactMap(\.self).joined(separator: " · ")
+        case .checking?: "Checking its work"
+        case .merging?: "Merging its lane"
+        case nil: nil
+        }
+    }
+
+    /// `No activity since 14:05`, for a working thread that may be stuck.
+    static func quiet(_ thread: ProjectThread) -> String? {
+        guard thread.status == .working, let since = thread.stalledSince else { return nil }
+        return "No activity since \(since.formatted(date: .omitted, time: .shortened))"
     }
 
     /// The second line: what it waits on, then its note; or what it is doing.
@@ -411,7 +428,7 @@ final class ProjectThreadsPanelContent: RightPanelContent {
 
     private func load() async {
         guard let target else { return }
-        guard let client = model.sideClient(for: target.id) else {
+        guard let server = model.state.repositoryServer(target.id), model.connections[server]?.main != nil else {
             failure = loaded ? nil : "Connecting…"
             render()
             return
@@ -421,10 +438,11 @@ final class ProjectThreadsPanelContent: RightPanelContent {
         if busy { setBusy(true) }
         defer { if busy { setBusy(false) } }
         do {
-            let reply = try await client.projectRequest(.listThreads(project: target.id))
+            // The model keeps the threads and reads only what changed in them.
+            try await model.refreshProjects(on: server).value
             guard self.target == target else { return }
-            guard case .threads(let list) = reply else { throw ClientError.unexpectedReply("threads") }
-            threads = list
+            threads = model.projectThreads[target.id] ?? []
+            modelThreads = threads
             failure = nil
             loaded = true
         } catch {
@@ -610,8 +628,16 @@ final class ProjectThreadsPanelContent: RightPanelContent {
 
     // MARK: Actions
 
+    private func startNow(_ thread: ProjectThread) {
+        guard let target, let client = model.sideClient(for: target.id) else { return }
+        Task { @MainActor [weak self] in
+            do { _ = try await client.projectRequest(.startThread(project: target.id, thread: thread.id)) }
+            catch { self?.toast("Couldn't start the thread: \(ProjectFormat.error(error))") }
+        }
+    }
+
     private func open(_ thread: ProjectThread) {
-        guard let target else { return }
+        guard let target, thread.phase != .queued else { return }
         callbacks.openThread(thread, target.id)
         render()
     }
@@ -625,8 +651,15 @@ final class ProjectThreadsPanelContent: RightPanelContent {
 
     func menu(for thread: ProjectThread) -> NSMenu {
         let menu = NSMenu()
+        // Its conversation doesn't exist yet.
+        if thread.phase == .queued {
+            menu.addItem(ActionMenuItem("Start Now") { [weak self] in self?.startNow(thread) })
+            menu.addItem(.separator())
+            menu.addItem(ActionMenuItem("Delete Thread") { [weak self] in self?.delete(thread) })
+            return menu
+        }
         menu.addItem(ActionMenuItem("Open Thread") { [weak self] in self?.open(thread) })
-        let running = thread.status == .working || thread.status == .waiting
+        let running = thread.status == .working || thread.status == .waiting || thread.phase != nil
         if !thread.lanes.isEmpty {
             menu.addItem(ActionMenuItem("Open Lane") { [weak self] in
                 guard let self, let target = self.target else { return }
@@ -743,7 +776,7 @@ final class ProjectThreadsPanelContent: RightPanelContent {
             let worktrees = thread.lanes.contains(where: \.owned) ? " The worktrees the project made for it are removed too." : ""
             let confirmed = await self.model.presenter?.confirm(
                 title: "Delete “\(thread.title)”?",
-                message: "Its conversation is removed for good.\(worktrees)", confirm: "Delete", destructive: true) ?? false
+                message: thread.phase == .queued ? "It never starts." : "Its conversation is removed for good.\(worktrees)", confirm: "Delete", destructive: true) ?? false
             guard confirmed else { return }
             do {
                 try await self.deleteRequest(client, target: target, thread: thread, force: false)

@@ -479,7 +479,7 @@ extension ServerClient {
         switch request {
         case .createThread(let thread) where thread.worktree != nil:
             return 610
-        case .compareThreads(_, _, _, _, _, _, _, _, _, let worktree) where worktree != nil:
+        case .compareThreads(_, _, _, _, _, _, _, _, _, let worktree, _) where worktree != nil:
             return 610
         case .mergeThread(_, _, clean: true), .cleanThread, .deleteThread, .delete:
             return 610

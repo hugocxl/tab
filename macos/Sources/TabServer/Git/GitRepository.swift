@@ -25,6 +25,7 @@ struct GitRepository: Sendable {
     /// The working tree's top folder and the canonical shared `.git` folder
     /// from one `rev-parse`, or `nil` outside a working tree.
     func locate() throws -> (topLevel: String, common: String)? {
+        if let refs = GitRefs(path) { return (refs.topLevel, refs.common) }
         if let output = git.optionalText(path, [
             "rev-parse", "--is-inside-work-tree", "--show-toplevel", "--path-format=absolute", "--git-common-dir",
         ]) {
@@ -48,7 +49,8 @@ struct GitRepository: Sendable {
 
     /// The canonical shared `.git` folder, which keys repository locks.
     func commonDirectory() throws -> String {
-        canonical(try absolute("--git-common-dir"))
+        if let refs = GitRefs(path) { return refs.common }
+        return canonical(try absolute("--git-common-dir"))
     }
 
     /// `rev-parse --git-path <name>` as an absolute path.
@@ -66,7 +68,19 @@ struct GitRepository: Sendable {
         if branch.hasPrefix("-") || (branch.contains("@") && branch.contains("{")) {
             throw gitError("Invalid branch name")
         }
+        if Self.isPlainBranch(branch) { return }
         try git.run(path, ["check-ref-format", "--branch", branch])
+    }
+
+    /// Whether every rule Git has for a branch's name is met at a glance, as by `feature/login-2`.
+    static func isPlainBranch(_ name: String) -> Bool {
+        name != "HEAD" && name.utf8.count <= 200 && name.split(separator: "/", omittingEmptySubsequences: false).allSatisfy { part in
+            guard let first = part.utf8.first, first != UInt8(ascii: "-"), !part.hasSuffix(".lock") else { return false }
+            return part.utf8.allSatisfy {
+                (0x30...0x39).contains($0) || (0x41...0x5a).contains($0) || (0x61...0x7a).contains($0)
+                    || $0 == UInt8(ascii: "-") || $0 == UInt8(ascii: "_")
+            }
+        }
     }
 
     // MARK: - Status

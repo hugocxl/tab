@@ -9,48 +9,52 @@ import TabProtocol
 extension ServerModel {
     // MARK: Reading
 
-    /// Keeps `snapshots` as the server's projects, forgetting the ones gone,
-    /// then reads the threads of those not archived.
-    func applyProjectList(_ snapshots: [ProjectSnapshot]) {
-        let listed = Set(snapshots.map(\.config.project))
-        projects = Dictionary(snapshots.map { ($0.config.project, $0.config) }, uniquingKeysWith: { _, last in last })
-        projectSnapshots = Dictionary(snapshots.map { ($0.config.project, $0) }, uniquingKeysWith: { _, last in last })
-        for project in projectThreads.keys where !listed.contains(project) { projectThreads[project] = nil }
-        readProjectThreads(snapshots.filter { !$0.config.archived }.map(\.config.project))
+    /// Reads what changed in the server's projects and their threads since the last read, or
+    /// everything the first time. After a reconnect the server only sends what was missed.
+    func readProjects() async throws {
+        while let client {
+            let cursor = projectSync.cursor
+            guard case .sync(let sync) = try await client.project(.sync(cursor: cursor)), self.client === client else { return }
+            // Another read finished first: these changes are to a state no longer here.
+            guard projectSync.cursor == cursor else { continue }
+            projectSync.apply(sync)
+            applyProjects(projectSync)
+            return
+        }
     }
 
-    /// Reads every one of `projects`' threads at once, and applies them together,
-    /// without holding up the connection's setup.
-    private func readProjectThreads(_ projects: [ProjectId]) {
-        guard let client, !projects.isEmpty else { return }
+    /// Shows the projects as `synced`, touching only what differs so unchanged screens stay as they are.
+    func applyProjects(_ synced: ProjectSyncState) {
+        for project in Array(projectSnapshots.keys) where synced.projects[project] == nil {
+            projects[project] = nil
+            projectSnapshots[project] = nil
+            projectThreads[project] = nil
+        }
+        for (project, snapshot) in synced.projects where projectSnapshots[project]?.isSame(as: snapshot) != true {
+            projects[project] = snapshot.config
+            projectSnapshots[project] = snapshot
+        }
+        for (project, threads) in synced.threads where projectThreads[project] != threads { projectThreads[project] = threads }
+    }
+
+    /// Reads the changes again, one read at a time: a change during one reads once more after.
+    func refreshProjects() {
+        guard !refreshingProjects else {
+            projectsDirty = true
+            return
+        }
+        refreshingProjects = true
         Task {
-            let lists = await withTaskGroup(of: (ProjectId, [ProjectThread]?).self) { group in
-                for project in projects {
-                    group.addTask {
-                        guard case .threads(let threads)? = try? await client.project(.listThreads(project: project)) else {
-                            return (project, nil)
-                        }
-                        return (project, threads)
-                    }
-                }
-                var lists: [ProjectId: [ProjectThread]] = [:]
-                for await (project, threads) in group {
-                    if let threads { lists[project] = threads }
-                }
-                return lists
-            }
-            guard self.client === client else { return }
-            for (project, threads) in lists where projectThreads[project] != threads { projectThreads[project] = threads }
+            defer { refreshingProjects = false }
+            repeat {
+                projectsDirty = false
+                try? await readProjects()
+            } while projectsDirty
         }
     }
 
     /// Reads one project's snapshot and threads again, such as when its screen opens.
-    public func refreshProject(_ project: ProjectId) {
-        Task {
-            _ = try? await projectRequest(.read(project: project))
-            _ = try? await projectRequest(.listThreads(project: project))
-        }
-    }
+    public func refreshProject(_ project: ProjectId) { refreshProjects() }
 
     /// `project`'s threads, each with what its agent is doing now when the
     /// server's activity says so, which is newer than the list.
@@ -106,7 +110,7 @@ extension ServerModel {
             Task { try? await readCatalog() }
         case .threads(let threads), .merged(_, let threads):
             if let project { projectThreads[project] = threads }
-        case .list, .thread, .fileContent, .lanes, .diff:
+        case .list, .sync, .thread, .fileContent, .lanes, .diff:
             break
         }
     }
@@ -190,12 +194,12 @@ extension ProjectRequest {
     /// The project the request is about; nil for listing and creating.
     var project: ProjectId? {
         switch self {
-        case .create, .list: nil
+        case .create, .list, .sync: nil
         case .read(let project), .delete(let project), .listThreads(let project): project
         case .update(let update): update.project
         case .createThread(let thread): thread.project
-        case .compareThreads(let project, _, _, _, _, _, _, _, _, _): project
-        case .deleteThread(let project, _, _), .threadDiff(let project, _), .archiveThread(let project, _, _),
+        case .compareThreads(let project, _, _, _, _, _, _, _, _, _, _): project
+        case .startThread(let project, _), .deleteThread(let project, _, _), .threadDiff(let project, _), .archiveThread(let project, _, _),
              .laneStatus(let project, _), .mergeThread(let project, _, _), .cleanThread(let project, _, _),
              .openThread(let project, _), .resetCoordinator(let project, _), .readFile(let project, _, _),
              .writeMemory(let project, _, _), .appendMemory(let project, _, _), .deleteFile(let project, _, _),

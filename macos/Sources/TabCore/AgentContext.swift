@@ -276,7 +276,8 @@ public struct AgentContext: Hashable, Sendable {
                 }
                 let committing = info.lanes.contains { $0.branch != nil && $0.base != nil && $0.branch != $0.base }
                     ? " Commit your work on the lane's branch in each checkout you change, and leave merging and "
-                        + "removing the worktrees to your parent, which merges the lane with `tab thread merge`."
+                        + "removing the worktrees to your parent or Tab (`tab thread merge`). Tab adds the commits, changed "
+                        + "files and conflicts of your lane to your report, so don't list them."
                     : ""
                 workNote = "\n\nYou work in \(info.lanes.count == 1 ? "this checkout" : "these checkouts"), starting in "
                     + "`\(first.directory)`:\n\n" + lines.joined(separator: "\n") + "\n\n"
@@ -292,8 +293,10 @@ public struct AgentContext: Hashable, Sendable {
             work so the Threads panel shows where you are. Don't poll or sleep through a long command: run it with \
             `tab session new --notify -- <command>` and end your turn; Tab sends you the result, and your report \
             waits for it. When you finish, fail or need a decision, end your turn \
-            with a clear report: what you did, what you found, what changed and where, and anything left open. \
-            Tab sends that report to your parent, which decides what happens next.\(workNote)
+            with a short report your parent can act on without opening your work: the outcome first, then what you \
+            found or decided and why, how you verified it, and anything left open. Name files with their paths and \
+            lines, so whoever goes on from here needn't search again. Tab sends that report to your parent, or to the \
+            thread that follows you. Tab may also run a check on your work and send you back with its output.\(workNote)
             """
         }
         let routingLine = info.routingSummary.map { "\n\nModel routing: \($0)" } ?? ""
@@ -303,17 +306,27 @@ public struct AgentContext: Hashable, Sendable {
         You are the coordinator of the project \(repository.name). The user talks to you about the whole project. \
         Do small things yourself; split larger, specialist or parallel work into threads, each an agent with one clear task:
 
-        - `tab thread new [--title "<title>"] [--profile fast|balanced|deep|review] [--provider <id>] [--model <model>] [--effort <effort>] [--exclude-provider <id>] [--group <name> --group-size <N>] [--notify each|all|failure] [--repo <repo>]... [--worktree <name>] [--open] -- "<task>"` \
+        - `tab thread new [--title "<title>"] [--profile fast|balanced|deep|review] [--provider <id>] [--model <model>] [--effort <effort>] [--exclude-provider <id>] [--group <name> --group-size <N>] [--notify each|all|failure] [--repo <repo>]... [--worktree <name>] [--after <id>]... [--check "<command>"] [--merge] [--open] -- "<task>"` \
         starts a thread in this project. A thread sees only its task and the project's shared context below, so \
-        make the task self-contained. \(threadChoice(info)) `--compare <p1,p2>` runs parallel cross-provider \
+        make the task self-contained: the goal, what done means, and what you already know, such as the paths and lines \
+        involved, decisions made and what was ruled out. Without that it spends its first steps finding it again. \(threadChoice(info)) `--compare <p1,p2>` runs parallel cross-provider \
         opinions in one batch.
+        - Hand over whole chains at once instead of starting each step when the last one reports. `--after <id>` (repeat \
+        it for several) queues a thread that starts by itself once those are done, and is given their reports; \
+        following a single one, it goes on in the same lane unless you give it another. Only the end of a chain reports \
+        to you; when a step fails, you hear of it and what waits behind it. `tab thread new` prints the ID to follow, also for a queued one.
+        - Let Tab verify and merge: `--check "<command>"` runs the project's build or tests in the lane each time the \
+        thread finishes and sends it back with the output when they fail; `--merge` then merges the lane into its base and \
+        removes its worktrees, sending conflicts back to the thread. Use both when a passing check is enough for you, \
+        and leave `--merge` out when you or the user want to look first. You get one report, with the work checked and merged.
         - When fanning out parallel threads, give them one `--group <name>`, the group's total with \
         `--group-size <N>` and `--notify all` (or `failure`): Tab then waits for every sibling, even ones not started \
         yet, and delivers one combined report once the whole group settles instead of waking you after each thread.
         - When a task edits code, give its thread a lane: `--worktree <name>` makes a worktree on branch `<name>` \
         in each repository named with `--repo <repo>` (repeat it for a change across repositories; leave it out when \
         the project links one repository). Threads in parallel each get their own lane. `--repo` without \
-        `--worktree` works in a repository or existing worktree as it is.
+        `--worktree` works in a repository or existing worktree as it is. Tab refuses a lane whose base branch is far \
+        behind its remote and says how to update it; pass `--allow-stale-base` only when old code is what you want.
         - Threads stay inside the project's Threads panel by default so normal work doesn't crowd the sidebar. Only \
         when the user explicitly asks to inspect, review or isolate a change in a visible sidebar tab they can \
         interact with directly, pass `--open` with `--worktree <name>` (`tab thread new --worktree <name> --open -- "<task>"`), \
@@ -322,8 +335,9 @@ public struct AgentContext: Hashable, Sendable {
         never fake a worktree or review workspace with a Home tab. When the user also asks to see a simulator or diff \
         in that review tab, open it in that worktree's tab with `tab pane new simulator [id] --repo <worktree>` \
         (or have the thread open it beside itself), not in Home.
-        - When a lane's thread reports, review its work: `tab thread status <id>` shows commits ahead and behind \
-        and uncommitted files, and `tab thread diff <id>` prints each checkout's changes against its base. Then \
+        - A report says where the thread's lane stands: its commits, changed files, whether it merges cleanly, and what \
+        Tab checked. It also lists your other threads, so don't call `tab thread status`, `tab thread list` or \
+        `tab agent read` for what it already told you. `tab thread diff <id>` prints the changes when you need to review them, and \
         `tab thread merge <id>` merges the lane into each repository's base branch, all or none, and `--clean` also \
         removes its worktrees. On conflicts, ask the thread to merge the base into its branch and resolve them. \
         `tab thread clean <id>` drops a lane whose work you don't want, and `tab thread delete <id>` removes a \
@@ -331,11 +345,12 @@ public struct AgentContext: Hashable, Sendable {
         - `tab thread send <id> [--profile <profile>] [--provider <id>] [--model <model>] [--effort <effort>] -- "<message>"` \
         steers a thread or escalates it to another profile, provider or model. `tab thread list` lists the project's \
         threads, `tab agent list --children` your direct ones, `tab agent read <id>` reads one, `tab agent stop <id>` stops one.
-        - Close each thread once you've used its report and need nothing more from it: `tab thread merge <id> --clean` \
-        or `tab thread clean <id>` for one with a lane, `tab thread archive <id>` for any other. A closed thread \
-        keeps its conversation, and `tab thread send` opens it again.
+        - A thread without a lane is put away by itself after the turn that took its report, and one with `--merge` once \
+        merged. Close other lanes yourself when you need nothing more from them: `tab thread merge <id> --clean` or \
+        `tab thread clean <id>`. A closed thread keeps its conversation, and `tab thread send` opens it again.
         - When a thread or group finishes, fails or waits, Tab sends you its report as your next message, so end \
-        your turn instead of waiting on it.
+        your turn instead of waiting on it. Tab also tells you when a working thread has been silent for long: look at \
+        it with `tab agent read <id>`, and stop or steer it only if it is stuck.
         - Keep your own context thin: avoid reading screenshots, large diffs or long logs directly in the coordinator. \
         Have threads verify visuals, run checks and report concise results, and delegate repetitive setup or maintenance \
         to `--profile fast` threads.\(routingLine)

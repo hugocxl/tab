@@ -145,7 +145,14 @@ final class ProjectThreadsViewController: UITableViewController {
         guard listed.indices.contains(indexPath.row) else { return nil }
         let thread = listed[indexPath.row]
         var actions: [UIContextualAction] = []
-        if ProjectThreadPresentation.running(thread) {
+        if thread.phase == .queued {
+            let delete = UIContextualAction(style: .destructive, title: "Delete") { [weak self] _, _, done in
+                self?.delete(thread)
+                done(false)
+            }
+            delete.image = AppIcon.trash.systemImage
+            actions.append(delete)
+        } else if ProjectThreadPresentation.running(thread) {
             let stop = UIContextualAction(style: .normal, title: "Stop") { [weak self] _, _, done in
                 self?.stop(thread)
                 done(true)
@@ -196,6 +203,15 @@ final class ProjectThreadsViewController: UITableViewController {
     /// Everything a thread offers, by the desktop's rules: lanes merge and clean
     /// only while the agent rests, a running thread stops, a resting one archives or deletes.
     func actions(for thread: ProjectThread) -> UIMenu {
+        // Its conversation doesn't exist yet.
+        if thread.phase == .queued {
+            return UIMenu(title: ProjectThreadPresentation.title(thread), children: [
+                UIAction(title: "Start Now", image: UIImage(systemName: "play.circle")) { [weak self] _ in self?.startNow(thread) },
+                UIAction(title: "Delete Thread", image: AppIcon.trash.systemImage, attributes: .destructive) { [weak self] _ in
+                    self?.delete(thread)
+                },
+            ])
+        }
         var children: [UIMenuElement] = [
             UIAction(title: "Open Thread", image: AppIcon.conversation.systemImage) { [weak self] _ in self?.open(thread) },
         ]
@@ -235,7 +251,16 @@ final class ProjectThreadsViewController: UITableViewController {
         return UIMenu(title: ProjectThreadPresentation.title(thread), children: children)
     }
 
+    private func startNow(_ thread: ProjectThread) {
+        Task {
+            do { try await server.projectRequest(.startThread(project: project, thread: thread.id)) } catch {
+                showProjectError("Couldn't Start the Thread", error)
+            }
+        }
+    }
+
     private func open(_ thread: ProjectThread) {
+        guard thread.phase != .queued else { return }
         let onOpen = onOpen
         dismiss(animated: true)
         onOpen(thread)
@@ -318,7 +343,7 @@ final class ProjectThreadsViewController: UITableViewController {
     private func delete(_ thread: ProjectThread) {
         let worktrees = thread.lanes.contains(where: \.owned) ? " The worktrees the project made for it are removed too." : ""
         confirmProjectAction("Delete “\(ProjectThreadPresentation.title(thread))”?",
-                             message: "Its conversation is removed for good.\(worktrees)", confirm: "Delete") { [weak self] in
+                             message: thread.phase == .queued ? "It never starts." : "Its conversation is removed for good.\(worktrees)", confirm: "Delete") { [weak self] in
             self?.deleteRequest(thread, force: false)
         }
     }

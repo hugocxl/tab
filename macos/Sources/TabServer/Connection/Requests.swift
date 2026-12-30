@@ -52,6 +52,12 @@ extension ClientConnection {
             let caller = agent
             let viewer: (viewer: AgentContext.Viewer?, infrastructure: Infrastructure?) = caller == nil ? viewerContext() : (nil, nil)
             Task { [self] in
+                switch request {
+                case .send(let session, _, _, _, _, _, _), .submit(let session, _):
+                    let server = server
+                    try? await runBlocking { server.noteLaneDrift(session) }
+                default: break
+                }
                 reply(id, await asyncResult {
                     .agentChat(try await server.agents.handle(request, caller: caller,
                                                               viewer: viewer.viewer,

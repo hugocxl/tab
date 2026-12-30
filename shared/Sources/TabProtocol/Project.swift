@@ -265,9 +265,11 @@ public struct ProjectLaneStatus: Codable, Hashable, Sendable {
     public var uncommitted: Int
     /// Everything the lane's branch holds is on its base.
     public var merged: Bool
+    /// Commits the base lacks from the remote branch it follows, as last fetched.
+    public var baseBehind: Int
 
     public init(lane: ProjectLane, exists: Bool, ahead: Int = 0, behind: Int = 0, changedFiles: Int = 0,
-                uncommitted: Int = 0, merged: Bool = false) {
+                uncommitted: Int = 0, merged: Bool = false, baseBehind: Int = 0) {
         self.lane = lane
         self.exists = exists
         self.ahead = ahead
@@ -275,6 +277,7 @@ public struct ProjectLaneStatus: Codable, Hashable, Sendable {
         self.changedFiles = changedFiles
         self.uncommitted = uncommitted
         self.merged = merged
+        self.baseBehind = baseBehind
     }
 
     public init(from decoder: Decoder) throws {
@@ -286,6 +289,7 @@ public struct ProjectLaneStatus: Codable, Hashable, Sendable {
         changedFiles = try c("changedFiles")
         uncommitted = try c("uncommitted")
         merged = try c("merged")
+        baseBehind = try c("baseBehind")
     }
 }
 
@@ -794,6 +798,16 @@ public struct ProjectSnapshot: Codable, Hashable, Sendable {
     }
 }
 
+/// What Tab itself does with a thread before its agent starts or after it finishes.
+public enum ProjectThreadPhase: String, Codable, Hashable, Sendable, CaseIterable {
+    /// Its agent starts once the threads it follows are done.
+    case queued
+    /// Tab runs the thread's check on its finished work.
+    case checking
+    /// Tab merges the thread's lane.
+    case merging
+}
+
 /// One agent conversation working in a project, other than its coordinator.
 public struct ProjectThread: Codable, Hashable, Sendable, Identifiable {
     public var id: SessionId
@@ -830,13 +844,18 @@ public struct ProjectThread: Codable, Hashable, Sendable, Identifiable {
     /// While it works, the step it is on, such as `Editing Pane.swift`; at rest, how its last
     /// reply starts. One line.
     public var latest: String?
+    /// While it works, since when its agent has said nothing, once that is long enough that it may be stuck.
+    public var stalledSince: Date?
+    /// What Tab does with it now, when that isn't its agent's work.
+    public var phase: ProjectThreadPhase?
 
     public init(id: SessionId, title: String, provider: AgentChatProvider, providerID: String? = nil, model: String? = nil,
                 status: AgentChatStatus, attention: AgentAttention.Reason? = nil, note: String? = nil,
                 startedAt: Date? = nil, updatedAt: Date? = nil, createdAt: Date? = nil, turnCount: Int = 0,
                 archived: Bool = false, profile: ProjectModelProfile? = nil, routingReason: String? = nil,
                 group: String? = nil, lanes: [ProjectLane] = [], parent: SessionId? = nil,
-                resolvedModel: String? = nil, latest: String? = nil) {
+                resolvedModel: String? = nil, latest: String? = nil, stalledSince: Date? = nil,
+                phase: ProjectThreadPhase? = nil) {
         self.id = id
         self.title = title
         self.provider = provider
@@ -857,6 +876,8 @@ public struct ProjectThread: Codable, Hashable, Sendable, Identifiable {
         self.parent = parent
         self.resolvedModel = resolvedModel
         self.latest = latest
+        self.stalledSince = stalledSince
+        self.phase = phase
     }
 
     public init(from decoder: Decoder) throws {
@@ -881,6 +902,8 @@ public struct ProjectThread: Codable, Hashable, Sendable, Identifiable {
         parent = try c("parent")
         resolvedModel = try c("resolvedModel")
         latest = try c("latest")
+        stalledSince = try c("stalledSince")
+        phase = try c("phase")
     }
 }
 
@@ -939,13 +962,24 @@ public struct ProjectThreadCreate: Codable, Hashable, Sendable {
     public var openLane: Bool
     /// Whether this thread reports its outcome back to its parent/coordinator; defaults to true.
     public var reportToCoordinator: Bool?
+    /// Start from a base that is far behind its remote, which an agent is otherwise refused.
+    public var allowStaleBase: Bool
+    /// Threads that have to be done first. The thread starts by itself then, is told what they
+    /// reported and, following a single one without a lane or repository of its own, works in its lane.
+    public var after: [SessionId]
+    /// A shell command Tab runs in the thread's folder each time its agent finishes. When it
+    /// fails, the agent gets its output and goes on, a few times at most.
+    public var check: String?
+    /// Merge the lane once the agent finishes and the check passes, then remove its worktrees.
+    public var mergesWhenDone: Bool
 
     public init(project: ProjectId, title: String? = nil, prompt: String, provider: AgentChatProvider? = nil,
                 providerID: String? = nil, model: String? = nil, effort: AgentReasoningEffort? = nil,
                 profile: ProjectModelProfile? = nil, excludeProviders: [String]? = nil,
                 group: String? = nil, groupSize: Int? = nil, notify: ProjectThreadNotify? = nil,
                 repositories: [RepositoryId] = [], worktree: String? = nil, openLane: Bool = false,
-                reportToCoordinator: Bool? = nil) {
+                reportToCoordinator: Bool? = nil, allowStaleBase: Bool = false,
+                after: [SessionId] = [], check: String? = nil, mergesWhenDone: Bool = false) {
         self.project = project
         self.title = title
         self.prompt = prompt
@@ -962,6 +996,10 @@ public struct ProjectThreadCreate: Codable, Hashable, Sendable {
         self.worktree = worktree
         self.openLane = openLane
         self.reportToCoordinator = reportToCoordinator
+        self.allowStaleBase = allowStaleBase
+        self.after = after
+        self.check = check
+        self.mergesWhenDone = mergesWhenDone
     }
 
     public init(from decoder: Decoder) throws {
@@ -982,6 +1020,10 @@ public struct ProjectThreadCreate: Codable, Hashable, Sendable {
         worktree = try c("worktree")
         openLane = try c("openLane", default: false)
         reportToCoordinator = try c("reportToCoordinator")
+        allowStaleBase = try c("allowStaleBase", default: false)
+        after = try c("after", default: [])
+        check = try c("check")
+        mergesWhenDone = try c("mergesWhenDone", default: false)
     }
 
     public func validate() throws(ErrorCode) {
@@ -994,8 +1036,16 @@ public struct ProjectThreadCreate: Codable, Hashable, Sendable {
         }
         try ProjectThreadCreate.validateLane(repositories: repositories, worktree: worktree)
         try ProjectThreadCreate.validateExcluded(excludeProviders)
+        guard after.count <= Self.maxAfter, Set(after).count == after.count else { throw .badRequest }
+        if let check { try Validation.message(check, limit: Self.maxCheck) }
+        // Merging needs a branch: its own lane's, or the one of the thread it follows.
+        guard !mergesWhenDone || worktree != nil || !repositories.isEmpty || after.count == 1 else { throw .badRequest }
     }
 
+    /// Most threads one can follow.
+    public static let maxAfter = 16
+    /// Most bytes of a check command.
+    public static let maxCheck = 4096
     /// Most threads one fan-in group holds.
     public static let maxGroupSize = 64
 
@@ -1018,6 +1068,9 @@ public enum ProjectRequest: Codable, Hashable, Sendable {
     case create(ProjectCreate)
     /// Replies `list`.
     case list
+    /// Everything that changed since `cursor`, the last one the client was sent, in the projects
+    /// and all their threads; replies `sync`.
+    case sync(cursor: String?)
     /// Replies `snapshot`.
     case read(project: ProjectId)
     /// Replies `snapshot`.
@@ -1032,8 +1085,11 @@ public enum ProjectRequest: Codable, Hashable, Sendable {
     /// With `worktree`, each thread gets its own lane, named `<worktree>-<provider>`.
     case compareThreads(project: ProjectId, title: String?, prompt: String, providers: [String],
                         model: String?, effort: AgentReasoningEffort?, group: String?,
-                        notify: ProjectThreadNotify?, repositories: [RepositoryId], worktree: String?)
-    /// Stops a thread, removes the worktrees the project made for it and forgets it. Without
+                        notify: ProjectThreadNotify?, repositories: [RepositoryId], worktree: String?,
+                        allowStaleBase: Bool = false)
+    /// Starts a queued thread now instead of once the threads it follows are done; replies `thread`.
+    case startThread(project: ProjectId, thread: SessionId)
+    /// Stops a thread, removes the worktrees the project made for it and forgets it; a queued one never starts. Without
     /// `force`, refuses while it runs or a worktree holds uncommitted or unmerged work. Replies `threads`.
     case deleteThread(project: ProjectId, thread: SessionId, force: Bool)
     /// What each of a thread's lanes changes against its base; replies `diff`.
@@ -1075,6 +1131,7 @@ public enum ProjectRequest: Codable, Hashable, Sendable {
         switch c.type {
         case "create": self = .create(try c("create"))
         case "list": self = .list
+        case "sync": self = .sync(cursor: try c("cursor"))
         case "read": self = .read(project: try c("project"))
         case "update": self = .update(try c("update"))
         case "delete": self = .delete(project: try c("project"))
@@ -1084,7 +1141,9 @@ public enum ProjectRequest: Codable, Hashable, Sendable {
             self = .compareThreads(project: try c("project"), title: try c("title"), prompt: try c("prompt"),
                                    providers: try c("providers"), model: try c("model"), effort: try c("effort"),
                                    group: try c("group"), notify: try c("notify"),
-                                   repositories: try c("repositories"), worktree: try c("worktree"))
+                                   repositories: try c("repositories"), worktree: try c("worktree"),
+                                   allowStaleBase: try c("allowStaleBase", default: false))
+        case "startThread": self = .startThread(project: try c("project"), thread: try c("thread"))
         case "deleteThread": self = .deleteThread(project: try c("project"), thread: try c("thread"), force: try c("force"))
         case "threadDiff": self = .threadDiff(project: try c("project"), thread: try c("thread"))
         case "sendThread":
@@ -1118,6 +1177,9 @@ public enum ProjectRequest: Codable, Hashable, Sendable {
             var c = try TaggedEncoding(encoder, "create")
             try c(create, "create")
         case .list: try TaggedEncoding(encoder, "list")
+        case .sync(let cursor):
+            var c = try TaggedEncoding(encoder, "sync")
+            try c(cursor, "cursor")
         case .read(let project):
             var c = try TaggedEncoding(encoder, "read")
             try c(project, "project")
@@ -1134,7 +1196,7 @@ public enum ProjectRequest: Codable, Hashable, Sendable {
             var c = try TaggedEncoding(encoder, "createThread")
             try c(thread, "thread")
         case .compareThreads(let project, let title, let prompt, let providers, let model, let effort, let group,
-                             let notify, let repositories, let worktree):
+                             let notify, let repositories, let worktree, let allowStaleBase):
             var c = try TaggedEncoding(encoder, "compareThreads")
             try c(project, "project")
             try c(title, "title")
@@ -1146,6 +1208,11 @@ public enum ProjectRequest: Codable, Hashable, Sendable {
             try c(notify, "notify")
             try c(repositories, "repositories")
             try c(worktree, "worktree")
+            try c(allowStaleBase, "allowStaleBase")
+        case .startThread(let project, let thread):
+            var c = try TaggedEncoding(encoder, "startThread")
+            try c(project, "project")
+            try c(thread, "thread")
         case .deleteThread(let project, let thread, let force):
             var c = try TaggedEncoding(encoder, "deleteThread")
             try c(project, "project")
@@ -1230,13 +1297,15 @@ public enum ProjectRequest: Codable, Hashable, Sendable {
     /// Throws `.badRequest` for text out of bounds and `.badPath` for unsafe file names.
     public func validate() throws(ErrorCode) {
         switch self {
-        case .list, .read, .delete, .listThreads, .archiveThread, .resetCoordinator, .laneStatus, .mergeThread,
+        case .list, .read, .delete, .listThreads, .startThread, .archiveThread, .resetCoordinator, .laneStatus, .mergeThread,
              .cleanThread, .openThread, .deleteThread, .threadDiff: break
+        case .sync(let cursor):
+            guard (cursor?.utf8.count ?? 0) <= ProjectSync.maxCursor else { throw .badRequest }
         case .create(let create): try create.validate()
         case .update(let update): try update.validate()
         case .createThread(let thread): try thread.validate()
         case .compareThreads(_, let title, let prompt, let providers, let model, let effort, let group, _,
-                             let repositories, let worktree):
+                             let repositories, let worktree, _):
             if let title { try ProjectConfig.validateName(title) }
             try Validation.message(prompt, limit: Limits.maxInput)
             try ProjectConfig.validateToken(model)
@@ -1269,6 +1338,7 @@ public enum ProjectReply: Codable, Hashable, Sendable {
     /// The new project's catalog entry and its first snapshot.
     case created(project: RepositoryDescriptor, snapshot: ProjectSnapshot)
     case list([ProjectSnapshot])
+    case sync(ProjectSync)
     case snapshot(ProjectSnapshot)
     case deleted(ProjectId)
     case threads([ProjectThread])
@@ -1289,6 +1359,7 @@ public enum ProjectReply: Codable, Hashable, Sendable {
         case "diff": self = .diff(try c("diffs"))
         case "merged": self = .merged(outcomes: try c("outcomes"), threads: try c("threads"))
         case "list": self = .list(try c("projects"))
+        case "sync": self = .sync(try c("sync"))
         case "snapshot": self = .snapshot(try c("snapshot"))
         case "deleted": self = .deleted(try c("project"))
         case "threads": self = .threads(try c("threads"))
@@ -1307,6 +1378,9 @@ public enum ProjectReply: Codable, Hashable, Sendable {
         case .list(let projects):
             var c = try TaggedEncoding(encoder, "list")
             try c(projects, "projects")
+        case .sync(let sync):
+            var c = try TaggedEncoding(encoder, "sync")
+            try c(sync, "sync")
         case .snapshot(let snapshot):
             var c = try TaggedEncoding(encoder, "snapshot")
             try c(snapshot, "snapshot")
@@ -1340,6 +1414,7 @@ public enum ProjectReply: Codable, Hashable, Sendable {
     public func validate() throws(ErrorCode) {
         switch self {
         case .created, .snapshot, .deleted, .thread: break
+        case .sync(let sync): try sync.validate()
         case .list(let projects):
             guard projects.count <= Limits.maxRepositories else { throw .badRequest }
         case .threads(let threads):

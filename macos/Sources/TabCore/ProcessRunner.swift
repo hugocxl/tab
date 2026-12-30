@@ -26,12 +26,14 @@ public enum ProcessFailure: Error, Equatable, CustomStringConvertible {
     case launch(String, Int32)
     case timedOut(String)
     case outputTooLarge(String)
+    case cancelled(String)
 
     public var description: String {
         switch self {
         case .launch(let program, let code): "Couldn't start \(program): \(String(cString: strerror(code)))"
         case .timedOut(let program): "\(program) timed out; refresh before retrying"
         case .outputTooLarge(let program): "\(program) printed more than the limit"
+        case .cancelled(let program): "\(program) was stopped"
         }
     }
 }
@@ -47,6 +49,8 @@ public enum ProcessRunner {
 
     /// - Parameter newSession: Starts the program in a session of its own, with no
     ///   controlling terminal, as an interactive shell that must not touch the host's needs.
+    /// - Parameter keepsOutput: Without it the result has no output; `onOutput` still hears all of it.
+    /// - Parameter isCancelled: Asked about once a second; true ends the whole group.
     /// - Parameter onOutput: Hears each chunk of standard output and error as it arrives.
     public static func run(
         _ executable: String,
@@ -58,6 +62,8 @@ public enum ProcessRunner {
         outputLimit: Int = defaultOutputLimit,
         truncateStdout: Int? = nil,
         newSession: Bool = false,
+        keepsOutput: Bool = true,
+        isCancelled: (() -> Bool)? = nil,
         onOutput: ((Data) -> Void)? = nil
     ) throws -> ProcessOutput {
         let name = (executable as NSString).lastPathComponent
@@ -151,6 +157,10 @@ public enum ProcessRunner {
                 failure = .timedOut(name)
                 break
             }
+            if isCancelled?() == true {
+                failure = .cancelled(name)
+                break
+            }
             var descriptors = open.map { pollfd(fd: $0, events: Int16(POLLIN), revents: 0) }
             let ready = poll(&descriptors, nfds_t(descriptors.count), Int32(min(remaining, 1) * 1000) + 1)
             if ready < 0 {
@@ -165,6 +175,7 @@ public enum ProcessRunner {
                     continue
                 }
                 onOutput?(Data(buffer[0 ..< count]))
+                guard keepsOutput else { continue }
                 if descriptor.fd == stdoutPipe[0] {
                     if let limit = truncateStdout, stdout.count + count > limit {
                         stdout.append(contentsOf: buffer[0 ..< max(0, limit - stdout.count)])

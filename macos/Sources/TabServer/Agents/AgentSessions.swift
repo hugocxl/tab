@@ -295,6 +295,25 @@ final class AgentSessions: @unchecked Sendable {
         var threadNotify: ProjectThreadNotify?
         /// The repositories and worktrees a project thread works in, its own first.
         var threadLanes: [ProjectLane] = []
+        /// What Tab does once its agent finishes, and what became of the last turn that did.
+        var threadFlow: ThreadFlow?
+        var settlement: ThreadSettlement?
+        /// The finished turn Tab looks at now, what it does with it, how often it sent the agent back, and
+        /// the outcome threads that follow this one heard of. Memory only: a restart looks again.
+        var settling: String?
+        var phase: ProjectThreadPhase?
+        var sendBacks = 0
+        var announcedOutcome: String?
+        /// Threads whose reports the turn under way took in, by the outcome they told of.
+        var reportsTaken: [SessionId: String] = [:]
+        /// Its provider compacted the conversation, so its next message says where its threads stand.
+        var restatesBoard = false
+        /// When the agent last said or did anything, since when a thread counts as stalled, whether its
+        /// parent was told, and whether a check waits; see `AgentStalls`. Memory only.
+        var heardAt: TimeInterval = 0
+        var stalledSince: Date?
+        var stallReported = false
+        var stallWatched = false
         /// Fingerprint of the project's instructions/memory/files last delivered to this conversation.
         var lastProjectContextFingerprint: String?
         /// Where the user was viewing this conversation on its last delivered turn.
@@ -357,6 +376,8 @@ final class AgentSessions: @unchecked Sendable {
         var threadGroup: String?
         var threadNotify: ProjectThreadNotify?
         var threadLanes: [ProjectLane]?
+        var threadFlow: ThreadFlow?
+        var settlement: ThreadSettlement?
         var lastProjectContextFingerprint: String?
         var lastViewer: AgentContext.Viewer?
         var threadGroupSize: Int?
@@ -408,7 +429,8 @@ final class AgentSessions: @unchecked Sendable {
     let checkpointStore: AgentCheckpointStore
     /// Each agent's saved steps; see `AgentSubagentStore`.
     let subagentStore: AgentSubagentStore
-    private let factory: Factory
+    /// Makes the process behind a conversation; tests give their own.
+    var factory: Factory
     private let repositoryDirectory: @Sendable (RepositoryId) throws -> String
     private let submissionTimeout: TimeInterval
     private let interruptTimeout: TimeInterval
@@ -445,6 +467,18 @@ final class AgentSessions: @unchecked Sendable {
     /// Returns the latest project context fingerprint and a concise delta message when a project's
     /// instructions, memory or files changed since the runtime started.
     var projectContextUpdate: (@Sendable (ProjectId, SessionId) -> (fingerprint: String, delta: String)?)?
+    /// What a thread should hear of its lanes' bases with its next message, once. Called on `queue`; must be quick.
+    var laneUpdate: (@Sendable (SessionId) -> String?)?
+    /// Looks at a finished thread's work, then calls `settle` or `sendBack`. Called on `queue`; must return at once.
+    var settleThread: (@Sendable (ThreadFinish) -> Void)?
+    /// The threads that wait for others.
+    var queuedThreads: QueuedThreads?
+    /// Some thread came to rest, so queued ones may start. Called on `queue`; must return at once.
+    var threadCameToRest: (@Sendable () -> Void)?
+    /// Archives threads whose reports were taken in. Called on `queue`; must return at once.
+    var putAwayThreads: (@Sendable (ProjectId, [SessionId]) -> Void)?
+    /// How long a project thread may stay quiet; see `AgentStalls`.
+    var quietLimits = QuietLimits()
     /// Resolves a fallback provider/model when a conversation hits a usage limit and failover is enabled.
     var rateLimitFailover: (@Sendable (AgentChatSnapshot, _ project: ProjectId?, _ profile: ProjectModelProfile?, _ failedProviders: [String]) async -> ModelRouteDecision?)?
     /// Commands agents left running and hear the end of, by terminal; see `AgentJob`. On `queue`.
@@ -575,6 +609,8 @@ final class AgentSessions: @unchecked Sendable {
                 entry.groupSettled = saved.groupSettled == true
                 entry.threadNotify = saved.threadNotify
                 entry.threadLanes = saved.threadLanes ?? []
+                entry.threadFlow = saved.threadFlow
+                entry.settlement = saved.settlement
                 if !entry.threadLanes.isEmpty {
                     projectIndexLock.withLock { sessionLanes[entry.snapshot.session] = entry.threadLanes }
                 }
@@ -636,7 +672,7 @@ final class AgentSessions: @unchecked Sendable {
                 }
             }
             reportJobsEndedByRestart()
-            for entry in entries.values where entry.owesReport { reportIfDue(entry) }
+            for entry in entries.values where entry.owesReport || entry.threadFlow != nil { reportIfDue(entry) }
             // Re-arm timers (or deliver overdue prompts) for scheduled prompts loaded from disk.
             for entry in entries.values where !entry.archived && !entry.inbox.paused
                 && entry.inbox.records.contains(where: { $0.display?.state == .queued }) {
@@ -1307,6 +1343,10 @@ final class AgentSessions: @unchecked Sendable {
             return
         }
         guard !entry.resetting else { throw AgentRuntimeError("The conversation is being cleared. Try again shortly.") }
+        if case .interrupt = request, stopChecking(entry) {
+            continuation.resume(returning: entry.snapshot)
+            return
+        }
         if case .clear(_, let archive, let revision) = request {
             try clear(entry, archive: archive, revision: revision, reply: continuation)
             return
@@ -1583,6 +1623,7 @@ final class AgentSessions: @unchecked Sendable {
                text != AgentUsageResume.failoverPrompt, text != AgentUsageResume.prompt {
                 entry.failoverAttempts = 0
                 entry.failedLimitProviders = []
+                entry.sendBacks = 0
             }
             cancelIdleRetire(entry)
             let itemType = restartResume ? AgentChatItem.restartResumeType : reported ? AgentChatItem.agentReportType : nil
@@ -1765,6 +1806,14 @@ final class AgentSessions: @unchecked Sendable {
             }
         }
         guard let runtime = entry.runtime else { throw ServiceError(.badRequest, "Agent unavailable") }
+        let laneDelta: String? = if case .send = request, !entry.threadLanes.isEmpty { laneUpdate?(id) } else { nil }
+        var boardDelta: String?
+        if case .send = request, entry.restatesBoard {
+            entry.restatesBoard = false
+            boardDelta = board(for: entry).map {
+                AgentReportFraming.agentOnly(["Your context was compacted, so here is where your threads stand; each reports to you by itself."] + $0)
+            }
+        }
         let generation = entry.generation
         let model = entry.snapshot.model
         let effort = entry.snapshot.reasoningEffort
@@ -1821,7 +1870,7 @@ final class AgentSessions: @unchecked Sendable {
                             return try handoff.prompt(for: text, archive: archive)
                         }
                     } else { baseDelivered = text }
-                    let deltas = [viewerDelta, projectDelta].compactMap { $0 }
+                    let deltas = [viewerDelta, projectDelta, laneDelta, boardDelta].compactMap { $0 }
                     let delivered: String = if !deltas.isEmpty, nativeSkill == nil, !skillRequest {
                         deltas.joined(separator: "\n\n") + "\n\n" + baseDelivered
                     } else { baseDelivered }
@@ -1903,6 +1952,7 @@ final class AgentSessions: @unchecked Sendable {
     private func receive(_ event: AgentRuntimeEvent, session: SessionId, generation: UUID) {
         guard !stopping, let entry = entries[session], entry.generation == generation,
               entry.snapshot.status != .closed else { return }
+        heard(entry)
         if let logger = AgentProtocolLogger.shared, let record = AgentProtocolLogger.canonical(event) {
             logger.log(session: session.description, stream: .canonical, payload: record)
         }
@@ -1966,6 +2016,8 @@ final class AgentSessions: @unchecked Sendable {
         case .item(var item):
             guard item.id.utf8.count <= 1024 else { return }
             keepFullOutput(&item, entry: entry)
+            if item.workContext?.itemType == "compaction", item.isComplete, entry.projectId != nil,
+               parents.contains(session) || queuedThreads?.awaits(session) == true { entry.restatesBoard = true }
             if item.kind == .approval, !item.isComplete,
                !entry.snapshot.items.contains(where: { $0.id == item.id }),
                entry.snapshot.items.filter({ $0.kind == .approval && !$0.isComplete }).count >= 128 {
@@ -2192,6 +2244,7 @@ final class AgentSessions: @unchecked Sendable {
         drainInbox(entry)
         if case .providerSession = event { persist(entry) }
         if entry.snapshot.status == .idle {
+            putAwayReported(entry)
             maybeRolloverCoordinator(entry)
             if entry.snapshot.status == .idle { scheduleIdleRetire(entry) }
         } else {
@@ -2530,6 +2583,7 @@ final class AgentSessions: @unchecked Sendable {
         saved.groupSettled = entry.groupSettled ? true : nil
         saved.threadNotify = entry.threadNotify
         saved.threadLanes = entry.threadLanes.isEmpty ? nil : entry.threadLanes
+        saved.threadFlow = entry.threadFlow
         saved.lastProjectContextFingerprint = entry.lastProjectContextFingerprint
     }
 
@@ -2545,6 +2599,7 @@ final class AgentSessions: @unchecked Sendable {
         replacement.groupSettled = entry.groupSettled
         replacement.threadNotify = entry.threadNotify
         replacement.threadLanes = entry.threadLanes
+        replacement.threadFlow = entry.threadFlow
         replacement.lastProjectContextFingerprint = entry.lastProjectContextFingerprint
         let session = replacement.snapshot.session
         projectIndexLock.withLock {
@@ -3309,6 +3364,8 @@ final class AgentSessions: @unchecked Sendable {
         activityChanged(activitySnapshot(entry), entry.directory)
         updateActiveWork()
         republishParent(of: entry)
+        if entry.snapshot.status != .working { endSilence(entry) }
+        watchForStall(entry)
         bound(entry)
         entry.snapshot.revision &+= 1
         recordItemRevisions(entry)
@@ -3845,6 +3902,7 @@ final class AgentSessions: @unchecked Sendable {
                           threadGroup: entry.threadGroup,
                           threadNotify: entry.threadNotify,
                           threadLanes: entry.threadLanes.isEmpty ? nil : entry.threadLanes,
+                          threadFlow: entry.threadFlow, settlement: entry.settlement,
                           lastProjectContextFingerprint: entry.lastProjectContextFingerprint,
                           lastViewer: entry.lastViewer,
                           threadGroupSize: entry.threadGroupSize,

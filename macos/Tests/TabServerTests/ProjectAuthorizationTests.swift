@@ -27,6 +27,8 @@ final class ProjectAuthorizationTests: XCTestCase {
             .deleteFile(project: target, kind: .contextFile, name: "plan.md"),
             .uploadContextFile(project: target, name: "drop.md", data: Data("x".utf8)),
             .createThread(ProjectThreadCreate(project: target, prompt: "Work", worktree: "lane")),
+            .createThread(ProjectThreadCreate(project: target, prompt: "Work", worktree: "lane", after: [SessionId()])),
+            .startThread(project: target, thread: SessionId()),
             .compareThreads(project: target, title: nil, prompt: "Work", providers: ["claude"], model: nil, effort: nil,
                             group: nil, notify: nil, repositories: [], worktree: "cmp"),
         ]
@@ -48,6 +50,11 @@ final class ProjectAuthorizationTests: XCTestCase {
         XCTAssertEqual(listed.map(\.config.project), [mine.id])
         guard case .list(let all) = try server.server.project(.list, caller: nil) else { return XCTFail() }
         XCTAssertEqual(Set(all.map(\.config.project)), [mine.id, theirs.id])
+
+        // Following every project is the user's alone.
+        XCTAssertThrowsError(try server.server.project(.sync(cursor: nil), caller: coordinator)) { error in
+            XCTAssertEqual((error as? ServiceError)?.code, .unauthorized)
+        }
 
         // An agent outside every project sees none.
         let outsider = SessionId()

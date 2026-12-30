@@ -38,73 +38,69 @@ extension AppModel {
 
     // MARK: Reading
 
-    /// Reads `server`'s projects and their threads again. A read
-    /// already underway gives way to this one.
-    public func refreshProjects(on server: ServerId) {
-        guard let main = connections[server]?.main else { return }
-        projectsRefreshTasks[server]?.cancel()
-        projectsRefreshTasks[server] = Task { [weak self] in
-            defer { if !Task.isCancelled { self?.projectsRefreshTasks[server] = nil } }
-            do {
-                guard case .list(let snapshots) = try await main.project(.list) else { return }
-                guard let self, !Task.isCancelled, self.connections[server]?.main === main else { return }
-                self.applyProjectList(snapshots, server: server)
-                let projects = snapshots.filter { !$0.config.archived }.map(\.config.project)
-                // Every project's threads at once, applied together, rather than one round trip after another.
-                let lists = await withTaskGroup(of: (ProjectId, [ProjectThread]?).self) { group in
-                    for project in projects {
-                        group.addTask {
-                            guard case .threads(let threads)? = try? await main.project(.listThreads(project: project))
-                            else { return (project, nil) }
-                            return (project, threads)
-                        }
-                    }
-                    var lists: [ProjectId: [ProjectThread]] = [:]
-                    for await (project, threads) in group {
-                        if let threads { lists[project] = threads }
-                    }
-                    return lists
+    /// Reads what changed in `server`'s projects and their threads. One read runs at a time: a
+    /// change during it reads once more after, so a steady stream of changes neither piles up
+    /// reads nor keeps cutting one short. The task ends once nothing newer is wanted.
+    @discardableResult
+    public func refreshProjects(on server: ServerId) -> Task<Void, Error> {
+        if let running = projectsRefreshTasks[server] {
+            projectsRefreshAgain.insert(server)
+            return running
+        }
+        let task = Task { [weak self] in
+            defer { self?.projectsRefreshTasks[server] = nil }
+            while true {
+                self?.projectsRefreshAgain.remove(server)
+                do {
+                    try await self?.syncProjects(server)
+                } catch {
+                    // A read cut off by a reconnect gives way to the one the new connection asked for.
+                    if self?.projectsRefreshAgain.contains(server) == true { continue }
+                    Log.app.error("projects of \(self?.serverLabel(server) ?? "a server", privacy: .public) not read: \(error.message, privacy: .public)")
+                    throw error
                 }
-                guard !Task.isCancelled, self.connections[server]?.main === main else { return }
-                for (project, threads) in lists { self.projectThreads[project] = threads }
-                self.notify(.state)
-                self.notify(.activity)
-            } catch is CancellationError {
-            } catch {
-                Log.app.error("projects of \(self?.serverLabel(server) ?? "a server", privacy: .public) not read: \(error.message, privacy: .public)")
+                guard self?.projectsRefreshAgain.contains(server) == true else { return }
             }
         }
+        projectsRefreshTasks[server] = task
+        return task
     }
 
-    /// Replaces what `server` keeps with `snapshots`, forgetting its projects that are gone.
-    func applyProjectList(_ snapshots: [ProjectSnapshot], server: ServerId) {
-        let listed = Set(snapshots.map(\.config.project))
-        for (project, _) in projects where state.repositoryServer(project) == server && !listed.contains(project) {
+    private func syncProjects(_ server: ServerId) async throws {
+        guard let main = connections[server]?.main else { throw ModelError("\(projectHostName(for: server)) isn’t connected.") }
+        let reply = try await main.project(.sync(cursor: projectSyncs[server]?.cursor))
+        guard case .sync(let sync) = reply else { throw ModelError("The server gave an unexpected answer.") }
+        guard connections[server]?.main === main else { throw ModelError("The connection was replaced.") }
+        projectSyncs[server, default: ProjectSyncState()].apply(sync)
+        if let state = projectSyncs[server] { applyProjects(state, server: server) }
+    }
+
+    /// Shows `server`'s projects as `synced`, forgetting its projects that are gone. Leaves the
+    /// app alone when it already shows them.
+    func applyProjects(_ synced: ProjectSyncState, server: ServerId) {
+        var changed = false
+        for project in Array(projects.keys) where synced.projects[project] == nil && state.repositoryServer(project) == server {
             projects[project] = nil
             projectThreads[project] = nil
+            changed = true
         }
-        for snapshot in snapshots { projects[snapshot.config.project] = snapshot }
+        for (project, snapshot) in synced.projects where projects[project]?.isSame(as: snapshot) != true {
+            projects[project] = snapshot
+            changed = true
+        }
+        for (project, threads) in synced.threads where projectThreads[project] != threads {
+            projectThreads[project] = threads
+            changed = true
+        }
+        guard changed else { return }
         notify(.state)
         notify(.activity)
     }
 
-    /// Reads one project's snapshot and threads again.
+    /// Reads again what changed on the server `project` is on.
     public func refreshProject(_ project: ProjectId) {
-        guard let main = client(for: project) else { return }
-        Task { [weak self] in
-            do {
-                if case .snapshot(let snapshot) = try await main.project(.read(project: project)) {
-                    self?.projects[project] = snapshot
-                }
-                if case .threads(let threads) = try await main.project(.listThreads(project: project)) {
-                    self?.projectThreads[project] = threads
-                }
-                self?.notify(.state)
-                self?.notify(.activity)
-            } catch {
-                Log.app.error("project not read: \(error.message, privacy: .public)")
-            }
-        }
+        guard let server = state.repositoryServer(project) else { return }
+        refreshProjects(on: server)
     }
 
     // MARK: Creating and changing

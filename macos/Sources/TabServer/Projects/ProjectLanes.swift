@@ -11,9 +11,50 @@ extension Server {
     /// The lanes a new thread works in. With `worktree`, makes a worktree on that branch in
     /// each repository (the project's one linked repository when none are named); without,
     /// the thread works in the named repositories as they are. A failure removes the
-    /// worktrees made so far.
+    /// worktrees made so far. With `refusesStaleBase`, makes none when a base is far behind its remote.
     func makeLanes(project: ProjectId, config: ProjectConfig, repositories ids: [RepositoryId],
-                   worktree: String?) throws -> [ProjectLane] {
+                   worktree: String?, refusesStaleBase: Bool = false) throws -> [ProjectLane] {
+        let (repositories, roots) = try laneRepositories(project: project, config: config, repositories: ids, worktree: worktree)
+        guard let worktree else {
+            return zip(repositories, roots).map { repository, root in
+                let current = laneGit.currentBranch(repository.directory.rawValue)
+                var base = config.link(root.id)?.baseBranch
+                    ?? (repository.id == root.id ? nil : laneGit.currentBranch(root.directory.rawValue))
+                // A thread working in the repository itself, on its base branch, has no lane to merge.
+                if repository.id == root.id, current != nil, current == base { base = nil }
+                return ProjectLane(repository: root.id, worktree: repository.id, name: repository.name,
+                                   directory: repository.directory.rawValue, branch: current, base: base, owned: false)
+            }
+        }
+        if refusesStaleBase {
+            let git = laneGit
+            for root in roots {
+                guard let base = config.link(root.id)?.baseBranch ?? git.currentBranch(root.directory.rawValue) else { continue }
+                if let reason = git.staleBase(base, in: root) { throw ServiceError(.badRequest, reason) }
+            }
+        }
+        // Each repository has its own `.git`, so their worktrees are made at once.
+        let results = concurrently(roots) { root in
+            Result { try self.makeWorktree(worktree, of: root, base: config.link(root.id)?.baseBranch) }
+        }
+        do {
+            let made = try results.map { try $0.get() }
+            // A project that makes one lane often makes more: have the next one's files ready.
+            for lane in made {
+                services.git?.prepareWorktree(of: lane.repository, base: lane.base, home: worktreeHome)
+                refreshUpstream(of: lane.repository, base: lane.base)
+            }
+            return made
+        } catch {
+            for case .success(let lane) in results { _ = try? removeLaneWorktree(lane, force: true) }
+            throw error
+        }
+    }
+
+    /// The repositories a thread names, or the project's one, and the repository each belongs to; refuses
+    /// those it can't work in, and with `worktree` a branch that exists.
+    func laneRepositories(project: ProjectId, config: ProjectConfig, repositories ids: [RepositoryId],
+                          worktree: String?) throws -> (named: [RepositoryDescriptor], roots: [RepositoryDescriptor]) {
         var ids = ids
         if ids.isEmpty, worktree != nil {
             let linked = config.repositories.filter { (try? catalog.repository($0.repository)) != nil }
@@ -40,34 +81,40 @@ extension Server {
                 throw ServiceError(.unauthorized, "\(root.name) isn't linked to this project, which works only in its linked repositories.")
             }
         }
-        guard let worktree else {
-            return zip(repositories, roots).map { repository, root in
-                let current = laneGit.currentBranch(repository.directory.rawValue)
-                var base = config.link(root.id)?.baseBranch
-                    ?? (repository.id == root.id ? nil : laneGit.currentBranch(root.directory.rawValue))
-                // A thread working in the repository itself, on its base branch, has no lane to merge.
-                if repository.id == root.id, current != nil, current == base { base = nil }
-                return ProjectLane(repository: root.id, worktree: repository.id, name: repository.name,
-                                   directory: repository.directory.rawValue, branch: current, base: base, owned: false)
-            }
+        guard worktree != nil else { return (repositories, roots) }
+        guard !roots.contains(where: \.home) else {
+            throw ServiceError(.badRequest, "Home isn't a Git repository to make a worktree of.")
         }
-        var made: [ProjectLane] = []
-        do {
-            for root in roots {
-                guard !root.home else { throw ServiceError(.badRequest, "Home isn't a Git repository to make a worktree of.") }
-                made.append(try makeWorktree(worktree, of: root, base: config.link(root.id)?.baseBranch))
+        return (repositories, roots)
+    }
+
+    /// When the turn starting is a coordinator's that gives threads lanes, has what the next
+    /// thread needs ready: a worktree of each repository it made lanes of, and fresh usage
+    /// limits, which routing would otherwise wait for. Returns at once; called on the agents' queue.
+    func projectTurnStarting(_ project: ProjectId, session: SessionId) {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self, let config = try? projectStore.config(project), config.coordinatorSession == session else { return }
+            let used = Set(agents.allThreadLanes(project: project).flatMap(\.lanes).filter(\.owned).map(\.repository))
+            guard !used.isEmpty else { return }
+            for repository in used {
+                services.git?.prepareWorktree(of: repository, base: config.link(repository)?.baseBranch,
+                                              home: worktreeHome)
+                refreshUpstream(of: repository, base: config.link(repository)?.baseBranch)
             }
-        } catch {
-            for lane in made { _ = try? removeLaneWorktree(lane, force: true) }
-            throw error
+            let limits = agentUsageLimits
+            Task { _ = await limits.handle(.init()) }
         }
-        return made
     }
 
     /// The repository a worktree belongs to, or the repository itself.
     func root(of repository: RepositoryDescriptor) throws -> RepositoryDescriptor {
         guard repository.kind == .worktree, let parent = repository.parentId else { return repository }
         return try catalog.repository(parent)
+    }
+
+    /// What `~` stands for in the location worktrees go.
+    private var worktreeHome: String {
+        (try? catalog.repository(catalog.homeId).directory.rawValue) ?? configuration.homeDirectory
     }
 
     private func makeWorktree(_ branch: String, of root: RepositoryDescriptor, base: String?) throws -> ProjectLane {
@@ -77,11 +124,10 @@ extension Server {
         let settingsReply = try Self.result { try await git.handle(GitRequest(repository: root.id, action: .branchSettings),
                                                                      client: client) }
         guard case .branchSettings(let settings) = settingsReply else { throw gitError("Unexpected branch settings reply") }
-        let home = (try? catalog.repository(catalog.homeId).directory.rawValue) ?? configuration.homeDirectory
         let directory: String
         do {
             directory = try TabConfig.worktreeDirectory(location: settings.worktreeLocation, repositoryName: root.name,
-                                                        repositoryDirectory: root.directory.rawValue, branch: branch, home: home)
+                                                        repositoryDirectory: root.directory.rawValue, branch: branch, home: worktreeHome)
         } catch {
             throw ServiceError(.badRequest, "The worktree location in settings.json is invalid: \(error)")
         }
@@ -108,7 +154,7 @@ extension Server {
 
     func laneStatus(project: ProjectId, thread: SessionId, caller: SessionId?) throws -> [ProjectLaneStatus] {
         try checkProjectAgent(caller, project: project, "read its threads' lanes")
-        return try agents.threadLanes(thread, in: project).map(laneGit.status)
+        return laneGit.statuses(try agents.threadLanes(thread, in: project))
     }
 
     /// The bytes a thread's diff may take in all, split across its lanes, well inside a reply.
@@ -118,7 +164,8 @@ extension Server {
         try checkProjectAgent(caller, project: project, "read its threads' diffs")
         let lanes = try agents.threadLanes(thread, in: project)
         let perLane = min(Self.threadDiffLimit, (Limits.maxFileBytes / 2) / max(1, lanes.count))
-        return lanes.map { laneGit.diff($0, maxBytes: perLane) }
+        let git = laneGit
+        return concurrently(lanes) { git.diff($0, maxBytes: perLane) }
     }
 
     func mergeThread(project: ProjectId, thread: SessionId, clean: Bool, caller: SessionId?) throws -> [ProjectMergeOutcome] {
@@ -130,6 +177,7 @@ extension Server {
         guard lanes.contains(where: { $0.branch != nil && $0.base != nil }) else {
             throw ServiceError(.badRequest, "The thread has no lane with a branch and a base to merge.")
         }
+        try refuseWhileBusy(thread)
         // One merge at a time, so two lanes never race for a base.
         var outcomes = ProjectLaneGit.mergeLock.withLock { laneGit.merge(lanes) }
         // Whatever cleanup does next, clients hear of every base that moved.
@@ -166,12 +214,18 @@ extension Server {
         return outcomes
     }
 
+    private func refuseWhileBusy(_ thread: SessionId) throws {
+        guard agents.isBusy(thread) else { return }
+        throw ServiceError(.badRequest, "Tab is checking or merging this thread's work and reports once it is done.")
+    }
+
     func cleanThread(project: ProjectId, thread: SessionId, force: Bool, caller: SessionId?) throws {
         try checkProjectAgent(caller, project: project, "clean up its threads")
         let lanes = try agents.threadLanes(thread, in: project)
         if let snapshot = agents.snapshot(thread), snapshot.status == .working || snapshot.status == .waiting, !force {
             throw ServiceError(.badRequest, "The thread is still at work; stop it first, or pass force.")
         }
+        if !force { try refuseWhileBusy(thread) }
         if agents.hasJobs(thread), !force {
             throw ServiceError(.badRequest, "The thread still waits on a command it started; let it end, or pass force.")
         }
@@ -230,8 +284,8 @@ extension Server {
             }
         }
         if !force {
-            for lane in removable {
-                let status = laneGit.status(lane)
+            for status in laneGit.statuses(removable) {
+                let lane = status.lane
                 guard status.exists else { continue }
                 if status.uncommitted > 0 {
                     throw ServiceError(.badRequest, "\(lane.name) has \(status.uncommitted) uncommitted change\(status.uncommitted == 1 ? "" : "s"); commit or discard them, or pass force.")
@@ -241,7 +295,7 @@ extension Server {
                 }
             }
         }
-        for lane in removable { try removeLaneWorktree(lane, force: force) }
+        _ = try concurrentlyTrying(removable) { try self.removeLaneWorktree($0, force: force) }
         if let thread, let project {
             for item in kept {
                 agents.transferLaneOwnership(worktree: item.lane.worktree, from: thread, to: item.successor, in: project)
@@ -281,13 +335,11 @@ extension Server {
     /// Removes the worktrees the project made whose work is all on their base, as the
     /// project goes; the rest stay as ordinary worktrees.
     func releaseLanes(project: ProjectId) {
-        for (_, lanes) in agents.allThreadLanes(project: project) {
-            for lane in lanes where lane.owned {
-                let status = laneGit.status(lane)
-                guard !status.exists || (status.uncommitted == 0 && (status.merged || status.ahead == 0)) else { continue }
-                do { try removeLaneWorktree(lane, force: false) } catch {
-                    ServerLog.error("project lane \(lane.name) kept: \(error)")
-                }
+        let owned = agents.allThreadLanes(project: project).flatMap(\.lanes).filter(\.owned)
+        for status in laneGit.statuses(owned) {
+            guard !status.exists || (status.uncommitted == 0 && (status.merged || status.ahead == 0)) else { continue }
+            do { try removeLaneWorktree(status.lane, force: false) } catch {
+                ServerLog.error("project lane \(status.lane.name) kept: \(error)")
             }
         }
     }
@@ -318,33 +370,36 @@ struct ProjectLaneGit: Sendable {
     let git: GitCommand
 
     func currentBranch(_ directory: String) -> String? {
-        git.optionalText(directory, ["symbolic-ref", "--quiet", "--short", "HEAD"]).flatMap { $0.isEmpty ? nil : $0 }
+        if let head = GitRefs(directory)?.head {
+            guard case .branch(let name) = head else { return nil }
+            return name
+        }
+        return git.optionalText(directory, ["symbolic-ref", "--quiet", "--short", "HEAD"]).flatMap { $0.isEmpty ? nil : $0 }
     }
 
+    /// Where each of `lanes` stands, read at once.
+    func statuses(_ lanes: [ProjectLane]) -> [ProjectLaneStatus] { concurrently(lanes) { status($0) } }
+
     func status(_ lane: ProjectLane) -> ProjectLaneStatus {
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: lane.directory, isDirectory: &isDirectory), isDirectory.boolValue else {
-            return ProjectLaneStatus(lane: lane, exists: false)
-        }
-        let uncommitted = changes(lane.directory)
-        guard let branch = lane.branch, let base = lane.base, verify(base, in: lane.directory),
-              verify(branch, in: lane.directory) else {
-            return ProjectLaneStatus(lane: lane, exists: true, uncommitted: uncommitted)
-        }
-        let ahead = count("\(Self.ref(base))..\(Self.ref(branch))", in: lane.directory)
-        let behind = count("\(Self.ref(branch))..\(Self.ref(base))", in: lane.directory)
-        let files = git.optionalText(lane.directory, Self.diff + ["--name-only", "\(Self.ref(base))...\(Self.ref(branch))", "--"])
-            .map { $0.split(separator: "\n").count } ?? 0
-        let onBase = isAncestor(branch, of: base, in: lane.directory)
-        return ProjectLaneStatus(lane: lane, exists: true, ahead: ahead, behind: behind, changedFiles: files,
-                                 uncommitted: uncommitted, merged: onBase && uncommitted == 0)
+        guard Self.isFolder(lane.directory) else { return ProjectLaneStatus(lane: lane, exists: false) }
+        let ends = Ends(lane)
+        // The files are asked for along with the commits, in case there are any.
+        let (uncommitted, (apart, files)) = both({ changes(lane.directory) }, {
+            both({ divergence(lane, ends) }, { ends?.areSame == true ? [] : changedFiles(lane, ends, renames: true) })
+        })
+        let baseBehind = lane.base.flatMap { lag(of: $0, in: lane.directory)?.behind } ?? 0
+        guard let apart else { return ProjectLaneStatus(lane: lane, exists: true, uncommitted: uncommitted, baseBehind: baseBehind) }
+        // A branch with no commit of its own changes nothing.
+        return ProjectLaneStatus(lane: lane, exists: true, ahead: apart.ahead, behind: apart.behind,
+                                 changedFiles: apart.ahead == 0 ? 0 : files?.count ?? 0,
+                                 uncommitted: uncommitted, merged: apart.ahead == 0 && uncommitted == 0, baseBehind: baseBehind)
     }
 
     /// Merges each lane's branch into its base: first checks every lane can, then brings each
     /// base into its lane (a conflict there stops everything before any base moves), then
     /// fast-forwards each base, in its checkout when one has it out.
     func merge(_ lanes: [ProjectLane]) -> [ProjectMergeOutcome] {
-        func outcome(_ lane: ProjectLane, _ result: ProjectMergeOutcome.Result, files: [String] = [],
+        @Sendable func outcome(_ lane: ProjectLane, _ result: ProjectMergeOutcome.Result, files: [String] = [],
                      _ message: String? = nil) -> ProjectMergeOutcome {
             ProjectMergeOutcome(repository: lane.repository, name: lane.name, branch: lane.branch, base: lane.base,
                                 result: result, files: files, message: message)
@@ -353,18 +408,23 @@ struct ProjectLaneGit: Sendable {
         let mergeable = lanes.filter { $0.branch != nil && $0.base != nil }
         var blocked: [Int: String] = [:]
         var baseCheckouts: [Int: String] = [:]
-        for (index, lane) in mergeable.enumerated() {
-            if let reason = blocker(lane) { blocked[index] = reason; continue }
-            if let checkout = checkout(of: lane.base!, from: lane.directory), checkout != lane.directory {
-                // Someone may be working in the base's checkout. Edits to other files stay as they
-                // are; ones to files the lane changes, untracked ones too, would make the
-                // fast-forward fail once other repositories have moved.
-                if let reason = editsInTheWay(of: lane, in: checkout) {
-                    blocked[index] = reason
-                    continue
-                }
-                baseCheckouts[index] = checkout
-            }
+        // Lanes are in different repositories, so each step runs in all of them at once.
+        let checks = concurrently(mergeable) { lane -> (blocked: String?, checkout: String?) in
+            // Someone may be working in the base's checkout. Edits to other files stay as they
+            // are; ones to files the lane changes, untracked ones too, would make the
+            // fast-forward fail once other repositories have moved.
+            // Asked for now so the next step has it at hand.
+            let ends = Ends(lane)
+            let (reason, ((checkout, inTheWay), _)) = both({ blocker(lane) }, { both({ () -> (String?, String?) in
+                guard let branch = lane.branch, let base = lane.base, Self.isSafeBranch(branch), Self.isSafeBranch(base),
+                      let checkout = checkout(of: base, from: lane.directory), checkout != lane.directory else { return (nil, nil) }
+                return (checkout, editsInTheWay(of: lane, in: checkout))
+            }, { divergence(lane, ends) }) })
+            if let reason { return (reason, nil) }
+            return (inTheWay, checkout)
+        }
+        for (index, check) in checks.enumerated() {
+            if let reason = check.blocked { blocked[index] = reason } else { baseCheckouts[index] = check.checkout }
         }
         if !blocked.isEmpty {
             return mergeable.enumerated().map { index, lane in
@@ -376,23 +436,35 @@ struct ProjectLaneGit: Sendable {
         var pending: [Int] = []
         // Each lane's commit before its base came in, to put back if another lane can't merge.
         var before: [Int: String] = [:]
-        for (index, lane) in mergeable.enumerated() {
-            let branch = lane.branch!, base = lane.base!
-            if count("\(Self.ref(base))..\(Self.ref(branch))", in: lane.directory) == 0 { continue }
-            pending.append(index)
-            guard let head = git.optionalText(lane.directory, ["rev-parse", "--verify", "HEAD"]), !head.isEmpty else {
-                failures[index] = "\(lane.directory) has no commit to merge."
-                continue
-            }
-            before[index] = head
+        enum Step { case upToDate, ready(head: String), conflicts([String]), failed(String, head: String?) }
+        let steps = concurrently(mergeable) { lane -> Step in
+            let (apart, head) = both({ divergence(lane, Ends(lane)) }, {
+                GitRefs(lane.directory)?.commit ?? git.optionalText(lane.directory, ["rev-parse", "--verify", "HEAD"]).flatMap { $0.isEmpty ? nil : $0 }
+            })
+            if let apart, apart.ahead == 0 { return .upToDate }
+            guard let head else { return .failed("\(lane.directory) has no commit to merge.", head: nil) }
+            // The base has nothing the lane lacks.
+            if let apart, apart.behind == 0 { return .ready(head: head) }
             do {
-                try git.run(lane.directory, ["merge", "--no-edit", Self.ref(base)])
+                try git.run(lane.directory, ["merge", "--no-edit", Self.ref(lane.base!)])
+                return .ready(head: head)
             } catch {
                 let files = git.optionalText(lane.directory, Self.diff + ["--name-only", "--diff-filter=U"])
                     .map { $0.split(separator: "\n").map(String.init) } ?? []
                 _ = git.optionalText(lane.directory, ["merge", "--abort"])
-                if files.isEmpty { failures[index] = "\(error)" } else { conflicts[index] = files }
+                return files.isEmpty ? .failed("\(error)", head: head) : .conflicts(files)
             }
+        }
+        for (index, step) in steps.enumerated() {
+            switch step {
+            case .upToDate: continue
+            case .ready(let head): before[index] = head
+            case .conflicts(let files): conflicts[index] = files
+            case .failed(let message, let head):
+                failures[index] = message
+                before[index] = head
+            }
+            pending.append(index)
         }
         if !conflicts.isEmpty || !failures.isEmpty {
             // Nothing changes anywhere: lanes that already took their base go back to where they were.
@@ -411,11 +483,12 @@ struct ProjectLaneGit: Sendable {
                 return outcome(lane, .blocked, "Not merged: another repository in the lane conflicts.")
             }
         }
-        return mergeable.enumerated().map { index, lane in
-            guard pending.contains(index) else { return outcome(lane, .upToDate) }
+        let (moving, checkouts) = (Set(pending), baseCheckouts)
+        return concurrently(Array(mergeable.enumerated())) { index, lane in
+            guard moving.contains(index) else { return outcome(lane, .upToDate) }
             let branch = lane.branch!, base = lane.base!
             do {
-                if let checkout = baseCheckouts[index] {
+                if let checkout = checkouts[index] {
                     try git.run(checkout, ["merge", "--ff-only", "--no-autostash", Self.ref(branch)])
                 } else {
                     let old = try git.text(lane.directory, ["rev-parse", "--verify", "refs/heads/\(base)"])
@@ -433,40 +506,67 @@ struct ProjectLaneGit: Sendable {
     /// the unified diff cut to `maxBytes` UTF-8 bytes.
     func diff(_ lane: ProjectLane, maxBytes: Int) -> ProjectLaneDiff {
         var result = ProjectLaneDiff(repository: lane.repository, name: lane.name, branch: lane.branch, base: lane.base)
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: lane.directory, isDirectory: &isDirectory), isDirectory.boolValue else {
+        guard Self.isFolder(lane.directory) else {
             return result
         }
         let directory = lane.directory
         var stat: [String] = []
         var patch = ""
         var cut = false
-        func unified(_ arguments: [String]) -> String {
-            guard let (data, truncated) = try? git.diff(directory, arguments, noIndex: false) else { return "" }
-            if truncated { cut = true }
-            return String(decoding: data, as: UTF8.self)
+        struct Patch { var text = "", cut = false }
+        @Sendable func unified(_ arguments: [String]) -> Patch {
+            guard let (data, truncated) = try? git.diff(directory, arguments, noIndex: false) else { return Patch() }
+            return Patch(text: String(decoding: data, as: UTF8.self), cut: truncated)
         }
-        let hasHead = git.optionalText(directory, ["rev-parse", "--verify", "--quiet", "HEAD"]) != nil
-        if let branch = lane.branch, let base = lane.base, branch != base,
-           verify(base, in: directory), verify(branch, in: directory) {
-            let range = "\(Self.ref(base))...\(Self.ref(branch))"
-            stat.append(git.optionalText(directory, Self.diff + ["--stat", range, "--"]) ?? "")
-            patch = unified(Self.diff + [range, "--"])
-            let status = git.porcelain(directory, tracked: false)
-            if !status.isEmpty {
-                let short = git.optionalText(directory, ["status", "--short"]) ?? status
-                stat.append("Uncommitted changes:\n" + short)
-                if hasHead {
-                    let uncommitted = unified(Self.diff + ["HEAD", "--"])
-                    if !uncommitted.isEmpty {
-                        patch += (patch.isEmpty || patch.hasSuffix("\n") ? "" : "\n") + "Uncommitted changes:\n" + uncommitted
+        let ends = lane.branch == lane.base ? nil : Ends(lane)
+        // Knowing both ends' commits is enough; else Git says whether both are there.
+        let (hasHead, related) = both({
+            GitRefs(directory)?.commit != nil || git.optionalText(directory, ["rev-parse", "--verify", "--quiet", "HEAD"]) != nil
+        }, { ends != nil || (lane.branch != lane.base && divergence(lane, nil) != nil) })
+        if related, let branch = lane.branch, let base = lane.base {
+            let range = ends?.range ?? "\(Self.ref(base))...\(Self.ref(branch))"
+            @Sendable func remembered(_ question: String, _ ask: () -> Data?) -> Data? {
+                ends.map { GitFacts.shared.answer($0.common, "\(question) \($0.range)", ask) } ?? ask()
+            }
+            let ((ranged, committed), (short, uncommitted)) = both({
+                both({ () -> String in
+                    let stat = remembered("stat") { git.optionalText(directory, Self.diff + ["--stat", range, "--"]).map { Data($0.utf8) } }
+                    return stat.map { String(decoding: $0, as: UTF8.self) } ?? ""
+                }, { () -> Patch in
+                    // One byte in front says whether the diff was cut; more than a reply takes isn't kept.
+                    let kept = remembered("patch \(maxBytes)") {
+                        guard let (data, cut) = try? git.diff(directory, Self.diff + [range, "--"], noIndex: false) else { return nil }
+                        return Data([cut || data.count > maxBytes ? 1 : 0]) + data.prefix(maxBytes)
                     }
+                    guard let kept else { return Patch() }
+                    // A character the limit falls inside of goes whole.
+                    let text = String(decoding: kept.dropFirst(), as: UTF8.self)
+                    let isCut = kept.first == 1
+                    return Patch(text: isCut && text.hasSuffix("\u{FFFD}") ? String(text.dropLast()) : text, cut: isCut)
+                })
+            }, {
+                if GitCleanliness.shared.isClean(directory, git: git) { return ("", Patch()) }
+                return both({ git.optionalText(directory, ["status", "--short"]) ?? "" },
+                     { hasHead ? unified(Self.diff + ["HEAD", "--"]) : Patch() })
+            })
+            stat.append(ranged)
+            patch = committed.text
+            cut = committed.cut
+            if !short.isEmpty {
+                stat.append("Uncommitted changes:\n" + short)
+                cut = cut || uncommitted.cut
+                if !uncommitted.text.isEmpty {
+                    patch += (patch.isEmpty || patch.hasSuffix("\n") ? "" : "\n") + "Uncommitted changes:\n" + uncommitted.text
                 }
             }
         } else if hasHead {
-            stat.append(git.optionalText(directory, Self.diff + ["--stat", "HEAD", "--"]) ?? "")
-            patch = unified(Self.diff + ["HEAD", "--"])
-            let untracked = git.optionalText(directory, ["ls-files", "--others", "--exclude-standard"]) ?? ""
+            let ((tracked, changed), untracked) = both({
+                both({ git.optionalText(directory, Self.diff + ["--stat", "HEAD", "--"]) ?? "" },
+                     { unified(Self.diff + ["HEAD", "--"]) })
+            }, { git.optionalText(directory, ["ls-files", "--others", "--exclude-standard"]) ?? "" })
+            stat.append(tracked)
+            patch = changed.text
+            cut = changed.cut
             if !untracked.isEmpty { stat.append("Untracked files:\n" + untracked) }
         } else {
             stat.append(git.optionalText(directory, ["status", "--short"]) ?? "")
@@ -479,22 +579,31 @@ struct ProjectLaneGit: Sendable {
     }
 
     func deleteBranchIfMerged(_ branch: String, base: String?, in directory: String) {
-        guard let base, verify(branch, in: directory), verify(base, in: directory),
+        if let base, branch != base, Self.isSafeBranch(branch), let refs = GitRefs(directory), let tip = refs.tip(branch),
+           tip == refs.tip(base), refs.checkout(of: branch) == nil {
+            // What `git branch -d` does once it has looked at every worktree: only while it is still there.
+            let steps = [["update-ref", "-d", Self.ref(branch), tip], ["config", "--remove-section", "branch.\(branch)"]]
+            _ = concurrently(steps) { git.optionalText(directory, $0) }
+            return
+        }
+        guard let base, Self.isSafeBranch(branch), Self.isSafeBranch(base),
               isAncestor(branch, of: base, in: directory) else { return }
         _ = git.optionalText(directory, ["branch", "-d", "--", branch])
     }
 
     /// Why `lane` can't merge now, if it can't.
     private func blocker(_ lane: ProjectLane) -> String? {
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: lane.directory, isDirectory: &isDirectory), isDirectory.boolValue else {
+        guard Self.isFolder(lane.directory) else {
             return "\(lane.directory) is gone."
         }
         guard let branch = lane.branch, let base = lane.base else { return "The lane has no branch and base." }
         guard Self.isSafeBranch(branch), Self.isSafeBranch(base) else { return "The lane's branch or base isn't a valid branch name." }
-        guard currentBranch(lane.directory) == branch else { return "\(lane.directory) isn't on \(branch) any more." }
-        guard verify(base, in: lane.directory) else { return "There is no branch \(base) to merge into." }
-        let uncommitted = changes(lane.directory)
+        let ((current, hasBase), uncommitted) = both({
+            both({ currentBranch(lane.directory) },
+                 { GitRefs(lane.directory)?.tip(base) != nil || verify(base, in: lane.directory) })
+        }, { changes(lane.directory) })
+        guard current == branch else { return "\(lane.directory) isn't on \(branch) any more." }
+        guard hasBase else { return "There is no branch \(base) to merge into." }
         if uncommitted > 0 {
             return "\(lane.name) has \(uncommitted) uncommitted change\(uncommitted == 1 ? "" : "s"); commit or discard them first."
         }
@@ -505,17 +614,20 @@ struct ProjectLaneGit: Sendable {
     /// way there, or uncommitted edits to files the lane changes.
     private func editsInTheWay(of lane: ProjectLane, in checkout: String) -> String? {
         let base = lane.base!
-        for head in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"]
-        where git.optionalText(checkout, ["rev-parse", "-q", "--verify", head])?.isEmpty == false {
+        let names = Self.diff + ["--name-only", "--no-renames", "-z"]
+        let refs = GitRefs(checkout)
+        if let refs, !refs.isMidOperation, GitCleanliness.shared.isClean(checkout, git: git) { return nil }
+        let heads = refs != nil ? [] : ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"].map { ["rev-parse", "-q", "--verify", $0] }
+        let (answers, incoming) = both({
+            concurrently(heads + [names + ["HEAD"], ["ls-files", "--others", "--exclude-standard", "--full-name", "-z"]]) {
+                git.optionalText(checkout, $0)
+            }
+        }, { changedFiles(lane, Ends(lane)) })
+        if refs?.isMidOperation == true || answers.prefix(heads.count).contains(where: { $0?.isEmpty == false }) {
             return "\(checkout) is in the middle of a merge, cherry-pick or revert; finish it first."
         }
-        func paths(_ directory: String, _ arguments: [String]) -> [String]? {
-            git.optionalText(directory, arguments).map { $0.split(separator: "\0").map(String.init) }
-        }
-        let names = Self.diff + ["--name-only", "--no-renames", "-z"]
-        guard let tracked = paths(checkout, names + ["HEAD"]),
-              let untracked = paths(checkout, ["ls-files", "--others", "--exclude-standard", "--full-name", "-z"]),
-              let incoming = paths(lane.directory, names + ["\(Self.ref(base))...\(Self.ref(lane.branch!))"]) else {
+        let paths = answers.dropFirst(heads.count).map { $0?.split(separator: "\0").map(String.init) }
+        guard let tracked = paths[0], let untracked = paths[1], let incoming else {
             return "Couldn't read the changes in \(checkout)."
         }
         // Compared without case, as the disk does, and by folder: a file may stand where the
@@ -536,6 +648,7 @@ struct ProjectLaneGit: Sendable {
 
     /// The folder that has `branch` checked out, if any.
     private func checkout(of branch: String, from directory: String) -> String? {
+        if let refs = GitRefs(directory) { return refs.checkout(of: branch) }
         guard let list = git.optionalText(directory, ["worktree", "list", "--porcelain"]) else { return nil }
         var folder: String?
         for line in list.split(separator: "\n", omittingEmptySubsequences: false) {
@@ -563,22 +676,76 @@ struct ProjectLaneGit: Sendable {
     }
 
     private func isAncestor(_ branch: String, of base: String, in directory: String) -> Bool {
-        git.optionalText(directory, ["merge-base", "--is-ancestor", Self.ref(branch), Self.ref(base)]) != nil
+        if let refs = GitRefs(directory), let tip = refs.tip(branch), tip == refs.tip(base) { return true }
+        return git.optionalText(directory, ["merge-base", "--is-ancestor", Self.ref(branch), Self.ref(base)]) != nil
     }
 
-    private func count(_ range: String, in directory: String) -> Int {
-        git.optionalText(directory, ["rev-list", "--count", range, "--"]).flatMap { Int($0) } ?? 0
+    /// The commits a lane's base and branch are on now, when their files say so. What Git
+    /// answers about the two holds for as long as neither moves.
+    struct Ends: Sendable {
+        var common: String
+        var base: String
+        var branch: String
+
+        init?(_ lane: ProjectLane) {
+            guard let branch = lane.branch, let base = lane.base, let refs = GitRefs(lane.directory),
+                  let from = refs.tip(base), let to = refs.tip(branch) else { return nil }
+            (common, self.base, self.branch) = (refs.common, from, to)
+        }
+
+        var areSame: Bool { base == branch }
+        /// What the branch did since it left the base.
+        var range: String { "\(base)...\(branch)" }
+    }
+
+    /// How many commits the lane's branch and its base each have that the other lacks, from one
+    /// `git rev-list`; nil when either is missing.
+    func divergence(_ lane: ProjectLane, _ ends: Ends?) -> (ahead: Int, behind: Int)? {
+        guard let branch = lane.branch, let base = lane.base, Self.isSafeBranch(branch), Self.isSafeBranch(base) else { return nil }
+        if let ends { return divergence(from: ends.base, to: ends.branch, common: ends.common, in: lane.directory) }
+        return Self.counts(try? git.run(lane.directory, Self.count + ["\(Self.ref(base))...\(Self.ref(branch))", "--"]))
+    }
+
+    /// The same for two commits.
+    func divergence(from base: String, to branch: String, common: String, in directory: String) -> (ahead: Int, behind: Int)? {
+        if base == branch { return (0, 0) }
+        let range = "\(base)...\(branch)"
+        return Self.counts(GitFacts.shared.answer(common, "count \(range)") { try? git.run(directory, Self.count + [range, "--"]) })
+    }
+
+    private static let count = ["rev-list", "--left-right", "--count"]
+
+    private static func counts(_ answer: Data?) -> (ahead: Int, behind: Int)? {
+        let counts = answer.map { String(decoding: $0, as: UTF8.self).split(whereSeparator: \.isWhitespace).compactMap { Int($0) } } ?? []
+        return counts.count == 2 ? (ahead: counts[1], behind: counts[0]) : nil
+    }
+
+    /// The files the lane's branch changed since it left its base, a renamed one once with
+    /// `renames`, else under both names; nil when Git can't say.
+    func changedFiles(_ lane: ProjectLane, _ ends: Ends?, renames: Bool = false) -> [String]? {
+        guard let branch = lane.branch, let base = lane.base, Self.isSafeBranch(branch), Self.isSafeBranch(base) else { return nil }
+        return changedFiles(lane.directory, ends?.range ?? "\(Self.ref(base))...\(Self.ref(branch))", common: ends?.common, renames: renames)
+    }
+
+    /// The same for `range`, whose answer is kept when `common` says it names two commits.
+    func changedFiles(_ directory: String, _ range: String, common: String?, renames: Bool = false) -> [String]? {
+        let how = Self.diff + ["--name-only", "-z"] + (renames ? [] : ["--no-renames"])
+        let ask = { try? git.run(directory, how + [range, "--"]) }
+        let answer = if let common { GitFacts.shared.answer(common, "names \(renames) \(range)", ask) } else { ask() }
+        return answer.map { $0.split(separator: 0).map { String(decoding: $0, as: UTF8.self) } }
+    }
+
+    private static func isFolder(_ path: String) -> Bool {
+        var isDirectory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && isDirectory.boolValue
     }
 
     /// Changed and untracked files Git doesn't ignore.
     private func changes(_ directory: String) -> Int {
-        git.porcelain(directory, tracked: false).split(separator: "\n").count
-    }
-}
-
-private extension GitCommand {
-    /// `git status --porcelain`, only tracked files when `tracked`; empty when it fails.
-    func porcelain(_ directory: String, tracked: Bool) -> String {
-        optionalText(directory, ["status", "--porcelain=v1", tracked ? "--untracked-files=no" : "--untracked-files=normal"]) ?? ""
+        if GitCleanliness.shared.isClean(directory, git: git) { return 0 }
+        guard let output = git.optionalText(directory, ["status", "--porcelain=v1", "--untracked-files=normal"]) else { return 0 }
+        let count = output.split(separator: "\n").count
+        if count == 0 { GitCleanliness.shared.foundClean(directory, git: git) }
+        return count
     }
 }

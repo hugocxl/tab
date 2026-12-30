@@ -114,7 +114,10 @@ public enum CLIThread: Hashable, Sendable {
     case new(project: String?, title: String?, provider: String?, model: String?, effort: AgentReasoningEffort?,
              profile: ProjectModelProfile? = nil, excludeProviders: [String] = [], group: String? = nil,
              groupSize: Int? = nil, notify: ProjectThreadNotify? = nil, repositories: [String] = [],
-             worktree: String? = nil, openLane: Bool = false, compare: [String] = [], prompt: String)
+             worktree: String? = nil, openLane: Bool = false, compare: [String] = [], allowStaleBase: Bool = false,
+             after: [String] = [], check: String? = nil, merges: Bool = false, prompt: String)
+    /// Starts a queued thread now.
+    case start(project: String?, thread: String)
     case list(project: String?, includeArchived: Bool = false)
     case archive(project: String?, thread: String, archived: Bool)
     /// Opens an existing lane thread in its worktree's sidebar tab.

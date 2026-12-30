@@ -65,6 +65,21 @@ final class ProjectThreadsTests: XCTestCase {
         XCTAssertFalse(ProjectThreadPresentation.cleanable(inPlace))
     }
 
+    func testWhatTabDoesWithAThreadShowsAndHoldsItsLane() {
+        var queued = thread("Ship")
+        queued.phase = .queued
+        queued.latest = "After Build"
+        XCTAssertEqual(ProjectThreadPresentation.detail(queued), "Queued · After Build")
+        XCTAssertEqual(ProjectThreadPresentation.mark(queued), .none)
+        var merging = thread("Build", turns: 1, lanes: [lane("api")])
+        XCTAssertTrue(ProjectThreadPresentation.mergeable(merging))
+        merging.phase = .merging
+        XCTAssertFalse(ProjectThreadPresentation.mergeable(merging))
+        XCTAssertFalse(ProjectThreadPresentation.cleanable(merging))
+        XCTAssertEqual(ProjectThreadPresentation.mark(merging), .working)
+        XCTAssertEqual(ProjectThreadPresentation.detail(merging), "Merging its lane")
+    }
+
     func testLaneLabelNamesBranchAndRepositories() {
         let api = lane("api-wt", branch: "invoice-export")
         let web = lane("web-wt", branch: "invoice-export")
@@ -98,6 +113,8 @@ final class ProjectThreadsTests: XCTestCase {
         let lane = lane("api")
         XCTAssertEqual(ProjectLanePresentation.summary(ProjectLaneStatus(lane: lane, exists: false)), "Worktree removed")
         XCTAssertEqual(ProjectLanePresentation.summary(ProjectLaneStatus(lane: lane, exists: true)), "No changes")
+        XCTAssertEqual(ProjectLanePresentation.summary(ProjectLaneStatus(lane: lane, exists: true, ahead: 2, baseBehind: 30)),
+                       "2 ahead · base 30 behind its remote")
         XCTAssertEqual(ProjectLanePresentation.summary(ProjectLaneStatus(lane: lane, exists: true, ahead: 3, behind: 1,
                                                                          changedFiles: 1, uncommitted: 2)),
                        "3 ahead · 1 behind · 1 file changed · 2 uncommitted")

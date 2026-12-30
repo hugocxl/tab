@@ -19,6 +19,11 @@ extension Server {
             let projects = catalog.repositories().filter(\.isProject).map(\.id)
                 .filter { (try? checkProjectAgent(caller, project: $0, "read it")) != nil }
             return .list(projects.compactMap { try? projectStore.snapshot($0) })
+        case .sync(let cursor):
+            try userOnly(caller, "follow every project")
+            let snapshots = catalog.repositories().filter(\.isProject).compactMap { try? projectStore.snapshot($0.id) }
+            let threads = projectThreads(snapshots.map(\.config))
+            return .sync(projectSyncLog.sync(since: cursor, projects: snapshots, threads: threads))
         case .read(let project):
             try projectDescriptor(project)
             try checkProjectAgent(caller, project: project, "read it")
@@ -39,6 +44,7 @@ extension Server {
             releaseLanes(project: project)
             _ = try mutateRepository(RepositoryIntent(mutation: .delete(project)))
             try projectStore.remove(project)
+            queuedThreads.remove(project: project)
             return .deleted(project)
         case .listThreads(let project):
             try projectDescriptor(project)
@@ -47,10 +53,19 @@ extension Server {
         case .createThread(let thread):
             return .thread(try createProjectThread(thread, caller: caller))
         case .compareThreads(let project, let title, let prompt, let providers, let model, let effort, let group,
-                             let notify, let repositories, let worktree):
+                             let notify, let repositories, let worktree, let allowStaleBase):
             return .threads(try compareProjectThreads(
                 project: project, title: title, prompt: prompt, providers: providers, model: model, effort: effort,
-                group: group, notify: notify, repositories: repositories, worktree: worktree, caller: caller))
+                group: group, notify: notify, repositories: repositories, worktree: worktree,
+                allowStaleBase: allowStaleBase, caller: caller))
+        case .startThread(let project, let thread):
+            try projectDescriptor(project)
+            try checkProjectAgent(caller, project: project, "start its threads")
+            guard queuedThreads.thread(thread)?.thread.project == project else {
+                throw ServiceError(.badRequest, "That thread isn't queued; send it a message instead.")
+            }
+            guard let snapshot = try startQueuedThread(thread) else { throw ServiceError(.badRequest, "The thread is starting already.") }
+            return .thread(snapshot)
         case .deleteThread(let project, let thread, let force):
             try projectDescriptor(project)
             try checkProjectAgent(caller, project: project, "delete its threads")
@@ -459,6 +474,9 @@ extension Server {
             $0.coordinatorProviderID = providerID
         }
         if let oldSession {
+            for queued in queuedThreads.all where queued.parent == oldSession {
+                queuedThreads.update(queued.id) { $0.parent = start.session }
+            }
             agents.reparentThreads(in: project, from: oldSession, to: start.session)
             if agents.snapshot(oldSession).map({ $0.status != .closed }) == true {
                 _ = try? Self.wait { _ = try await agents.handle(.stop(session: oldSession, descendants: false)) }
@@ -490,10 +508,11 @@ extension Server {
 
     private func handover(from old: AgentChatSnapshot, project: ProjectId, automatic: Bool) -> String {
         let threads = projectThreads(project)
-        var lanes: [SessionId: [ProjectLaneStatus]] = [:]
-        for thread in threads where Self.isOpen(thread) && !thread.lanes.isEmpty {
-            lanes[thread.id] = thread.lanes.filter { $0.branch != nil && $0.base != nil }.map(laneGit.status)
+        let open = threads.filter { Self.isOpen($0) && !$0.lanes.isEmpty }.map { thread in
+            (id: thread.id, lanes: thread.lanes.filter { $0.branch != nil && $0.base != nil })
         }
+        let git = laneGit
+        let lanes = Dictionary(uniqueKeysWithValues: concurrently(open) { ($0.id, git.statuses($0.lanes)) })
         return Self.coordinatorCarryoverSummary(old: old, threads: threads, lanes: lanes, automatic: automatic)
     }
 
@@ -504,9 +523,14 @@ extension Server {
     static func coordinatorCarryoverSummary(old: AgentChatSnapshot, threads: [ProjectThread],
                                             lanes: [SessionId: [ProjectLaneStatus]] = [:], automatic: Bool = false) -> String {
         let lastReply = AgentSessions.latestReply(old).trimmingCharacters(in: .whitespacesAndNewlines)
-        var parts = ["You are taking over as a fresh coordinator session for this project. Read `MEMORY.md` and the notes in `memory/` it points to."]
+        var parts = [handoverOpening + " Read `MEMORY.md` and the notes in `memory/` it points to."]
+        let asked = recentUserMessages(old)
+        if !asked.isEmpty {
+            parts.append("What the user last wrote to the previous coordinator, oldest first, word for word:\n\n"
+                + asked.map { "> " + $0.replacingOccurrences(of: "\n", with: "\n> ") }.joined(separator: "\n\n"))
+        }
         if !lastReply.isEmpty {
-            parts.append("Last message from the previous coordinator:\n\n" + AgentSessions.utf8Prefix(lastReply, bytes: 2048))
+            parts.append("Last message from the previous coordinator:\n\n" + AgentSessions.utf8Prefix(lastReply, bytes: 4096))
         }
         let open = threads.filter(isOpen)
         func list(_ title: String, _ threads: [ProjectThread]) {
@@ -519,13 +543,15 @@ extension Server {
                     return "\(status.lane.name): \(state)"
                 }
                 return "- \(thread.title) (\(thread.id), \(thread.status.rawValue))" + (work.isEmpty ? "" : " — " + work.joined(separator: "; "))
+                    + (thread.latest.map { ". Last: " + AgentSessions.utf8Prefix($0, bytes: 200) } ?? "")
             }
             parts.append(title + "\n" + lines.joined(separator: "\n")
                 + (threads.count > 100 ? "\n…and \(threads.count - 100) more in `tab thread list`" : ""))
         }
-        list("Threads at work; each reports to you when it is done:", open.filter { $0.status == .working || $0.status == .waiting })
+        list("Queued threads; each starts by itself once the ones it follows are done:", open.filter { $0.phase == .queued })
+        list("Threads at work; each reports to you when it is done:", open.filter(isAtWork))
         list("Threads at rest. Merge, continue or close each one (`tab thread clean <id>`) unless your notes say it stays:",
-             open.filter { $0.status != .working && $0.status != .waiting })
+             open.filter { !isAtWork($0) && $0.phase != .queued })
         parts.append(automatic
             ? "Tab replaced the previous session mid-work because its context was full. Carry on with the work already under way "
                 + "and handle reports as they arrive; start nothing the user hasn't asked for, and don't ask again what they answered."
@@ -533,21 +559,69 @@ extension Server {
         return parts.joined(separator: "\n\n")
     }
 
+    private static func isAtWork(_ thread: ProjectThread) -> Bool {
+        thread.status == .working || thread.status == .waiting || thread.phase == .checking || thread.phase == .merging
+    }
+
+    /// The bytes of the user's own words a hand-over carries, in all and of one message.
+    static let handoverWordBytes = 8 * 1024
+    static let handoverMessageBytes = 2 * 1024
+
+    /// The user's latest messages, oldest first, as many as fit: a summary loses the wording of a decision,
+    /// and asking for it again costs the user more than these bytes do.
+    static func recentUserMessages(_ snapshot: AgentChatSnapshot) -> [String] {
+        var kept: [String] = []
+        var bytes = 0
+        for item in snapshot.items.reversed() where item.kind == .user && !item.isAutomaticTurn {
+            let text = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            // Written by Tab, not the user.
+            guard !text.isEmpty, !text.hasPrefix(AgentSessions.flushPromptOpening), !text.hasPrefix(handoverOpening),
+                  !text.hasPrefix("<tab-note>") else { continue }
+            let clipped = AgentSessions.utf8Prefix(text, bytes: handoverMessageBytes)
+            bytes += clipped.utf8.count
+            guard bytes <= handoverWordBytes else { break }
+            kept.append(clipped.utf8.count < text.utf8.count ? clipped + "…" : clipped)
+        }
+        return kept.reversed()
+    }
+
+    static let handoverOpening = "You are taking over as a fresh coordinator session for this project."
+
     // MARK: Threads
 
     private func projectThreads(_ project: ProjectId) -> [ProjectThread] {
         let coordinator = (try? projectStore.config(project))?.coordinatorSession
-        return agents.projectThreads(project: project)
-            .filter { $0.snapshot.session != coordinator }
-            .map { Self.thread($0.snapshot, meta: $0.meta) }
-            .sorted { ($0.updatedAt ?? $0.createdAt ?? .distantPast) > ($1.updatedAt ?? $1.createdAt ?? .distantPast) }
+        return Self.threads(agents.projectThreads(project: project), coordinator: coordinator, queued: queuedThreads.of(project).map(thread))
+    }
+
+    /// The threads of each of `projects`, from one look at the server's conversations.
+    private func projectThreads(_ projects: [ProjectConfig]) -> [ProjectId: [ProjectThread]] {
+        let found = agents.projectThreads(projects: Set(projects.map(\.project)))
+        let queued = Dictionary(grouping: queuedThreads.all, by: \.thread.project)
+        return Dictionary(projects.map { config in
+            (config.project, Self.threads(found[config.project] ?? [], coordinator: config.coordinatorSession,
+                                          queued: (queued[config.project] ?? []).map(thread)))
+        }, uniquingKeysWith: { _, last in last })
+    }
+
+    private static func threads(_ found: [(snapshot: AgentChatSnapshot, meta: AgentProjectThreadMeta)],
+                                coordinator: SessionId?, queued: [ProjectThread]) -> [ProjectThread] {
+        let started = Set(found.map(\.snapshot.session))
+        return (found.filter { $0.snapshot.session != coordinator }.map { thread($0.snapshot, meta: $0.meta) }
+            + queued.filter { !started.contains($0.id) })
+            .sorted(by: ProjectThread.newestFirst)
     }
 
     static func thread(_ snapshot: AgentChatSnapshot, meta: AgentProjectThreadMeta? = nil) -> ProjectThread {
-        let first = snapshot.items.first { $0.kind == .user && !$0.isProviderTurn }?.text
-            .split(whereSeparator: \.isNewline).first.map { String($0.prefix(ProjectConfig.maxName)) }
-        let title = [snapshot.providerTitle, first].compactMap { $0?.trimmingCharacters(in: .whitespaces) }
-            .first { !$0.isEmpty } ?? "Untitled thread"
+        // Conversations grow to thousands of items and every thread is summed up on each read, so
+        // the items are only searched for what the conversation doesn't say itself.
+        func words(_ text: String?) -> String? {
+            text.map { $0.trimmingCharacters(in: .whitespaces) }.flatMap { $0.isEmpty ? nil : $0 }
+        }
+        let title = words(snapshot.providerTitle)
+            ?? words(snapshot.items.first { $0.kind == .user && !$0.isProviderTurn }?.text
+                .split(maxSplits: 1, whereSeparator: \.isNewline).first.map { String($0.prefix(ProjectConfig.maxName)) })
+            ?? "Untitled thread"
         let turns = snapshot.turns ?? []
         let started = turns.last?.startedAt
         let updated = turns.last?.completedAt ?? started ?? snapshot.items.compactMap { $0.updatedAt ?? $0.createdAt }.max()
@@ -560,13 +634,14 @@ extension Server {
                              routingReason: meta?.routingReason, group: meta?.group,
                              lanes: meta?.lanes ?? [], parent: snapshot.parent,
                              resolvedModel: snapshot.resolvedModel,
-                             latest: meta?.job.map { "Waiting for " + $0 } ?? latest(snapshot))
+                             latest: meta?.job.map { "Waiting for " + $0 } ?? latest(snapshot),
+                             stalledSince: meta?.stalledSince, phase: meta?.phase)
     }
 
     /// While the agent works, its running step, else its newest step or words since the prompt;
     /// at rest, how its last reply starts.
     static func latest(_ snapshot: AgentChatSnapshot) -> String? {
-        let turn = snapshot.items.reversed().prefix { $0.kind != .user }
+        let turn = snapshot.items.lazy.reversed().prefix { $0.kind != .user }
         guard snapshot.status == .working || snapshot.status == .waiting else {
             return turn.lazy.filter { $0.kind == .assistant }.compactMap { line($0.text) }.first
         }
@@ -615,6 +690,7 @@ extension Server {
         try projectDescriptor(thread.project)
         try checkProjectAgent(caller, project: thread.project, "start its threads")
         let config = try projectStore.config(thread.project)
+        if !thread.after.isEmpty { return try queueThread(thread, config: config, caller: caller) }
         let plan = try planThread(thread, config: config, caller: caller)
         let start = try startThread(plan, caller: caller)
         if thread.openLane {
@@ -663,19 +739,28 @@ extension Server {
     /// Makes the thread's lane and starts its conversation, idle; a thread that doesn't start
     /// leaves no worktrees behind.
     private func startThread(_ plan: ThreadPlan, caller: SessionId?) throws -> AgentProjectStart {
+        try startThread(plan, lanes: try makeLanes(plan, caller: caller), caller: caller)
+    }
+
+    /// The user knows their repositories and starts from a base as it is; an agent is told when it is old.
+    func makeLanes(_ plan: ThreadPlan, caller: SessionId?) throws -> [ProjectLane] {
+        try makeLanes(project: plan.thread.project, config: plan.config, repositories: plan.thread.repositories,
+                      worktree: plan.thread.worktree, refusesStaleBase: caller != nil && !plan.thread.allowStaleBase)
+    }
+
+    func startThread(_ plan: ThreadPlan, lanes: [ProjectLane], caller: SessionId?, session: SessionId = SessionId()) throws -> AgentProjectStart {
         let thread = plan.thread
         let title = thread.title?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let lanes = try makeLanes(project: thread.project, config: plan.config, repositories: thread.repositories,
-                                  worktree: thread.worktree)
         let start = AgentProjectStart(
-            project: thread.project, lanes: lanes,
+            session: session, project: thread.project, lanes: lanes,
             provider: plan.decision.provider, providerID: plan.decision.providerID,
             model: plan.decision.model, effort: plan.decision.effort,
             parent: plan.parent, caller: caller, autoResume: plan.config.autoContinueOnReset,
             title: title.flatMap { $0.isEmpty ? nil : $0 },
             profile: plan.decision.profile, routingReason: plan.decision.reason,
             group: thread.group, groupSize: thread.groupSize,
-            notify: thread.notify ?? (thread.group != nil ? .onAllDone : .onEach))
+            notify: thread.notify ?? (thread.group != nil ? .onAllDone : .onEach),
+            flow: thread.check != nil || thread.mergesWhenDone ? ThreadFlow(check: thread.check, merges: thread.mergesWhenDone) : nil)
         let agents = self.agents
         do {
             try Self.wait { _ = try await agents.start(start) }
@@ -687,7 +772,7 @@ extension Server {
     }
 
     /// Sends a started thread its task, reported back to its parent when it reports.
-    private func sendFirstPrompt(_ plan: ThreadPlan, start: AgentProjectStart) throws -> AgentChatSnapshot {
+    func sendFirstPrompt(_ plan: ThreadPlan, start: AgentProjectStart) throws -> AgentChatSnapshot {
         let agents = self.agents
         let decision = plan.decision
         let prompt = plan.thread.prompt
@@ -706,7 +791,7 @@ extension Server {
     private func compareProjectThreads(project: ProjectId, title: String?, prompt: String,
                                        providers providerNames: [String], model: String?, effort: AgentReasoningEffort?,
                                        group: String?, notify: ProjectThreadNotify?, repositories: [RepositoryId],
-                                       worktree: String?, caller: SessionId?) throws -> [ProjectThread] {
+                                       worktree: String?, allowStaleBase: Bool, caller: SessionId?) throws -> [ProjectThread] {
         try projectDescriptor(project)
         try checkProjectAgent(caller, project: project, "start its threads")
         let config = try projectStore.config(project)
@@ -731,18 +816,22 @@ extension Server {
                 project: project, title: title.map { "\($0) (\(name))" } ?? "Compare (\(name))", prompt: prompt,
                 provider: resolved.0, providerID: resolved.1, model: model, effort: effort,
                 group: groupName, groupSize: providerNames.count, notify: notify ?? .onAllDone,
-                repositories: repositories, worktree: lane))
+                repositories: repositories, worktree: lane, allowStaleBase: allowStaleBase))
         }
         // Routing makes nothing, so every provider is checked before any worktree or thread.
         let plans = try threads.map { try planThread($0, config: config, caller: caller) }
+        // Their worktrees are made, and set up, at once.
+        let lanes = concurrently(plans) { plan in Result { try self.makeLanes(plan, caller: caller) } }
         var started: [AgentProjectStart] = []
         do {
-            for plan in plans { started.append(try startThread(plan, caller: caller)) }
+            let made = try lanes.map { try $0.get() }
+            for (plan, lanes) in zip(plans, made) { started.append(try startThread(plan, lanes: lanes, caller: caller)) }
         } catch {
             let agents = self.agents
-            for start in started {
-                _ = try? Self.wait { try await agents.closeAndDelete(start.session) }
-                for lane in start.lanes { _ = try? removeLaneWorktree(lane, force: true) }
+            for start in started { _ = try? Self.wait { try await agents.closeAndDelete(start.session) } }
+            // The one that didn't start already took its own back.
+            for case .success(let made) in lanes {
+                for lane in made { _ = try? removeLaneWorktree(lane, force: true) }
             }
             throw error
         }
@@ -755,6 +844,13 @@ extension Server {
     /// Stops a thread, removes the worktrees the project made for it and deletes its conversation.
     /// Without `force`, refuses while it runs or before removing anything a lane would lose.
     private func deleteProjectThread(project: ProjectId, thread: SessionId, force: Bool) throws {
+        if let queued = queuedThreads.thread(thread), queued.thread.project == project {
+            guard queuedThreads.remove(thread) != nil else { throw ServiceError(.badRequest, "The thread is starting; try again shortly.") }
+            if let group = queued.thread.group { agents.leaveGroup(group, under: queued.parent) }
+            advanceQueuedThreads()
+            projectStore.touched()
+            return
+        }
         let lanes = try agents.threadLanes(thread, in: project)
         if thread == (try projectStore.config(project)).coordinatorSession {
             throw ServiceError(.badRequest, "That is the project's coordinator; reset it instead.")
@@ -769,6 +865,8 @@ extension Server {
         let agents = self.agents
         try Self.wait { try await agents.closeAndDelete(thread) }
         projectContextTracker.forget(thread)
+        laneDriftNotes.forget(thread)
+        advanceQueuedThreads()
         for repository in Set(lanes.filter(\.owned).map(\.repository)) { broadcast(.gitChanged(repository: repository)) }
         projectStore.touched()
     }
@@ -812,6 +910,9 @@ extension Server {
                                    profile: ProjectModelProfile?, provider: AgentChatProvider?, providerID: String?,
                                    model: String?, effort: AgentReasoningEffort?, excludeProviders: [String]?,
                                    caller: SessionId?) throws -> AgentChatSnapshot {
+        if queuedThreads.thread(thread) != nil {
+            throw ServiceError(.badRequest, "That thread hasn't started. Start it now with `tab thread start \(thread)`, or delete it and queue another.")
+        }
         let request = try followUpRequest(project: project, thread: thread, prompt: prompt, profile: profile,
                                           provider: provider, providerID: providerID, model: model, effort: effort,
                                           excludeProviders: excludeProviders, caller: caller)
@@ -821,6 +922,7 @@ extension Server {
             try reopenThread(thread)
             try agents.setThreadArchived(thread, in: project, archived: false)
         }
+        noteLaneDrift(thread)
         let snapshot = try Self.result { try await agents.handle(request, caller: caller) }
         projectStore.touched()
         return snapshot

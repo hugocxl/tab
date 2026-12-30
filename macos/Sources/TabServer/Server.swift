@@ -60,8 +60,16 @@ public final class Server: @unchecked Sendable {
     let agentTitles: AgentTitles
     /// The folders of projects, under `projects/`.
     let projectStore: ProjectStore
+    /// What clients were last told of the projects, to tell each only what changed.
+    let projectSyncLog = ProjectSyncLog(instance: UInt64.random(in: 1...UInt64.max))
     /// What each project session was last told of its project, for per-section deltas.
     let projectContextTracker: ProjectContextTracker
+    let laneDriftNotes = ProjectLaneDriftNotes()
+    let upstreamFetches = UpstreamFetches()
+    /// Threads that start once others are done.
+    let queuedThreads: QueuedThreads
+    /// One look at the queued threads at a time.
+    let queuedThreadsQueue = DispatchQueue(label: "tab.server.queued-threads", qos: .userInitiated)
     let shellIntegration: ShellIntegration?
     let lifecycle = DispatchQueue(label: "tab.server.lifecycle", qos: .utility)
     /// Ends the terminals of closed panes, which can take a while, away from
@@ -172,6 +180,7 @@ public final class Server: @unchecked Sendable {
         agents.launchEnvironment = ["TAB_SERVER_ID": catalog.serverId.description]
         let projectStore = ProjectStore(root: dirs.root.appendingPathComponent("projects", isDirectory: true))
         self.projectStore = projectStore
+        queuedThreads = QueuedThreads(file: dirs.root.appendingPathComponent("queued-threads.json"))
         projectStore.startWatchingAll()
         agents.repositoryContext = { [weak agents] id, session in
             guard let repository = try? catalog.repository(id) else { return nil }
@@ -193,10 +202,6 @@ public final class Server: @unchecked Sendable {
         }
         let projectContextTracker = ProjectContextTracker()
         self.projectContextTracker = projectContextTracker
-        agents.projectContextUpdate = { project, session in
-            Server.projectContextDelta(projectStore, catalog: catalog, project: project, session: session,
-                                       tracker: projectContextTracker)
-        }
         let infrastructure = InfrastructureStore(url: dirs.infrastructure)
         self.infrastructure = infrastructure
         let machine = MachineInfo.current()
@@ -263,6 +268,27 @@ public final class Server: @unchecked Sendable {
         projectStore.onChange = { [weak self] revision in
             self?.broadcast(.changed(topic: .projects, revision: revision))
         }
+        agents.projectContextUpdate = { [weak self] project, session in
+            self?.projectTurnStarting(project, session: session)
+            return Server.projectContextDelta(projectStore, catalog: catalog, project: project, session: session,
+                                              tracker: projectContextTracker)
+        }
+        let laneDriftNotes = laneDriftNotes
+        agents.queuedThreads = queuedThreads
+        agents.settleThread = { [weak self] finish in
+            DispatchQueue.global(qos: .userInitiated).async { self?.settleThread(finish) }
+        }
+        agents.threadCameToRest = { [weak self] in
+            DispatchQueue.global(qos: .userInitiated).async { self?.advanceQueuedThreads() }
+        }
+        agents.putAwayThreads = { [weak self] project, threads in
+            DispatchQueue.global(qos: .utility).async {
+                guard let self else { return }
+                for thread in threads where !self.isShown(thread) { try? self.closeThread(thread, in: project) }
+                self.projectStore.touched()
+            }
+        }
+        agents.laneUpdate = { laneDriftNotes.take($0) }
         agents.rateLimitFailover = { [weak self] snapshot, project, profile, failed in
             guard let self else { return nil }
             return await self.resolveRateLimitFailover(snapshot: snapshot, project: project,
@@ -292,6 +318,9 @@ public final class Server: @unchecked Sendable {
     /// Hands the server its services; call before `run()` or `start()`.
     public func install(_ services: ServerServices) {
         serviceLock.withLock { installedServices = services }
+        services.git?.removeAbandonedWorktrees(in: catalog.repositories())
+        // Ones whose threads were done when the server stopped.
+        if !queuedThreads.isEmpty { DispatchQueue.global(qos: .utility).async { [weak self] in self?.advanceQueuedThreads() } }
     }
 
     var services: ServerServices { serviceLock.withLock { installedServices } }

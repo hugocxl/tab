@@ -78,14 +78,34 @@ struct GitCommand: Sendable {
         return (output.stdout, false)
     }
 
+    /// What merging `theirs` into `ours` would give, without a checkout: the tree, then the files that
+    /// conflict, each ended by a zero byte; nil when Git can't say.
+    func mergeTree(_ directory: String, _ ours: String, _ theirs: String) -> Data? {
+        let arguments = ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", ours, theirs]
+        guard let output = try? launch(directory, arguments, extra: [:], input: nil, timeout: Self.localTimeout, truncate: nil),
+              output.status == 0 || output.status == 1 else { return nil }
+        return output.stdout
+    }
+
     /// Put before every command: a repository's own `.git/config` comes with whatever
     /// was cloned or unpacked, so it may not start programs through an fsmonitor
     /// hook or reach a remote through the `ext::` transport.
     static let safetyArguments = ["--no-pager", "--literal-pathspecs",
                                   "-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never"]
 
+    /// Put before a checkout of a whole worktree: four workers fill it in about half the time
+    /// one takes. APFS makes a folder's changes one at a time, so more gain nothing.
+    static let checkoutArguments = ["-c", "checkout.workers=4"]
+
+    /// Slots for commands that stay on this Mac: past one per core, more at once only slow each
+    /// other down. Those that may wait on a network take none, so a slow remote holds up nobody.
+    private static let slots = DispatchSemaphore(value: max(4, ProcessInfo.processInfo.activeProcessorCount))
+
     private func launch(_ directory: String, _ arguments: [String], extra: [String: String], input: Data?,
                         timeout: TimeInterval, truncate: Int?) throws -> ProcessOutput {
+        let takesSlot = timeout <= Self.localTimeout
+        if takesSlot { Self.slots.wait() }
+        defer { if takesSlot { Self.slots.signal() } }
         do {
             return try ProcessRunner.run(git, Self.safetyArguments + arguments, directory: directory,
                                          environment: Self.environment(extra: extra), input: input,
@@ -94,6 +114,7 @@ struct GitCommand: Sendable {
             switch failure {
             case .timedOut: throw ServiceError(.badRequest, "Git command timed out; refresh before retrying")
             case .outputTooLarge: throw ServiceError(.badRequest, "Git output exceeds the limit")
+            case .cancelled: throw ServiceError(.badRequest, "Git command was stopped")
             case .launch: throw ServiceError(.badRequest, "Git isn't available: \(failure)")
             }
         }

@@ -80,6 +80,12 @@ public protocol GitServiceProtocol: AnyObject, Sendable {
     /// in the background after it is added, or its `close` commands after it
     /// is removed, broadcasting `branchCommandsFailed` when one fails.
     func runDefaultBranchCommands(_ repository: RepositoryDescriptor, closing: Bool)
+    /// Fills a worktree of `repository` at `base` (nil for its current branch) in the background,
+    /// for the next one made to claim. Does nothing when one waits already or it can't.
+    /// `home` is what `~` stands for in the location worktrees go.
+    func prepareWorktree(of repository: RepositoryId, base: String?, home: String)
+    /// Removes, in the background, worktrees a server that has stopped prepared and never used.
+    func removeAbandonedWorktrees(in repositories: [RepositoryDescriptor])
 }
 
 /// File operations and search for a repository.

@@ -13,6 +13,7 @@ public final class GitService: GitServiceProtocol, @unchecked Sendable {
     let github: GitHub
     let commands: BranchCommandRunner
     let operations = WorktreeOperations()
+    let prepared: PreparedWorktrees
 
     private let repositoryLocks = LockTable<String, ReadWriteLock> { ReadWriteLock() }
     private let operationLocks = LockTable<OperationId, NSLock> { NSLock() }
@@ -47,6 +48,7 @@ public final class GitService: GitServiceProtocol, @unchecked Sendable {
         self.git = GitCommand(lookup: lookup)
         self.github = GitHub(lookup: lookup)
         self.commands = commands
+        prepared = PreparedWorktrees(git: git)
     }
 
     /// Lets the core refuse catalog changes and sessions that would race a
@@ -108,7 +110,8 @@ public final class GitService: GitServiceProtocol, @unchecked Sendable {
         if repository.kind == .worktree {
             guard let parentId = repository.parentId else { throw gitError("Missing worktree parent") }
             let parent = try catalog.repository(parentId)
-            _ = try validateMember(repo: parent.directory.rawValue, directory: directory)
+            let member = GitRefs(directory).flatMap { own in GitRefs(parent.directory.rawValue).map(own.isWorktree) } == true
+            if !member { _ = try validateMember(repo: parent.directory.rawValue, directory: directory) }
         }
         let root = GitRepository(path: location.topLevel, git: git)
         let lock = repositoryLocks.lock(for: location.common)
@@ -239,7 +242,7 @@ public final class GitService: GitServiceProtocol, @unchecked Sendable {
         case .discard(let paths): try repo.apply(.discard, to: paths)
         case .worktrees:
             let children = catalog.children(of: repository.id)
-            return .worktrees(try repo.worktrees().map { worktree in
+            return .worktrees(try repo.worktrees().filter { !PreparedWorktrees.isPrepared($0.directory.rawValue) }.map { worktree in
                 var worktree = worktree
                 let directory = canonical(worktree.directory.rawValue)
                 worktree.registered = children.first { canonical($0.directory.rawValue) == directory }?.id
@@ -337,6 +340,12 @@ public final class GitService: GitServiceProtocol, @unchecked Sendable {
     /// The worktree of `repository` whose folder is `directory`.
     func validateMember(repo: String, directory: String) throws -> GitWorktree {
         let target = canonical(directory)
+        if let refs = GitRefs(directory), let parent = GitRefs(repo), refs.isWorktree(of: parent), let head = refs.head {
+            var entry = GitWorktree(directory: ServerPath(target), head: refs.commit)
+            if case .branch(let name) = head { entry.branch = name } else { entry.detached = true }
+            entry.locked = FileManager.default.fileExists(atPath: refs.directory + "/locked")
+            return entry
+        }
         guard let entry = try GitRepository(path: repo, git: git).worktrees().first(where: {
             canonical($0.directory.rawValue) == target
         }) else { throw gitError("Directory is not a registered Git worktree") }

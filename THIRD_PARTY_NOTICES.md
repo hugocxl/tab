@@ -69,10 +69,17 @@ Tab includes rules and rendering adapted from T3 Code:
   structured drafting schemas, incremental local usage scanning, in-app auth flows and
   replay-gate testing (`PiAgentRuntime.swift`, `PiExtensionSource.swift`,
   `AgentModelManifest.swift`, `AgentUsageScanner.swift`, `AgentAuthFlow.swift`).
+- Resuming a list of threads from a cursor, with only the rows that changed and everything
+  again when the cursor is unknown (`ProjectSync.swift`, `ProjectSyncLog.swift`).
+- Filling a new worktree by cloning a finished checkout and rewriting its Git index for the
+  copy, and fetching a base's remote branch in the background at most every so often
+  (`PreparedWorktrees.swift`, `GitIndex.swift`, `ProjectLaneDrift.swift`).
 
 Source: https://github.com/pingdotgg/t3code
 Reference revision: `e5909e53c32a9d5b51caf6352d1f17fd73e86db7` (Antigravity ports:
-`2ec1392f1a96e0b652fb5ab7b2dad52cd4443443`; provider ports: `08adf303c1f713038453303d81b86d58379bbb02`)
+`2ec1392f1a96e0b652fb5ab7b2dad52cd4443443`; provider ports: `08adf303c1f713038453303d81b86d58379bbb02`;
+project threads: `111110658a40ece0694121e4a67208e11aba13d5`; worktrees:
+`fbde19922a9ba38b6778c049840cf885fe0bce80`)
 
 MIT License
 
@@ -103,8 +110,17 @@ context read of an element and its size limits, the secret and generated-class p
 the reading of React source data, and the layout of notes sent to an agent
 (`BrowserAnnotateScripts.swift`, `BrowserAnnotation.swift`).
 
+Worktrees prepared ahead of time and claimed by moving them into place, and checking out
+with several workers, follow Orca's worktree preparation (`PreparedWorktrees.swift`,
+`GitCommand.swift`). Refusing an agent a worktree whose base is far behind its remote, with a
+way to insist, follows Orca's dispatch check (`ProjectLaneDrift.swift`). Tasks that wait for
+others and are handed what those found, without the coordinator in between, follow Orca's
+orchestration (`QueuedThreads.swift`).
+
 Source: https://github.com/stablyai/orca
-Reference revision: `d073d3c16d9fa4ca238c6536ba9437da78e94c44`
+Reference revision: `d073d3c16d9fa4ca238c6536ba9437da78e94c44` (worktrees:
+`249081ae019028fb93211fdf09db3c74e1e26473`; stale bases and
+orchestration: `1b7f5b2cac82ac9db13caf262c8fae0be1a39074`)
 
 MIT License
 

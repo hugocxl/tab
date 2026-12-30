@@ -142,6 +142,23 @@ final class ProjectPanelsTests: XCTestCase {
                        "Waiting for answer · Which icon?")
         XCTAssertEqual(ProjectThreadPresentation.detail(thread("a", status: .idle, model: "gpt-5")), "Not started")
         XCTAssertEqual(ProjectThreadPresentation.detail(thread("a", status: .idle, turns: 2)), "Done")
+        var quiet = thread("a", status: .working, note: "Running tests")
+        quiet.stalledSince = Date()
+        XCTAssertTrue(ProjectThreadPresentation.detail(quiet).hasPrefix("No activity since "))
+        XCTAssertTrue(ProjectThreadPresentation.detail(quiet).hasSuffix(" · Running tests"))
+        quiet.status = .idle
+        XCTAssertEqual(ProjectThreadPresentation.detail(quiet), "Running tests")
+        // What Tab does with a thread counts as work, though its agent rests.
+        var queued = thread("a", status: .idle)
+        queued.phase = .queued
+        queued.latest = "After Build"
+        XCTAssertEqual(ProjectThreadPresentation.detail(queued), "Queued · After Build")
+        XCTAssertEqual(ProjectThreadPresentation.mark(queued), .none)
+        XCTAssertEqual(ProjectThreadGroup.of(queued), .working)
+        var checking = thread("a", status: .idle, turns: 1)
+        checking.phase = .checking
+        XCTAssertEqual(ProjectThreadPresentation.detail(checking), "Checking its work")
+        XCTAssertEqual(ProjectThreadPresentation.mark(checking), .working)
         XCTAssertEqual(ProjectThreadPresentation.meta(thread("a", status: .idle, model: "gpt-5"), lane: "fix in api"), "GPT-5 · fix in api")
         XCTAssertEqual(ProjectThreadPresentation.count(1), "1 thread")
         XCTAssertEqual(ProjectThreadPresentation.count(3), "3 threads")

@@ -590,12 +590,12 @@ enum CLICommands {
     static let thread = CLIGroup(
         name: "thread", summary: "Threads of a project, each an agent with one task", section: .server,
         commands: [
-            CLICommandSpec("thread new", ["[--project PROJECT] [--title TITLE] [--profile PROFILE] [--provider PROVIDER] [--model MODEL] [--effort EFFORT] [--exclude-provider LIST] [--group GROUP] [--group-size N] [--notify each|all|failure] [--repo REPO]... [--worktree NAME] [--open] [--compare P1,P2] -- PROMPT..."],
+            CLICommandSpec("thread new", ["[--project PROJECT] [--title TITLE] [--profile PROFILE] [--provider PROVIDER] [--model MODEL] [--effort EFFORT] [--exclude-provider LIST] [--group GROUP] [--group-size N] [--notify each|all|failure] [--repo REPO]... [--worktree NAME] [--allow-stale-base] [--after THREAD]... [--check COMMAND] [--merge] [--open] [--compare P1,P2] -- PROMPT..."],
                            "Start a thread in the project and send it PROMPT; prints its ID",
                            values: ["--project", "--title", "--profile", "--provider", "--model", "--effort",
                                     "--exclude-provider", "--group", "--group-size", "--notify", "--worktree",
-                                    "--compare"],
-                           lists: ["--repo"], flags: ["--open"], json: true, literal: true) { a in
+                                    "--compare", "--check"],
+                           lists: ["--repo", "--after"], flags: ["--open", "--allow-stale-base", "--merge"], json: true, literal: true) { a in
                 var title: String?
                 if let given = a.value("--title") {
                     let trimmed = given.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -646,12 +646,36 @@ enum CLICommands {
                         throw CLIError("--open needs --worktree or --repo so the thread has a tab to open")
                     }
                 }
+                if a.flag("--allow-stale-base"), start.worktree == nil { throw CLIError("--allow-stale-base needs --worktree") }
+                let after = a.list("--after")
+                guard Set(after).count == after.count else { throw CLIError("--after names a thread twice") }
+                guard after.count <= ProjectThreadCreate.maxAfter else {
+                    throw CLIError("a thread follows at most \(ProjectThreadCreate.maxAfter) others")
+                }
+                let check = a.value("--check")?.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let check, check.isEmpty || check.utf8.count > ProjectThreadCreate.maxCheck {
+                    throw CLIError("--check needs a command of at most \(ProjectThreadCreate.maxCheck) bytes")
+                }
+                let merges = a.flag("--merge")
+                if merges, start.worktree == nil, repositories.isEmpty, after.count != 1 {
+                    throw CLIError("--merge needs a lane: give --worktree")
+                }
+                if !compare.isEmpty, !after.isEmpty || check != nil || merges {
+                    throw CLIError("--compare can't be combined with --after, --check or --merge")
+                }
                 guard let prompt = try message(a) else { throw CLIError("give the thread its task after --") }
                 return .thread(.new(project: a.value("--project"), title: title, provider: provider, model: start.model,
                                     effort: start.effort, profile: profile, excludeProviders: excludeProviders,
                                     group: a.value("--group"), groupSize: groupSize, notify: notify,
                                     repositories: repositories,
-                                    worktree: start.worktree, openLane: openLane, compare: compare, prompt: prompt), json: a.json)
+                                    worktree: start.worktree, openLane: openLane, compare: compare,
+                                    allowStaleBase: a.flag("--allow-stale-base"), after: after, check: check,
+                                    merges: merges, prompt: prompt), json: a.json)
+            },
+            CLICommandSpec("thread start", ["THREAD [--project PROJECT]"],
+                           "Start a queued thread now, before the ones it follows are done",
+                           words: 1 ... 1, values: ["--project"], json: true) { a in
+                .thread(.start(project: a.value("--project"), thread: a.word(0)), json: a.json)
             },
             CLICommandSpec("thread list", ["[--project PROJECT] [--archived]"], "The project's threads, newest first",
                            values: ["--project"], flags: ["--archived"], json: true) { a in
@@ -708,7 +732,8 @@ enum CLICommands {
         threads it starts. Each thread is an agent with one task; it sees only
         that task and the project's instructions, memory and files, so make the
         task self-contained. When a thread or group finishes, fails or waits, Tab
-        sends its report to the coordinator.
+        sends its report to the coordinator; it also tells it once when a working
+        thread has said nothing for 15 minutes, or 30 while a tool runs.
 
         PROJECT defaults to the project this command runs in. Pass --profile
         fast|balanced|deep|review to let the server pick across the project's
@@ -721,12 +746,24 @@ enum CLICommands {
         --worktree NAME gives the thread a lane: a Git worktree on branch NAME
         in each repository --repo names (repeat --repo for a change across
         repositories), or in the project's one linked repository when no --repo
-        is given. --repo without --worktree works in a repository or existing
-        worktree as it is. --open also opens the thread in its worktree's
+        is given. An agent is refused a lane whose base is more than 20 commits
+        behind its remote branch; update the base first, or pass
+        --allow-stale-base. --repo without --worktree works in a repository or existing
+        worktree as it is.
+        --after THREAD queues the thread behind another; repeat it to wait for
+        several. It starts by itself once they are done and is given their
+        reports; following a single one, it goes on in the same lane unless it
+        gets its own. When one of them doesn't finish it is held: start starts
+        it anyway, delete drops it. --check COMMAND runs in the lane each time
+        the thread finishes; when it fails, the thread gets the output and goes
+        on, up to 3 times. --merge then merges the lane into its base and
+        removes its worktrees; conflicts and uncommitted changes go back to the
+        thread. The thread's report comes after all that. --open also opens the thread in its worktree's
         sidebar tab so the user can interact with it directly; leave it out for
         normal background threads. open promotes an existing lane thread into
         its worktree's sidebar tab. status shows each checkout's commits ahead and behind
-        its base and its uncommitted files. merge brings each base into the
+        its base, its uncommitted files, and as basebehind the commits its base
+        lacks from its remote, as last fetched. merge brings each base into the
         lane, then fast-forwards every base, all or none; on a conflict nothing
         merges. --clean, and clean, remove the worktrees the project made once
         their work is merged; clean --force removes them anyway and keeps an

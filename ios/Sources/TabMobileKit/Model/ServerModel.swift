@@ -100,6 +100,10 @@ public final class ServerModel: Identifiable {
     @ObservationIgnored private var probing = false
     @ObservationIgnored private var refreshingTabs = false
     @ObservationIgnored private var tabsDirty = false
+    /// The projects as the server last sent them, which the next read adds its changes to.
+    @ObservationIgnored var projectSync = ProjectSyncState()
+    @ObservationIgnored var refreshingProjects = false
+    @ObservationIgnored var projectsDirty = false
     @ObservationIgnored private var active = false
     @ObservationIgnored private var terminals: [SessionId: TerminalController] = [:]
     @ObservationIgnored private var simulators: [PaneId: SimulatorController] = [:]
@@ -440,14 +444,9 @@ public final class ServerModel: Identifiable {
             case .simulators: listSimulators()
             case .agentProviders: refreshAgentProviders()
             case .projects:
-                // Projects reach the phone as catalog entries, their agents' activity and their
-                // settings: a project made, renamed, archived or changed on the Mac shows here once
-                // all three are read again.
-                Task {
-                    try? await readCatalog()
-                    try? await readActivity()
-                    try? await readProjects()
-                }
+                // A project made, renamed or deleted, and what its agents do, change the catalog
+                // and the activity too, which the server reports on their own.
+                refreshProjects()
             case .sessions, .remoteAccess, .unknown: break
             }
         case .agentChatChanged(let session, let revision):
@@ -498,12 +497,6 @@ public final class ServerModel: Identifiable {
         repositories = page.repositories
         memory.retain(repositories: Set(page.repositories.map(\.id)))
         materialize()
-    }
-
-    private func readProjects() async throws {
-        guard let client else { return }
-        guard case .list(let snapshots) = try await client.project(.list) else { return }
-        applyProjectList(snapshots)
     }
 
     private func readActivity() async throws {

@@ -24,7 +24,7 @@ extension AgentSessions {
     /// Open conversations one agent may have started at once.
     static let maxOpenChildren = 16
     /// The most of a child's reply a report carries; the rest stays in the child.
-    static let reportReplyBytes = 4 * 1024
+    static let reportReplyBytes = 8 * 1024
 
     // MARK: Lineage
 
@@ -369,7 +369,7 @@ extension AgentSessions {
 
     /// Richer report text for a project thread: includes title, model, duration, status note,
     /// working directory (when in a repo/worktree) and changed files.
-    static func projectThreadReportText(_ entry: Entry, _ outcome: ReportOutcome) -> String {
+    static func projectThreadReportText(_ entry: Entry, _ outcome: ReportOutcome, following: [QueuedThread] = []) -> String {
         let snapshot = entry.snapshot
         let id = snapshot.session.description
         let name = SessionName.of(snapshot.session)
@@ -390,12 +390,15 @@ extension AgentSessions {
             meta.append("dir \(entry.directory)")
         }
         var lines: [String] = []
+        var next: [String] = []
         lines.append("Thread \"\(title)\" (\(name), \(id)) \(outcome.headline)")
         if !meta.isEmpty { lines.append("Details: " + meta.joined(separator: " · ")) }
         if let note = snapshot.statusNote?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty {
             lines.append("Status note: \(note)")
         }
-        if let checkpoint = snapshot.turns?.last?.checkpoint, checkpoint.totalFiles > 0 {
+        if entry.settlement?.lanes.isEmpty == false || !entry.threadLanes.isEmpty {
+            lines += laneLines(entry)
+        } else if let checkpoint = snapshot.turns?.last?.checkpoint, checkpoint.totalFiles > 0 {
             let listed = checkpoint.files.prefix(8).map(\.path)
             let extra = checkpoint.totalFiles > listed.count ? " (+\(checkpoint.totalFiles - listed.count) more)" : ""
             lines.append("Changed files (\(checkpoint.totalFiles)): " + listed.joined(separator: ", ") + extra)
@@ -405,26 +408,27 @@ extension AgentSessions {
             if !reply.isEmpty {
                 let clipped = utf8Prefix(reply, bytes: reportReplyBytes)
                 lines.append("\nReply" + (clipped.count < reply.count ? " (cut short):" : ":") + "\n\n" + AgentReportFraming.wrap(clipped))
+                if clipped.count < reply.count { next.append("`tab agent read \(id) --all` prints the whole reply.") }
             }
         }
-        if !entry.threadLanes.isEmpty {
-            let lanes = entry.threadLanes.map { lane in
-                "\(lane.name) (\(lane.directory)\(lane.branch.map { ", branch \($0)" } ?? "")\(lane.base.map { " → \($0)" } ?? ""))"
-            }
-            lines.append("Lane: " + lanes.joined(separator: "; "))
+        if entry.settlement?.hasWorkToMerge == true {
+            next.append("If the work is right, `tab thread merge \(id) --clean` merges it and puts the thread away. More work goes to it "
+                + "with `tab thread send \(id) -- \"…\"`.")
+        } else if !outcome.finished, outcome.final {
+            next.append("`tab thread send \(id) -- \"…\"` sends it on.")
         }
-        lines.append("\nRead all of it with `tab agent read \(id) --all`; follow up with `tab agent send \(id) \"…\"`.")
-        if entry.threadLanes.contains(where: { $0.branch != nil }) {
-            lines.append("Review its work with `tab thread status \(id)`, then `tab thread merge \(id)` to merge the lane, "
-                + "or `tab thread clean \(id)` to drop it.")
+        if !outcome.finished, !following.isEmpty {
+            next.append("Queued behind it, and starting once it finishes: " + following.map { "\"\($0.title)\" (\($0.id))" }.joined(separator: ", ")
+                + ". `tab thread start` starts one anyway, `tab thread delete` drops it.")
         }
+        if !next.isEmpty { lines.append("\n" + AgentReportFraming.agentOnly(next)) }
         return lines.joined(separator: "\n")
     }
 
     /// Combined report for a fan-in group of project threads once every thread in the group settles.
     static func groupReportText(group: String, members: [(entry: Entry, outcome: ReportOutcome)]) -> String {
         let finished = members.filter { $0.outcome.finished }.count
-        let failed = members.filter { $0.outcome.key.hasSuffix(":failed") }.count
+        let failed = members.filter { $0.outcome.key.hasSuffix(":failed") || $0.outcome.key.hasSuffix(":finished") && !$0.outcome.finished }.count
         let stopped = members.filter { $0.outcome.key.hasSuffix(":stopped") || $0.outcome.key.hasSuffix(":closed") }.count
         var counts = ["\(finished)/\(members.count) finished"]
         if failed > 0 { counts.append("\(failed) failed") }
@@ -443,17 +447,14 @@ extension AgentSessions {
             let modelPart = snapshot.model.map { "/\($0)" } ?? ""
             var header = "### \(title) (\(SessionName.of(snapshot.session)), \(id)) — \(providerLabel)\(modelPart) — \(outcome.headline)"
             if !entry.threadLanes.isEmpty {
-                let lanes = entry.threadLanes.map { lane in
-                    "\(lane.directory)\(lane.branch.map { ", branch \($0)" } ?? "")\(lane.base.map { " → \($0)" } ?? "")"
-                }
-                header += "\nLane: " + lanes.joined(separator: "; ")
+                header += "\n" + laneLines(entry).joined(separator: "\n")
             } else if let project = entry.projectId, snapshot.repository != project {
                 header += "\nWorking directory: \(entry.directory)"
             }
             if let note = snapshot.statusNote?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty {
                 header += "\nStatus note: \(note)"
             }
-            if let checkpoint = snapshot.turns?.last?.checkpoint, checkpoint.totalFiles > 0 {
+            if entry.threadLanes.isEmpty, let checkpoint = snapshot.turns?.last?.checkpoint, checkpoint.totalFiles > 0 {
                 let listed = checkpoint.files.prefix(6).map(\.path)
                 let extra = checkpoint.totalFiles > listed.count ? " (+\(checkpoint.totalFiles - listed.count) more)" : ""
                 header += "\nChanged files (\(checkpoint.totalFiles)): " + listed.joined(separator: ", ") + extra
@@ -465,10 +466,11 @@ extension AgentSessions {
                     header += "\n\n" + AgentReportFraming.wrap(clipped + (clipped.count < reply.count ? "\n[…cut; read all with `tab agent read \(id) --all`]" : ""))
                 }
             }
-            if entry.threadLanes.contains(where: { $0.branch != nil }) {
-                header += "\nReview with `tab thread status \(id)`, then `tab thread merge \(id)` or `tab thread clean \(id)`."
-            }
             sections.append(header)
+        }
+        if members.contains(where: { $0.entry.settlement?.hasWorkToMerge == true }) {
+            sections.append(AgentReportFraming.agentOnly(["`tab thread merge <id> --clean` merges a lane whose work is right and puts its thread away; "
+                + "`tab thread send <id> -- \"…\"` gives one more work."]))
         }
         return sections.joined(separator: "\n\n")
     }
@@ -479,13 +481,22 @@ extension AgentSessions {
         let failed = entry.snapshot.status == .failed
             || (entry.snapshot.status == .idle && entry.snapshot.turns?.last?.outcome == .failed)
         guard failed else { return false }
-        return entry.failoverInFlight
+        // The prompt that carries on elsewhere is saved before its turn starts; until then the
+        // conversation still reads as failed. One that couldn't be delivered no longer counts.
+        let failingOver = entry.failoverPromptID.map { id in
+            entry.inbox.records.contains {
+                $0.id == id && ($0.display?.state == .delivering || ($0.display?.state == .queued && !entry.inbox.paused))
+            }
+        } == true
+        return entry.failoverInFlight || failingOver
             || entry.inbox.records.contains(where: { $0.usageResume == true && $0.display?.state == .queued })
     }
 
     /// Queues a report to `entry`'s parent when work the parent asked for reached a new
     /// outcome. Call on `queue` after `entry` changes.
     func reportIfDue(_ entry: Entry) {
+        if isSettling(entry) { return }
+        announceRest(entry)
         guard let parentID = entry.snapshot.parent else { return }
         if !entry.owesReport {
             // Stopped or taken over before its group settled, it no longer holds the others up.
@@ -495,7 +506,7 @@ extension AgentSessions {
             }
             return
         }
-        guard let outcome = Self.reportOutcome(entry.snapshot), outcome.key != entry.reportedOutcome else { return }
+        guard let outcome = outcome(of: entry), outcome.key != entry.reportedOutcome else { return }
         // While automatic rate-limit failover or a scheduled usage resume is pending,
         // hold the failure report so the parent isn't woken by a transient limit stop.
         if holdsFailureReport(entry) { return }
@@ -528,12 +539,23 @@ extension AgentSessions {
         entry.reportedOutcome = outcome.key
         if outcome.final { entry.owesReport = false }
         persist(entry)
+        let following = queuedThreads?.following(entry.snapshot.session).filter { $0.parent == parentID } ?? []
+        // The next one takes it from here and tells the parent of both.
+        if outcome.finished, following.contains(where: { $0.problem == nil }) { return }
         // A closed parent has no one to tell; the child stays readable.
         guard let parent = entries[parentID], parent.snapshot.status != .closed, !parent.resetting else { return }
         let text = entry.projectId != nil
-            ? Self.projectThreadReportText(entry, outcome)
+            ? Self.projectThreadReportText(entry, outcome, following: following)
             : Self.reportText(entry.snapshot, outcome)
         deliverReport(text, on: entry.snapshot.session, headline: outcome.headline, to: parent)
+    }
+
+    /// Lets queued threads know, once for each outcome, that `entry` came to rest. Call on `queue`.
+    private func announceRest(_ entry: Entry) {
+        guard let queuedThreads, !queuedThreads.isEmpty, entry.projectId != nil, let outcome = outcome(of: entry), outcome.final,
+              outcome.key != entry.announcedOutcome, !holdsFailureReport(entry), !(outcome.finished && awaitsAgents(entry)) else { return }
+        entry.announcedOutcome = outcome.key
+        threadCameToRest?()
     }
 
     /// Delivers the digest of thread group `group` under `parentID` once every member of
@@ -553,14 +575,15 @@ extension AgentSessions {
         let stillPending = siblings.contains { sibling in
             // One that reported early has settled.
             guard sibling.owesReport else { return false }
-            guard let outcome = Self.reportOutcome(sibling.snapshot) else { return true }
+            if isSettling(sibling) { return true }
+            guard let outcome = outcome(of: sibling) else { return true }
             if outcome.finished || outcome.background, awaitsAgents(sibling) { return true }
             if holdsFailureReport(sibling) { return true }
             return !outcome.final && !outcome.background
         }
         if stillPending { return false }
         let settled: [(entry: Entry, outcome: ReportOutcome)] = siblings.compactMap { sibling in
-            guard let outcome = Self.reportOutcome(sibling.snapshot) else { return nil }
+            guard let outcome = outcome(of: sibling) else { return nil }
             return (sibling, outcome)
         }.sorted { ($0.entry.snapshot.turns?.first?.startedAt ?? .distantPast) < ($1.entry.snapshot.turns?.first?.startedAt ?? .distantPast) }
         for (sibling, outcome) in settled {
@@ -616,7 +639,7 @@ extension AgentSessions {
     /// Call on `queue`.
     func awaitsAgents(_ entry: Entry) -> Bool {
         let id = entry.snapshot.session
-        if !jobs(of: id).isEmpty { return true }
+        if !jobs(of: id).isEmpty || queuedThreads?.awaits(id) == true { return true }
         if entry.inbox.records.contains(where: { ($0.report != nil || $0.reportGroup != nil) && $0.prompt != nil }) { return true }
         guard parents.contains(id) else { return false }
         return entries.values.contains { $0.snapshot.parent == id && $0.owesReport && $0.snapshot.status != .closed }

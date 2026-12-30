@@ -170,8 +170,12 @@ public final class AppModel {
     public internal(set) var projects: [ProjectId: ProjectSnapshot] = [:]
     /// Each project's threads, newest first, once read.
     public internal(set) var projectThreads: [ProjectId: [ProjectThread]] = [:]
-    /// The projects reads underway, by server, so a burst of changes reads once.
-    var projectsRefreshTasks: [ServerId: Task<Void, Never>] = [:]
+    /// The projects reads underway, by server, and those a change made stale meanwhile, so a
+    /// burst of changes costs one read at a time.
+    var projectsRefreshTasks: [ServerId: Task<Void, Error>] = [:]
+    var projectsRefreshAgain: Set<ServerId> = []
+    /// Each server's projects as it last sent them, which the next read adds its changes to.
+    var projectSyncs: [ServerId: ProjectSyncState] = [:]
     /// Worktrees with a removal or close underway, from its first question
     /// on, so a second click doesn't start another.
     var pendingWorktreeRemovals: Set<RepositoryId> = []

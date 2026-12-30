@@ -247,6 +247,39 @@ final class AgentLineageTests: XCTestCase {
         XCTAssertEqual(read9.items.filter(\.isAgentReport).count, 1)
     }
 
+    func testAThreadThatGoesQuietIsReportedOnceAndThenCarriesOn() async throws {
+        let (sessions, runtimes) = try make()
+        sessions.quietLimits = .init(plain: 0.3, whileToolsRun: 60)
+        let project = RepositoryId()
+        let parent = try await sessions.start(AgentProjectStart(project: project, provider: .claude)).session
+        func thread() async throws -> SessionId {
+            let id = try await sessions.start(AgentProjectStart(project: project, provider: .claude, parent: parent, caller: parent)).session
+            _ = try await sessions.handle(.send(session: id, text: "Fix the flaky test", model: nil), caller: parent)
+            return id
+        }
+        func stalledSince(_ id: SessionId) -> Date? { sessions.queue.sync { sessions.entries[id]?.stalledSince } }
+        let quiet = try await thread()
+        let testing = try await thread()
+        runtimes.runtime(testing)?.callback(.item(AgentChatItem(id: "tests", kind: .tool, text: "swift test", isComplete: false)))
+
+        let told = try await until(sessions, parent) { $0.items.contains(where: \.isAgentReport) }
+        let report = try XCTUnwrap(told.items.first(where: \.isAgentReport)).text
+        XCTAssertTrue(report.contains(quiet.description) && report.contains("has said nothing"), report)
+        XCTAssertNotNil(stalledSince(quiet))
+        try await Task.sleep(for: .milliseconds(700))
+        XCTAssertNil(stalledSince(testing), "a running tool may stay quiet for longer")
+        let later = try await sessions.handle(.read(session: parent))
+        XCTAssertEqual(later.items.filter(\.isAgentReport).count, 1, "one silence is told once")
+
+        // It wasn't stuck after all: the notice goes, and its own report still comes.
+        try XCTUnwrap(runtimes.runtime(quiet)).finish("Fixed it.")
+        for _ in 0 ..< 100 where stalledSince(quiet) != nil { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertNil(stalledSince(quiet))
+        try XCTUnwrap(runtimes.runtime(parent)).finish("Waiting.")
+        let done = try await until(sessions, parent) { $0.items.filter(\.isAgentReport).count == 2 }
+        XCTAssertTrue(done.items.last(where: \.isAgentReport)?.text.contains("Fixed it.") == true)
+    }
+
     func testABusyParentGetsOneReportPerChildHoldingItsLatestOutcome() async throws {
         let (sessions, runtimes) = try make()
         let parent = try await create(sessions)

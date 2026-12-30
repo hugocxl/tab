@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.244.0 - 2026-12-30
+
+### Added
+
+- Project threads can follow one another, pass your checks and merge on their own, and projects run much faster.
+
 ## 0.243.0 - 2026-12-29
 
 ### Added

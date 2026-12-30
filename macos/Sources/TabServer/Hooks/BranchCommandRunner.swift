@@ -65,12 +65,7 @@ struct BranchCommandRunner: Sendable {
         guard !commands.isEmpty else { return }
         let deadline = Date().addingTimeInterval(limit)
         let shell = Self.shell()
-        var environment = GitCommand.environment()
-        environment.removeValue(forKey: "LC_ALL")
-        environment.removeValue(forKey: "GIT_EDITOR")
-        environment.removeValue(forKey: "GIT_MERGE_AUTOEDIT")
-        environment.removeValue(forKey: "GIT_OPTIONAL_LOCKS")
-        if let path = LoginPath.value { environment["PATH"] = path }
+        var environment = Self.environment()
         environment.merge(variables) { _, new in new }
         for command in commands {
             let remaining = deadline.timeIntervalSinceNow
@@ -87,6 +82,14 @@ struct BranchCommandRunner: Sendable {
                 throw gitError("“\(command.label)” failed: \(GitCommand.failure(output).message)")
             }
         }
+    }
+
+    /// The server's environment as a command the user wrote expects it, with their shell's `PATH`.
+    static func environment() -> [String: String] {
+        var environment = GitCommand.environment()
+        for key in ["LC_ALL", "GIT_EDITOR", "GIT_MERGE_AUTOEDIT", "GIT_OPTIONAL_LOCKS"] { environment.removeValue(forKey: key) }
+        if let path = LoginPath.value { environment["PATH"] = path }
+        return environment
     }
 
     /// The user's shell when it is an absolute path to a file, else `/bin/sh`.
