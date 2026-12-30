@@ -21,9 +21,12 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate,
     private var dataSource: UICollectionViewDiffableDataSource<Int, String>!
     private var rows: [String: TranscriptRow] = [:]
     private var order: [String] = []
-    private var expandedTurns: Set<String> = []
+    /// The turns and step groups that are open.
+    private var expandedFolds: Set<String> = []
+    /// The steps, thoughts and long messages that are open.
     private var expandedItems: Set<String> = []
-    private var stepPositions: [String: StepPosition] = [:]
+    /// Steps shown inside their open group.
+    private var nestedSteps: Set<String> = []
     private let composer = AgentComposerView()
     private let panelsScroll = UIScrollView()
     private let panels = UIStackView()
@@ -190,6 +193,10 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate,
         addKeyCommand(UIKeyCommand(title: "Send", action: #selector(sendCommand), input: "\r", modifierFlags: .command))
         addKeyCommand(UIKeyCommand(title: "Plan Mode", action: #selector(planCommand), input: "\t", modifierFlags: .shift))
         addKeyCommand(UIKeyCommand(title: "Find in Conversation", action: #selector(findCommand), input: "f", modifierFlags: .command))
+        addKeyCommand(UIKeyCommand(title: "Previous Prompt", action: #selector(previousPromptCommand),
+                                   input: UIKeyCommand.inputUpArrow, modifierFlags: [.command, .alternate]))
+        addKeyCommand(UIKeyCommand(title: "Next Prompt", action: #selector(nextPromptCommand),
+                                   input: UIKeyCommand.inputDownArrow, modifierFlags: [.command, .alternate]))
         // Another text size draws the conversation again, Markdown included.
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: Self, _: UITraitCollection) in
             self.textSizeChanged()
@@ -199,6 +206,8 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate,
     @objc private func sendCommand() { composer.sendNow() }
     @objc private func planCommand() { controller.togglePlanMode() }
     @objc private func findCommand() { showFind() }
+    @objc private func previousPromptCommand() { navigatePrompt(previous: true) }
+    @objc private func nextPromptCommand() { navigatePrompt(previous: false) }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
@@ -286,7 +295,7 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate,
 
     /// The transcript's rows: the earlier messages loaded above the conversation's own.
     private func currentRows() -> [TranscriptRow] {
-        AgentTranscript.rows(controller.transcript ?? controller.snapshot, expanded: expandedTurns,
+        AgentTranscript.rows(controller.transcript ?? controller.snapshot, expanded: expandedFolds,
                              earlierHidden: controller.earlierHidden)
     }
 
@@ -516,37 +525,33 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate,
 
     // MARK: Navigation
 
-    /// The pane's own commands, for the tab's menu: finding and moving between the
-    /// conversation's prompts, forking, clearing and continuing conversations, and the
-    /// provider's own permission mode.
+    /// The pane's own commands, for the tab's menu: finding text and prompts, forking,
+    /// continuing and clearing conversations, and the provider's own permission mode. A
+    /// new conversation leaves out what needs messages.
     func paneMenu(openBeside: @escaping (AgentChatSnapshot) -> Void) -> UIMenu {
         menuOpenBeside = openBeside
         let hasPrompts = controller.items.contains { $0.kind == .user }
         let started = !controller.isEmptyConversation
-        let find = UIAction(title: "Find in Conversation…", image: UIImage(systemName: "magnifyingglass"),
-                            attributes: started ? [] : .disabled) { [weak self] _ in self?.showFind() }
-        let outline = UIAction(title: "Prompts…", image: UIImage(systemName: "list.bullet.indent"),
-                               attributes: hasPrompts ? [] : .disabled) { [weak self] _ in self?.showOutline() }
-        let previous = UIAction(title: "Previous Prompt", image: UIImage(systemName: "chevron.up"),
-                                attributes: hasPrompts ? [] : .disabled) { [weak self] _ in self?.navigatePrompt(previous: true) }
-        let next = UIAction(title: "Next Prompt", image: UIImage(systemName: "chevron.down"),
-                            attributes: hasPrompts ? [] : .disabled) { [weak self] _ in self?.navigatePrompt(previous: false) }
-        let fork = UIAction(title: "Fork Conversation", image: UIImage(systemName: "arrow.triangle.branch"),
-                            attributes: hasPrompts ? [] : .disabled) { [weak self] _ in self?.fork(at: nil) }
-        fork.subtitle = "Opens a copy beside this pane"
+        let find = UIAction(title: "Find…", image: UIImage(systemName: "magnifyingglass")) { [weak self] _ in
+            self?.showFind()
+        }
+        let outline = UIAction(title: "Prompts…", image: UIImage(systemName: "list.bullet.indent")) { [weak self] _ in
+            self?.showOutline()
+        }
+        let fork = UIAction(title: "Fork Conversation", image: UIImage(systemName: "arrow.triangle.branch")) { [weak self] _ in
+            self?.fork(at: nil)
+        }
         let clear = UIAction(title: "Clear Conversation…", image: UIImage(systemName: "eraser"),
-                             attributes: started && !controller.isBusy ? [] : .disabled) { [weak self] _ in self?.confirmClear() }
-        let history = UIAction(title: "Continue a Conversation…", image: UIImage(systemName: "clock.arrow.circlepath"),
+                             attributes: controller.isBusy ? .disabled : []) { [weak self] _ in self?.confirmClear() }
+        let history = UIAction(title: "History…", image: UIImage(systemName: "clock.arrow.circlepath"),
                                attributes: loadingHistory ? .disabled : []) { [weak self] _ in
             self?.showSavedConversations(openBeside: openBeside)
         }
-        history.subtitle = "Saved by Claude Code or Codex for this folder"
-        var children: [UIMenuElement] = [
-            UIMenu(options: .displayInline, children: [find, outline, previous, next]),
-            UIMenu(options: .displayInline, children: [fork, clear, history]),
-        ]
-        if let permissions = permissionMenu() { children.append(permissions) }
-        return UIMenu(title: "Conversation", options: .displayInline, children: children)
+        let changes = [permissionMenu(), hasPrompts ? fork : nil, started ? clear : nil].compactMap { $0 as UIMenuElement? }
+        return UIMenu(options: .displayInline, children: [
+            UIMenu(options: .displayInline, children: (started ? [find] : []) + (hasPrompts ? [outline] : []) + [history]),
+            UIMenu(options: .displayInline, children: changes),
+        ])
     }
 
     /// What the conversation may do without asking: Ask, Accept edits, Auto, Full access.
@@ -597,7 +602,7 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate,
 
     /// Shows the prompt before or after the last one moved to, or else the
     /// one above or below the top of the screen.
-    func navigatePrompt(previous: Bool) {
+    private func navigatePrompt(previous: Bool) {
         let prompts = order.filter { if case .user? = rows[$0] { true } else { false } }
         let id: String?
         if let current = navigationPromptID {
@@ -623,10 +628,10 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate,
         navigationPromptID = id
     }
 
-    /// Scrolls `id` to the top, unfolding its turn when one of its steps.
+    /// Scrolls `id` to the top, unfolding its turn and group when one of its steps.
     private func reveal(_ id: String) {
-        if rows[id] == nil, let turn = AgentTranscript.turn(holding: id, in: controller.transcript ?? controller.snapshot) {
-            expandedTurns.insert(turn)
+        if rows[id] == nil {
+            expandedFolds.formUnion(AgentTranscript.folds(holding: id, in: controller.transcript ?? controller.snapshot))
             apply(currentRows())
         }
         guard let path = dataSource.indexPath(for: id) else { return }
@@ -870,7 +875,7 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate,
             Task {
                 do {
                     try await self.controller.clear()
-                    self.expandedTurns = []
+                    self.expandedFolds = []
                     self.expandedItems = []
                 } catch {
                     self.showProblem("Couldn't clear the conversation: \(error.localizedDescription)")
@@ -931,7 +936,8 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate,
     private func configureDataSource() {
         let user = UICollectionView.CellRegistration<UserMessageCell, String> { [weak self] cell, _, id in
             guard let self, case .user(let item)? = rows[id] else { return }
-            cell.configure(item) { [weak self] attachment in self?.image(attachment, in: item) }
+            cell.onToggle = { [weak self] in self?.toggleItem(id) }
+            cell.configure(item, expanded: expandedItems.contains(id)) { [weak self] attachment in self?.image(attachment, in: item) }
         }
         let assistant = UICollectionView.CellRegistration<AssistantMessageCell, String> { [weak self] cell, _, id in
             guard let self, case .assistant(let item)? = rows[id] else { return }
@@ -949,12 +955,12 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate,
         }
         let tool = UICollectionView.CellRegistration<ToolCell, String> { [weak self] cell, _, id in
             guard let self, case .tool(let item)? = rows[id] else { return }
-            cell.configure(item, expanded: expandedItems.contains(id), position: stepPositions[id] ?? .only)
+            cell.configure(item, expanded: expandedItems.contains(id), nested: nestedSteps.contains(id))
         }
         let thinking = UICollectionView.CellRegistration<ThinkingCell, String> { [weak self] cell, _, id in
             guard let self, case .thinking(let item)? = rows[id] else { return }
             cell.onResize = { [weak self] in self?.resizeRows() }
-            cell.configure(item, expanded: expandedItems.contains(id))
+            cell.configure(item, expanded: expandedItems.contains(id), nested: nestedSteps.contains(id))
         }
         let earlier = UICollectionView.CellRegistration<EarlierCell, String> { [weak self] cell, _, id in
             guard let self, case .earlier(let hidden)? = rows[id] else { return }
@@ -970,8 +976,12 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate,
             cell.configure(note, expanded: expandedItems.contains(id))
         }
         let work = UICollectionView.CellRegistration<WorkCell, String> { [weak self] cell, _, id in
-            guard case .work(_, let steps, let duration, let expanded)? = self?.rows[id] else { return }
-            cell.configure(steps: steps, duration: duration, expanded: expanded)
+            guard case .work(_, let duration, let expanded)? = self?.rows[id] else { return }
+            cell.configure(duration: duration, expanded: expanded)
+        }
+        let steps = UICollectionView.CellRegistration<StepGroupCell, String> { [weak self] cell, _, id in
+            guard case .steps(let group)? = self?.rows[id] else { return }
+            cell.configure(group)
         }
         let working = UICollectionView.CellRegistration<WorkingCell, String> { [weak self] cell, _, id in
             guard case .working(let turn)? = self?.rows[id] else { return }
@@ -982,8 +992,8 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate,
             cell.configure(checkpoint, comments: controller.reviewComments(for: checkpoint.id).count)
         }
         let turnEnd = UICollectionView.CellRegistration<TurnEndCell, String> { [weak self] cell, _, id in
-            guard case .turnEnd(_, let duration, let completedAt, let reply)? = self?.rows[id] else { return }
-            cell.configure(duration: duration, completedAt: completedAt)
+            guard case .turnEnd(_, let completedAt, let reply)? = self?.rows[id] else { return }
+            cell.configure(completedAt: completedAt)
             cell.onCopy = {
                 UIPasteboard.general.string = reply
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
@@ -997,6 +1007,7 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate,
             case .thinking?: view.dequeueConfiguredReusableCell(using: thinking, for: path, item: id)
             case .earlier?: view.dequeueConfiguredReusableCell(using: earlier, for: path, item: id)
             case .work?: view.dequeueConfiguredReusableCell(using: work, for: path, item: id)
+            case .steps?: view.dequeueConfiguredReusableCell(using: steps, for: path, item: id)
             case .working?: view.dequeueConfiguredReusableCell(using: working, for: path, item: id)
             case .changes?: view.dequeueConfiguredReusableCell(using: changes, for: path, item: id)
             case .plan?: view.dequeueConfiguredReusableCell(using: plan, for: path, item: id)
@@ -1037,23 +1048,10 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate,
         }
     }
 
-    /// Where each tool step sits in its run of steps, which share one card.
-    private static func stepPositions(_ order: [String], rows: [String: TranscriptRow]) -> [String: StepPosition] {
-        let isStep = order.map { id -> Bool in
-            if case .tool? = rows[id] { true } else { false }
-        }
-        var positions: [String: StepPosition] = [:]
-        for (index, id) in order.enumerated() where isStep[index] {
-            positions[id] = StepPosition(joinsPrevious: index > 0 && isStep[index - 1],
-                                         joinsNext: index + 1 < order.count && isStep[index + 1])
-        }
-        return positions
-    }
-
     /// Applies new rows, reconfiguring only the ones whose content changed. Earlier
     /// messages loading above keep the row the reader was on where it was.
-    private func apply(_ next: [TranscriptRow]) {
-        let wasAtBottom = isNearBottom || !didInitialScroll
+    private func apply(_ next: [TranscriptRow], keepsPlace: Bool = false) {
+        let wasAtBottom = !keepsPlace && (isNearBottom || !didInitialScroll)
         let previous = rows
         var nextRows: [String: TranscriptRow] = [:]
         var nextOrder: [String] = []
@@ -1065,12 +1063,14 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate,
         var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
         snapshot.appendSections([0])
         snapshot.appendItems(nextOrder)
-        let previousPositions = stepPositions
-        stepPositions = Self.stepPositions(nextOrder, rows: nextRows)
-        // A step whose neighbors changed redraws its corners.
+        let previousNested = nestedSteps
+        nestedSteps = Set(nextRows.values.flatMap { row -> [String] in
+            if case .steps(let group) = row, group.expanded { group.steps } else { [] }
+        })
+        // A step that joined an open group moves in under it.
         let changed = nextOrder.filter { id in
             guard let old = previous[id] else { return false }
-            return old != nextRows[id] || previousPositions[id] != stepPositions[id]
+            return old != nextRows[id] || previousNested.contains(id) != nestedSteps.contains(id)
         }
         // Reconfiguring keeps the cell, so only rows that keep their kind may.
         let sameKind = changed.filter { previous[$0]?.kind == nextRows[$0]?.kind }
@@ -1078,7 +1078,7 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate,
         snapshot.reloadItems(changed.filter { !sameKind.contains($0) })
         let structural = nextOrder != order
         // New rows at the end while the reader is up the conversation.
-        if structural, didInitialScroll, !wasAtBottom, nextOrder.last != order.last { unseenBelow = true }
+        if structural, didInitialScroll, !wasAtBottom, !keepsPlace, nextOrder.last != order.last { unseenBelow = true }
         order = nextOrder
         let anchor = structural ? earlierAnchor : nil
         if anchor != nil { earlierAnchor = nil }
@@ -1136,13 +1136,11 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate,
         guard let id = dataSource.itemIdentifier(for: indexPath) else { return false }
         switch rows[id] {
         case .tool?, .thinking?, .automaticTurn?:
-            if expandedItems.contains(id) { expandedItems.remove(id) } else { expandedItems.insert(id) }
-            var snapshot = dataSource.snapshot()
-            snapshot.reconfigureItems([id])
-            dataSource.apply(snapshot, animatingDifferences: true)
-        case .work(let turn, _, _, _)?:
-            if expandedTurns.contains(turn) { expandedTurns.remove(turn) } else { expandedTurns.insert(turn) }
-            apply(currentRows())
+            toggleItem(id)
+        case .work(let turn, _, _)?:
+            toggleFold(turn)
+        case .steps(let group)?:
+            toggleFold(group.id)
         case .changes(_, let checkpoint)?:
             showChanges(checkpoint)
         case .earlier?:
@@ -1152,6 +1150,20 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate,
         }
         UISelectionFeedbackGenerator().selectionChanged()
         return false
+    }
+
+    private func toggleItem(_ id: String) {
+        expandedItems.formSymmetricDifference([id])
+        var snapshot = dataSource.snapshot()
+        snapshot.reconfigureItems([id])
+        dataSource.apply(snapshot, animatingDifferences: true)
+    }
+
+    /// Opens or closes a turn's work or a group of steps, which grows down from its line.
+    private func toggleFold(_ id: String) {
+        followsEnd = false
+        expandedFolds.formSymmetricDifference([id])
+        apply(currentRows(), keepsPlace: true)
     }
 
     /// Long press offers a row's actions: copying, and for a sent message forking and
@@ -1244,7 +1256,7 @@ final class AgentPaneViewController: UIViewController, UICollectionViewDelegate,
         case .tool(let item)?: text = item.tool?.output ?? item.detail ?? item.tool?.summary
         case .thinking(let item)?: text = item.detail
         case .automaticTurn(_, let note)?: text = [note.title, note.body].compactMap { $0 }.joined(separator: "\n\n")
-        case .turnEnd(_, _, _, let reply)?: text = reply
+        case .turnEnd(_, _, let reply)?: text = reply
         default: text = nil
         }
         guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }

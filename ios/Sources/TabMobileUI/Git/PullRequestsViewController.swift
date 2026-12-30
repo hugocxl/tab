@@ -20,7 +20,7 @@ final class PullRequestsViewController: UITableViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        let create = UIBarButtonItem(image: AppIcon.plus.systemImage, primaryAction: UIAction { [weak self] _ in self?.showCreate() })
+        let create = UIBarButtonItem(title: "New Pull Request", image: AppIcon.plus.systemImage, primaryAction: UIAction { [weak self] _ in self?.showCreate() })
         create.accessibilityLabel = "New Pull Request"
         navigationItem.rightBarButtonItem = create
         tableView.register(UITableViewCell.self, forCellReuseIdentifier: "cell")

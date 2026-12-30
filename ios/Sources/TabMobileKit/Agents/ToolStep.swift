@@ -53,6 +53,9 @@ public struct ToolStep: Hashable, Sendable {
         }
     }
 
+    /// The step in plain words, such as "Read View.swift".
+    public var sentence: String { subject.isEmpty ? verb : "\(verb) \(subject)" }
+
     /// The shell command from a command tool's JSON input.
     static func command(_ tool: AgentToolActivity?) -> String? {
         guard let input = tool?.input, let data = input.data(using: .utf8),

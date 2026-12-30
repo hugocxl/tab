@@ -69,6 +69,9 @@ Tab includes rules and rendering adapted from T3 Code:
   structured drafting schemas, incremental local usage scanning, in-app auth flows and
   replay-gate testing (`PiAgentRuntime.swift`, `PiExtensionSource.swift`,
   `AgentModelManifest.swift`, `AgentUsageScanner.swift`, `AgentAuthFlow.swift`).
+- The iPhone and iPad conversation's layout: folded prompts, a finished turn's work behind
+  one line, and steps gathered into summaries (`AgentTranscript.swift`,
+  `TranscriptCells.swift`, `StepLineView.swift`).
 - Resuming a list of threads from a cursor, with only the rows that changed and everything
   again when the cursor is unknown (`ProjectSync.swift`, `ProjectSyncLog.swift`).
 - Filling a new worktree by cloning a finished checkout and rewriting its Git index for the
@@ -79,7 +82,8 @@ Source: https://github.com/pingdotgg/t3code
 Reference revision: `e5909e53c32a9d5b51caf6352d1f17fd73e86db7` (Antigravity ports:
 `2ec1392f1a96e0b652fb5ab7b2dad52cd4443443`; provider ports: `08adf303c1f713038453303d81b86d58379bbb02`;
 project threads: `111110658a40ece0694121e4a67208e11aba13d5`; worktrees:
-`fbde19922a9ba38b6778c049840cf885fe0bce80`)
+`fbde19922a9ba38b6778c049840cf885fe0bce80`; mobile conversation:
+`35ab40119dc31143b1149526599b1410cb2a961e`)
 
 MIT License
 

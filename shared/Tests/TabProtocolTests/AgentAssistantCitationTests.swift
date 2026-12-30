@@ -44,4 +44,12 @@ final class AgentAssistantCitationTests: XCTestCase {
         AgentAssistantCitation(environmentId: "project/a", threadId: "thread", messageId: "message",
             text: "two\n😀 & <tag>", start: 4, end: 18, prefix: "one ", suffix: " after")
     }
+
+    func testPromptsReadWithTheirQuotesInsteadOfLinks() {
+        let quote = AgentAssistantCitation(environmentId: "e", threadId: "t", messageId: "m", text: "These are ready:\n",
+                                           start: 0, end: 16, prefix: "", suffix: "")
+        XCTAssertEqual(AgentAssistantCitation.parts(of: "About " + quote.markdown + " yes"), [.text("About "), .quote(quote), .text(" yes")])
+        XCTAssertEqual(AgentAssistantCitation.plainText(quote.markdown + " yes"), "“These are ready:” yes")
+        XCTAssertEqual(AgentAssistantCitation.plainText("[Assistant quote](tab-citation://v1/x)"), "[Assistant quote](tab-citation://v1/x)")
+    }
 }

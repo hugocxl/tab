@@ -165,7 +165,6 @@ final class CodeBlockView: MarkdownBlockView {
         backgroundColor = .secondarySystemBackground
         layer.cornerRadius = 12
         layer.cornerCurve = .continuous
-        outline()
         clipsToBounds = true
 
         language.font = .preferredFont(forTextStyle: .caption1)
@@ -182,8 +181,6 @@ final class CodeBlockView: MarkdownBlockView {
         header.spacing = 8
         header.isLayoutMarginsRelativeArrangement = true
         header.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 6)
-        let divider = UIView()
-        divider.backgroundColor = .separator
 
         code.numberOfLines = 0
         code.lineBreakMode = .byClipping
@@ -192,18 +189,17 @@ final class CodeBlockView: MarkdownBlockView {
         scroll.alwaysBounceVertical = false
         scroll.addSubview(code)
 
-        let column = UIStackView(arrangedSubviews: [header, divider, scroll])
+        let column = UIStackView(arrangedSubviews: [header, scroll])
         column.axis = .vertical
         pin(column)
         NSLayoutConstraint.activate([
-            divider.heightAnchor.constraint(equalToConstant: 1 / max(1, traitCollection.displayScale)),
             header.heightAnchor.constraint(greaterThanOrEqualToConstant: 32),
             copy.widthAnchor.constraint(greaterThanOrEqualToConstant: 32),
-            code.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 10),
-            code.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -10),
+            code.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 2),
+            code.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -12),
             code.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 12),
             code.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -12),
-            scroll.frameLayoutGuide.heightAnchor.constraint(equalTo: code.heightAnchor, constant: 20),
+            scroll.frameLayoutGuide.heightAnchor.constraint(equalTo: code.heightAnchor, constant: 14),
             code.widthAnchor.constraint(greaterThanOrEqualTo: scroll.frameLayoutGuide.widthAnchor, constant: -24),
         ])
         isAccessibilityElement = false

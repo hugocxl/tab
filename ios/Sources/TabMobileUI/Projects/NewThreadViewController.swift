@@ -68,6 +68,10 @@ final class NewThreadViewController: UITableViewController, UITextViewDelegate, 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         navigationController?.presentationController?.delegate = self
+        // Pushed from the half-height Threads list, the form needs the whole sheet.
+        if let sheet = navigationController?.sheetPresentationController {
+            sheet.animateChanges { sheet.selectedDetentIdentifier = .large }
+        }
         if !draft.hasText { taskView.becomeFirstResponder() }
     }
 

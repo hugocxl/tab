@@ -10,16 +10,13 @@ extension TabViewController {
     /// The bar of a project's tab: Threads, and a menu with New Thread, the
     /// project's info and the focused agent pane's own menu.
     func projectBarItems(_ project: ProjectId, in tab: Tab, paneMenu: [UIMenuElement]) -> [UIBarButtonItem] {
-        let threads = UIBarButtonItem(image: AppIcon.conversation.systemImage, primaryAction: UIAction { [weak self] _ in
+        let threads = UIBarButtonItem(title: "Threads", image: AppIcon.conversation.systemImage, primaryAction: UIAction { [weak self] _ in
             self?.showThreads(project)
         })
         threads.accessibilityLabel = "Threads"
         var items: [UIMenuElement] = [
             UIAction(title: "New Thread", image: AppIcon.conversationAdd.systemImage) { [weak self] _ in
                 self?.showNewThread(project)
-            },
-            UIAction(title: "Threads", image: AppIcon.conversation.systemImage) { [weak self] _ in
-                self?.showThreads(project)
             },
             UIAction(title: "Project Info", image: AppIcon.info.systemImage) { [weak self] _ in
                 self?.showProjectInfo(project)
@@ -33,9 +30,9 @@ extension TabViewController {
         }
         var children: [UIMenuElement] = [UIMenu(options: .displayInline, children: items)]
         if !paneMenu.isEmpty { children.append(UIMenu(options: .displayInline, children: paneMenu)) }
-        let menu = UIBarButtonItem(image: UIImage(systemName: "ellipsis"), menu: UIMenu(children: children))
+        let menu = UIBarButtonItem(title: "More", image: AppIcon.ellipsis.systemImage, menu: UIMenu(children: children))
         menu.accessibilityLabel = "More"
-        return [menu, threads]
+        return [threads, menu]
     }
 
     /// Shows the thread `session` beside the coordinator, in place of the thread

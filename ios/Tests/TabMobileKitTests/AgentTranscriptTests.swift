@@ -12,7 +12,7 @@ final class AgentTranscriptTests: XCTestCase {
         return snapshot
     }
 
-    func testFinishedTurnFoldsItsToolStepsIntoOneRow() {
+    func testFinishedTurnFoldsItsWorkAndKeepsItsAnswer() {
         let user = AgentChatItem(id: "u", kind: .user, text: "fix it")
         let items = [user, AgentChatItem(id: "t1", kind: .tool, text: "Bash"),
                      AgentChatItem(id: "a", kind: .assistant, text: "Looking"),
@@ -20,8 +20,50 @@ final class AgentTranscriptTests: XCTestCase {
                      AgentChatItem(id: "done", kind: .assistant, text: "Fixed")]
         let turn = AgentChatTurn(userItemID: "u", startedAt: start, completedAt: start.addingTimeInterval(72), status: .idle)
         let rows = AgentTranscript.rows(snapshot(items, turns: [turn]), expanded: [])
-        XCTAssertEqual(rows.map(\.id), ["u", "work-u", "a", "done", "end-u"])
-        XCTAssertEqual(rows[1], .work(turn: "u", steps: 2, duration: 72, expanded: false))
+        XCTAssertEqual(rows.map(\.id), ["u", "work-u", "done", "end-u"], "what it said between steps folds with them")
+        XCTAssertEqual(rows[1], .work(turn: "u", duration: 72, expanded: false))
+        XCTAssertEqual(rows.last, .turnEnd(turn: "u", completedAt: start.addingTimeInterval(72), reply: "Fixed"))
+    }
+
+    /// A turn stopped mid-step still shows the last thing the agent said.
+    func testTurnThatEndsOnAStepKeepsItsLastReply() {
+        let items = [AgentChatItem(id: "u", kind: .user, text: "go"), AgentChatItem(id: "a", kind: .assistant, text: "On it"),
+                     AgentChatItem(id: "t", kind: .tool, text: "Bash")]
+        let turn = AgentChatTurn(userItemID: "u", startedAt: start, completedAt: start.addingTimeInterval(3), status: .idle)
+        XCTAssertEqual(AgentTranscript.rows(snapshot(items, turns: [turn]), expanded: []).map(\.id), ["u", "a", "work-u", "end-u"])
+    }
+
+    /// Steps in a row read as one line that opens; a lone step needs none.
+    func testStepsInARowGatherIntoOneLine() {
+        func tool(_ id: String, _ category: AgentToolActivity.Category, running: Bool = false) -> AgentChatItem {
+            AgentChatItem(id: id, kind: .tool, text: id, isComplete: !running,
+                          tool: AgentToolActivity(name: id, category: category, status: running ? .running : .completed))
+        }
+        let items = [AgentChatItem(id: "u", kind: .user, text: "go"), tool("r", .read), tool("c", .command),
+                     AgentChatItem(id: "a", kind: .assistant, text: "Found it"), tool("e", .edit)]
+        let turn = AgentChatTurn(userItemID: "u", startedAt: start)
+        let running = snapshot(items, turns: [turn], status: .working)
+        let rows = AgentTranscript.rows(running, expanded: [])
+        XCTAssertEqual(rows.map(\.id), ["u", "steps-r", "a", "e", "working"])
+        guard case .steps(let group) = rows[1] else { return XCTFail("expected a group") }
+        XCTAssertEqual(group.title, "Ran 1 command, read 1 file")
+        XCTAssertEqual(AgentTranscript.rows(running, expanded: ["steps-r"]).map(\.id), ["u", "steps-r", "r", "c", "a", "e", "working"])
+        XCTAssertEqual(AgentTranscript.folds(holding: "c", in: running), ["u", "steps-r"])
+
+        let live = snapshot(items + [tool("swift build", .command, running: true)], turns: [turn], status: .working)
+        guard case .steps(let newest) = AgentTranscript.rows(live, expanded: [])[3] else { return XCTFail("expected a group") }
+        XCTAssertEqual(newest.title, "Running swift build", "the group the agent works on says what it does now")
+    }
+
+    /// A message sent while the agent works joins its turn, which ends once.
+    func testMessageThatJoinsATurnFoldsWithIt() {
+        let items = [AgentChatItem(id: "u", kind: .user, text: "go"), AgentChatItem(id: "t1", kind: .tool, text: "Bash"),
+                     AgentChatItem(id: "u2", kind: .user, text: "also this"), AgentChatItem(id: "t2", kind: .tool, text: "Bash"),
+                     AgentChatItem(id: "a", kind: .assistant, text: "Done")]
+        let turn = AgentChatTurn(userItemID: "u", startedAt: start, completedAt: start.addingTimeInterval(9), status: .idle)
+        let rows = AgentTranscript.rows(snapshot(items, turns: [turn]), expanded: [])
+        XCTAssertEqual(rows.map(\.id), ["u", "work-u", "u2", "work-u2", "a", "end-u"])
+        XCTAssertEqual(rows[3], .work(turn: "u2", duration: nil, expanded: false), "only the turn's own fold has its time")
     }
 
     func testFinishedReplyEndsWithItsTimeAndTextToCopy() {
@@ -32,7 +74,7 @@ final class AgentTranscriptTests: XCTestCase {
         let running = AgentChatTurn(userItemID: "u2", startedAt: done)
         let rows = AgentTranscript.rows(snapshot(items, turns: [finished, running], status: .working), expanded: [])
         XCTAssertEqual(rows.map(\.id), ["u", "a", "b", "end-u", "u2", "working"], "only a finished turn that replied ends")
-        XCTAssertEqual(rows[3], .turnEnd(turn: "u", duration: 9, completedAt: done, reply: "One\n\nTwo"))
+        XCTAssertEqual(rows[3], .turnEnd(turn: "u", completedAt: done, reply: "One\n\nTwo"))
     }
 
     func testExpandedTurnShowsItsStepsUnderTheFold() {
@@ -40,7 +82,7 @@ final class AgentTranscriptTests: XCTestCase {
         let turn = AgentChatTurn(userItemID: "u", startedAt: start, completedAt: start.addingTimeInterval(5), status: .idle)
         let rows = AgentTranscript.rows(snapshot(items, turns: [turn]), expanded: ["u"])
         XCTAssertEqual(rows.map(\.id), ["u", "work-u", "t1"])
-        XCTAssertEqual(rows[1], .work(turn: "u", steps: 1, duration: 5, expanded: true))
+        XCTAssertEqual(rows[1], .work(turn: "u", duration: 5, expanded: true))
     }
 
     func testRunningTurnStaysOpenAndShowsWorking() {
@@ -63,7 +105,7 @@ final class AgentTranscriptTests: XCTestCase {
         turn.completedAt = start.addingTimeInterval(80)
         let items = [AgentChatItem(id: "u", kind: .user, text: "go"), AgentChatItem(id: "t1", kind: .tool, text: "Bash")]
         let rows = AgentTranscript.rows(snapshot(items, turns: [turn]), expanded: [])
-        XCTAssertEqual(rows[1], .work(turn: "u", steps: 1, duration: 20, expanded: false))
+        XCTAssertEqual(rows[1], .work(turn: "u", duration: 20, expanded: false))
     }
 
     /// While the agent waits for an answer the working row stays, standing still.

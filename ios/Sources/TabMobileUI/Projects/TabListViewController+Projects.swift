@@ -8,7 +8,7 @@ import UIKit
 extension TabListViewController {
     /// Opens the New Project sheet, on the shown Mac when the list shows one.
     func makeNewProjectButton() -> UIBarButtonItem {
-        let item = UIBarButtonItem(image: AppIcon.plus.systemImage, primaryAction: UIAction { [weak self] _ in
+        let item = UIBarButtonItem(title: "New Project", image: AppIcon.plus.systemImage, primaryAction: UIAction { [weak self] _ in
             self?.showNewProject()
         })
         item.accessibilityLabel = "New Project"
@@ -19,12 +19,20 @@ extension TabListViewController {
         let presenter = splitViewController ?? self
         guard presenter.presentedViewController == nil else { return }
         let form = NewProjectViewController(app: app, server: app.servers.first { $0.isConnected }) { [weak self] server, project in
-            // The project's tab appears once the Mac starts its coordinator.
-            guard let self, let tab = server.projectTab(project.id),
-                  let card = server.cards.first(where: { $0.id == tab }) else { return }
-            open(card, on: server)
+            self?.awaitedProject = (server, project.id)
+            self?.setNeedsUpdateProperties()
         }
         presenter.presentProjectSheet(form)
+    }
+
+    /// Opens the project just made here. Its tab appears once the Mac starts its
+    /// coordinator, which can be after the Mac says the project exists.
+    func openAwaitedProject() {
+        guard let awaited = awaitedProject, let tab = awaited.server.projectTab(awaited.project),
+              let card = awaited.server.cards.first(where: { $0.id == tab }) else { return }
+        awaitedProject = nil
+        // After this update pass, as opening changes what the list shows.
+        DispatchQueue.main.async { [weak self] in self?.open(card, on: awaited.server) }
     }
 
     /// What the empty Projects list offers: New Project.

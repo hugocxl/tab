@@ -41,7 +41,7 @@ final class ProjectThreadsViewController: UITableViewController {
                 self?.dismiss(animated: true)
             })
         }
-        let add = UIBarButtonItem(image: AppIcon.conversationAdd.systemImage, primaryAction: UIAction { [weak self] _ in
+        let add = UIBarButtonItem(title: "New Thread", image: AppIcon.conversationAdd.systemImage, primaryAction: UIAction { [weak self] _ in
             self?.showNewThread()
         })
         add.accessibilityLabel = "New Thread"

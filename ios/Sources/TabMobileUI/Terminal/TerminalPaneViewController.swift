@@ -132,7 +132,7 @@ final class TerminalPaneViewController: UIViewController {
         let clear = UIAction(title: "Clear", image: UIImage(systemName: "eraser")) { [weak self] _ in
             self?.controller.clear()
         }
-        return UIMenu(title: "Terminal", options: .displayInline, children: [find, copyScreen, copyOutput, clear])
+        return UIMenu(options: .displayInline, children: [find, copyScreen, copyOutput, clear])
     }
 
     // MARK: Find

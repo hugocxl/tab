@@ -67,7 +67,6 @@ final class TabViewController: UIViewController, UIGestureRecognizerDelegate {
         view.backgroundColor = .systemGroupedBackground
         navigationItem.largeTitleDisplayMode = .never
         navigationItem.style = .editor
-        navigationItem.titleMenuProvider = { [weak self] suggested in self?.titleMenu(suggested) }
         emptyView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(emptyView)
         NSLayoutConstraint.activate([
@@ -435,21 +434,29 @@ final class TabViewController: UIViewController, UIGestureRecognizerDelegate {
             navigationItem.subtitle = repositoryName
         }
         updateSwitcher(isCompact && switcherPanes.count > 1 ? switcherPanes : [])
-        navigationItem.rightBarButtonItems = barItems(for: tab, repository: repository)
+        // With one pane there is nothing to choose, so the title is only a title.
+        if switcherPanes.count < 2 {
+            navigationItem.titleMenuProvider = nil
+        } else if navigationItem.titleMenuProvider == nil {
+            navigationItem.titleMenuProvider = { [weak self] _ in self?.titleMenu() }
+        }
+        // Pinned, so a long title shortens rather than sending the buttons to an overflow menu.
+        navigationItem.pinnedTrailingGroup = .fixedGroup(items: barItems(for: tab, repository: repository))
     }
 
-    /// The trailing bar items, the more menu first. The seam for project
+    /// The trailing bar items, the more menu last. The seam for project
     /// tabs, whose own items join these.
     func barItems(for tab: Tab, repository: RepositoryId) -> [UIBarButtonItem] {
         if let project = server.repository(repository), project.isProject {
             // A project keeps its one tab and takes no new panes: its threads open beside the coordinator.
             return projectBarItems(project.id, in: tab, paneMenu: focusedPaneMenu())
         }
-        let add = UIBarButtonItem(image: AppIcon.plus.systemImage, menu: newPaneMenu(repository: repository))
+        let add = UIBarButtonItem(title: "New Pane", image: AppIcon.plus.systemImage, menu: newPaneMenu(repository: repository))
         add.accessibilityLabel = "New Pane"
-        let menu = UIBarButtonItem(image: AppIcon.ellipsis.systemImage, menu: UIMenu(children: moreActions(tab, repository: repository)))
+        let menu = UIBarButtonItem(title: "More", image: AppIcon.ellipsis.systemImage,
+                                   menu: UIMenu(children: moreActions(tab, repository: repository)))
         menu.accessibilityLabel = "More"
-        return [menu, add]
+        return [add, menu]
     }
 
     /// The focused terminal or agent pane's own menu, built as it opens so
@@ -468,49 +475,49 @@ final class TabViewController: UIViewController, UIGestureRecognizerDelegate {
         }]
     }
 
-    /// The focused pane's and the tab's actions, for the more menu and the
-    /// title menu.
+    /// The more menu: the repository's source control and files first, then the
+    /// focused pane's own actions, its place in the tab, and closing the tab.
     private func moreActions(_ tab: Tab, repository: RepositoryId) -> [UIMenuElement] {
-        var more = focusedPaneMenu()
-        if let focused, let position = positionMenu(focused, in: tab) { more.append(position) }
+        var sections: [[UIMenuElement]] = []
+        // Home has neither source control nor files.
+        if let target = server.repository(repository), !target.home {
+            sections.append([
+                UIAction(title: "Source Control", image: AppIcon.gitBranch.systemImage) { [weak self, server] _ in
+                    self?.present(SourceControlViewController(server: server, repository: repository).inSheet(), animated: true)
+                },
+                UIAction(title: "Files", image: AppIcon.folder.systemImage) { [weak self, server] _ in
+                    self?.present(FileBrowserViewController(server: server, repository: repository).inSheet(), animated: true)
+                },
+            ])
+        }
+        sections.append(focusedPaneMenu())
         if let focused, tab.panes.count > 1 {
-            more.append(UIAction(title: "Close Pane", image: UIImage(systemName: "xmark.square")) { [weak self] _ in
-                self?.closePane(focused)
-            })
+            sections.append([
+                positionMenu(focused, in: tab),
+                UIAction(title: "Close Pane", image: UIImage(systemName: "xmark.square")) { [weak self] _ in
+                    self?.closePane(focused)
+                },
+            ].compactMap { $0 })
         }
-        // A repository's source control and files; Home and projects have neither.
-        if let target = server.repository(repository), !target.home, !target.isProject {
-            more.append(UIAction(title: "Source Control", image: AppIcon.gitBranch.systemImage) { [weak self, server] _ in
-                self?.present(SourceControlViewController(server: server, repository: repository).inSheet(), animated: true)
-            })
-            more.append(UIAction(title: "Files", image: AppIcon.folder.systemImage) { [weak self, server] _ in
-                self?.present(FileBrowserViewController(server: server, repository: repository).inSheet(), animated: true)
-            })
-        }
-        more.append(UIAction(title: "Close Tab", image: AppIcon.close.systemImage, attributes: .destructive) { [weak self] _ in
-            self?.confirmCloseTab()
-        })
-        return more
+        sections.append([
+            UIAction(title: "Close Tab", image: AppIcon.close.systemImage, attributes: .destructive) { [weak self] _ in
+                self?.confirmCloseTab()
+            },
+        ])
+        return sections.filter { !$0.isEmpty }.map { UIMenu(options: .displayInline, children: $0) }
     }
 
-    /// Every pane with its icon and what it is doing, then the tab's
-    /// actions: the title's menu, built as it opens so its statuses are live.
-    private func titleMenu(_ suggested: [UIMenuElement]) -> UIMenu? {
+    /// Every pane with its icon and what it is doing: the title's menu, built
+    /// as it opens so its statuses are live.
+    private func titleMenu() -> UIMenu? {
         guard let (repository, tab) = server.tab(tabId) else { return nil }
-        let rows = server.switcherPanes(in: tab, repository: repository)
-        let choices = rows.map { row in
-            let action = UIAction(title: row.title, subtitle: row.status.spokenName,
-                                  image: row.icon.mark.image(side: 20, artwork: row.icon.artwork, hue: row.hue)) { [weak self] _ in
+        return UIMenu(title: "Panes", children: server.switcherPanes(in: tab, repository: repository).map { row in
+            UIAction(title: row.title, subtitle: row.status.spokenName,
+                     image: row.icon.mark.image(side: 20, artwork: row.icon.artwork, hue: row.hue),
+                     state: row.id == focused ? .on : .off) { [weak self] _ in
                 self?.focus(row.id)
             }
-            action.state = row.id == focused ? .on : .off
-            return action
-        }
-        var children: [UIMenuElement] = [UIMenu(title: "Panes", options: .displayInline, children: choices)]
-        if server.repository(repository)?.isProject != true { children.append(newPaneMenu(repository: repository)) }
-        children += suggested
-        children.append(UIMenu(options: .displayInline, children: moreActions(tab, repository: repository)))
-        return UIMenu(children: children)
+        })
     }
 
     /// New terminal, agent or simulator panes beside the focused one: the
@@ -619,7 +626,7 @@ final class TabViewController: UIViewController, UIGestureRecognizerDelegate {
             WorktreeClosingAlert.closeTab(tabId, on: server, from: self, agentsConfirmed: true)
         })
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
-        alert.popoverPresentationController?.sourceItem = navigationItem.rightBarButtonItems?.first
+        alert.popoverPresentationController?.sourceItem = navigationItem.pinnedTrailingGroup?.barButtonItems.last
         present(alert, animated: true)
     }
 
@@ -629,12 +636,16 @@ final class TabViewController: UIViewController, UIGestureRecognizerDelegate {
     /// tabs, which the root handles when these leave ⌘T and ⌘⌥A alone.
     override var keyCommands: [UIKeyCommand]? {
         guard let (repository, tab) = server.tab(tabId) else { return nil }
-        var commands = [
+        // A project keeps its one tab, so only the thread beside its coordinator closes.
+        let isProject = server.repository(repository)?.isProject == true
+        var commands = isProject ? (tab.panes.count > 1 ? [
+            UIKeyCommand(title: "Close Thread", action: #selector(closeThreadCommand), input: "w", modifierFlags: .command),
+        ] : []) : [
             UIKeyCommand(title: tab.panes.count > 1 ? "Close Pane" : "Close Tab", action: #selector(closeCommand),
                          input: "w", modifierFlags: .command),
             UIKeyCommand(title: "Close Tab", action: #selector(closeTabCommand), input: "w", modifierFlags: [.command, .shift]),
         ]
-        if let target = server.repository(repository), !target.home, !target.isProject {
+        if let target = server.repository(repository), !target.home, !isProject {
             commands += [
                 UIKeyCommand(title: "New Terminal Pane", action: #selector(newTerminalPane), input: "t", modifierFlags: .command),
                 UIKeyCommand(title: "New Agent Pane", action: #selector(newAgentPane), input: "a",
@@ -658,6 +669,7 @@ final class TabViewController: UIViewController, UIGestureRecognizerDelegate {
         closePane(focused)
     }
 
+    @objc private func closeThreadCommand() { try? server.closeProjectThread(in: tabId) }
     @objc private func closeTabCommand() { confirmCloseTab() }
 
     @objc private func newTerminalPane() {
@@ -693,7 +705,8 @@ final class TabViewController: UIViewController, UIGestureRecognizerDelegate {
         updateSwitcher([])
         title = nil
         navigationItem.subtitle = nil
-        navigationItem.rightBarButtonItems = nil
+        navigationItem.titleMenuProvider = nil
+        navigationItem.pinnedTrailingGroup = nil
         var configuration = UIContentUnavailableConfiguration.empty()
         configuration.image = UIImage(systemName: "rectangle.on.rectangle.slash")
         configuration.text = "Tab Closed"

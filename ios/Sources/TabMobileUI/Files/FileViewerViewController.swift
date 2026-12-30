@@ -37,14 +37,15 @@ final class FileViewerViewController: UIViewController {
         let folder = (path as NSString).deletingLastPathComponent
         navigationItem.subtitle = line.map { "Line \($0)" } ?? (folder.isEmpty ? nil : folder)
 
-        shareItem = UIBarButtonItem(image: UIImage(systemName: "square.and.arrow.up"), primaryAction: UIAction { [weak self] _ in
+        shareItem = UIBarButtonItem(title: "Share", image: UIImage(systemName: "square.and.arrow.up"), primaryAction: UIAction { [weak self] _ in
             self?.share()
         })
         shareItem.accessibilityLabel = "Share"
-        let more = UIBarButtonItem(image: AppIcon.ellipsis.systemImage,
+        let more = UIBarButtonItem(title: "More", image: AppIcon.ellipsis.systemImage,
                                    menu: UIMenu(children: FileActions.copyActions(server: server, repository: repository, path: path)))
         more.accessibilityLabel = "More"
-        navigationItem.rightBarButtonItems = [more, shareItem]
+        // Pinned, so a long file name shortens rather than sending the buttons to an overflow menu.
+        navigationItem.pinnedTrailingGroup = .fixedGroup(items: [shareItem, more])
 
         text.isEditable = false
         text.isSelectable = true

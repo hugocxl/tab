@@ -11,6 +11,7 @@ import UIKit
 final class SourceControlViewController: UITableViewController {
     let controller: SourceControlController
     private let commitItem = UIBarButtonItem()
+    private let pullItem = UIBarButtonItem()
     private let pushItem = UIBarButtonItem()
     /// What the table shows, so a status that didn't change keeps the rows (and any open swipe).
     private var shown: (SourceControlChanges, GitSummary?)?
@@ -52,19 +53,11 @@ final class SourceControlViewController: UITableViewController {
                 self?.dismiss(animated: true)
             })
         }
-        let more = UIBarButtonItem(image: AppIcon.ellipsis.systemImage, menu: UIMenu(children: [
-            UIAction(title: "Refresh", image: AppIcon.refresh.systemImage) { [weak self] _ in self?.controller.refresh() },
-            UIAction(title: "Pull", image: AppIcon.circleArrowDown.systemImage) { [weak self] _ in self?.pull() },
-            UIAction(title: "History", image: AppIcon.history.systemImage) { [weak self] _ in self?.showHistory() },
-            UIAction(title: "Pull Requests", image: AppIcon.github.systemImage) { [weak self] _ in self?.showPullRequests() },
-        ]))
-        more.accessibilityLabel = "More"
-        navigationItem.rightBarButtonItem = more
-
         commitItem.primaryAction = UIAction(title: "Commit") { [weak self] _ in self?.showCommit() }
         commitItem.style = .prominent
-        pushItem.primaryAction = UIAction(title: "Push", image: AppIcon.circleArrowUp.systemImage) { [weak self] _ in self?.push() }
-        toolbarItems = [pushItem, .flexibleSpace(), commitItem]
+        pullItem.primaryAction = UIAction(title: "Pull") { [weak self] _ in self?.pull() }
+        pushItem.primaryAction = UIAction(title: "Push") { [weak self] _ in self?.push() }
+        toolbarItems = [pullItem, pushItem, .flexibleSpace(), commitItem]
 
         tableView.register(UITableViewCell.self, forCellReuseIdentifier: "cell")
         refreshControl = UIRefreshControl(frame: .zero, primaryAction: UIAction { [weak self] _ in
@@ -99,6 +92,7 @@ final class SourceControlViewController: UITableViewController {
             contentUnavailableConfiguration = nil
         }
         commitItem.isEnabled = !busy && phase == .loaded && (!changes.isEmpty || summary?.head != nil)
+        pullItem.isEnabled = !busy && phase == .loaded
         pushItem.isEnabled = !busy && phase == .loaded
         let ahead = summary?.ahead ?? 0
         pushItem.title = ahead > 0 ? "Push \(ahead)" : "Push"

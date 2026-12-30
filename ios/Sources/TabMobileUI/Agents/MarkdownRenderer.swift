@@ -31,7 +31,7 @@ enum MarkdownRenderer {
             }
             var text = String(parsed[run.range].characters)
             if block != previousBlock, let prefix = listPrefix(components) {
-                let style = paragraph(components)
+                let style = paragraph(components, base: base)
                 if let task = taskMarker(text) {
                     // "- [x] Done" draws a checkbox in place of the bullet.
                     text.removeFirst(task.length)
@@ -59,9 +59,9 @@ enum MarkdownRenderer {
         return output
     }
 
-    /// Links to other conversations read as chips: the conversation icon and its title,
+    /// Links to other conversations read as the conversation icon and its title,
     /// still linked, so tapping one opens the conversation.
-    private static func chipThreadLinks(_ text: NSMutableAttributedString, font: UIFont) {
+    static func chipThreadLinks(_ text: NSMutableAttributedString, font: UIFont) {
         var links: [(NSRange, AgentThreadLink)] = []
         text.enumerateAttribute(.link, in: NSRange(location: 0, length: text.length)) { value, range, _ in
             let url = (value as? URL) ?? (value as? String).flatMap(URL.init(string:))
@@ -71,7 +71,6 @@ enum MarkdownRenderer {
             let label = (text.string as NSString).substring(with: range)
             var attributes = text.attributes(at: range.location, effectiveRange: nil)
             attributes[.foregroundColor] = UIColor.tintColor
-            attributes[.backgroundColor] = UIColor.tintColor.withAlphaComponent(0.12)
             let chip = NSMutableAttributedString()
             let configuration = UIImage.SymbolConfiguration(font: font, scale: .small)
             if let icon = UIImage(systemName: AppIcon.conversation.symbolName, withConfiguration: configuration)?
@@ -118,6 +117,9 @@ enum MarkdownRenderer {
             text.addAttribute(.paragraphStyle, value: style, range: subrange)
         }
     }
+
+    /// The extra space between a message's lines, for easy reading at any text size.
+    static func lineSpacing(_ font: UIFont) -> CGFloat { (font.pointSize * 0.2).rounded() }
 
     /// Code at `scale` of the text style's size, which grows and shrinks with Dynamic Type
     /// as the text around it does.
@@ -171,7 +173,7 @@ enum MarkdownRenderer {
         if let link = run.link ?? run.imageURL, LinkPolicy.isTranscriptLink(link) { attributes[.link] = link }
         attributes[.font] = font
         attributes[.foregroundColor] = color
-        attributes[.paragraphStyle] = paragraph(components)
+        attributes[.paragraphStyle] = paragraph(components, base: base)
         return attributes
     }
 
@@ -216,7 +218,7 @@ enum MarkdownRenderer {
         return ordered ? "\(ordinal).\t" : (depth > 1 ? "◦\t" : "•\t")
     }
 
-    private static func paragraph(_ components: [PresentationIntent.IntentType]) -> NSParagraphStyle {
+    private static func paragraph(_ components: [PresentationIntent.IntentType], base: UIFont) -> NSParagraphStyle {
         let style = NSMutableParagraphStyle()
         let depth = components.filter {
             switch $0.kind {
@@ -232,7 +234,7 @@ enum MarkdownRenderer {
         style.headIndent = text
         style.tabStops = [NSTextTab(textAlignment: .natural, location: text)]
         style.defaultTabInterval = 22
-        style.lineHeightMultiple = 1.05
+        style.lineSpacing = lineSpacing(base)
         return style
     }
 }

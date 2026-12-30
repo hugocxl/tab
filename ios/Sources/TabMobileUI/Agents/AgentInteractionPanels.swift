@@ -231,7 +231,7 @@ private final class QueuedPromptRow: UIStackView {
         let needsReview = prompt.state == .uncertain || prompt.state == .failed
         let files = prompt.attachments.count
         let filesText = files == 0 ? "" : files == 1 ? "1 attachment" : "\(files) attachments"
-        text.text = prompt.text.isEmpty ? filesText : prompt.text.replacingOccurrences(of: "\n", with: " ")
+        text.text = prompt.text.isEmpty ? filesText : AgentAssistantCitation.plainText(prompt.text).replacingOccurrences(of: "\n", with: " ")
         switch prompt.state {
         case .delivering:
             detail.text = "Sending…"

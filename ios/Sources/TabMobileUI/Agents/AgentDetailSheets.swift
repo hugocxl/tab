@@ -40,7 +40,7 @@ final class AgentTextViewerController: UIViewController {
         navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in
             self?.dismiss(animated: true)
         })
-        let copy = UIBarButtonItem(image: AppIcon.copy.systemImage, primaryAction: UIAction { [weak self] _ in
+        let copy = UIBarButtonItem(title: "Copy", image: AppIcon.copy.systemImage, primaryAction: UIAction { [weak self] _ in
             UIPasteboard.general.string = self?.text.text
             UINotificationFeedbackGenerator().notificationOccurred(.success)
         })
@@ -229,7 +229,7 @@ final class AgentSubagentStepsController: UITableViewController {
             case .tool:
                 let step = ToolStep(item)
                 content.text = [step.verb, step.subject].filter { !$0.isEmpty }.joined(separator: " ")
-                content.image = UIImage(systemName: ToolCell.symbol(item.tool?.category))
+                content.image = ToolCell.icon(item.tool?.category).systemImage
                 content.secondaryText = item.tool?.status == .failed ? "Failed" : nil
             default:
                 content.text = item.text.trimmingCharacters(in: .whitespacesAndNewlines)

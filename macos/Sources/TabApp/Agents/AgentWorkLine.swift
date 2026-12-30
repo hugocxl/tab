@@ -233,7 +233,7 @@ final class AgentWorkLineRow: AgentTimelineRow {
     private var dominantCategory: AgentToolActivity.Category? {
         let tools = items.filter(AgentWorkPresentation.isToolCall).compactMap(\.tool)
         guard !tools.isEmpty else { return nil }
-        return AgentWorkPresentation.actions(tools).first?.category
+        return AgentWorkSummary.actions(tools).first?.category
     }
 
     private func updateAccessibility() {

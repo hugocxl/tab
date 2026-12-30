@@ -77,8 +77,8 @@ final class TabListViewController: UICollectionViewController {
     private var decodingIcons: Set<RepositoryId> = []
     private var filter = ""
     private let statusView = UIContentUnavailableView(configuration: .empty())
-    private let settingsButton = UIBarButtonItem()
-    private let filterButton = UIBarButtonItem()
+    /// What the list shows and, outside search, Settings: one button, so the title keeps its room.
+    private let optionsButton = UIBarButtonItem()
     private lazy var newTabButton = makeNewTabButton()
     /// Which tabs the filter button lets through.
     enum Shown: CaseIterable {
@@ -130,6 +130,8 @@ final class TabListViewController: UICollectionViewController {
     var onSettings: (() -> Void)?
     var onPair: (() -> Void)?
     private(set) var selected: TabId?
+    /// A project just made here, opened once its Mac reports its tab.
+    var awaitedProject: (server: ServerModel, project: ProjectId)?
     /// The tab shown last time, reopened on an iPad once its Mac reports it.
     private var restoring = LastTab.load()
 
@@ -229,12 +231,9 @@ final class TabListViewController: UICollectionViewController {
             self.collectionView.collectionViewLayout.invalidateLayout()
         }
 
-        settingsButton.primaryAction = UIAction(image: UIImage(systemName: "gearshape")) { [weak self] _ in
-            self?.onSettings?()
-        }
-        settingsButton.accessibilityLabel = "Settings"
-        filterButton.accessibilityLabel = "Filter"
-        navigationItem.rightBarButtonItems = [settingsButton, filterButton]
+        optionsButton.title = scope == .search ? "Filter" : "Options"
+        optionsButton.accessibilityLabel = optionsButton.title
+        navigationItem.rightBarButtonItems = [optionsButton]
 
         statusView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(statusView)
@@ -263,17 +262,21 @@ final class TabListViewController: UICollectionViewController {
         // Every list keeps its own title; one Mac's name and status follow it.
         title = scope.title
         let filtering = shown != .all || shownServer != nil
-        filterButton.image = UIImage(systemName: filtering ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease")
-        filterButton.menu = filterMenu()
+        // While a filter hides tabs, the button says so.
+        optionsButton.image = filtering ? UIImage(systemName: "line.3.horizontal.decrease.circle.fill")
+            : scope == .search ? UIImage(systemName: "line.3.horizontal.decrease") : AppIcon.ellipsis.systemImage
+        optionsButton.accessibilityValue = filtering ? "Filtered" : nil
+        optionsButton.menu = optionsMenu()
         // A project's tab takes no new panes, so the Projects list makes projects instead.
         switch scope {
-        case .repositories: navigationItem.rightBarButtonItems = [newTabButton, .fixedSpace(0), settingsButton, filterButton]
-        case .projects: navigationItem.rightBarButtonItems = [makeNewProjectButton(), .fixedSpace(0), settingsButton, filterButton]
-        case .search: navigationItem.rightBarButtonItems = [filterButton]
+        case .repositories: navigationItem.rightBarButtonItems = [newTabButton, .fixedSpace(0), optionsButton]
+        case .projects: navigationItem.rightBarButtonItems = [makeNewProjectButton(), .fixedSpace(0), optionsButton]
+        case .search: navigationItem.rightBarButtonItems = [optionsButton]
         }
         newTabButton.isEnabled = app.servers.contains { $0.board != nil }
         newTabButton.menu = newTabMenu()
         apply(servers)
+        openAwaitedProject()
         // One Mac's name and status follow the title: the only one listed, or the only one paired.
         let named = listedServers.count == 1 ? servers.first { $0.id == listedServers[0] } : servers.count == 1 ? servers.first : nil
         navigationItem.subtitle = named.map { "\($0.server.name) · \(Self.describe($0.status))" }
@@ -405,10 +408,11 @@ final class TabListViewController: UICollectionViewController {
         setNeedsUpdateProperties()
     }
 
-    /// Which tabs show: by what runs in them and, with more than one, by Mac.
-    private func filterMenu() -> UIMenu {
+    /// Which tabs show, by what runs in them and, with more than one, by Mac; then Settings.
+    private func optionsMenu() -> UIMenu {
         let kinds = scope.filters.map { kind in
-            UIAction(title: kind.title, image: kind.image, state: shown == kind ? .on : .off) { [weak self] _ in
+            UIAction(title: kind == .all && scope == .projects ? "All Projects" : kind.title, image: kind.image,
+                     state: shown == kind ? .on : .off) { [weak self] _ in
                 self?.shown = kind
                 self?.setNeedsUpdateProperties()
             }
@@ -417,7 +421,7 @@ final class TabListViewController: UICollectionViewController {
                                 state: preferences.groupsByRepository ? .on : .off) { [weak self] _ in
             self?.preferences.groupsByRepository.toggle()
         }
-        var children: [UIMenuElement] = [UIMenu(options: .displayInline, children: kinds)]
+        var children: [UIMenuElement] = [UIMenu(title: "Show", options: .displayInline, children: kinds)]
         if scope == .repositories { children.append(UIMenu(options: .displayInline, children: [grouping])) }
         let servers = app.servers
         if servers.count > 1 {
@@ -435,7 +439,12 @@ final class TabListViewController: UICollectionViewController {
             }
             children.append(UIMenu(options: .displayInline, children: [all] + macs))
         }
-        return UIMenu(title: "Show", children: children)
+        if scope != .search {
+            children.append(UIMenu(options: .displayInline, children: [
+                UIAction(title: "Settings", image: UIImage(systemName: "gearshape")) { [weak self] _ in self?.onSettings?() },
+            ]))
+        }
+        return UIMenu(children: children)
     }
 
     // MARK: Repositories
@@ -524,8 +533,8 @@ final class TabListViewController: UICollectionViewController {
 
     /// Opens the New Tab sheet: the desktop's New in Repository page as a form.
     private func makeNewTabButton() -> UIBarButtonItem {
-        let item = UIBarButtonItem(image: UIImage(systemName: "square.and.pencil"))
-        item.primaryAction = UIAction(image: UIImage(systemName: "square.and.pencil")) { [weak self, weak item] _ in
+        let item = UIBarButtonItem()
+        item.primaryAction = UIAction(title: "New Tab", image: UIImage(systemName: "square.and.pencil")) { [weak self, weak item] _ in
             self?.showNewTab(kind: nil, source: item)
         }
         item.accessibilityLabel = "New Tab"
@@ -856,6 +865,7 @@ final class TabListViewController: UICollectionViewController {
         }
         selected = card.id
         restoring = nil
+        awaitedProject = nil
         LastTab(server: server.id.uuid, tab: card.id.uuid).save()
         Self.markRead(card, on: server)
         if let path = dataSource.indexPath(for: card.id), splitViewController?.isCollapsed == false {

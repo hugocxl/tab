@@ -4,9 +4,10 @@ import UIKit
 /// width on a phone, no wider than a long line of body text on an iPad.
 enum ReadableColumn {
     static let maximumWidth: CGFloat = 720
+    static let margin: CGFloat = 16
 
     @discardableResult
-    static func guide(in view: UIView, margin: CGFloat = 16) -> UILayoutGuide {
+    static func guide(in view: UIView, margin: CGFloat = margin) -> UILayoutGuide {
         let guide = UILayoutGuide()
         view.addLayoutGuide(guide)
         let fill = guide.widthAnchor.constraint(equalTo: view.widthAnchor, constant: -2 * margin)

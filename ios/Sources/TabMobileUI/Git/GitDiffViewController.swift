@@ -30,8 +30,8 @@ final class GitDiffViewController: UITableViewController {
         tableView.allowsSelection = false
         tableView.register(DiffRowCell.self, forCellReuseIdentifier: "line")
         tableView.accessibilityLabel = "Diff of \(row.path)"
-        navigationItem.rightBarButtonItem = UIBarButtonItem(image: AppIcon.ellipsis.systemImage, menu: menu())
-        navigationItem.rightBarButtonItem?.accessibilityLabel = "Actions"
+        navigationItem.rightBarButtonItem = UIBarButtonItem(title: "More", image: AppIcon.ellipsis.systemImage, menu: menu())
+        navigationItem.rightBarButtonItem?.accessibilityLabel = "More"
         load()
     }
 
@@ -141,7 +141,7 @@ final class GitDiffViewController: UITableViewController {
         guard let cell = cell as? DiffRowCell else { return cell }
         if let untrackedLines {
             let line = UInt64(indexPath.row + 1)
-            cell.configure(GitDiffRow(kind: .addition, oldLineNumber: nil, newLineNumber: line, text: untrackedLines[indexPath.row]))
+            cell.configure(GitDiffRow(kind: .addition, oldLineNumber: nil, newLineNumber: line, text: "+" + untrackedLines[indexPath.row]))
         } else if let diff {
             cell.configure(diff.rows[indexPath.row])
         }
@@ -208,11 +208,13 @@ final class DiffRowCell: UITableViewCell {
             backgroundColor = .clear
             line.textColor = .label
         }
-        line.text = row.kind == .hunk ? row.text : marker + " " + (row.text.isEmpty ? "" : row.text)
+        // The row's text starts with the diff's own marker, which the wider one here replaces.
+        let text = row.kind == .hunk ? row.text : String(row.text.dropFirst())
+        line.text = row.kind == .hunk ? text : marker + " " + text
         isAccessibilityElement = true
         accessibilityLabel = [row.kind == .addition ? "Added" : row.kind == .deletion ? "Removed" : nil,
                               row.newLineNumber.map { "line \($0)" } ?? row.oldLineNumber.map { "old line \($0)" },
-                              row.text].compactMap { $0 }.joined(separator: ", ")
+                              text].compactMap { $0 }.joined(separator: ", ")
     }
 
     private static func pad(_ number: String) -> String {

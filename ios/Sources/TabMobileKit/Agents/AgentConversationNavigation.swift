@@ -27,7 +27,7 @@ public struct AgentPickerEntry: Hashable, Sendable, Identifiable {
 public enum AgentPromptNavigation {
     public static func entries(_ items: [AgentChatItem]) -> [AgentPickerEntry] {
         items.filter { $0.kind == .user }.enumerated().map { index, item in
-            let text = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let text = AgentAssistantCitation.plainText(item.text).trimmingCharacters(in: .whitespacesAndNewlines)
             let files = item.attachments?.count ?? 0
             return AgentPickerEntry(id: item.id,
                                     title: text.isEmpty ? "Attachments" : text.replacingOccurrences(of: "\n", with: " "),

@@ -58,12 +58,12 @@ final class TranscriptTextView: UITextView, UITextViewDelegate {
                 manager.enumerateTextSegments(in: segment, type: .standard, options: []) { _, frame, _, _ in
                     guard frame.width > 0 else { return true }
                     let height = font.map { ceil($0.lineHeight) + 2 } ?? frame.height
-                    // The span's last glyph carries the pill's room after the text and the gap
-                    // before what follows as kerning; a line the span wraps onto starts at its edge.
+                    // The kerning after the span's last glyph, which the segment leaves out, holds
+                    // the pill's room; a line the span wraps onto starts at its edge.
                     let leading = frame.minX >= InlineCodePill.padding ? InlineCodePill.padding : 0
                     let rect = CGRect(x: frame.minX - leading + textContainerInset.left,
                                       y: frame.midY - height / 2 + textContainerInset.top,
-                                      width: frame.width + leading - InlineCodePill.gap, height: height)
+                                      width: frame.width + leading + InlineCodePill.padding, height: height)
                     path.addRoundedRect(in: rect, cornerWidth: InlineCodePill.radius, cornerHeight: InlineCodePill.radius)
                     return true
                 }
@@ -104,55 +104,128 @@ final class TranscriptTextView: UITextView, UITextViewDelegate {
     }
 }
 
-/// A user message in a tinted bubble on the trailing side, its images above it.
+/// A user message in a quiet bubble on the trailing side, its images above it. A long one
+/// folds, so the conversation stays easy to scan.
 final class UserMessageCell: UICollectionViewCell {
+    private static let foldedLines = 8
+    private static let padding = NSDirectionalEdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14)
+    /// How much of the column a bubble may take.
+    private static let widthShare: CGFloat = 0.85
+
     private let bubble = UIView()
     private let text = TranscriptTextView()
+    private let more = UIButton(configuration: .plain())
     private let images = MessageImagesView()
-    private let stack = UIStackView()
+    private var expanded = false
+    /// Shows the whole message, or folds it again.
+    var onToggle: (() -> Void)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         let column = ReadableColumn.guide(in: contentView)
-        bubble.backgroundColor = UIColor.tintColor.withAlphaComponent(0.16)
+        bubble.backgroundColor = .secondarySystemBackground
         bubble.layer.cornerRadius = 20
         bubble.layer.cornerCurve = .continuous
-        text.translatesAutoresizingMaskIntoConstraints = false
-        text.font = .preferredFont(forTextStyle: .body)
-        bubble.addSubview(text)
+        text.textContainer.lineBreakMode = .byTruncatingTail
+        more.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 0, bottom: 2, trailing: 0)
+        more.configuration?.baseForegroundColor = .secondaryLabel
+        more.contentHorizontalAlignment = .leading
+        more.contentVerticalAlignment = .bottom
+        more.addAction(UIAction { [weak self] _ in self?.onToggle?() }, for: .primaryActionTriggered)
+        let body = UIStackView(arrangedSubviews: [text, more])
+        body.axis = .vertical
+        body.alignment = .leading
+        body.translatesAutoresizingMaskIntoConstraints = false
+        bubble.addSubview(body)
+        let stack = UIStackView(arrangedSubviews: [images, bubble])
         stack.axis = .vertical
         stack.alignment = .trailing
         stack.spacing = 6
-        stack.addArrangedSubview(images)
-        stack.addArrangedSubview(bubble)
         stack.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(stack)
+        let padding = Self.padding
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 10),
-            stack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -6),
+            stack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 16),
+            stack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -8),
             stack.trailingAnchor.constraint(equalTo: column.trailingAnchor),
-            stack.leadingAnchor.constraint(equalTo: column.leadingAnchor, constant: 48),
-            text.topAnchor.constraint(equalTo: bubble.topAnchor, constant: 10),
-            text.bottomAnchor.constraint(equalTo: bubble.bottomAnchor, constant: -10),
-            text.leadingAnchor.constraint(equalTo: bubble.leadingAnchor, constant: 14),
-            text.trailingAnchor.constraint(equalTo: bubble.trailingAnchor, constant: -14),
+            stack.widthAnchor.constraint(lessThanOrEqualTo: column.widthAnchor, multiplier: Self.widthShare),
+            body.topAnchor.constraint(equalTo: bubble.topAnchor, constant: padding.top),
+            body.bottomAnchor.constraint(equalTo: bubble.bottomAnchor, constant: -padding.bottom),
+            body.leadingAnchor.constraint(equalTo: bubble.leadingAnchor, constant: padding.leading),
+            body.trailingAnchor.constraint(equalTo: bubble.trailingAnchor, constant: -padding.trailing),
         ])
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
     /// `image` gives an attached image once it has loaded, else nil.
-    func configure(_ item: AgentChatItem, image: (AgentChatAttachmentDescriptor) -> UIImage?) {
+    func configure(_ item: AgentChatItem, expanded: Bool, image: (AgentChatAttachmentDescriptor) -> UIImage?) {
+        self.expanded = expanded
         let attachments = item.attachments ?? []
         let pictures = attachments.filter { $0.mimeType.hasPrefix("image/") }
         let files = attachments.filter { !$0.mimeType.hasPrefix("image/") }.map { "📎 \($0.name)" }.joined(separator: "\n")
         let body = [item.text, files].filter { !$0.isEmpty }.joined(separator: "\n")
-        text.text = body
-        text.font = .preferredFont(forTextStyle: .body)
-        text.textColor = .label
+        text.attributedText = Self.render(body)
+        var title = AttributedString(expanded ? "Show less" : "Show full message")
+        title.font = .preferredFont(forTextStyle: .footnote)
+        more.configuration?.attributedTitle = title
         bubble.isHidden = body.isEmpty
         images.show(pictures.map { ($0, image($0)) })
         images.isHidden = pictures.isEmpty
+    }
+
+    /// What was typed, as typed, with quotes of the agent's replies set apart in gray and
+    /// links to conversations as chips.
+    private static func render(_ body: String) -> NSAttributedString {
+        let font = UIFont.preferredFont(forTextStyle: .body)
+        let style = NSMutableParagraphStyle()
+        style.lineSpacing = MarkdownRenderer.lineSpacing(font)
+        let result = NSMutableAttributedString()
+        func append(_ string: String, _ color: UIColor) {
+            result.append(NSAttributedString(string: string, attributes: [.font: font, .foregroundColor: color, .paragraphStyle: style]))
+        }
+        for part in AgentAssistantCitation.parts(of: body) {
+            switch part {
+            case .text(let string):
+                // What follows a quote starts its own line.
+                let afterQuote = result.length > 0
+                let words = afterQuote ? String(string.drop(while: \.isWhitespace)) : string
+                if afterQuote, !words.isEmpty { append("\n", .label) }
+                append(words, .label)
+            case .quote(let citation):
+                if result.length > 0 { append("\n", .label) }
+                append("“\(citation.text.trimmingCharacters(in: .whitespacesAndNewlines))”", .secondaryLabel)
+                if let comment = citation.comment, !comment.isEmpty { append("\n" + comment, .label) }
+            }
+        }
+        for match in result.string.matches(of: #/\[([^\]\n]*)\]\((tab-thread://[^\s)]+)\)/#).reversed() {
+            guard let url = URL(string: String(match.2)), AgentThreadLink(url) != nil else { continue }
+            let range = NSRange(match.range, in: result.string)
+            result.replaceCharacters(in: range, with: NSAttributedString(string: String(match.1), attributes: [
+                .font: font, .foregroundColor: UIColor.label, .paragraphStyle: style, .link: url,
+            ]))
+        }
+        MarkdownRenderer.chipThreadLinks(result, font: font)
+        return result
+    }
+
+    /// Whether the message is long depends on the width the list gives it.
+    override func preferredLayoutAttributesFitting(_ attributes: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
+        let column = min(attributes.size.width - 2 * ReadableColumn.margin, ReadableColumn.maximumWidth)
+        let width = column * Self.widthShare - Self.padding.leading - Self.padding.trailing
+        let font = UIFont.preferredFont(forTextStyle: .body)
+        let line = font.lineHeight + MarkdownRenderer.lineSpacing(font)
+        let height = text.attributedText.boundingRect(with: CGSize(width: width, height: .greatestFiniteMagnitude),
+                                                      options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil).height
+        // Folding away a line or two isn't worth a button.
+        let isLong = height > line * CGFloat(Self.foldedLines + 2)
+        more.isHidden = !isLong
+        let lines = isLong && !expanded ? Self.foldedLines : 0
+        if text.textContainer.maximumNumberOfLines != lines {
+            text.textContainer.maximumNumberOfLines = lines
+            text.invalidateIntrinsicContentSize()
+        }
+        return super.preferredLayoutAttributesFitting(attributes)
     }
 }
 
@@ -481,182 +554,87 @@ final class PaddedLabel: UILabel {
     }
 }
 
-/// Where a tool step sits among the steps around it: together they share
-/// one rounded card, like the rows of a grouped list.
-enum StepPosition: Hashable {
-    case only, first, middle, last
-
-    init(joinsPrevious: Bool, joinsNext: Bool) {
-        switch (joinsPrevious, joinsNext) {
-        case (false, false): self = .only
-        case (false, true): self = .first
-        case (true, true): self = .middle
-        case (true, false): self = .last
-        }
-    }
-
-    var roundsTop: Bool { self == .only || self == .first }
-    var roundsBottom: Bool { self == .only || self == .last }
-}
-
-/// One tool step as a sentence, "Ran git push", in a card it shares with the
-/// steps around it. A running step spins; a failed one says so. Tap to see
-/// the command and its output.
+/// One tool step as a quiet line, "Ran git push". A running step spins; a failed one says
+/// so. Tap to see the command and its output.
 final class ToolCell: UICollectionViewCell {
-    private let card = UIView()
-    private let separator = UIView()
-    private let icon = UIImageView()
-    private let line = UILabel()
-    private let spinner = UIActivityIndicatorView(style: .medium)
-    private let status = UIImageView()
+    private let line = StepLineView()
     private let detail = UILabel()
     private let detailBox = UIView()
-    private var cardTop: NSLayoutConstraint!
-    private var cardBottom: NSLayoutConstraint!
+    private var leading: NSLayoutConstraint!
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         let column = ReadableColumn.guide(in: contentView)
-        card.backgroundColor = .secondarySystemBackground
-        card.layer.cornerCurve = .continuous
-        card.translatesAutoresizingMaskIntoConstraints = false
-        separator.backgroundColor = .separator
-        separator.translatesAutoresizingMaskIntoConstraints = false
-
-        icon.tintColor = .secondaryLabel
-        icon.contentMode = .center
-        icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(textStyle: .footnote, scale: .medium)
-        icon.setContentHuggingPriority(.required, for: .horizontal)
-        line.adjustsFontForContentSizeCategory = true
-        line.lineBreakMode = .byTruncatingTail
-        line.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        spinner.hidesWhenStopped = true
-        spinner.transform = CGAffineTransform(scaleX: 0.8, y: 0.8)
-        spinner.setContentHuggingPriority(.required, for: .horizontal)
-        status.preferredSymbolConfiguration = UIImage.SymbolConfiguration(textStyle: .footnote)
-        status.setContentHuggingPriority(.required, for: .horizontal)
-        status.setContentCompressionResistancePriority(.required, for: .horizontal)
-
         detail.numberOfLines = 0
         detail.adjustsFontForContentSizeCategory = true
         detail.translatesAutoresizingMaskIntoConstraints = false
-        detailBox.backgroundColor = .tertiarySystemFill
-        detailBox.layer.cornerRadius = 10
+        detailBox.backgroundColor = .secondarySystemBackground
+        detailBox.layer.cornerRadius = 12
         detailBox.layer.cornerCurve = .continuous
         detailBox.addSubview(detail)
-
-        let row = UIStackView(arrangedSubviews: [icon, line, spinner, status])
-        row.spacing = 10
-        row.alignment = .center
-        let stack = UIStackView(arrangedSubviews: [row, detailBox])
+        let stack = UIStackView(arrangedSubviews: [line, detailBox])
         stack.axis = .vertical
-        stack.spacing = 10
+        stack.spacing = 8
         stack.translatesAutoresizingMaskIntoConstraints = false
-        contentView.addSubview(card)
-        card.addSubview(stack)
-        card.addSubview(separator)
-
-        cardTop = card.topAnchor.constraint(equalTo: contentView.topAnchor)
-        cardBottom = card.bottomAnchor.constraint(equalTo: contentView.bottomAnchor)
+        contentView.addSubview(stack)
+        leading = stack.leadingAnchor.constraint(equalTo: column.leadingAnchor)
         NSLayoutConstraint.activate([
-            cardTop, cardBottom,
-            card.leadingAnchor.constraint(equalTo: column.leadingAnchor),
-            card.trailingAnchor.constraint(equalTo: column.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 11),
-            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -11),
-            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 14),
-            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -14),
-            icon.widthAnchor.constraint(equalToConstant: 20),
-            // The hairline starts under the text, as in a grouped list.
-            separator.topAnchor.constraint(equalTo: card.topAnchor),
-            separator.leadingAnchor.constraint(equalTo: line.leadingAnchor),
-            separator.trailingAnchor.constraint(equalTo: card.trailingAnchor),
-            separator.heightAnchor.constraint(equalToConstant: 0.5),
+            leading,
+            stack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 8),
+            stack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -8),
+            stack.trailingAnchor.constraint(equalTo: column.trailingAnchor),
             detail.topAnchor.constraint(equalTo: detailBox.topAnchor, constant: 10),
             detail.bottomAnchor.constraint(equalTo: detailBox.bottomAnchor, constant: -10),
-            detail.leadingAnchor.constraint(equalTo: detailBox.leadingAnchor, constant: 10),
-            detail.trailingAnchor.constraint(equalTo: detailBox.trailingAnchor, constant: -10),
+            detail.leadingAnchor.constraint(equalTo: detailBox.leadingAnchor, constant: 12),
+            detail.trailingAnchor.constraint(equalTo: detailBox.trailingAnchor, constant: -12),
         ])
+        isAccessibilityElement = true
+        accessibilityTraits = .button
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    func configure(_ item: AgentChatItem, expanded: Bool, position: StepPosition) {
-        let tool = item.tool
+    /// `nested` when the step shows inside its group.
+    func configure(_ item: AgentChatItem, expanded: Bool, nested: Bool) {
         let step = ToolStep(item)
-        icon.image = UIImage(systemName: Self.symbol(tool?.category))
-
-        let sentence = NSMutableAttributedString(string: step.verb, attributes: [
-            .font: UIFont.preferredFont(forTextStyle: .subheadline).withTraits(.traitBold), .foregroundColor: UIColor.label,
+        let sentence = NSMutableAttributedString(string: step.sentence, attributes: [
+            .font: UIFont.preferredFont(forTextStyle: .subheadline), .foregroundColor: UIColor.secondaryLabel,
         ])
-        if !step.subject.isEmpty {
-            let font = step.subjectIsCode
-                ? UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .monospacedSystemFont(ofSize: 14, weight: .regular))
-                : UIFont.preferredFont(forTextStyle: .subheadline)
-            sentence.append(NSAttributedString(string: " " + step.subject, attributes: [
-                .font: font, .foregroundColor: UIColor.secondaryLabel,
-            ]))
-        }
-        let counts = UIFont.preferredFont(forTextStyle: .footnote).withTraits(.traitBold)
+        let counts = UIFont.preferredFont(forTextStyle: .footnote)
         if let additions = step.additions, additions > 0 {
             sentence.append(NSAttributedString(string: "  +\(additions)", attributes: [.font: counts, .foregroundColor: UIColor.systemGreen]))
         }
         if let deletions = step.deletions, deletions > 0 {
-            sentence.append(NSAttributedString(string: " −\(deletions)", attributes: [.font: counts, .foregroundColor: UIColor.systemRed]))
+            sentence.append(NSAttributedString(string: "  −\(deletions)", attributes: [.font: counts, .foregroundColor: UIColor.systemRed]))
         }
-        line.attributedText = sentence
-
-        // Success is the usual case and goes unmarked; only what needs a look is flagged.
-        switch tool?.status ?? (item.isComplete ? .completed : .running) {
-        case .running:
-            spinner.startAnimating()
-            status.isHidden = true
-        case .completed:
-            spinner.stopAnimating()
-            status.isHidden = !expanded
-            status.image = UIImage(systemName: "chevron.up")
-            status.tintColor = .tertiaryLabel
-        case .failed:
-            spinner.stopAnimating()
-            status.isHidden = false
-            status.image = AppIcon.circleAlert.systemImage
-            status.tintColor = .systemRed
-        case .denied, .interrupted:
-            spinner.stopAnimating()
-            status.isHidden = false
-            status.image = UIImage(systemName: "minus.circle")
-            status.tintColor = .secondaryLabel
+        line.label.attributedText = sentence
+        let state = item.tool?.status ?? (item.isComplete ? .completed : .running)
+        let status: StepLineView.Status = switch state {
+        case .running: .running
+        case .completed: .none
+        case .failed: .failed
+        case .denied, .interrupted: .stopped
         }
-
+        line.show(icon: Self.icon(item.tool?.category), status: status, expanded: expanded)
+        leading.constant = nested ? StepLineView.indent : 0
         let shown = expanded ? Self.detail(item, step: step) : nil
         detailBox.isHidden = shown == nil
         detail.attributedText = shown
 
-        // Joined edges are square and flush, with a hairline between steps.
-        card.layer.cornerRadius = position == .middle ? 0 : 16
-        var corners: CACornerMask = []
-        if position.roundsTop { corners.formUnion([.layerMinXMinYCorner, .layerMaxXMinYCorner]) }
-        if position.roundsBottom { corners.formUnion([.layerMinXMaxYCorner, .layerMaxXMaxYCorner]) }
-        card.layer.maskedCorners = corners
-        separator.isHidden = position.roundsTop
-        cardTop.constant = position.roundsTop ? 8 : 0
-        cardBottom.constant = position.roundsBottom ? -16 : 0
-
-        isAccessibilityElement = true
         accessibilityLabel = sentence.string
-        accessibilityValue = tool?.status == .failed ? "Failed" : nil
+        accessibilityValue = [state == .failed ? "Failed" : nil, shown?.string].compactMap { $0 }.joined(separator: ". ")
         accessibilityHint = expanded ? "Hides the output" : "Shows the output"
     }
 
-    static func symbol(_ category: AgentToolActivity.Category?) -> String {
+    static func icon(_ category: AgentToolActivity.Category?) -> AppIcon {
         switch category {
-        case .command: AppIcon.terminal.symbolName
-        case .read: AppIcon.eye.symbolName
-        case .search: AppIcon.search.symbolName
-        case .edit: AppIcon.pencil.symbolName
-        case .web: AppIcon.globe.symbolName
-        case .subagent: AppIcon.cpu.symbolName
-        default: AppIcon.wrench.symbolName
+        case .command: .terminal
+        case .read: .eye
+        case .search: .search
+        case .edit: .pencil
+        case .web: .globe
+        case .subagent: .cpu
+        default: .wrench
         }
     }
 
@@ -681,7 +659,7 @@ final class ToolCell: UICollectionViewCell {
                     .foregroundColor: UIColor.label, .paragraphStyle: paragraph,
                 ]))
             }
-            let lines = diff.split(separator: "\n", omittingEmptySubsequences: false).filter {
+            let lines = diff.trimmingCharacters(in: .newlines).split(separator: "\n", omittingEmptySubsequences: false).filter {
                 !($0.hasPrefix("diff --git") || $0.hasPrefix("index ") || $0.hasPrefix("+++ ") || $0.hasPrefix("--- "))
             }
             for line in lines.prefix(detailLineLimit) {
@@ -698,6 +676,7 @@ final class ToolCell: UICollectionViewCell {
                 }
                 result.append(NSAttributedString(string: line + "\n", attributes: attributes))
             }
+            if result.string.hasSuffix("\n") { result.deleteCharacters(in: NSRange(location: result.length - 1, length: 1)) }
             appendMore(lines.count - detailLineLimit, to: result)
             if changes.count > 1 {
                 result.append(NSAttributedString(string: "\n+ \(changes.count - 1) more files", attributes: [
@@ -794,14 +773,12 @@ final class ToolCell: UICollectionViewCell {
     }
 }
 
-/// The agent's reasoning, collapsed to a line until tapped; open, it reads
-/// as quiet Markdown under a rule.
+/// The agent's reasoning, a quiet line until tapped; open, it reads as small Markdown.
 final class ThinkingCell: UICollectionViewCell {
-    private let icon = UIImageView(image: AppIcon.lightbulb.systemImage)
-    private let label = UILabel()
-    private let chevron = UIImageView()
+    private let line = StepLineView()
     private let body = MarkdownView()
-    private let bar = UIView()
+    private let indented = UIView()
+    private var leading: NSLayoutConstraint!
     var onResize: (() -> Void)? {
         get { body.onResize }
         set { body.onResize = newValue }
@@ -810,67 +787,39 @@ final class ThinkingCell: UICollectionViewCell {
     override init(frame: CGRect) {
         super.init(frame: frame)
         let column = ReadableColumn.guide(in: contentView)
-        icon.tintColor = .secondaryLabel
-        icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(textStyle: .footnote)
-        icon.setContentHuggingPriority(.required, for: .horizontal)
-        label.font = .preferredFont(forTextStyle: .footnote)
-        label.adjustsFontForContentSizeCategory = true
-        label.textColor = .secondaryLabel
-        label.lineBreakMode = .byTruncatingTail
-        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        chevron.tintColor = .tertiaryLabel
-        chevron.preferredSymbolConfiguration = UIImage.SymbolConfiguration(textStyle: .caption1, scale: .small)
-        chevron.setContentHuggingPriority(.required, for: .horizontal)
-        let header = UIStackView(arrangedSubviews: [icon, label, chevron])
-        header.spacing = 6
-        header.alignment = .center
-        bar.backgroundColor = .separator
-        bar.translatesAutoresizingMaskIntoConstraints = false
         body.translatesAutoresizingMaskIntoConstraints = false
-        let quote = UIView()
-        quote.addSubview(bar)
-        quote.addSubview(body)
-        let stack = UIStackView(arrangedSubviews: [header, quote])
+        indented.addSubview(body)
+        let stack = UIStackView(arrangedSubviews: [line, indented])
         stack.axis = .vertical
-        stack.spacing = 8
+        stack.spacing = 6
         stack.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(stack)
+        leading = stack.leadingAnchor.constraint(equalTo: column.leadingAnchor)
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 6),
-            stack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -6),
-            stack.leadingAnchor.constraint(equalTo: column.leadingAnchor),
+            leading,
+            stack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 8),
+            stack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -8),
             stack.trailingAnchor.constraint(equalTo: column.trailingAnchor),
-            bar.leadingAnchor.constraint(equalTo: quote.leadingAnchor, constant: 7),
-            bar.topAnchor.constraint(equalTo: quote.topAnchor),
-            bar.bottomAnchor.constraint(equalTo: quote.bottomAnchor),
-            bar.widthAnchor.constraint(equalToConstant: 2),
-            body.topAnchor.constraint(equalTo: quote.topAnchor),
-            body.bottomAnchor.constraint(equalTo: quote.bottomAnchor),
-            body.leadingAnchor.constraint(equalTo: bar.trailingAnchor, constant: 12),
-            body.trailingAnchor.constraint(equalTo: quote.trailingAnchor),
+            body.topAnchor.constraint(equalTo: indented.topAnchor),
+            body.bottomAnchor.constraint(equalTo: indented.bottomAnchor),
+            body.leadingAnchor.constraint(equalTo: indented.leadingAnchor, constant: StepLineView.indent),
+            body.trailingAnchor.constraint(equalTo: indented.trailingAnchor),
         ])
-        isAccessibilityElement = false
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    func configure(_ item: AgentChatItem, expanded: Bool) {
+    /// `nested` when the thought shows inside its group.
+    func configure(_ item: AgentChatItem, expanded: Bool, nested: Bool) {
         let thought = (item.detail ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let head = NSMutableAttributedString(string: item.isComplete ? "Thought" : "Thinking…", attributes: [
-            .font: UIFont.preferredFont(forTextStyle: .footnote).withTraits(.traitBold),
-        ])
-        if !thought.isEmpty, !expanded {
-            head.append(NSAttributedString(string: "  " + thought.prefix(120)
-                .replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "**", with: "")))
-        }
-        label.attributedText = head
-        chevron.image = UIImage(systemName: expanded ? "chevron.up" : "chevron.down")
-        chevron.isHidden = thought.isEmpty
-        body.superview?.isHidden = !expanded || thought.isEmpty
-        if expanded, !thought.isEmpty { body.show(thought, textColor: .secondaryLabel, textStyle: .footnote) }
-        accessibilityElements = [label, body]
-        label.accessibilityTraits = .button
-        label.accessibilityHint = expanded ? "Hides the reasoning" : "Shows the reasoning"
+        line.label.text = item.isComplete ? "Thought" : "Thinking"
+        line.show(icon: .lightbulb, expanded: thought.isEmpty ? nil : expanded)
+        leading.constant = nested ? StepLineView.indent : 0
+        indented.isHidden = !expanded || thought.isEmpty
+        if expanded, !thought.isEmpty { body.show(thought, textColor: .secondaryLabel, textStyle: .subheadline) }
+        accessibilityElements = [line.label, body]
+        line.label.accessibilityTraits = .button
+        line.label.accessibilityHint = expanded ? "Hides the reasoning" : "Shows the reasoning"
     }
 }
 
@@ -1062,7 +1011,8 @@ final class AutomaticTurnCell: UICollectionViewCell {
     }
 }
 
-/// "Worked for 1m 12s · 14 steps", folding a finished turn's tool steps.
+/// "Worked for 1m 12s" under a prompt, over a hairline: what the agent did on the way to its
+/// answer, which opens on a tap.
 final class WorkCell: UICollectionViewCell {
     private let label = UILabel()
     private let chevron = UIImageView()
@@ -1070,37 +1020,41 @@ final class WorkCell: UICollectionViewCell {
     override init(frame: CGRect) {
         super.init(frame: frame)
         let column = ReadableColumn.guide(in: contentView)
-        label.font = .preferredFont(forTextStyle: .footnote)
         label.adjustsFontForContentSizeCategory = true
+        label.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .systemFont(ofSize: 15, weight: .medium))
         label.textColor = .secondaryLabel
         chevron.tintColor = .tertiaryLabel
         chevron.preferredSymbolConfiguration = UIImage.SymbolConfiguration(textStyle: .caption1, scale: .small)
-        let icon = UIImageView(image: UIImage(systemName: "checklist"))
-        icon.tintColor = .secondaryLabel
-        icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(textStyle: .footnote)
-        let stack = UIStackView(arrangedSubviews: [icon, label, chevron, UIView()])
+        let stack = UIStackView(arrangedSubviews: [label, chevron, UIView()])
         stack.spacing = 6
         stack.alignment = .center
         stack.translatesAutoresizingMaskIntoConstraints = false
+        let line = UIView()
+        line.backgroundColor = .separator
+        line.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(stack)
+        contentView.addSubview(line)
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 8),
-            stack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -8),
+            stack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 12),
             stack.leadingAnchor.constraint(equalTo: column.leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: column.trailingAnchor),
+            line.topAnchor.constraint(equalTo: stack.bottomAnchor, constant: 12),
+            line.leadingAnchor.constraint(equalTo: column.leadingAnchor),
+            line.trailingAnchor.constraint(equalTo: column.trailingAnchor),
+            line.heightAnchor.constraint(equalToConstant: 1 / max(1, traitCollection.displayScale)),
+            line.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -6),
         ])
+        isAccessibilityElement = true
+        accessibilityTraits = .button
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    func configure(steps: Int, duration: TimeInterval?, expanded: Bool) {
-        var parts: [String] = []
-        if let duration { parts.append("Worked for \(Self.format(duration))") } else { parts.append("Worked") }
-        parts.append(steps == 1 ? "1 step" : "\(steps) steps")
-        label.text = parts.joined(separator: " · ")
-        chevron.image = UIImage(systemName: expanded ? "chevron.up" : "chevron.down")
-        accessibilityTraits = .button
-        accessibilityHint = expanded ? "Hides the steps" : "Shows the steps"
+    func configure(duration: TimeInterval?, expanded: Bool) {
+        label.text = duration.map { "Worked for \(Self.format($0))" } ?? "Worked"
+        chevron.image = UIImage(systemName: expanded ? "chevron.down" : "chevron.right")
+        accessibilityLabel = label.text
+        accessibilityHint = expanded ? "Hides the work" : "Shows the work"
     }
 
     static func format(_ duration: TimeInterval) -> String {
@@ -1111,7 +1065,7 @@ final class WorkCell: UICollectionViewCell {
     }
 }
 
-/// "2s · 06:50" with a copy button under a finished reply, as the Mac ends a turn.
+/// A copy button and the time under a finished answer.
 final class TurnEndCell: UICollectionViewCell {
     private let label = UILabel()
     private let copy = UIButton(type: .system)
@@ -1130,9 +1084,11 @@ final class TurnEndCell: UICollectionViewCell {
         configuration.baseForegroundColor = .tertiaryLabel
         configuration.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 6, bottom: 6, trailing: 6)
         copy.configuration = configuration
+        // The icon stays inside its button at the largest text sizes.
+        copy.maximumContentSizeCategory = .extraExtraExtraLarge
         copy.accessibilityLabel = "Copy Reply"
         copy.addAction(UIAction { [weak self] _ in self?.onCopy?() }, for: .primaryActionTriggered)
-        let stack = UIStackView(arrangedSubviews: [label, copy])
+        let stack = UIStackView(arrangedSubviews: [copy, label])
         stack.spacing = 2
         stack.alignment = .center
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -1140,7 +1096,8 @@ final class TurnEndCell: UICollectionViewCell {
         NSLayoutConstraint.activate([
             stack.topAnchor.constraint(equalTo: contentView.topAnchor),
             stack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -6),
-            stack.leadingAnchor.constraint(equalTo: column.leadingAnchor),
+            // The icon, not its touch area, lines up with the text.
+            stack.leadingAnchor.constraint(equalTo: column.leadingAnchor, constant: -8),
             stack.trailingAnchor.constraint(lessThanOrEqualTo: column.trailingAnchor),
             copy.widthAnchor.constraint(greaterThanOrEqualToConstant: 32),
             copy.heightAnchor.constraint(greaterThanOrEqualToConstant: 32),
@@ -1149,12 +1106,10 @@ final class TurnEndCell: UICollectionViewCell {
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    func configure(duration: TimeInterval?, completedAt: Date) {
-        let time = completedAt.formatted(date: Calendar.current.isDateInToday(completedAt) ? .omitted : .abbreviated,
-                                         time: .shortened)
-        label.text = [duration.map(WorkCell.format), time].compactMap { $0 }.joined(separator: " · ")
-        label.accessibilityLabel = [duration.map { "Worked for \(WorkCell.format($0))" }, "finished \(time)"]
-            .compactMap { $0 }.joined(separator: ", ")
+    func configure(completedAt: Date) {
+        label.text = completedAt.formatted(date: Calendar.current.isDateInToday(completedAt) ? .omitted : .abbreviated,
+                                           time: .shortened)
+        label.accessibilityLabel = label.text.map { "Finished \($0)" }
     }
 }
 
@@ -1165,7 +1120,7 @@ final class ChangesCell: UICollectionViewCell {
     override init(frame: CGRect) {
         super.init(frame: frame)
         let column = ReadableColumn.guide(in: contentView)
-        label.font = .preferredFont(forTextStyle: .footnote)
+        label.font = .preferredFont(forTextStyle: .subheadline)
         label.adjustsFontForContentSizeCategory = true
         label.textColor = .secondaryLabel
         label.lineBreakMode = .byTruncatingMiddle
@@ -1220,9 +1175,9 @@ final class WorkingCell: UICollectionViewCell {
     override init(frame: CGRect) {
         super.init(frame: frame)
         let column = ReadableColumn.guide(in: contentView)
-        icon.tintColor = .tintColor
+        icon.tintColor = .secondaryLabel
         icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(textStyle: .body, scale: .large)
-        label.font = .preferredFont(forTextStyle: .footnote)
+        label.font = .preferredFont(forTextStyle: .subheadline)
         label.textColor = .secondaryLabel
         let stack = UIStackView(arrangedSubviews: [icon, label, UIView()])
         stack.spacing = 8
@@ -1257,8 +1212,8 @@ final class WorkingCell: UICollectionViewCell {
             label.text = "Working"
             return
         }
-        let state = turn.waitingSince == nil ? "Working" : "Waiting for you"
-        label.text = "\(state) · \(WorkCell.format(turn.workingTime(at: Date())))"
+        let state = turn.waitingSince == nil ? "Working for " : "Waiting for you · "
+        label.text = state + WorkCell.format(turn.workingTime(at: Date()))
     }
 
     override func prepareForReuse() {

@@ -254,27 +254,6 @@ enum AgentWorkPresentation {
 
     // MARK: Summary
 
-    /// What the calls did, by kind, most telling first: edits, then commands, agents, the
-    /// web, reads and searches. Reads and edits count the files they touched, so three
-    /// edits of one file read as one.
-    static func actions(_ tools: [AgentToolActivity]) -> [(category: AgentToolActivity.Category, count: Int)] {
-        var counts: [AgentToolActivity.Category: Int] = [:]
-        var files: [AgentToolActivity.Category: Set<String>] = [:]
-        for tool in tools {
-            let category = tool.category ?? .other
-            counts[category, default: 0] += 1
-            let paths = (tool.fileChanges?.map(\.path) ?? []) + (tool.filePaths ?? [])
-                + (tool.fileChangeDetails.map { [$0.fileName] } ?? [])
-            if category == .read || category == .edit, !paths.isEmpty { files[category, default: []].formUnion(paths) }
-        }
-        let order: [AgentToolActivity.Category] = [.edit, .command, .subagent, .web, .read, .search, .other]
-        return order.compactMap { category in
-            guard let count = counts[category] else { return nil }
-            let touched = files[category]?.count ?? 0
-            return (category, touched > 0 ? touched : count)
-        }
-    }
-
     static func changedLines(_ tools: [AgentToolActivity]) -> (added: UInt64, removed: UInt64)? {
         var added: UInt64 = 0, removed: UInt64 = 0, known = false
         for tool in tools where tool.category == .edit {
@@ -282,22 +261,6 @@ enum AgentWorkPresentation {
             added += counts.additions; removed += counts.deletions; known = true
         }
         return known && added + removed > 0 ? (added, removed) : nil
-    }
-
-    /// One phrase per kind of action, as a person would say it: `ran 2 commands`, `read 3 files`.
-    static func phrase(_ category: AgentToolActivity.Category, _ count: Int) -> String {
-        func plural(_ noun: String, _ plural: String? = nil) -> String {
-            count == 1 ? "1 \(noun)" : "\(count) \(plural ?? noun + "s")"
-        }
-        switch category {
-        case .command: return "ran " + plural("command")
-        case .read: return "read " + plural("file")
-        case .search: return "searched " + (count == 1 ? "once" : "\(count) times")
-        case .edit: return "edited " + plural("file")
-        case .web: return "browsed " + plural("page")
-        case .subagent: return "ran " + plural("agent")
-        case .other: return "used " + plural("tool")
-        }
     }
 
     /// `1.2k`, `34k`, `1.5m`: a count that stays short however large it grows.
@@ -420,30 +383,23 @@ enum AgentWorkPresentation {
                 }
             }
         } else {
-            let kinds = actions(calls.isEmpty ? [] : tools)
+            let kinds = AgentWorkSummary.actions(calls.isEmpty ? [] : tools)
             let total = kinds.reduce(0) { $0 + $1.count }
             let steps = "\(total) step" + (total == 1 ? "" : "s")
             /// What the work did, then how long it took: the words lead, so a narrow line
             /// says what happened before it says for how long.
-            func sentence(_ parts: [String], timed: Bool = true) -> NSMutableAttributedString {
-                let words = parts.joined(separator: ", ")
-                return joined([text(words.prefix(1).uppercased() + words.dropFirst()), timed ? time.map { text($0) } : nil].compactMap { $0 })
+            func sentence(_ words: String, timed: Bool = true) -> NSMutableAttributedString {
+                joined([text(words), timed ? time.map { text($0) } : nil].compactMap { $0 })
             }
             func named(_ count: Int, timed: Bool = true) -> NSMutableAttributedString {
-                var parts = kinds.prefix(count).map { phrase($0.category, $0.count) }
-                let others = kinds.dropFirst(count).reduce(0) { $0 + $1.count }
-                if others > 0, var last = parts.popLast() {
-                    last += " and \(others) more"
-                    parts.append(last)
-                }
-                let line = sentence(parts, timed: timed)
+                let line = sentence(AgentWorkSummary.sentence(kinds, naming: count), timed: timed)
                 if kinds.prefix(count).contains(where: { $0.category == .edit }) { diff(line) }
                 return line
             }
             // What the work did outlasts how long it took.
             forms += [named(2), named(2, timed: false), named(1), named(1, timed: false)]
-            forms.append(sentence([steps]))
-            forms.append(sentence([steps], timed: false))
+            forms.append(sentence(steps))
+            forms.append(sentence(steps, timed: false))
         }
         guard !failure.isEmpty else { return forms.first(where: fits) ?? forms.last ?? NSAttributedString() }
         // What went wrong leads and is the last thing to give way: the work beside it

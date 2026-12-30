@@ -9,8 +9,10 @@ public enum TranscriptRow: Hashable, Sendable, Identifiable {
     case thinking(AgentChatItem)
     /// A notice from the agent or the server.
     case notice(AgentChatItem, isError: Bool)
-    /// A finished turn's tool steps, folded.
-    case work(turn: String, steps: Int, duration: TimeInterval?, expanded: Bool)
+    /// What a finished turn did on the way to its answer, folded under the prompt.
+    case work(turn: String, duration: TimeInterval?, expanded: Bool)
+    /// Tool calls and thoughts in a row, as one line that opens to show them.
+    case steps(AgentStepGroup)
     /// The files a finished turn changed, which open its recorded diff.
     case changes(turn: String, checkpoint: AgentTurnCheckpoint)
     /// The agent is working on `turn`; its time leaves out waits for the user.
@@ -23,9 +25,8 @@ public enum TranscriptRow: Hashable, Sendable, Identifiable {
     case automaticTurn(AgentChatItem, AgentAutomaticTurnNote)
     /// Older messages the conversation no longer holds, which load from the server's archive.
     case earlier(hidden: Int)
-    /// A finished turn's last line, as the Mac ends a reply: how long it worked, when it
-    /// finished, and its reply to copy.
-    case turnEnd(turn: String, duration: TimeInterval?, completedAt: Date, reply: String)
+    /// A finished turn's last line: when it finished, and its answer to copy.
+    case turnEnd(turn: String, completedAt: Date, reply: String)
 
     /// Which cell shows the row.
     public var kind: Int {
@@ -43,6 +44,7 @@ public enum TranscriptRow: Hashable, Sendable, Identifiable {
         case .todo: 10
         case .automaticTurn: 11
         case .turnEnd: 12
+        case .steps: 13
         }
     }
 
@@ -52,100 +54,189 @@ public enum TranscriptRow: Hashable, Sendable, Identifiable {
              .plan(let item), .todo(let item, _), .automaticTurn(let item, _):
             item.id
         case .notice(let item, _): item.id
-        case .work(let turn, _, _, _): "work-\(turn)"
+        case .work(let turn, _, _): "work-\(turn)"
         case .changes(let turn, _): "changes-\(turn)"
-        case .turnEnd(let turn, _, _, _): "end-\(turn)"
+        case .turnEnd(let turn, _, _): "end-\(turn)"
+        case .steps(let group): group.id
         case .working: "working"
         case .earlier: "earlier"
         }
     }
 }
 
+/// Consecutive tool calls and thoughts, summed up in one line.
+public struct AgentStepGroup: Hashable, Sendable, Identifiable {
+    /// Named after its first step, so it stays the same row as steps join it.
+    public var id: String
+    /// The steps' item ids, in order.
+    public var steps: [String]
+    /// "Edited 2 files, ran 3 commands", or while the agent works, its newest step.
+    public var title: String
+    /// The kind of step the title tells most about; nil for thoughts alone.
+    public var category: AgentToolActivity.Category?
+    /// Only thoughts, no tool calls.
+    public var isThought: Bool
+    /// How many calls failed.
+    public var failures: Int
+    public var expanded: Bool
+
+    init(_ items: [AgentChatItem], live: Bool, expanded: Bool) {
+        id = Self.id(first: items[0].id)
+        steps = items.map(\.id)
+        self.expanded = expanded
+        let calls = items.filter { !AgentTranscript.isThought($0) }
+        let actions = AgentWorkSummary.actions(calls.map { $0.tool ?? AgentToolActivity(name: $0.text) })
+        isThought = calls.isEmpty
+        failures = calls.count { $0.tool?.status == .failed }
+        let running = items.last { $0.tool?.status == .running || !$0.isComplete }
+        if live, !expanded, let newest = running ?? items.last {
+            isThought = AgentTranscript.isThought(newest)
+            category = newest.tool?.category
+            title = isThought ? (newest.isComplete ? "Thought" : "Thinking") : ToolStep(newest).sentence
+        } else if calls.count == 1 {
+            category = calls[0].tool?.category
+            title = ToolStep(calls[0]).sentence
+        } else {
+            category = actions.first?.category
+            title = calls.isEmpty ? "Thought" : AgentWorkSummary.sentence(actions, naming: 2)
+        }
+    }
+
+    static func id(first item: String) -> String { "steps-\(item)" }
+}
+
 public enum AgentTranscript {
-    /// The rows for `snapshot`. A finished turn's tool and thinking steps fold
-    /// into one row unless the turn is in `expanded`; the running turn stays open.
-    /// `earlierHidden` older messages, when any, are offered first.
+    /// A prompt and what followed it, up to the next one.
+    private struct Segment {
+        var prompt: AgentChatItem?
+        var items: [AgentChatItem] = []
+        /// The turn it belongs to: its own, or the running one a message joined.
+        var turn: AgentChatTurn?
+        var opensTurn = false
+    }
+
+    /// The rows for `snapshot`, as a chat: each prompt and its answer, with the work in
+    /// between folded once the turn has finished. While a turn runs, its messages show and
+    /// its steps gather into one line per stretch. `expanded` holds the ids of the turns
+    /// (their prompts') and step groups that are open. `earlierHidden` older messages, when
+    /// any, are offered first.
     public static func rows(_ snapshot: AgentChatSnapshot?, expanded: Set<String>, earlierHidden: Int = 0) -> [TranscriptRow] {
         guard let snapshot else { return [] }
-        let turns = Dictionary((snapshot.turns ?? []).map { ($0.userItemID, $0) }, uniquingKeysWith: { _, last in last })
         var rows: [TranscriptRow] = earlierHidden > 0 ? [.earlier(hidden: earlierHidden)] : []
-        var currentTurn: AgentChatTurn?
-        var folded: (index: Int, steps: Int)?
-        var replies: [String] = []
-        let latestTodos = latestTodoLists(snapshot.items)
-
-        for item in snapshot.items {
-            if item.kind == .user {
-                appendChanges(currentTurn, to: &rows)
-                appendEnd(currentTurn, replies: replies, to: &rows)
-                replies = []
-                currentTurn = turns[item.id]
-                folded = nil
-                rows.append(AgentAutomaticTurnNote(item).map { .automaticTurn(item, $0) } ?? .user(item))
-                continue
-            }
-            let isStep = item.kind == .tool && !isCard(item)
-            if isStep, let turn = currentTurn, turn.completedAt != nil, !expanded.contains(turn.userItemID) {
-                let duration = turn.completedAt.map { turn.workingTime(at: $0) }
-                if let open = folded {
-                    folded = (open.index, open.steps + 1)
-                    rows[open.index] = .work(turn: turn.userItemID, steps: open.steps + 1, duration: duration,
-                                             expanded: false)
-                } else {
-                    folded = (rows.count, 1)
-                    rows.append(.work(turn: turn.userItemID, steps: 1, duration: duration, expanded: false))
-                }
-                continue
-            }
-            if isStep, let turn = currentTurn, turn.completedAt != nil, folded == nil {
-                folded = (rows.count, 0)
-                rows.append(.work(turn: turn.userItemID, steps: 0, duration: turn.completedAt.map {
-                    turn.workingTime(at: $0)
-                }, expanded: true))
-            }
-            if item.workContext?.itemType == "todo_list", item.kind == .tool {
-                // A turn rewrites its list as it goes; earlier versions leave.
-                guard latestTodos.contains(item.id) else { continue }
-                if let list = AgentTodoList(detail: item.detail) {
-                    rows.append(.todo(item, list))
-                    continue
-                }
-            }
-            if item.kind == .assistant, !item.text.isEmpty { replies.append(item.text) }
-            if let row = row(for: item) { rows.append(row) }
-        }
-        appendChanges(currentTurn, to: &rows)
-        appendEnd(currentTurn, replies: replies, to: &rows)
-        // Expanded folds count their steps too.
-        for index in rows.indices {
-            guard case .work(let turn, 0, let duration, true) = rows[index] else { continue }
-            let steps = stepCount(snapshot, turn: turn)
-            rows[index] = .work(turn: turn, steps: steps, duration: duration, expanded: true)
-        }
-        // Always last, below messages sent while the agent works; it stands
-        // still while the agent waits for an answer.
+        // It stands still while the agent waits for an answer.
         let open = snapshot.turns?.last { $0.completedAt == nil }
-        if snapshot.status == .working || snapshot.status == .waiting && open != nil {
-            rows.append(.working(turn: open))
+        let working = snapshot.status == .working || snapshot.status == .waiting && open != nil
+        let segments = segments(snapshot)
+        var replies: [String] = []
+        for (index, segment) in segments.enumerated() {
+            if let prompt = segment.prompt {
+                rows.append(AgentAutomaticTurnNote(prompt).map { .automaticTurn(prompt, $0) } ?? .user(prompt))
+            }
+            let isLast = index == segments.count - 1
+            replies += append(segment, expanded: expanded, live: working && isLast, to: &rows)
+            // A message that joined a turn leaves its end to what follows.
+            guard isLast || segments[index + 1].opensTurn || segments[index + 1].turn == nil else { continue }
+            appendEnd(segment.turn, replies: replies, to: &rows)
+            replies = []
         }
+        // Always last, below messages sent while the agent works.
+        if working { rows.append(.working(turn: open)) }
         return rows
     }
 
-    /// A finished turn that changed files ends with them.
-    private static func appendChanges(_ turn: AgentChatTurn?, to rows: inout [TranscriptRow]) {
-        guard let turn, turn.completedAt != nil, let checkpoint = turn.checkpoint, checkpoint.totalFiles > 0 else { return }
-        rows.append(.changes(turn: turn.userItemID, checkpoint: checkpoint))
+    private static func segments(_ snapshot: AgentChatSnapshot) -> [Segment] {
+        let turns = Dictionary((snapshot.turns ?? []).map { ($0.userItemID, $0) }, uniquingKeysWith: { _, last in last })
+        let latestTodos = latestTodoLists(snapshot.items)
+        var segments = [Segment()]
+        for item in snapshot.items {
+            if item.kind == .user {
+                let own = turns[item.id]
+                segments.append(Segment(prompt: item, turn: own ?? segments.last?.turn, opensTurn: own != nil))
+                continue
+            }
+            // A turn rewrites its task list as it goes; earlier versions leave.
+            if isTodoList(item), !latestTodos.contains(item.id) { continue }
+            if row(for: item) != nil { segments[segments.count - 1].items.append(item) }
+        }
+        return segments
     }
 
-    /// A finished turn that replied ends with its time and its reply to copy.
+    /// Adds what followed the prompt and returns the replies left in view.
+    private static func append(_ segment: Segment, expanded: Set<String>, live: Bool, to rows: inout [TranscriptRow]) -> [String] {
+        let folded = segment.turn?.completedAt == nil ? [] : foldedItems(segment.items)
+        let turn = segment.prompt?.id ?? ""
+        let isOpen = expanded.contains(turn)
+        var replies: [String] = []
+        var steps: [AgentChatItem] = []
+        var showsFold = false
+
+        func flushSteps(live: Bool = false) {
+            guard let first = steps.first else { return }
+            defer { steps = [] }
+            // One step needs no line above it.
+            if steps.count > 1 {
+                let isOpen = expanded.contains(AgentStepGroup.id(first: first.id))
+                rows.append(.steps(AgentStepGroup(steps, live: live, expanded: isOpen)))
+                guard isOpen else { return }
+            }
+            rows += steps.compactMap(row)
+        }
+
+        for item in segment.items {
+            if folded.contains(item.id) {
+                if !showsFold {
+                    showsFold = true
+                    flushSteps()
+                    let duration = segment.opensTurn ? segment.turn.flatMap { turn in turn.completedAt.map(turn.workingTime) } : nil
+                    rows.append(.work(turn: turn, duration: duration, expanded: isOpen))
+                }
+                guard isOpen else { continue }
+            } else if item.kind == .assistant {
+                replies.append(item.text)
+            }
+            if isStep(item) {
+                steps.append(item)
+                continue
+            }
+            flushSteps()
+            if let row = row(for: item) { rows.append(row) }
+        }
+        flushSteps(live: live)
+        return replies
+    }
+
+    /// What a finished turn folds away: its steps, its task list, and what the agent said
+    /// between steps. What it said after the last step is the answer, or failing that, the
+    /// last thing it said. Errors, notices and plans stay.
+    private static func foldedItems(_ items: [AgentChatItem]) -> Set<String> {
+        let lastStep = items.lastIndex(where: isStep) ?? -1
+        let lastReply = items.lastIndex { $0.kind == .assistant }
+        return Set(items.enumerated().filter { index, item in
+            isStep(item) || todoList(item) != nil
+                || item.kind == .assistant && index < lastStep && index != lastReply
+        }.map(\.element.id))
+    }
+
+    /// A finished turn ends with the files it changed, when it finished, and its answer to copy.
     private static func appendEnd(_ turn: AgentChatTurn?, replies: [String], to rows: inout [TranscriptRow]) {
-        guard let turn, let completed = turn.completedAt, !replies.isEmpty else { return }
-        rows.append(.turnEnd(turn: turn.userItemID, duration: turn.workingTime(at: completed), completedAt: completed,
-                             reply: replies.joined(separator: "\n\n")))
+        guard let turn, let completed = turn.completedAt else { return }
+        if let checkpoint = turn.checkpoint, checkpoint.totalFiles > 0 {
+            rows.append(.changes(turn: turn.userItemID, checkpoint: checkpoint))
+        }
+        guard !replies.isEmpty else { return }
+        rows.append(.turnEnd(turn: turn.userItemID, completedAt: completed, reply: replies.joined(separator: "\n\n")))
+    }
+
+    /// The folds to open for `item` to show: its turn's, and its step group's.
+    public static func folds(holding item: String, in snapshot: AgentChatSnapshot?) -> Set<String> {
+        var folds: Set<String> = []
+        if let turn = turn(holding: item, in: snapshot) { folds.insert(turn) }
+        for case .steps(let group) in rows(snapshot, expanded: folds) where group.steps.contains(item) { folds.insert(group.id) }
+        return folds
     }
 
     /// The prompt that started the turn holding `item`, when `item` is one of its steps.
-    public static func turn(holding item: String, in snapshot: AgentChatSnapshot?) -> String? {
+    static func turn(holding item: String, in snapshot: AgentChatSnapshot?) -> String? {
         var turn: String?
         for candidate in snapshot?.items ?? [] {
             if candidate.kind == .user { turn = candidate.id }
@@ -163,6 +254,7 @@ public enum AgentTranscript {
         case .approval: return nil
         case .notice: return .notice(item, isError: item.workContext?.itemType == "error")
         case .tool:
+            if let list = todoList(item) { return .todo(item, list) }
             switch item.workContext?.itemType {
             case "reasoning": return .thinking(item)
             case "error": return .notice(item, isError: true)
@@ -173,9 +265,21 @@ public enum AgentTranscript {
         }
     }
 
-    /// Tool items that read as messages, never folded away.
-    private static func isCard(_ item: AgentChatItem) -> Bool {
-        ["error", "compaction", "system_notice", "proposed_plan", "todo_list"].contains(item.workContext?.itemType ?? "")
+    /// A tool call or a thought, rather than a tool item that reads as a message.
+    private static func isStep(_ item: AgentChatItem) -> Bool {
+        guard item.kind == .tool, todoList(item) == nil else { return false }
+        return !["error", "compaction", "system_notice", "proposed_plan"].contains(item.workContext?.itemType ?? "")
+    }
+
+    static func isThought(_ item: AgentChatItem) -> Bool { item.workContext?.itemType == "reasoning" }
+
+    private static func isTodoList(_ item: AgentChatItem) -> Bool {
+        item.kind == .tool && item.workContext?.itemType == "todo_list"
+    }
+
+    /// The item's task list, when it is one that reads.
+    private static func todoList(_ item: AgentChatItem) -> AgentTodoList? {
+        isTodoList(item) ? AgentTodoList(detail: item.detail) : nil
     }
 
     /// The last todo list of each turn.
@@ -186,24 +290,11 @@ public enum AgentTranscript {
             if item.kind == .user {
                 if let current { latest.insert(current) }
                 current = nil
-            } else if item.kind == .tool, item.workContext?.itemType == "todo_list" {
+            } else if isTodoList(item) {
                 current = item.id
             }
         }
         if let current { latest.insert(current) }
         return latest
-    }
-
-    private static func stepCount(_ snapshot: AgentChatSnapshot, turn: String) -> Int {
-        var counting = false
-        var count = 0
-        for item in snapshot.items {
-            if item.kind == .user {
-                counting = item.id == turn
-                continue
-            }
-            if counting, item.kind == .tool, !isCard(item) { count += 1 }
-        }
-        return count
     }
 }

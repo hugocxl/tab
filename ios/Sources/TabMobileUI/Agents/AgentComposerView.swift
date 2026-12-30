@@ -225,6 +225,13 @@ final class AgentComposerView: UIView, UITextViewDelegate {
         content.translatesAutoresizingMaskIntoConstraints = false
         glass.contentView.addSubview(content)
 
+        // The round controls keep their size, so what's in them stops growing with the text.
+        for control in [attach, model, context, primary, stop] { control.maximumContentSizeCategory = .accessibilityMedium }
+        // Another text size needs another height, and leaves the placeholder different room.
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: Self, _: UITraitCollection) in
+            self.setNeedsLayout()
+        }
+
         heightConstraint = text.heightAnchor.constraint(equalToConstant: Self.minimumTextHeight)
         NSLayoutConstraint.activate([
             glass.topAnchor.constraint(equalTo: topAnchor),
@@ -317,40 +324,26 @@ final class AgentComposerView: UIView, UITextViewDelegate {
         return [UIMenu(title: meter.summary, options: .displayInline, children: [compact])]
     }
 
-    /// The agents, then the chosen agent's models, its reasoning effort and plan mode, then
-    /// the full picker for accounts and sign-in details.
+    /// The model, its reasoning effort and, with more than one, the agent, each saying what
+    /// is chosen; then the full picker for accounts and sign-in details.
     private func modelMenu() -> [UIMenuElement] {
         guard let controller else { return [] }
-        let selected = controller.selection.providerKey
-        let agents: [UIMenuElement] = controller.providers.map { provider in
-            let unavailable = controller.unavailability(provider)
-            let action = UIAction(title: provider.title, image: AgentLogo.image(provider, side: 20),
-                                  attributes: controller.canSelect(provider) ? [] : .disabled,
-                                  state: provider.id == selected ? .on : .off) { [weak controller] _ in
-                guard provider.id != selected else { return }
-                controller?.select(provider: provider, model: nil)
-            }
-            action.subtitle = unavailable?.badge ?? controller.account(provider)
-            return action
-        }
-        var sections: [UIMenuElement] = []
-        if !agents.isEmpty { sections.append(UIMenu(title: "Agent", options: .displayInline, children: agents)) }
+        var choices: [UIMenuElement] = []
         let provider = controller.selectedProvider
         let current = controller.effectiveModel
         if let models = controller.models[provider.id], !models.isEmpty {
-            let rows: [UIMenuElement] = models.map { model in
+            let menu = UIMenu(title: "Model", image: UIImage(systemName: "cpu"), children: models.map { model in
                 UIAction(title: model.title, state: model.id == current ? .on : .off) { [weak controller] _ in
                     guard let controller else { return }
                     controller.select(provider: controller.selectedProvider, model: model.id)
                 }
-            }
-            sections.append(UIMenu(title: "Model", options: .displayInline, children: rows))
-        } else if !agents.isEmpty {
+            })
+            menu.subtitle = models.first { $0.id == current }?.title ?? current
+            choices.append(menu)
+        } else if !controller.providers.isEmpty {
             let note = controller.models[provider.id] == nil ? "Loading Models…" : "No Models Reported"
-            sections.append(UIMenu(title: "Model", options: .displayInline,
-                                   children: [UIAction(title: note, attributes: .disabled) { _ in }]))
+            choices.append(UIAction(title: note, image: UIImage(systemName: "cpu"), attributes: .disabled) { _ in })
         }
-        var options: [UIMenuElement] = []
         if let model = controller.selectedModel, !model.reasoningEfforts.isEmpty {
             let chosen = controller.effort
             let auto = UIAction(title: model.defaultReasoningEffort.map { "Auto · \($0.title)" } ?? "Auto",
@@ -361,15 +354,28 @@ final class AgentComposerView: UIView, UITextViewDelegate {
                 }
             }
             let menu = UIMenu(title: "Reasoning Effort", image: UIImage(systemName: "brain"), children: [auto] + levels)
-            menu.subtitle = chosen?.title ?? "Auto"
-            options.append(menu)
+            menu.subtitle = chosen?.title ?? auto.title
+            choices.append(menu)
         }
-        options.append(planAction(controller))
-        sections.append(UIMenu(options: .displayInline, children: options))
-        sections.append(UIAction(title: "More Options…", image: UIImage(systemName: "slider.horizontal.3")) { [weak self] _ in
-            self?.onPickModel?()
-        })
-        return sections
+        if controller.providers.count > 1 {
+            let selected = controller.selection.providerKey
+            let menu = UIMenu(title: "Agent", image: AgentLogo.image(provider, side: 20), children: controller.providers.map { provider in
+                let action = UIAction(title: provider.title, image: AgentLogo.image(provider, side: 20),
+                                      attributes: controller.canSelect(provider) ? [] : .disabled,
+                                      state: provider.id == selected ? .on : .off) { [weak controller] _ in
+                    guard provider.id != selected else { return }
+                    controller?.select(provider: provider, model: nil)
+                }
+                action.subtitle = controller.unavailability(provider)?.badge ?? controller.account(provider)
+                return action
+            })
+            menu.subtitle = provider.title
+            choices.append(menu)
+        }
+        return [
+            UIMenu(options: .displayInline, children: choices),
+            UIAction(title: "More Options…", image: UIImage(systemName: "slider.horizontal.3")) { [weak self] _ in self?.onPickModel?() },
+        ]
     }
 
     private func planAction(_ controller: AgentChatController) -> UIAction {
@@ -548,16 +554,29 @@ final class AgentComposerView: UIView, UITextViewDelegate {
         if placeholder.text != fitting { placeholder.text = fitting }
     }
 
+    /// The text size the message field was last measured for.
+    private var fittedTextSize: UIContentSizeCategory?
+
     override func layoutSubviews() {
         super.layoutSubviews()
+        // By now the field has its new font, which it doesn't yet when the text size changes.
+        if fittedTextSize != traitCollection.preferredContentSizeCategory, text.bounds.width > 0 {
+            fittedTextSize = traitCollection.preferredContentSizeCategory
+            fitHeight()
+        }
         updatePlaceholder()
     }
 
-    func textViewDidChange(_ textView: UITextView) {
-        let fitting = textView.sizeThatFits(CGSize(width: textView.bounds.width, height: .greatestFiniteMagnitude)).height
-        let maximum = (textView.font?.lineHeight ?? 20) * 6 + 16
+    /// Grows the message field with its text, up to six lines.
+    private func fitHeight() {
+        let fitting = text.sizeThatFits(CGSize(width: text.bounds.width, height: .greatestFiniteMagnitude)).height
+        let maximum = (text.font?.lineHeight ?? 20) * 6 + 16
         heightConstraint.constant = min(max(Self.minimumTextHeight, fitting), maximum)
-        textView.isScrollEnabled = fitting > maximum
+        text.isScrollEnabled = fitting > maximum
+    }
+
+    func textViewDidChange(_ textView: UITextView) {
+        fitHeight()
         controller?.draftChanged(text: textView.text ?? "")
         refreshPrimary()
         onEditing?(textView.text ?? "", textView.selectedRange)

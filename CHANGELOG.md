@@ -3,6 +3,12 @@
 Every version of Tab, newest first. The app shows this file in Settings →
 Changelog.
 
+## 0.244.1 - 2026-12-30
+
+### Changed
+
+- Conversations on iPhone and iPad read like a chat, and menus are shorter and always show their names.
+
 ## 0.244.0 - 2026-12-30
 
 ### Added

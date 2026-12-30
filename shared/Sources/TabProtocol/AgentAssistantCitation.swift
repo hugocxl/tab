@@ -81,9 +81,44 @@ public struct AgentAssistantCitation: Codable, Equatable, Sendable {
         return result.isValid ? result : nil
     }
 
+    private static let linkPattern = #"\[Assistant quote\]\(((?:t3|tab)-citation://v1/[^\s)]{1,160000})\)"#
+
+    /// A stretch of a prompt as a person reads it: what they typed, or a quotation.
+    public enum PromptPart: Equatable, Sendable {
+        case text(String)
+        case quote(AgentAssistantCitation)
+    }
+
+    /// `prompt` split at its citation links; a malformed link stays text.
+    public static func parts(of prompt: String) -> [PromptPart] {
+        guard prompt.contains("-citation://"), let pattern = try? NSRegularExpression(pattern: linkPattern) else { return [.text(prompt)] }
+        let source = prompt as NSString
+        var parts: [PromptPart] = [], cursor = 0
+        for match in pattern.matches(in: prompt, range: NSRange(location: 0, length: source.length)) {
+            guard let citation = parse(source.substring(with: match.range(at: 1))) else { continue }
+            if match.range.location > cursor {
+                parts.append(.text(source.substring(with: NSRange(location: cursor, length: match.range.location - cursor))))
+            }
+            parts.append(.quote(citation))
+            cursor = NSMaxRange(match.range)
+        }
+        if cursor < source.length { parts.append(.text(source.substring(from: cursor))) }
+        return parts
+    }
+
+    /// `prompt` with each citation link as the words it quotes, for a list or a title.
+    public static func plainText(_ prompt: String) -> String {
+        parts(of: prompt).map { part in
+            switch part {
+            case .text(let text): text
+            case .quote(let citation): "“\(citation.text.trimmingCharacters(in: .whitespacesAndNewlines))”"
+            }
+        }.joined()
+    }
+
     /// Replaces citation links in `prompt` with numbered references and appends the quoted text, so a provider reads the quotations rather than opaque links.
     public static func expandForProvider(_ prompt: String) -> String {
-        guard let pattern = try? NSRegularExpression(pattern: #"\[Assistant quote\]\(((?:t3|tab)-citation://v1/[^\s)]{1,160000})\)"#) else { return prompt }
+        guard let pattern = try? NSRegularExpression(pattern: linkPattern) else { return prompt }
         let source = prompt as NSString
         var text = "", cursor = 0
         var entries: [(id: String, citation: Self)] = []
